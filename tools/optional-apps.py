@@ -116,7 +116,11 @@ def provision(directory, source=None, published=False):
             )
             before = hashlib.sha256(original.read_bytes()).digest()
             staged = directory / f"{binary}.elf"
-            subprocess.run([objcopy, "--strip-all", original, staged], check=True)
+            if published:
+                shutil.copyfile(original, staged)
+                assert staged.read_bytes() == original.read_bytes()
+            else:
+                subprocess.run([objcopy, "--strip-all", original, staged], check=True)
             assert before == hashlib.sha256(original.read_bytes()).digest()
             assert staged.stat().st_size < 256 * 1024
             additions.append(f"/data/apps/{name}={staged}")
