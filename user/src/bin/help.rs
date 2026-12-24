@@ -20,7 +20,9 @@ fn main() -> i32 {
     os::println!("  nslookup NAME [DNS_IPV4 [PORT]]  resolve an IPv4 DNS record");
     os::println!("  udp HOST PORT TEXT  send a datagram and print one reply");
     os::println!("  tcp HOST PORT TEXT  connect, send text, read until peer EOF");
+    os::println!("  tcp --listen PORT [COUNT]  echo 1..100 TCP clients (default 1)");
     os::println!("  netprobe [PORT]     exercise socket ownership and transport");
+    os::println!("  netprobe server     exercise native listen/accept and cleanup");
     os::println!("  python              upstream MicroPython REPL (Ctrl-D exits)");
     os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
     os::println!("  python /PATH.py     guest source script; imports search its directory, /tmp");

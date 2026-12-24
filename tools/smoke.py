@@ -15,9 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class Minik:
     def __init__(self, network=True, capture="network-test.pcap", filters=(),
-                 cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None, disk=None, disk_options=""):
+                 cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None,
+                 disk=None, disk_options="", netdev="user,id=net0"):
         networking = [
-            "-netdev", "user,id=net0",
+            "-netdev", netdev,
             "-device", "rtl8139,netdev=net0",
             "-object", f"filter-dump,id=capture,netdev=net0,file={ROOT / 'build' / capture}",
             *filters,

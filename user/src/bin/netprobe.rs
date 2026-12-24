@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 use minik_user as os;
+#[path = "../serverprobe.rs"]
+mod serverprobe;
 os::entry!(main);
 
 fn check(value: bool, message: &str) {
@@ -15,6 +17,7 @@ fn main() -> i32 {
     let args = os::require(os::args(&mut args_buffer), "netprobe: args");
     let mut args = args.split_whitespace().skip(1);
     match args.next() {
+        Some("server") => return serverprobe::main(args),
         Some("foreign") => {
             let handle = args
                 .next()

@@ -40,6 +40,9 @@ struct Socket {
     length: usize,
     connected: bool,
     connecting: bool,
+    backlog: usize,
+    listener: u64,
+    pending_deadline: u64,
     closing: bool,
     eof: bool,
     error: Option<i64>,
@@ -72,6 +75,9 @@ impl Socket {
         length: 0,
         connected: false,
         connecting: false,
+        backlog: 0,
+        listener: 0,
+        pending_deadline: 0,
         closing: false,
         eof: false,
         error: None,
@@ -98,7 +104,7 @@ fn index(owner: u64, handle: u64) -> Result<usize, i64> {
     unsafe {
         SOCKETS
             .iter()
-            .position(|s| s.owner == owner && s.handle == handle && owner != 0)
+            .position(|s| s.owner == owner && s.handle == handle && owner != 0 && s.listener == 0)
             .ok_or(BAD_SOCKET)
     }
 }
@@ -173,7 +179,7 @@ pub fn bind(owner: u64, handle: u64, local: SocketAddress) -> Result<(), i64> {
     }
     unsafe {
         let s = &SOCKETS[i];
-        if s.connected || s.connecting || s.queued != 0 {
+        if s.connected || s.connecting || s.backlog != 0 || s.queued != 0 {
             return Err(INVALID);
         }
         if !available(s.kind, local.port, i) {
@@ -182,6 +188,43 @@ pub fn bind(owner: u64, handle: u64, local: SocketAddress) -> Result<(), i64> {
         SOCKETS[i].port = local.port;
     }
     Ok(())
+}
+
+pub fn listen(owner: u64, handle: u64, backlog: u64) -> Result<(), i64> {
+    let i = index(owner, handle)?;
+    if backlog == 0 || backlog > MAX_BACKLOG as u64 {
+        return Err(INVALID);
+    }
+    unsafe {
+        let s = &mut SOCKETS[i];
+        if s.kind != TCP || s.connected || s.connecting || s.backlog != 0 || s.error.is_some() {
+            return Err(INVALID);
+        }
+        s.backlog = backlog as usize;
+    }
+    Ok(())
+}
+
+pub fn local(owner: u64, handle: u64) -> Result<SocketAddress, i64> {
+    let i = index(owner, handle)?;
+    Ok(SocketAddress::new(LOCAL, unsafe { SOCKETS[i].port }))
+}
+
+pub fn accept(owner: u64, handle: u64) -> Result<(u64, SocketAddress), i64> {
+    let i = index(owner, handle)?;
+    unsafe {
+        if SOCKETS[i].backlog == 0 {
+            return Err(NOT_LISTENING);
+        }
+        let child = SOCKETS
+            .iter_mut()
+            .filter(|s| s.listener == handle && s.connected && s.error.is_none())
+            .min_by_key(|s| s.handle)
+            .ok_or(WOULD_BLOCK)?;
+        child.listener = 0;
+        child.pending_deadline = 0;
+        Ok((child.handle, child.peer))
+    }
 }
 
 struct Segment {
@@ -285,6 +328,16 @@ pub fn tick() {
             }
         }
     }
+    let expired = unsafe {
+        SOCKETS
+            .each_ref()
+            .map(|s| s.listener != 0 && (s.error.is_some() || now >= s.pending_deadline))
+    };
+    for (i, expired) in expired.into_iter().enumerate() {
+        if expired {
+            abort(i);
+        }
+    }
 }
 
 fn wait_ack(i: usize) -> Result<(), i64> {
@@ -311,7 +364,11 @@ pub fn connect(owner: u64, handle: u64, peer: SocketAddress, timeout_ms: u64) ->
         return Err(INVALID);
     }
     unsafe {
-        if SOCKETS[i].connected || SOCKETS[i].connecting || SOCKETS[i].error.is_some() {
+        if SOCKETS[i].connected
+            || SOCKETS[i].connecting
+            || SOCKETS[i].backlog != 0
+            || SOCKETS[i].error.is_some()
+        {
             return Err(INVALID);
         }
     }
@@ -473,6 +530,15 @@ pub fn recv(
 }
 
 fn abort(i: usize) {
+    let handle = unsafe { SOCKETS[i].handle };
+    if unsafe { SOCKETS[i].backlog != 0 } {
+        let children = unsafe { SOCKETS.each_ref().map(|s| s.listener == handle) };
+        for (child, pending) in children.into_iter().enumerate() {
+            if pending {
+                abort(child);
+            }
+        }
+    }
     let active =
         unsafe { SOCKETS[i].kind == TCP && (SOCKETS[i].connected || SOCKETS[i].connecting) };
     if active {
@@ -490,7 +556,7 @@ fn abort(i: usize) {
 pub fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> {
     let i = index(owner, handle)?;
     timeout(timeout_ms)?;
-    if timeout_ms == 0 {
+    if timeout_ms == 0 || unsafe { SOCKETS[i].backlog != 0 } {
         abort(i);
         return Ok(());
     }
@@ -589,7 +655,12 @@ fn receive_tcp(source: [u8; 4], hardware: [u8; 6], packet: &[u8]) -> Result<(), 
         return Err(INVALID);
     }
     let header = (packet[12] >> 4) as usize * 4;
-    if header < 20 || header > packet.len() {
+    if header < 20
+        || header > packet.len()
+        || packet[12] & 15 != 0
+        || word(packet, 0) == 0
+        || word(packet, 2) == 0
+    {
         return Err(INVALID);
     }
     let sequence = u32::from_be_bytes(packet[4..8].try_into().expect("TCP sequence"));
@@ -597,36 +668,6 @@ fn receive_tcp(source: [u8; 4], hardware: [u8; 6], packet: &[u8]) -> Result<(), 
     let flags = packet[13];
     let payload = &packet[header..];
     let peer = SocketAddress::new(source, word(packet, 0));
-    let i = unsafe {
-        SOCKETS.iter().position(|s| {
-            s.owner != 0
-                && s.kind == TCP
-                && (s.connected || s.connecting)
-                && s.port == word(packet, 2)
-                && s.peer == peer
-        })
-    };
-    let Some(i) = i else {
-        if flags & RST == 0 {
-            let reply = Segment {
-                peer,
-                hardware,
-                port: word(packet, 2),
-                sequence: if flags & ACK != 0 { acknowledgement } else { 0 },
-                acknowledgement: sequence.wrapping_add(
-                    payload.len() as u32
-                        + u32::from(flags & SYN != 0)
-                        + u32::from(flags & FIN != 0),
-                ),
-                flags: if flags & ACK != 0 { RST } else { RST | ACK },
-                window: 0,
-                data: [0; MSS],
-                length: 0,
-            };
-            transmit(&reply)?;
-        }
-        return Ok(());
-    };
     let mut mss = MSS;
     let mut offset = 20;
     while offset < header {
@@ -649,6 +690,79 @@ fn receive_tcp(source: [u8; 4], hardware: [u8; 6], packet: &[u8]) -> Result<(), 
                 }
                 offset += size;
             }
+        }
+    }
+    let i = unsafe {
+        SOCKETS.iter().position(|s| {
+            s.owner != 0
+                && s.kind == TCP
+                && (s.connected || s.connecting)
+                && s.port == word(packet, 2)
+                && s.peer == peer
+        })
+    };
+    let Some(i) = i else {
+        let listener = unsafe {
+            SOCKETS
+                .iter()
+                .position(|s| s.owner != 0 && s.backlog != 0 && s.port == word(packet, 2))
+        };
+        if let Some(listener) = listener {
+            if flags == SYN && payload.is_empty() {
+                match passive_open(listener, peer, hardware, sequence, word(packet, 14), mss) {
+                    Ok(()) => return Ok(()),
+                    Err(NO_SOCKETS) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if flags & RST == 0 {
+            let reply = Segment {
+                peer,
+                hardware,
+                port: word(packet, 2),
+                sequence: if flags & ACK != 0 { acknowledgement } else { 0 },
+                acknowledgement: sequence.wrapping_add(
+                    payload.len() as u32
+                        + u32::from(flags & SYN != 0)
+                        + u32::from(flags & FIN != 0),
+                ),
+                flags: if flags & ACK != 0 { RST } else { RST | ACK },
+                window: 0,
+                data: [0; MSS],
+                length: 0,
+            };
+            transmit(&reply)?;
+        }
+        return Ok(());
+    };
+    let expired =
+        unsafe { SOCKETS[i].listener != 0 && clock::millis() >= SOCKETS[i].pending_deadline };
+    if expired {
+        abort(i);
+        return Err(TIMED_OUT);
+    }
+    let passive = unsafe { SOCKETS[i].connecting && SOCKETS[i].listener != 0 };
+    if passive {
+        let (receive_next, send_next) = unsafe { (SOCKETS[i].receive_next, SOCKETS[i].send_next) };
+        if flags == SYN && payload.is_empty() && sequence.wrapping_add(1) == receive_next {
+            return emit(i, true);
+        }
+        if flags & RST != 0 {
+            if sequence == receive_next {
+                unsafe { SOCKETS[i] = Socket::EMPTY };
+            }
+            return Ok(());
+        }
+        if flags & (SYN | ACK) != ACK || acknowledgement != send_next || sequence != receive_next {
+            return Err(INVALID);
+        }
+        unsafe {
+            let s = &mut SOCKETS[i];
+            s.connecting = false;
+            s.connected = true;
+            s.tx_active = false;
+            s.pending_deadline = clock::millis() + 5000;
         }
     }
     let acknowledge = unsafe {
@@ -722,6 +836,61 @@ fn receive_tcp(source: [u8; 4], hardware: [u8; 6], packet: &[u8]) -> Result<(), 
     };
     if acknowledge {
         emit(i, false)?;
+    }
+    Ok(())
+}
+
+fn passive_open(
+    listener: usize,
+    peer: SocketAddress,
+    hardware: [u8; 6],
+    sequence: u32,
+    window: u16,
+    mss: usize,
+) -> Result<(), i64> {
+    let now = clock::millis();
+    let i = unsafe {
+        let parent = &SOCKETS[listener];
+        if SOCKETS
+            .iter()
+            .filter(|s| s.listener == parent.handle)
+            .count()
+            >= parent.backlog
+            || NEXT_HANDLE > i64::MAX as u64
+        {
+            return Err(NO_SOCKETS);
+        }
+        let i = SOCKETS
+            .iter()
+            .position(|s| s.owner == 0)
+            .ok_or(NO_SOCKETS)?;
+        let owner = parent.owner;
+        let port = parent.port;
+        let handle = parent.handle;
+        SOCKETS[i] = Socket::EMPTY;
+        let s = &mut SOCKETS[i];
+        s.owner = owner;
+        s.handle = NEXT_HANDLE;
+        NEXT_HANDLE += 1;
+        s.kind = TCP;
+        s.port = port;
+        s.peer = peer;
+        s.hardware = hardware;
+        s.connecting = true;
+        s.listener = handle;
+        s.pending_deadline = now + 3000;
+        s.receive_next = sequence.wrapping_add(1);
+        s.send_next = (now as u32)
+            .wrapping_mul(65537)
+            .wrapping_add(s.handle as u32);
+        s.send_unacked = s.send_next;
+        s.peer_window = window;
+        s.peer_mss = mss;
+        i
+    };
+    if let Err(error) = queue(i, SYN | ACK, &[], now + 3000) {
+        abort(i);
+        return Err(error);
     }
     Ok(())
 }

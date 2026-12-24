@@ -123,6 +123,10 @@ pub fn yield_now() {
     }
 }
 
+pub fn monotonic_ms() -> Result<u64> {
+    result(unsafe { raw_syscall(MONOTONIC_MS, 0, 0, 0, 0) }).map(|value| value as u64)
+}
+
 pub fn read_key() -> Result<u8> {
     loop {
         let value = unsafe { raw_syscall(READ_KEY, 0, 0, 0, 0) };
@@ -254,6 +258,56 @@ impl Socket {
     pub fn bind(&self, address: SocketAddress) -> Result<()> {
         result(unsafe { raw_syscall(SOCKET_BIND, self.handle, &address as *const _ as u64, 0, 0) })
             .map(|_| ())
+    }
+
+    pub fn local_address(&self) -> Result<SocketAddress> {
+        let mut address = SocketAddress::default();
+        result(unsafe {
+            raw_syscall(
+                SOCKET_LOCAL,
+                self.handle,
+                &mut address as *mut _ as u64,
+                0,
+                0,
+            )
+        })?;
+        Ok(address)
+    }
+
+    pub fn listen(&self, backlog: usize) -> Result<()> {
+        result(unsafe { raw_syscall(SOCKET_LISTEN, self.handle, backlog as u64, 0, 0) }).map(|_| ())
+    }
+
+    pub fn try_accept(&self) -> Result<(Self, SocketAddress)> {
+        let mut peer = SocketAddress::default();
+        let handle = result(unsafe {
+            raw_syscall(SOCKET_ACCEPT, self.handle, &mut peer as *mut _ as u64, 0, 0)
+        })?;
+        Ok((
+            Self {
+                handle: handle as u64,
+            },
+            peer,
+        ))
+    }
+
+    /// Wait cooperatively in user space; zero timeout performs one nonblocking attempt.
+    pub fn accept(&self, timeout_ms: u64) -> Result<(Self, SocketAddress)> {
+        if timeout_ms > 5000 {
+            return Err(INVALID);
+        }
+        let start = monotonic_ms()?;
+        loop {
+            match self.try_accept() {
+                Err(WOULD_BLOCK) if timeout_ms != 0 => {
+                    if monotonic_ms()?.saturating_sub(start) >= timeout_ms {
+                        return Err(TIMED_OUT);
+                    }
+                    yield_now();
+                }
+                result => return result,
+            }
+        }
     }
 
     pub fn connect(&self, peer: SocketAddress, timeout_ms: u64) -> Result<()> {
@@ -492,6 +546,8 @@ pub fn error_message(error: i64) -> &'static str {
         NO_TASK => "no thread or task slots exhausted",
         DEADLOCK => "self, leader or cyclic thread join",
         BUSY => "resource already owned or wait already claimed",
+        NO_SOCKETS => "socket table or listen backlog exhausted",
+        NOT_LISTENING => "socket is not listening",
         _ => "unknown error",
     }
 }

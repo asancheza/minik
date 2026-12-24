@@ -48,6 +48,13 @@ pub const MAX_SLEEP_MS: u64 = 60_000;
 pub const UNIX_TIME: u64 = 64;
 pub const RANDOM_BYTES: u64 = 65;
 pub const MONOTONIC_MS: u64 = 66;
+pub const SOCKET_LISTEN: u64 = 96;
+pub const SOCKET_ACCEPT: u64 = 97;
+pub const SOCKET_LOCAL: u64 = 98;
+
+pub const MAX_BACKLOG: usize = 8;
+pub const NO_SOCKETS: i64 = -100;
+pub const NOT_LISTENING: i64 = -101;
 
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;

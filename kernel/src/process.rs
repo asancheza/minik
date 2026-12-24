@@ -840,6 +840,27 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             socket::close(pid, a, b)?;
             Ok(0)
         }
+        SOCKET_LISTEN => {
+            let pid = unsafe { PROCESSES[CURRENT].pid };
+            socket::listen(pid, a, b)?;
+            Ok(0)
+        }
+        SOCKET_ACCEPT | SOCKET_LOCAL => {
+            unsafe {
+                PROCESSES[CURRENT]
+                    .space
+                    .check_write(b, size_of::<SocketAddress>())?;
+            }
+            let pid = unsafe { PROCESSES[CURRENT].pid };
+            if frame.rax == SOCKET_ACCEPT {
+                let (handle, peer) = socket::accept(pid, a)?;
+                write_value(b, &peer)?;
+                Ok(handle as i64)
+            } else {
+                write_value(b, &socket::local(pid, a)?)?;
+                Ok(0)
+            }
+        }
         _ => Err(INVALID),
     }
 }
