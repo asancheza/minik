@@ -1,8 +1,8 @@
-//! MinikFS v1: fixed records and extents; dirty-first, synchronous commits.
+//! MinikFS v2: ownership table in the root's unused extent; v1 mounts read-only.
 use crate::block;
 use minik_abi::{
-    DirectoryEntry, StorageInfo, DISK_FULL, EXISTS, FILE_CAPACITY, FS_CORRUPT, FS_UNMOUNTED,
-    FS_VERSION, INVALID, IS_DIR, MAX_PATH, NOT_DIR, NOT_FOUND, READ_ONLY, TOO_LARGE,
+    DirectoryEntry, FileStat, Identity, StorageInfo, DISK_FULL, EXISTS, FILE_CAPACITY, FS_CORRUPT,
+    FS_UNMOUNTED, FS_VERSION, INVALID, IS_DIR, MAX_PATH, NOT_DIR, NOT_FOUND, READ_ONLY, TOO_LARGE,
 };
 
 const NODES: usize = 32;
@@ -14,6 +14,19 @@ const MAGIC: &[u8; 8] = b"MINIKFS\0";
 static mut IMAGE: [u8; BYTES] = [0; BYTES];
 static mut MOUNTED: bool = false;
 static mut ERROR: i64 = FS_UNMOUNTED;
+
+unsafe fn version() -> u32 {
+    get32(&IMAGE, 8)
+}
+unsafe fn attributes(index: usize) -> &'static [u8] {
+    &IMAGE[DATA + index * 16..DATA + (index + 1) * 16]
+}
+unsafe fn set_attributes(index: usize, identity: Identity, mode: u64) {
+    let node = &mut IMAGE[DATA + index * 16..DATA + (index + 1) * 16];
+    put32(node, 0, identity.uid);
+    put32(node, 4, identity.gid);
+    put32(node, 8, mode as u32);
+}
 
 fn get32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
@@ -52,7 +65,7 @@ fn validate_image() -> Result<(), i64> {
         if &IMAGE[..8] != MAGIC {
             return Err(FS_CORRUPT);
         }
-        if get32(&IMAGE, 8) != 1 {
+        if !matches!(version(), 1 | 2) {
             return Err(FS_VERSION);
         }
         if get32(&IMAGE, 12) != 512
@@ -86,12 +99,30 @@ fn validate_image() -> Result<(), i64> {
                 return Err(FS_CORRUPT);
             }
             let length = get32(node, 4) as usize;
-            if data[length..].iter().any(|&b| b != 0) || node[0] == 2 && length != 0 {
+            let tail = if index == 0 && version() == 2 {
+                NODES * 16
+            } else {
+                length
+            };
+            if data[tail..].iter().any(|&b| b != 0) || node[0] == 2 && length != 0 {
                 return Err(FS_CORRUPT);
+            }
+            if version() == 2 {
+                let metadata = attributes(index);
+                if get32(metadata, 8) & !0o777 != 0 || get32(metadata, 12) != 0 {
+                    return Err(FS_CORRUPT);
+                }
             }
             if index == 0 {
                 if node[0] != 2 || node[1] != 0 || parent(0) != 0 {
                     return Err(FS_CORRUPT);
+                }
+                if version() == 2 {
+                    for index in 0..NODES {
+                        if record(index)[0] == 0 && attributes(index).iter().any(|&b| b != 0) {
+                            return Err(FS_CORRUPT);
+                        }
+                    }
                 }
                 continue;
             }
@@ -194,22 +225,31 @@ pub fn init() {
                     return Err(READ_ONLY);
                 }
                 IMAGE[..8].copy_from_slice(MAGIC);
-                put32(&mut IMAGE, 8, 1);
+                put32(&mut IMAGE, 8, 2);
                 put32(&mut IMAGE, 12, 512);
                 put32(&mut IMAGE, 16, SECTORS as u32);
                 put32(&mut IMAGE, 20, NODES as u32);
                 put32(&mut IMAGE, 24, FILE_CAPACITY as u32);
                 record_mut(0)[0] = 2;
+                set_attributes(0, crate::access::ROOT, 0o755);
                 commit()?;
                 crate::log!("minikfs: explicitly provisioned new image\n");
             }
             validate_image()?;
+            if version() == 1 {
+                crate::log!("minikfs: legacy v1 is read-only; stop guest and use tools/upgrade-image.py SOURCE NEW_OUTPUT (source retained)\n");
+            }
             MOUNTED = true;
             ERROR = 0;
         }
         crate::log!(
-            "minikfs: /data mounted (v1, 32 nodes, 4096 bytes/file, {})\n",
-            if readonly { "read-only" } else { "synchronous" }
+            "minikfs: /data mounted (v{}, 32 nodes, 4096 bytes/file, {})\n",
+            unsafe { version() },
+            if readonly || unsafe { version() } == 1 {
+                "read-only"
+            } else {
+                "synchronous"
+            }
         );
         Ok(())
     })();
@@ -223,7 +263,7 @@ pub fn info() -> StorageInfo {
     unsafe {
         StorageInfo {
             sectors,
-            readonly: u64::from(readonly),
+            readonly: u64::from(readonly || MOUNTED && version() == 1),
             mounted: u64::from(MOUNTED),
             used_nodes: if MOUNTED {
                 (0..NODES).filter(|&i| record(i)[0] != 0).count() as u64
@@ -255,6 +295,7 @@ pub fn lookup(path: &str) -> Result<usize, i64> {
             if record(current)[0] != 2 {
                 return Err(NOT_DIR);
             }
+            crate::access::check(&stat(current)?, 1)?;
             current = (1..NODES)
                 .find(|&index| {
                     record(index)[0] != 0
@@ -273,21 +314,25 @@ pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
         Err(NOT_FOUND) => {}
         Err(error) => return Err(error),
     }
-    if block::info()?.1 {
-        return Err(READ_ONLY);
-    }
+    writable()?;
     let (path, filename) = path.rsplit_once('/').ok_or(INVALID)?;
     let parent_index = lookup(path)?;
     unsafe {
         if record(parent_index)[0] != 2 {
             return Err(NOT_DIR);
         }
+        crate::access::check(&stat(parent_index)?, 3)?;
         let index = (1..NODES).find(|&i| record(i)[0] == 0).ok_or(DISK_FULL)?;
         let node = record_mut(index);
         node[0] = if directory { 2 } else { 1 };
         node[1] = filename.len() as u8;
         node[2..4].copy_from_slice(&(parent_index as u16).to_le_bytes());
         node[8..8 + filename.len()].copy_from_slice(filename.as_bytes());
+        set_attributes(
+            index,
+            crate::process::identity(),
+            if directory { 0o755 } else { 0o644 },
+        );
         commit()?;
         Ok(index)
     }
@@ -299,6 +344,7 @@ pub fn read_dir(path: &str, ordinal: usize) -> Result<Option<DirectoryEntry>, i6
         if record(index)[0] != 2 {
             return Err(NOT_DIR);
         }
+        crate::access::check(&stat(index)?, 5)?;
         Ok((1..NODES)
             .filter(|&i| record(i)[0] != 0 && parent(i) == index)
             .nth(ordinal)
@@ -358,21 +404,50 @@ pub fn write_at(index: usize, offset: usize, bytes: &[u8]) -> Result<usize, i64>
 
 pub fn writable() -> Result<(), i64> {
     check()?;
-    if block::info()?.1 {
+    if block::info()?.1 || unsafe { version() } == 1 {
         Err(READ_ONLY)
     } else {
         Ok(())
     }
 }
 
+pub fn stat(index: usize) -> Result<FileStat, i64> {
+    check()?;
+    unsafe {
+        if index >= NODES || record(index)[0] == 0 {
+            return Err(NOT_FOUND);
+        }
+        let directory = record(index)[0] == 2;
+        let (uid, gid, mode) = if version() == 1 {
+            (0, 0, if directory { 0o755 } else { 0o644 })
+        } else {
+            let a = attributes(index);
+            (get32(a, 0), get32(a, 4), get32(a, 8))
+        };
+        Ok(FileStat {
+            node: 64 + index as u64,
+            size: get32(record(index), 4) as u64,
+            kind: u64::from(directory),
+            uid,
+            gid,
+            mode: u64::from(mode),
+        })
+    }
+}
+
+pub fn metadata(index: usize, identity: Identity, mode: u64) -> Result<(), i64> {
+    stat(index)?;
+    crate::access::mode(mode)?;
+    writable()?;
+    unsafe { set_attributes(index, identity, mode) };
+    commit()
+}
 pub fn write(index: usize, bytes: &[u8]) -> Result<(), i64> {
     size(index)?;
     if bytes.len() > FILE_CAPACITY {
         return Err(TOO_LARGE);
     }
-    if block::info()?.1 {
-        return Err(READ_ONLY);
-    }
+    writable()?;
     unsafe {
         let data = &mut IMAGE[DATA + index * FILE_CAPACITY..DATA + (index + 1) * FILE_CAPACITY];
         data.fill(0);

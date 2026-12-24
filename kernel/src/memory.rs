@@ -95,6 +95,7 @@ unsafe fn free_frame(address: u64) {
 
 pub struct AddressSpace {
     pub root: u64,
+    pub group: u64,
     frames: [u64; MAX_OWNED],
     count: usize,
 }
@@ -102,6 +103,7 @@ pub struct AddressSpace {
 impl AddressSpace {
     pub const EMPTY: Self = Self {
         root: 0,
+        group: 1,
         frames: [0; MAX_OWNED],
         count: 0,
     };
@@ -120,7 +122,14 @@ impl AddressSpace {
         if self.count == MAX_OWNED {
             return Err(NO_MEMORY);
         }
-        let address = allocate_frame()?;
+        crate::groups::pages(self.group, true)?;
+        let address = match allocate_frame() {
+            Ok(address) => address,
+            Err(error) => {
+                crate::groups::pages(self.group, false).expect("rollback frame quota");
+                return Err(error);
+            }
+        };
         self.frames[self.count] = address;
         self.count += 1;
         Ok(address)
@@ -128,6 +137,10 @@ impl AddressSpace {
 
     pub fn remaining(&self) -> usize {
         MAX_OWNED - self.count
+    }
+
+    pub fn owned(&self) -> u64 {
+        self.count as u64
     }
 
     pub fn map(&mut self, address: u64, writable: bool, executable: bool) -> Result<u64, i64> {
@@ -175,6 +188,7 @@ impl AddressSpace {
             while self.count > checkpoint {
                 self.count -= 1;
                 unsafe { free_frame(self.frames[self.count]) };
+                crate::groups::pages(self.group, false).expect("rollback mapped quota");
             }
         }
         result
@@ -188,6 +202,7 @@ impl AddressSpace {
         self.count -= 1;
         self.frames[index] = self.frames[self.count];
         unsafe { free_frame(physical) };
+        crate::groups::pages(self.group, false).expect("release mapped quota");
     }
 
     pub fn unmap(&mut self, address: u64) {
@@ -298,6 +313,7 @@ impl AddressSpace {
     pub fn destroy(&mut self) {
         for &frame in &self.frames[..self.count] {
             unsafe { free_frame(frame) };
+            crate::groups::pages(self.group, false).expect("release address space quota");
         }
         *self = Self::EMPTY;
     }

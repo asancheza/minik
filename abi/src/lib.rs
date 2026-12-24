@@ -68,6 +68,61 @@ pub const BROKEN_PIPE: i64 = -25;
 pub const NO_FDS: i64 = -26;
 pub const STORAGE_INFO: u64 = 80;
 pub const STORAGE_FLUSH: u64 = 81;
+pub const IDENTITY: u64 = 128;
+pub const SET_IDENTITY: u64 = 129;
+pub const STAT: u64 = 130;
+pub const FSTAT: u64 = 131;
+pub const CHMOD: u64 = 132;
+pub const CHOWN: u64 = 133;
+pub const GROUP_CREATE: u64 = 134;
+pub const GROUP_REMOVE: u64 = 135;
+pub const GROUP_LIMIT: u64 = 136;
+pub const GROUP_ATTACH: u64 = 137;
+pub const GROUP_INFO: u64 = 138;
+pub const PERMISSION: i64 = -140;
+pub const QUOTA: i64 = -141;
+pub const NO_GROUP: i64 = -142;
+pub const GROUP_FULL: i64 = -143;
+pub const GROUP_PERIOD_MS: u64 = 100;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Identity {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct FileStat {
+    pub node: u64,
+    pub size: u64,
+    pub kind: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct GroupLimits {
+    pub pages: u64,
+    pub tasks: u64,
+    pub cpu_ms: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct GroupInfo {
+    pub handle: u64,
+    pub parent: u64,
+    pub pages: u64,
+    pub tasks: u64,
+    pub processes: u64,
+    pub cpu_total_ms: u64,
+    pub cpu_period_ms: u64,
+    pub limits: GroupLimits,
+}
 
 pub const UDP: u64 = 1;
 pub const TCP: u64 = 2;

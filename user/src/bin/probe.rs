@@ -2,6 +2,8 @@
 #![no_main]
 use minik_user as os;
 os::entry!(main);
+#[path = "../controlprobe.rs"]
+mod control_tests;
 #[path = "../ioprobe.rs"]
 mod io_tests;
 #[path = "../threadprobe.rs"]
@@ -10,6 +12,13 @@ mod thread_tests;
 fn main() -> i32 {
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut buffer), "probe: args");
+    if args
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|mode| mode.starts_with("permissions") || mode.starts_with("groups"))
+    {
+        return control_tests::run(args);
+    }
     if args
         .split_whitespace()
         .nth(1)

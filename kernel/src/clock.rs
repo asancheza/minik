@@ -47,3 +47,10 @@ pub fn init() -> Result<(), i64> {
 pub fn millis() -> u64 {
     unsafe { timestamp().wrapping_sub(START) / TICKS_PER_MS }
 }
+
+pub fn micros() -> u64 {
+    unsafe {
+        let ticks = timestamp().wrapping_sub(START);
+        ticks / TICKS_PER_MS * 1000 + ticks % TICKS_PER_MS * 1000 / TICKS_PER_MS
+    }
+}

@@ -4,12 +4,14 @@
 // survive a task switch. Idle IRQs only acknowledge the timer and return.
 #![allow(static_mut_refs)]
 
+mod access;
 mod arch;
 mod block;
 mod boot;
 mod clock;
 mod descriptor;
 mod fs;
+mod groups;
 mod io;
 mod memory;
 mod net;
@@ -28,6 +30,7 @@ pub extern "C" fn _start() -> ! {
     arch::init();
     memory::init(map, direct);
     clock::init().expect("calibrate the polled clock");
+    groups::init();
     match net::init() {
         Ok(()) => log!("network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2\n"),
         Err(error) => log!("network: unavailable (error {})\n", error),

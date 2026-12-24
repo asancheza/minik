@@ -74,6 +74,7 @@ check: image
 	python3 tools/threads.py
 	python3 tools/tls.py
 	python3 tools/storage.py
+	python3 tools/groups.py
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

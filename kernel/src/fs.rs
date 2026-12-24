@@ -1,6 +1,6 @@
 use minik_abi::{
-    DirectoryEntry, EXISTS, FILE_CAPACITY, INVALID, IS_DIR, MAX_PATH, NOT_DIR, NOT_FOUND,
-    NO_MEMORY, READ_ONLY, TOO_LARGE,
+    DirectoryEntry, FileStat, Identity, EXISTS, FILE_CAPACITY, INVALID, IS_DIR, MAX_PATH, NOT_DIR,
+    NOT_FOUND, NO_MEMORY, READ_ONLY, TOO_LARGE,
 };
 
 const MAX_NODES: usize = 64;
@@ -14,6 +14,9 @@ struct Node {
     executable: Option<&'static [u8]>,
     data: [u8; FILE_CAPACITY],
     len: usize,
+    uid: u32,
+    gid: u32,
+    mode: u64,
 }
 
 impl Node {
@@ -26,6 +29,9 @@ impl Node {
         executable: None,
         data: [0; FILE_CAPACITY],
         len: 0,
+        uid: 0,
+        gid: 0,
+        mode: 0,
     };
 }
 
@@ -35,10 +41,12 @@ pub fn init() {
     unsafe {
         NODES[0].used = true;
         NODES[0].directory = true;
+        NODES[0].mode = 0o755;
     }
     create("/bin", true).expect("create /bin");
     create("/etc", true).expect("create /etc");
     create("/tmp", true).expect("create /tmp");
+    chmod("/tmp", 0o777).expect("public /tmp");
     create("/data", true).expect("reserve /data mount");
     create("/etc/motd", false).expect("create motd");
     write(
@@ -53,6 +61,7 @@ pub fn init() {
             unsafe {
                 NODES[index].executable =
                     Some(include_bytes!(concat!(env!("MINIK_USER_DIR"), "/", $name)));
+                NODES[index].mode = 0o755;
             }
         }};
     }
@@ -87,6 +96,7 @@ pub fn init() {
     executable!("grep");
     executable!("free");
     executable!("disk");
+    executable!("control");
 }
 
 fn validate(path: &str) -> Result<(), i64> {
@@ -112,6 +122,7 @@ fn lookup(path: &str) -> Result<usize, i64> {
             if !NODES[current].directory {
                 return Err(NOT_DIR);
             }
+            crate::access::check(&stat_node(current)?, 1)?;
             current = NODES
                 .iter()
                 .position(|node| {
@@ -128,6 +139,7 @@ fn lookup(path: &str) -> Result<usize, i64> {
 pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
     validate(path)?;
     if path.starts_with("/data/") {
+        crate::access::check(&stat_node(0)?, 1)?;
         return crate::storage::create(path, directory).map(|index| MAX_NODES + index);
     }
     match lookup(path) {
@@ -141,6 +153,7 @@ pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
         if !NODES[parent].directory {
             return Err(NOT_DIR);
         }
+        crate::access::check(&stat_node(parent)?, 3)?;
         let index = NODES.iter().position(|node| !node.used).ok_or(NO_MEMORY)?;
         let node = &mut NODES[index];
         node.used = true;
@@ -148,6 +161,10 @@ pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
         node.parent = parent;
         node.name[..name.len()].copy_from_slice(name.as_bytes());
         node.name_len = name.len();
+        let identity = crate::process::identity();
+        node.uid = identity.uid;
+        node.gid = identity.gid;
+        node.mode = if directory { 0o755 } else { 0o644 };
         Ok(index)
     }
 }
@@ -155,6 +172,7 @@ pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
 pub fn read_dir(path: &str, index: usize) -> Result<Option<DirectoryEntry>, i64> {
     validate(path)?;
     if path == "/data" || path.starts_with("/data/") {
+        crate::access::check(&stat_node(0)?, 1)?;
         return crate::storage::read_dir(path, index);
     }
     let parent = lookup(path)?;
@@ -162,6 +180,7 @@ pub fn read_dir(path: &str, index: usize) -> Result<Option<DirectoryEntry>, i64>
         if !NODES[parent].directory {
             return Err(NOT_DIR);
         }
+        crate::access::check(&stat_node(parent)?, 5)?;
         Ok(NODES
             .iter()
             .skip(1)
@@ -178,9 +197,12 @@ pub fn read_dir(path: &str, index: usize) -> Result<Option<DirectoryEntry>, i64>
 pub fn read(path: &str, output: &mut [u8]) -> Result<usize, i64> {
     validate(path)?;
     if path == "/data" || path.starts_with("/data/") {
-        return crate::storage::read_at(crate::storage::lookup(path)?, 0, output);
+        let index = persistent(path)?;
+        crate::access::check(&crate::storage::stat(index)?, 4)?;
+        return crate::storage::read_at(index, 0, output);
     }
     let index = lookup(path)?;
+    crate::access::check(&stat_node(index)?, 4)?;
     unsafe {
         let node = &NODES[index];
         if node.directory {
@@ -196,10 +218,12 @@ pub fn read(path: &str, output: &mut [u8]) -> Result<usize, i64> {
 pub fn executable(path: &str) -> Result<&'static [u8], i64> {
     validate(path)?;
     if path == "/data" || path.starts_with("/data/") {
-        crate::storage::lookup(path)?;
+        let index = persistent(path)?;
+        crate::access::check(&crate::storage::stat(index)?, 1)?;
         return Err(INVALID);
     }
     let index = lookup(path)?;
+    crate::access::check(&stat_node(index)?, 1)?;
     unsafe { NODES[index].executable.ok_or(INVALID) }
 }
 
@@ -209,9 +233,12 @@ pub fn write(path: &str, data: &[u8]) -> Result<(), i64> {
     }
     validate(path)?;
     if path == "/data" || path.starts_with("/data/") {
-        return crate::storage::write(crate::storage::lookup(path)?, data);
+        let index = persistent(path)?;
+        crate::access::check(&crate::storage::stat(index)?, 2)?;
+        return crate::storage::write(index, data);
     }
     let index = lookup(path)?;
+    crate::access::check(&stat_node(index)?, 2)?;
     unsafe {
         let node = &mut NODES[index];
         if node.directory {
@@ -236,10 +263,16 @@ pub fn open(path: &str, flags: u64) -> Result<usize, i64> {
     }
     validate(path)?;
     if path == "/data" || path.starts_with("/data/") {
+        crate::access::check(&stat_node(0)?, 1)?;
         let index = match crate::storage::lookup(path) {
             Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => crate::storage::create(path, false)?,
             other => other?,
         };
+        crate::access::check(
+            &crate::storage::stat(index)?,
+            (if flags & OPEN_READ != 0 { 4 } else { 0 })
+                | (if flags & OPEN_WRITE != 0 { 2 } else { 0 }),
+        )?;
         crate::storage::size(index)?;
         if flags & OPEN_WRITE != 0 {
             crate::storage::writable()?;
@@ -253,6 +286,11 @@ pub fn open(path: &str, flags: u64) -> Result<usize, i64> {
         Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => create(path, false)?,
         other => other?,
     };
+    crate::access::check(
+        &stat_node(index)?,
+        (if flags & OPEN_READ != 0 { 4 } else { 0 })
+            | (if flags & OPEN_WRITE != 0 { 2 } else { 0 }),
+    )?;
     unsafe {
         let node = &mut NODES[index];
         if node.directory {
@@ -266,6 +304,71 @@ pub fn open(path: &str, flags: u64) -> Result<usize, i64> {
         }
     }
     Ok(index)
+}
+
+fn persistent(path: &str) -> Result<usize, i64> {
+    crate::access::check(&stat_node(0)?, 1)?;
+    crate::storage::lookup(path)
+}
+
+pub fn stat(path: &str) -> Result<FileStat, i64> {
+    validate(path)?;
+    if path == "/data" || path.starts_with("/data/") {
+        crate::storage::stat(persistent(path)?)
+    } else {
+        stat_node(lookup(path)?)
+    }
+}
+
+pub fn stat_node(index: usize) -> Result<FileStat, i64> {
+    if index >= MAX_NODES {
+        return crate::storage::stat(index - MAX_NODES);
+    }
+    unsafe {
+        let node = NODES.get(index).filter(|n| n.used).ok_or(NOT_FOUND)?;
+        Ok(FileStat {
+            node: index as u64,
+            size: node.executable.map_or(node.len, |d| d.len()) as u64,
+            kind: u64::from(node.directory),
+            uid: node.uid,
+            gid: node.gid,
+            mode: node.mode,
+        })
+    }
+}
+
+pub fn chmod(path: &str, mode: u64) -> Result<(), i64> {
+    crate::access::mode(mode)?;
+    let stat = stat(path)?;
+    crate::access::owner(&stat)?;
+    if stat.node >= MAX_NODES as u64 {
+        crate::storage::metadata(
+            stat.node as usize - MAX_NODES,
+            Identity {
+                uid: stat.uid,
+                gid: stat.gid,
+            },
+            mode,
+        )
+    } else {
+        unsafe { NODES[stat.node as usize].mode = mode };
+        Ok(())
+    }
+}
+
+pub fn chown(path: &str, identity: Identity) -> Result<(), i64> {
+    crate::access::admin()?;
+    let stat = stat(path)?;
+    if stat.node >= MAX_NODES as u64 {
+        crate::storage::metadata(stat.node as usize - MAX_NODES, identity, stat.mode)
+    } else {
+        unsafe {
+            let node = &mut NODES[stat.node as usize];
+            node.uid = identity.uid;
+            node.gid = identity.gid;
+        }
+        Ok(())
+    }
 }
 
 pub fn size(index: usize) -> Result<usize, i64> {

@@ -209,6 +209,13 @@ pub fn console(table: &Table, fd: u64) -> Result<bool, i64> {
     Ok(unsafe { matches!(DESCRIPTIONS[id(table, fd)?].kind, Kind::Console) })
 }
 
+pub fn stat(table: &Table, fd: u64) -> Result<FileStat, i64> {
+    match unsafe { DESCRIPTIONS[id(table, fd)?].kind } {
+        Kind::File(node) => fs::stat_node(node),
+        _ => Err(INVALID),
+    }
+}
+
 pub fn ready(table: &Table, fd: u64, writing: bool) -> bool {
     let Ok(id) = id(table, fd) else {
         return true;

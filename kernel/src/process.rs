@@ -3,7 +3,7 @@ use minik_abi::*;
 
 use crate::{
     arch::{self, Frame},
-    descriptor, fs, log,
+    descriptor, fs, groups, log,
     memory::{self, AddressSpace},
     net, socket,
 };
@@ -45,6 +45,7 @@ struct Process {
     heap: u64,
     space: AddressSpace,
     fds: descriptor::Table,
+    identity: Identity,
 }
 
 impl Process {
@@ -62,6 +63,7 @@ impl Process {
         heap: HEAP_START,
         space: AddressSpace::EMPTY,
         fds: descriptor::EMPTY,
+        identity: crate::access::ROOT,
     };
 }
 
@@ -113,6 +115,11 @@ static mut CURRENT: usize = 0;
 static mut CURRENT_TASK: usize = MAX_TASKS - 1;
 static mut NEXT_PID: u64 = 1;
 static mut NEXT_TID: u64 = 1;
+static mut RUN_START: Option<u64> = None;
+
+pub fn identity() -> Identity {
+    unsafe { PROCESSES[CURRENT].identity }
+}
 
 fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
     data.get(offset..offset.checked_add(N).ok_or(INVALID)?)
@@ -239,7 +246,22 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
                 .ok_or(NO_PROCESS)?;
             descriptor::inherit(&source.fds, stdio)?
         };
+        let (identity, group) = if parent == 0 {
+            (crate::access::ROOT, 1)
+        } else {
+            let source = PROCESSES
+                .iter()
+                .find(|p| p.pid == parent && p.state != State::Free)
+                .ok_or(NO_PROCESS)?;
+            (source.identity, source.space.group)
+        };
+        if let Err(error) = groups::transfer(0, group, 0, 1, 1) {
+            descriptor::release(&mut fds);
+            return Err(error);
+        }
         let process = &mut PROCESSES[index];
+        process.identity = identity;
+        process.space.group = group;
         let loaded = process
             .space
             .create()
@@ -248,6 +270,7 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
             Ok(entry) => entry,
             Err(error) => {
                 process.space.destroy();
+                groups::transfer(group, 0, 0, 1, 1).expect("rollback spawn quota");
                 descriptor::release(&mut fds);
                 return Err(error);
             }
@@ -373,6 +396,7 @@ fn thread_create(entry: u64, argument: u64, trampoline: u64, reserved: u64) -> R
         {
             return Err(NO_MEMORY);
         }
+        groups::task(process.space.group, true)?;
         let stack = THREAD_STACKS + index as u64 * THREAD_STRIDE;
         for page in 0..STACK_PAGES {
             if let Err(error) = process
@@ -382,6 +406,7 @@ fn thread_create(entry: u64, argument: u64, trampoline: u64, reserved: u64) -> R
                 for mapped in 0..page {
                     process.space.unmap(stack + mapped * PAGE_SIZE as u64);
                 }
+                groups::task(process.space.group, false).expect("rollback thread quota");
                 return Err(error);
             }
         }
@@ -410,7 +435,7 @@ fn thread_exit(code: i64) {
         let task = &mut TASKS[CURRENT_TASK];
         task.state = State::Zombie;
         task.code = code;
-        task.reap = task.leader;
+        task.reap = false;
         let waiter = task.waiter;
         let target = TASKS
             .iter()
@@ -544,6 +569,76 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
         },
         FD_SEEK => unsafe { descriptor::seek(&PROCESSES[CURRENT].fds, a, b as i64, c) },
         FD_CONSOLE => unsafe { Ok(i64::from(descriptor::console(&PROCESSES[CURRENT].fds, a)?)) },
+        IDENTITY => {
+            write_value(a, &identity())?;
+            Ok(0)
+        }
+        SET_IDENTITY => {
+            let next = Identity {
+                uid: u32::try_from(a).map_err(|_| INVALID)?,
+                gid: u32::try_from(b).map_err(|_| INVALID)?,
+            };
+            if identity().uid != 0 && identity() != next {
+                return Err(PERMISSION);
+            }
+            unsafe { PROCESSES[CURRENT].identity = next };
+            Ok(0)
+        }
+        STAT | CHMOD | CHOWN => {
+            let path = read_text(a, b, &mut path_buffer)?;
+            match frame.rax {
+                STAT => {
+                    let stat = fs::stat(path)?;
+                    write_value(c, &stat)?;
+                }
+                CHMOD => fs::chmod(path, c)?,
+                _ => fs::chown(
+                    path,
+                    Identity {
+                        uid: u32::try_from(c).map_err(|_| INVALID)?,
+                        gid: u32::try_from(d).map_err(|_| INVALID)?,
+                    },
+                )?,
+            }
+            Ok(0)
+        }
+        FSTAT => {
+            let stat = unsafe { descriptor::stat(&PROCESSES[CURRENT].fds, a)? };
+            write_value(b, &stat)?;
+            Ok(0)
+        }
+        GROUP_CREATE | GROUP_REMOVE | GROUP_LIMIT | GROUP_ATTACH => {
+            crate::access::admin()?;
+            match frame.rax {
+                GROUP_CREATE => return Ok(groups::create(a)? as i64),
+                GROUP_REMOVE => groups::remove(a)?,
+                GROUP_LIMIT => groups::limit(a, read_value(b)?)?,
+                _ => unsafe {
+                    let pid = if a == 0 { PROCESSES[CURRENT].pid } else { a };
+                    let index = PROCESSES
+                        .iter()
+                        .position(|p| p.state != State::Free && p.pid == pid)
+                        .ok_or(NO_PROCESS)?;
+                    let process = &mut PROCESSES[index];
+                    let tasks = TASKS
+                        .iter()
+                        .filter(|t| t.state != State::Free && t.owner == index)
+                        .count() as u64;
+                    groups::transfer(process.space.group, b, process.space.owned(), tasks, 1)?;
+                    process.space.group = b;
+                },
+            }
+            Ok(0)
+        }
+        GROUP_INFO => {
+            let handle = if a == 0 {
+                unsafe { PROCESSES[CURRENT].space.group }
+            } else {
+                a
+            };
+            write_value(b, &groups::info(handle, crate::clock::micros())?)?;
+            Ok(0)
+        }
         EXIT => {
             finish(a as u8 as i64);
             Ok(0)
@@ -705,10 +800,12 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             }
             let start = process.heap;
             for page in (start..end).step_by(PAGE_SIZE) {
-                process
-                    .space
-                    .map(page, true, false)
-                    .expect("preflighted heap mapping");
+                if let Err(error) = process.space.map(page, true, false) {
+                    for mapped in (start..page).step_by(PAGE_SIZE) {
+                        process.space.unmap(mapped);
+                    }
+                    return Err(error);
+                }
             }
             process.heap = end;
             Ok(start as i64)
@@ -719,6 +816,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             Ok(0)
         }
         HALT => {
+            crate::access::admin()?;
             if crate::storage::info().mounted != 0 {
                 crate::storage::flush()?;
             }
@@ -730,6 +828,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             Ok(0)
         }
         STORAGE_FLUSH => {
+            crate::access::admin()?;
             crate::storage::flush()?;
             Ok(0)
         }
@@ -867,6 +966,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
 
 fn schedule() -> *const Frame {
     unsafe {
+        charge_cpu();
         let next = loop {
             let now = crate::clock::millis();
             for task in TASKS.iter_mut() {
@@ -888,7 +988,13 @@ fn schedule() -> *const Frame {
             }
             if let Some(next) = (1..=MAX_TASKS)
                 .map(|offset| (CURRENT_TASK + offset) % MAX_TASKS)
-                .find(|&index| TASKS[index].state == State::Ready)
+                .find(|&index| {
+                    TASKS[index].state == State::Ready
+                        && groups::ready(
+                            PROCESSES[TASKS[index].owner].space.group,
+                            crate::clock::micros(),
+                        )
+                })
             {
                 break next;
             }
@@ -912,22 +1018,36 @@ fn schedule() -> *const Frame {
                     }
                     task.stack = 0;
                 }
-                if task.reap {
+                if task.reap && !task.leader || PROCESSES[task.owner].reap {
+                    groups::task(PROCESSES[task.owner].space.group, false)
+                        .expect("release task quota");
                     *task = Task::EMPTY;
                 }
             }
         }
         for (index, process) in PROCESSES.iter_mut().enumerate() {
             if index != CURRENT && process.state == State::Zombie && process.reap {
+                let group = process.space.group;
                 process.space.destroy();
+                groups::transfer(group, 0, 0, 0, 1).expect("release process quota");
                 *process = Process::EMPTY;
             }
         }
         PROCESSES[CURRENT].space.activate();
+        RUN_START = Some(crate::clock::micros());
         ptr::addr_of!(TASKS[next].frame)
     }
 }
 
+unsafe fn charge_cpu() {
+    if let Some(start) = RUN_START.take() {
+        groups::charge(
+            PROCESSES[CURRENT].space.group,
+            start,
+            crate::clock::micros(),
+        );
+    }
+}
 #[no_mangle]
 extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     if frame.vector == 32 {
@@ -947,6 +1067,8 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     }
     unsafe {
         TASKS[CURRENT_TASK].frame = *frame;
+        charge_cpu();
+        RUN_START = Some(crate::clock::micros());
     }
     net::poll();
     if frame.vector == 128 {

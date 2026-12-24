@@ -11,6 +11,7 @@ sys.dont_write_bytecode = True
 from smoke import Minik, ROOT, contains
 
 provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
+upgrade = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))["upgrade"]
 LOG = ROOT / "build/storage-test.log"
 
 
@@ -177,7 +178,7 @@ def main():
 
         for label, offset, replacement, expected in (
             ("unknown", 0, b"UNKNOWN!", "invalid, corrupt"),
-            ("version", 8, struct.pack("<I", 2), "unsupported MinikFS version"),
+            ("version", 8, struct.pack("<I", 3), "unsupported MinikFS version"),
             ("unclean", 28, struct.pack("<I", 0), "invalid, corrupt"),
             ("payload", 2560 + 4096, b"\xff", "invalid, corrupt"),
         ):
@@ -193,6 +194,9 @@ def main():
             ("parent-cycle", lambda b: struct.pack_into("<H", b, 512 + 64 + 2, 1)),
             ("bad-kind", lambda b: b.__setitem__(512 + 64, 3)),
             ("future-metadata", lambda b: b.__setitem__(512 + 64 + 56, 1)),
+            ("invalid-mode", lambda b: struct.pack_into("<I", b, 2560 + 16 + 8, 0o1000)),
+            ("attribute-reserved", lambda b: b.__setitem__(2560 + 12, 1)),
+            ("unused-attributes", lambda b: b.__setitem__(2560 + 31 * 16, 1)),
             ("allocation-hole", lambda b: b.__setitem__(
                 slice(512 + 31 * 64, 512 + 32 * 64),
                 bytes([1, 1, 0, 0, 0, 0, 0, 0]) + b"z" + bytes(55))),
@@ -255,6 +259,114 @@ def main():
             guest.halt()
         assert struct.unpack_from("<I", failure.read_bytes(), 28)[0] == 0
         rejected(failure, "invalid, corrupt")
+
+        # Permissions and ownership must survive wholly independent VM boots.
+        permissions = root / "permissions.img"
+        provision(permissions)
+        with boot(permissions) as (guest, _):
+            okay(guest, "mkdir /data/private")
+            okay(guest, "write /data/private/note permission-bytes")
+            okay(guest, "control chown 1001 77 /data/private")
+            okay(guest, "control chown 1001 77 /data/private/note")
+            okay(guest, "control chmod 700 /data/private")
+            okay(guest, "control chmod 640 /data/private/note")
+            contains(guest.command("control run 1001 77 0 cat /data/private/note"),
+                     "permission-bytes")
+            contains(guest.command("control run 1002 77 0 cat /data/private/note"),
+                     "permission denied")
+            okay(guest, "control run 1001 77 0 touch /data/private/created")
+            contains(guest.command("control stat /data/private/created"),
+                     "uid=1001 gid=77 mode=644")
+            guest.halt()
+        durable = permissions.read_bytes()
+        with boot(permissions) as (guest, _):
+            contains(guest.command("control stat /data/private"), "uid=1001 gid=77 mode=700")
+            contains(guest.command("control stat /data/private/note"), "uid=1001 gid=77 mode=640")
+            contains(guest.command("control run 1001 77 0 cat /data/private/note"),
+                     "permission-bytes")
+            contains(guest.command("control run 1002 77 0 ls /data/private"),
+                     "permission denied")
+            contains(guest.command("control run 1002 77 0 touch /data/private/no"),
+                     "permission denied")
+            contains(guest.command("control run 1002 77 0 control chmod 777 /data/private"),
+                     "permission denied")
+            contains(guest.command("control run 1002 77 0 control chown 1002 77 /data/private"),
+                     "permission denied")
+            guest.halt()
+        assert permissions.read_bytes() == durable, "denied operations changed metadata"
+        with boot(permissions, ",readonly=on") as (guest, _):
+            contains(guest.command("control chmod 777 /data/private"), "read-only")
+            contains(guest.command("control chown 42 42 /data/private"), "read-only")
+            guest.halt()
+        assert permissions.read_bytes() == durable
+
+        # v1 has no owner table. It must remain readable and completely unchanged,
+        # never silently rewritten. The offline converter writes an exclusive copy.
+        legacy = bytearray(committed)
+        struct.pack_into("<I", legacy, 8, 1)
+        legacy[2560:2560 + 4096] = bytes(4096)
+        body_checksum(legacy)
+        legacy_path = root / "legacy-v1.img"
+        legacy_path.write_bytes(legacy)
+        with boot(legacy_path) as (guest, startup):
+            contains(startup, "/data mounted (v1")
+            contains(guest.command("disk"), "readonly=1")
+            contains(guest.command("cat /data/demo/nested/note"), "hello-from-first-boot")
+            contains(guest.command("probe storage-read"), "exact 4096-byte persistent pattern OK")
+            contains(guest.command("control stat /data/demo"), "uid=0 gid=0 mode=755")
+            for command in ("write /data/demo/nested/note no", "touch /data/new",
+                            "control chmod 777 /data/demo", "control chown 1 1 /data/demo",
+                            "echo bad >> /data/demo/nested/note"):
+                contains(guest.command(command), "read-only")
+            guest.halt()
+        assert legacy_path.read_bytes() == legacy, "legacy image was changed"
+        upgraded = root / "upgraded-v2.img"
+        converted = upgrade(legacy_path, upgraded)
+        assert legacy_path.read_bytes() == legacy
+        assert converted[512:2560] == legacy[512:2560], "record layout/data changed"
+        assert converted[2560 + 4096:] == legacy[2560 + 4096:], "file bytes changed"
+        try:
+            upgrade(legacy_path, upgraded)
+            raise AssertionError("upgrade replaced an existing output")
+        except FileExistsError:
+            pass
+        for invalid in (bytes(len(legacy)), committed, legacy[:512]):
+            bad = root / "bad-upgrade.img"
+            bad.write_bytes(invalid)
+            absent = root / "must-not-create.img"
+            try:
+                upgrade(bad, absent)
+                raise AssertionError("upgrade accepted invalid or non-v1 source")
+            except ValueError:
+                pass
+            assert not absent.exists()
+        with boot(upgraded) as (guest, startup):
+            contains(startup, "/data mounted (v2")
+            contains(guest.command("cat /data/demo/nested/note"), "hello-from-first-boot")
+            contains(guest.command("probe storage-read"), "exact 4096-byte persistent pattern OK")
+            okay(guest, "control chown 1001 77 /data/demo/nested/note")
+            okay(guest, "control chmod 600 /data/demo/nested/note")
+            guest.halt()
+        with boot(upgraded) as (guest, _):
+            contains(guest.command("control stat /data/demo/nested/note"), "uid=1001 gid=77 mode=600")
+            contains(guest.command("control run 1002 77 0 cat /data/demo/nested/note"),
+                     "permission denied")
+            contains(guest.command("control run 1001 77 0 cat /data/demo/nested/note"),
+                     "hello-from-first-boot")
+            guest.halt()
+        assert legacy_path.read_bytes() == legacy
+
+        # Failed metadata commits revoke the mount just like failed content writes.
+        failure.write_bytes(durable)
+        config.write_text('[inject-error]\nevent = "pwritev"\niotype = "write"\nerrno = "5"\n'
+                          'sector = "0"\nimmediately = "on"\n')
+        with boot(f"blkdebug:{config}:{failure}", ",werror=report") as (guest, _):
+            output = guest.command("control chmod 777 /data/private")
+            contains(output, "storage I/O failed")
+            contains(output, "no persistence acknowledged")
+            contains(guest.command("control stat /data/private"), "storage I/O failed")
+            guest.halt()
+        assert failure.read_bytes() == durable
 
         # A failed device FLUSH must not produce a success-shaped response.
         failure.write_bytes(committed)

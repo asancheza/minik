@@ -7,6 +7,7 @@ use core::{
 };
 pub use minik_abi::*;
 pub mod buffer;
+pub mod control;
 pub mod dns;
 pub mod html;
 pub mod http;
@@ -548,6 +549,10 @@ pub fn error_message(error: i64) -> &'static str {
         BUSY => "resource already owned or wait already claimed",
         NO_SOCKETS => "socket table or listen backlog exhausted",
         NOT_LISTENING => "socket is not listening",
+        PERMISSION => "permission denied",
+        QUOTA => "resource quota exceeded",
+        NO_GROUP => "resource group not found",
+        GROUP_FULL => "resource group table full",
         _ => "unknown error",
     }
 }
