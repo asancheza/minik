@@ -238,3 +238,82 @@ impl Mines {
         }
     }
 }
+
+pub const CONNECT_WIDTH: usize = 7;
+pub const CONNECT_HEIGHT: usize = 6;
+pub const CONNECT_CELLS: usize = CONNECT_WIDTH * CONNECT_HEIGHT;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectState {
+    Playing,
+    Won(u8),
+    Draw,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MoveError {
+    InvalidColumn,
+    FullColumn,
+    Finished,
+}
+
+pub struct Connect4 {
+    pub board: [u8; CONNECT_CELLS],
+    pub player: u8,
+    pub moves: usize,
+    pub state: ConnectState,
+}
+
+impl Default for Connect4 {
+    fn default() -> Self {
+        Self {
+            board: [0; CONNECT_CELLS],
+            player: 1,
+            moves: 0,
+            state: ConnectState::Playing,
+        }
+    }
+}
+
+impl Connect4 {
+    pub fn drop_piece(&mut self, column: usize) -> Result<usize, MoveError> {
+        if self.state != ConnectState::Playing {
+            return Err(MoveError::Finished);
+        }
+        if column >= CONNECT_WIDTH {
+            return Err(MoveError::InvalidColumn);
+        }
+        let row = (0..CONNECT_HEIGHT)
+            .rev()
+            .find(|&row| self.board[row * CONNECT_WIDTH + column] == 0)
+            .ok_or(MoveError::FullColumn)?;
+        let cell = row * CONNECT_WIDTH + column;
+        self.board[cell] = self.player;
+        self.moves += 1;
+        for (dx, dy) in [(1, 0), (0, 1), (1, 1), (1, -1)] {
+            let mut count = 1;
+            for sign in [-1, 1] {
+                let mut x = column as isize + dx * sign;
+                let mut y = row as isize + dy * sign;
+                while (0..CONNECT_WIDTH as isize).contains(&x)
+                    && (0..CONNECT_HEIGHT as isize).contains(&y)
+                    && self.board[y as usize * CONNECT_WIDTH + x as usize] == self.player
+                {
+                    count += 1;
+                    x += dx * sign;
+                    y += dy * sign;
+                }
+            }
+            if count >= 4 {
+                self.state = ConnectState::Won(self.player);
+                return Ok(cell);
+            }
+        }
+        if self.moves == CONNECT_CELLS {
+            self.state = ConnectState::Draw;
+        } else {
+            self.player = 3 - self.player;
+        }
+        Ok(cell)
+    }
+}

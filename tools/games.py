@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the native games and shared rule probes in a private real QEMU guest."""
 import re
+import struct
 import sys
 import time
 
@@ -9,6 +10,7 @@ from smoke import Minik, ROOT, contains, free_pages
 FOOTER = {
     "snake": "180 ms per step | walls are fatal | 80x24 minimum",
     "mines": "Native Minesweeper | 9x9 board, 10 mines",
+    "connect4": "Native Connect4 | 7x6 board | 80x24 minimum",
 }
 RESTORE = "\x1b[0m\x1b[?25h\x1b[?1049l"
 
@@ -20,13 +22,14 @@ def send(guest, data):
 
 def frame(guest, mode):
     output = guest.until(FOOTER[mode], timeout=5)
-    contains(output, "MINIK SNAKE" if mode == "snake" else "MINIK MINESWEEPER")
+    contains(output, {"snake": "MINIK SNAKE", "mines": "MINIK MINESWEEPER",
+                      "connect4": "MINIK CONNECT4"}[mode])
     assert "panic" not in output.lower(), output
     return output
 
 
 def start(guest, mode):
-    send(guest, f"games {mode}\r".encode())
+    send(guest, f"{mode}\r".encode())
     output = frame(guest, mode)
     contains(output, "\x1b[?1049h\x1b[?25l")
     return output
@@ -126,35 +129,115 @@ def mines(guest):
     quit_game(guest, b"q")
 
 
+def connect4(guest):
+    output = start(guest, "connect4")
+    contains(output, "Player 1 to move | Moves: 0")
+    contains(output, "Column: 4")
+    send(guest, b"\x1b[")
+    time.sleep(0.05)
+    output = key(guest, "connect4", b"C")
+    contains(output, "Column: 5")
+    contains(output, "Moves: 0")
+    contains(key(guest, "connect4", b"\x1bOD"), "Column: 4")
+    contains(key(guest, "connect4", b"AAAAAAAA"), "Column: 1")
+    for move in range(1, 7):
+        output = key(guest, "connect4", b"\r" if move % 2 else b" ")
+        contains(output, f"Player {move % 2 + 1} to move | Moves: {move}")
+    contains(output, "| O  .  .  .  .  .  . |")
+    contains(output, "| X  .  .  .  .  .  . |")
+    output = key(guest, "connect4", b"\r")
+    contains(output, "Column full - choose another column")
+    contains(output, "Player 1 to move | Moves: 6")
+    contains(key(guest, "connect4", b"DDDDDDDD"), "Column: 7")
+    contains(key(guest, "connect4", b"r"), "Player 1 to move | Moves: 0")
+
+    def play(columns):
+        selected = 3
+        for column in columns:
+            data = b"d" * (column - selected) if column >= selected else b"a" * (selected - column)
+            output = key(guest, "connect4", data + b"\r")
+            selected = column
+        return output
+
+    output = play([0, 1, 0, 1, 0, 1, 0])
+    contains(output, "Player 1 wins! | Moves: 7")
+    contains(key(guest, "connect4", b" "), "Round finished - r to restart")
+    for _ in range(12):
+        contains(key(guest, "connect4", b"r"), "Player 1 to move | Moves: 0")
+    draw = [1, 1, 6, 6, 2, 3, 1, 6, 6, 6, 3, 3, 2, 1, 3, 4, 4, 3, 1, 6, 3,
+            4, 1, 0, 0, 5, 4, 2, 0, 0, 0, 2, 2, 0, 4, 5, 5, 5, 2, 4, 5, 5]
+    output = play(draw)
+    contains(output, "Draw! | Moves: 42")
+    contains(key(guest, "connect4", b"r"), "Player 1 to move | Moves: 0")
+    quit_game(guest, b"\x1bO\x03")
+
+
+def resources(guest):
+    pages = free_pages(guest.command("mem"))
+    output = guest.command("control group")
+    match = re.search(r"pages=(\d+)/\d+ tasks=(\d+)/\d+ processes=(\d+)", output)
+    assert match, output
+    usage = tuple(int(value) for value in match.groups())
+    assert usage[1:] == (3, 3), output
+    return pages, usage
+
+
+def executables(guest):
+    binaries = []
+    nodes = set()
+    for name in FOOTER:
+        image = (ROOT / f"target/x86_64-unknown-none/release/{name}").read_bytes()
+        assert image[:7] == b"\x7fELF\x02\x01\x01" and struct.unpack_from("<H", image, 16)[0] == 2
+        offset = struct.unpack_from("<Q", image, 32)[0]
+        size, count = struct.unpack_from("<HH", image, 54)
+        assert all(struct.unpack_from("<I", image, offset + i * size)[0] not in (2, 3)
+                   for i in range(count)), f"{name} must be a static ELF"
+        binaries.append(image)
+        output = guest.command(f"control stat /bin/{name}")
+        contains(output, f"size={len(image)}")
+        match = re.search(r"node=(\d+)", output)
+        assert match, output
+        nodes.add(int(match[1]))
+    assert len(set(binaries)) == len(nodes) == 3, "three distinct native ELF images and nodes required"
+    contains(guest.command("games"), "not found")
+
+
 def main():
     guest = Minik(network=False)
     try:
         guest.until("minik> ")
         guest.command("touch /tmp/games-out")
-        baseline = free_pages(guest.command("mem"))
-        contains(guest.command("probe games"), "typed keys, legacy mappings and partial-sequence quit OK")
-        assert free_pages(guest.command("mem")) == baseline
-        contains(guest.command("games"), "usage: games snake | games mines")
-        contains(guest.command("games invalid"), "sh: exit status 2")
-        for mode in ("snake", "mines"):
+        baseline = resources(guest)
+        executables(guest)
+        output = guest.command("probe games")
+        contains(output, "typed keys, legacy mappings and partial-sequence quit OK")
+        contains(output, "Connect4 gravity, turns, full columns, four win directions, draw and restart OK")
+        assert resources(guest) == baseline
+        for mode in FOOTER:
+            contains(guest.command(f"{mode} --help"), f"usage: {mode}")
+            contains(guest.command(f"{mode} invalid"), "sh: exit status 2")
+            contains(guest.command(f"{mode} --help extra"), "sh: exit status 2")
             for suffix in ("| cat", "> /tmp/games-out", "< /etc/motd", "< /etc/motd > /tmp/games-out"):
-                output = guest.command(f"games {mode} {suffix}")
-                contains(output, "games: interactive console input and output required")
+                output = guest.command(f"{mode} {suffix}")
+                contains(output, f"{mode}: interactive console input and output required")
                 contains(output, "sh: exit status 1")
                 assert "\x1b" not in output, output
                 assert guest.command("cat /tmp/games-out") == "minik> "
-            assert free_pages(guest.command("mem")) == baseline
+            assert resources(guest) == baseline
         snake(guest)
-        assert free_pages(guest.command("mem")) == baseline
+        assert resources(guest) == baseline
         mines(guest)
-        assert free_pages(guest.command("mem")) == baseline
-        for mode in ("snake", "mines"):
+        assert resources(guest) == baseline
+        connect4(guest)
+        assert resources(guest) == baseline
+        for mode in FOOTER:
             for quit_key in (b"q", b"\x03", b"\x1b[q", b"\x1bO\x03") * 3:
                 start(guest, mode)
                 quit_game(guest, quit_key)
-                assert free_pages(guest.command("mem")) == baseline
+                assert resources(guest) == baseline
         guest.halt()
-        print("games: native rules, both TUIs, timing/pause/restart, keys, stdio and exact page baselines OK")
+        print("games: three distinct static ELFs, native rules/TUIs, timing/pause/restart, "
+              "keys, stdio and exact page/process/task baselines OK")
     except Exception:
         sys.stderr.write(guest.transcript.decode(errors="replace")[-20000:])
         raise

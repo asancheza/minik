@@ -805,14 +805,17 @@ The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
 ## Native terminal games
 
 ```text
-minik> games snake
-minik> games mines
+minik> snake
+minik> mines
+minik> connect4
 ```
 
-Both games are original native Rust user programs in one `/bin/games` ELF,
-not host programs or browser simulations. Use an ANSI console at least 80x24;
-there is no terminal-size discovery or resize handling. `games` prints usage.
-Arrows or WASD move, `r` restarts, and `q` or Ctrl-C exits and restores the
+These are three distinct original native Rust static ELF user programs in
+`/bin/snake`, `/bin/mines`, and `/bin/connect4`, not aliases, host programs or
+browser simulations. The old multiplexed command has been removed. Use an ANSI
+console at least 80x24; there is no terminal-size discovery or resize handling.
+Each command accepts `--help`. Arrows or WASD move in Snake/Minesweeper;
+`r` restarts, and `q` or Ctrl-C exits and restores the
 alternate screen and cursor. Non-console stdin/stdout is rejected with a
 diagnostic on stderr and status 1, without emitting ANSI to a pipe or file.
 
@@ -829,12 +832,25 @@ mines. Empty areas expand automatically without crossing flags. Revealing a
 mine loses and displays all mines (`*`); revealing all 71 safe cells wins.
 Flags are optional and do not themselves win the round.
 
-Both use fixed-capacity arrays, allocation-free restarts, sleeping input polls,
-and monotonic timing. Gameplay uses a clock-seeded noncryptographic PRNG; no
+Connect4 is for two local players sharing the terminal: player 1 is `X`, player
+2 is `O`. Left/Right or A/D selects a column; Enter or Space drops a piece into
+the lowest empty slot of a standard 7x6 board. Players alternate after each
+successful drop. Full columns reject the move without consuming a turn.
+Four consecutive pieces horizontally, vertically or on either diagonal win;
+a full board without a winner is a draw. `r` resets the round to player 1.
+There is no AI opponent or network play.
+
+All three use fixed-capacity arrays, allocation-free restarts and sleeping
+input polls. Snake uses monotonic timing. Snake/Minesweeper gameplay uses a
+clock-seeded noncryptographic PRNG; no
 scores, layouts or settings persist. `probe games` checks deterministic rules
-and backward-compatible terminal decoding. `tools/games.py` drives both actual
-QEMU TUIs and checks memory reclamation; it also runs in disconnected `make check`.
-Games add no syscalls, assets, libraries or executable nodes beyond `/bin/games`.
+and backward-compatible terminal decoding. `tools/games.py` drives all three actual
+QEMU TUIs, verifies distinct static ELF images, and checks exact page/process/task
+reclamation; it also runs in disconnected `make check`.
+Games add no syscalls, assets or libraries. The three executable nodes replace
+one, using 41 of the unchanged 64 RAMFS nodes at boot. The 20-file explorer test
+uses an independently initialized private guest to avoid retaining unrelated
+HTTP fixture files; its complete fixture uses 63 nodes.
 
 ## Layout
 
@@ -854,7 +870,8 @@ Games add no syscalls, assets, libraries or executable nodes beyond `/bin/games`
 - `user/src/dns.rs`: user-space DNS queries, parsing, and TCP fallback.
 - `user/src/http.rs`, `html.rs`: bounded HTTP framing, redirects, and HTML text.
 - `user/src/{buffer,terminal,text}.rs`: bounded formatting, safe output, and file helpers.
-- `user/src/games.rs`, `bin/games.rs`: fixed-capacity game rules and native ANSI views.
+- `user/src/games.rs`, `gameterminal.rs`, `bin/{snake,mines,connect4}.rs`:
+  fixed-capacity game rules, shared terminal helpers, and distinct native views.
 - `user/src/shell.rs`: raw-source-preserving pipeline parser and descriptor setup.
 - `user/micropython/`: upstream MicroPython port configuration, entry point,
   syscall adapter, and license.
@@ -865,7 +882,7 @@ Games add no syscalls, assets, libraries or executable nodes beyond `/bin/games`
 - `tools/servers.py`: native server checks, localhost hostfwd, and raw TCP wire fixtures.
 - `tools/python-smoke.py`: real guest MicroPython, REPL, GC, and script checks.
 - `tools/commands.py`: local HTTP/DNS fixtures, text utilities, and raw-key ANSI TUI checks.
-- `tools/games.py`: native Snake/Minesweeper rules, controls, restarts, and page baselines.
+- `tools/games.py`: three native game ELFs, rules, controls, restarts, and resource baselines.
 - `tools/io.py`: real-guest descriptor, pipe, shell, binary-stream, and Python-file checks.
 
 ## Add a command

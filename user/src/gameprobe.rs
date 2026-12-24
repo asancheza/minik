@@ -185,8 +185,86 @@ pub fn run() -> i32 {
     mines.reveal(mine, &mut random);
     check(mines.state == State::Lost, "mine loss");
     os::println!("probe games: first-reveal safety, flags, adjacency, flood fill and win/loss OK");
+    connect4();
     os::println!("probe games: typed keys, legacy mappings and partial-sequence quit OK");
     0
+}
+
+fn connect4() {
+    let mut game = Connect4::default();
+    check(
+        game.drop_piece(CONNECT_WIDTH) == Err(MoveError::InvalidColumn)
+            && game.moves == 0
+            && game.player == 1,
+        "invalid column preserves turn",
+    );
+    for row in (0..CONNECT_HEIGHT).rev() {
+        check(game.drop_piece(2) == Ok(row * CONNECT_WIDTH + 2), "gravity");
+    }
+    let board = game.board;
+    check(
+        game.drop_piece(2) == Err(MoveError::FullColumn)
+            && game.board == board
+            && game.moves == 6
+            && game.player == 1,
+        "full column preserves board, count and turn",
+    );
+    for sequence in [
+        &[0, 0, 1, 1, 2, 2, 3][..],
+        &[0, 1, 0, 1, 0, 1, 0][..],
+        &[0, 1, 1, 2, 4, 2, 2, 3, 4, 3, 5, 3, 3][..],
+        &[6, 5, 5, 4, 2, 4, 4, 3, 2, 3, 1, 3, 3][..],
+        &[6, 0, 6, 1, 5, 2, 5, 3][..],
+    ] {
+        game = Connect4::default();
+        for (index, &column) in sequence.iter().enumerate() {
+            check(game.state == ConnectState::Playing, "no premature win");
+            check(
+                game.drop_piece(column as usize).is_ok(),
+                "legal winning sequence",
+            );
+            if index + 1 < sequence.len() {
+                check(
+                    game.player == (index as u8 + 1) % 2 + 1,
+                    "alternating turns",
+                );
+            }
+        }
+        check(
+            game.state == ConnectState::Won((sequence.len() as u8 - 1) % 2 + 1),
+            "four win directions and both players",
+        );
+        let board = game.board;
+        check(
+            game.drop_piece(4) == Err(MoveError::Finished) && game.board == board,
+            "finished board frozen",
+        );
+    }
+    game = Connect4::default();
+    let draw = [
+        1, 1, 6, 6, 2, 3, 1, 6, 6, 6, 3, 3, 2, 1, 3, 4, 4, 3, 1, 6, 3, 4, 1, 0, 0, 5, 4, 2, 0, 0,
+        0, 2, 2, 0, 4, 5, 5, 5, 2, 4, 5, 5,
+    ];
+    for column in draw {
+        check(
+            game.state == ConnectState::Playing,
+            "draw remains live until last move",
+        );
+        check(game.drop_piece(column).is_ok(), "legal draw sequence");
+    }
+    check(
+        game.state == ConnectState::Draw && game.moves == CONNECT_CELLS && !game.board.contains(&0),
+        "full-board draw without four",
+    );
+    game = Connect4::default();
+    check(
+        game.board == [0; CONNECT_CELLS]
+            && game.player == 1
+            && game.moves == 0
+            && game.state == ConnectState::Playing,
+        "restart resets round",
+    );
+    os::println!("probe games: Connect4 gravity, turns, full columns, four win directions, draw and restart OK");
 }
 
 fn tail_fixture(mut snake: Snake, direction: Direction) -> Snake {

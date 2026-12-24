@@ -90,7 +90,9 @@ pub fn init() {
     executable!("curl");
     executable!("browse");
     executable!("explore");
-    executable!("games");
+    executable!("snake");
+    executable!("mines");
+    executable!("connect4");
     executable!("wc");
     executable!("head");
     executable!("tail");

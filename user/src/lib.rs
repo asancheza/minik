@@ -10,6 +10,7 @@ pub mod buffer;
 pub mod control;
 pub mod dns;
 pub mod games;
+pub mod gameterminal;
 pub mod html;
 pub mod http;
 pub mod shell;

@@ -231,10 +231,30 @@ def browser_tui(guest, base):
     contains(output, "sh: exit status 22")
 
 
+def ramfs_nodes(guest):
+    count = 1  # The root itself is not a directory entry.
+    pending = ["/"]
+    while pending:
+        path = pending.pop()
+        for line in guest.command(f"ls {path}").splitlines():
+            match = re.fullmatch(r"(\S+)  \d+", line)
+            if not match:
+                continue
+            name = match[1]
+            count += 1
+            child = path.rstrip("/") + "/" + name.rstrip("/")
+            if name.endswith("/") and child != "/data":
+                pending.append(child)
+    return count
+
+
 def tui(guest, base):
-    contains(guest.command("mkdir /tmp/ui"), "minik> ")
+    assert guest.command("mkdir /tmp/ui") == "minik> "
     for i in range(20):
-        guest.command(f"touch /tmp/ui/file{i:02}")
+        assert guest.command(f"touch /tmp/ui/file{i:02}") == "minik> "
+    nodes = ramfs_nodes(guest)
+    assert nodes <= 64, f"explorer fixture overflowed RAMFS: {nodes}"
+    print(f"Explorer fixture: {nodes}/64 RAMFS nodes; all 20 files created")
     contains(guest.command("explore /missing"), "not found")
     send(guest, b"explore /tmp/ui\r")
     output = frame(guest)
@@ -262,7 +282,7 @@ def tui(guest, base):
     contains(output, "\x1b[?25h\x1b[?1049l")
     send(guest, b"explore /tmp\r")
     frame(guest)
-    # notes is the first file created in /tmp by the text-command checks.
+    # notes is the first file created in this guest, before the ui directory.
     send(guest, b"\r")
     output = frame(guest)
     contains(output, "Preview: /tmp/notes")
@@ -351,6 +371,7 @@ def main():
     try:
         guest.until("minik> ")
         baseline = free_pages(guest.command("mem"))
+        contains(guest.command("control group"), "tasks=3/0 processes=3")
         with default_dns_fixture(dns):
             for path, expected in (("/length", "hello from HTTP"), ("/chunked", "chunked body\ncomplete"),
                                    ("/close", "EOF body"), ("/keep", "length without EOF"),
@@ -394,7 +415,6 @@ def main():
                         "http://[::1]/", "http://host:99999/", "ftp://example.com/"):
                 contains(guest.command(f"curl {url}"), "sh: exit status 1")
             text_commands(guest, base)
-            tui(guest, base)
             guest.command(f"browse {base}/plain > /tmp/notes")
             output = guest.command("cat /tmp/notes")
             contains(output, "plain & simple")
@@ -403,6 +423,19 @@ def main():
             assert any(target == LONG_TARGET for target, _ in http.requests), "long URL clipped"
             assert any(target == b"/dir/next?relative=yes" for target, _ in http.requests)
             assert free_pages(guest.command("mem")) == baseline, "command process pages leaked"
+            contains(guest.command("control group"), "tasks=3/0 processes=3")
+        guest.halt()
+        guest.close()
+        # All 20 explorer entries fit without retaining unrelated HTTP fixtures.
+        guest = Minik(capture="explorer-test.pcap")
+        guest.until("minik> ")
+        baseline = free_pages(guest.command("mem"))
+        contains(guest.command("control group"), "tasks=3/0 processes=3")
+        print(f"Explorer guest boot: {ramfs_nodes(guest)}/64 RAMFS nodes; mem free={baseline}")
+        contains(guest.command(f"curl -o /tmp/notes {base}/lines"), f"saved {len(LINES)} bytes")
+        tui(guest, base)
+        assert free_pages(guest.command("mem")) == baseline, "explorer process pages leaked"
+        contains(guest.command("control group"), "tasks=3/0 processes=3")
         guest.halt()
         assert not http.errors, http.errors
         print("PASS: HTTP framing/redirects/limits, HTML text, file tools, free, "

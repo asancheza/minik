@@ -33,7 +33,9 @@ fn main() -> i32 {
     os::println!("  browse [--dump] URL  text browser: arrows/Enter, back, PgUp/PgDn, q");
     os::println!("                       --dump or non-console stdio: text without interaction");
     os::println!("  explore [PATH|--processes]  ANSI file/process explorer; q exits");
-    os::println!("  games snake|mines   native Snake / Minesweeper; arrows/WASD, q exits");
+    os::println!("  snake               native Snake; arrows/WASD, p pauses, q exits");
+    os::println!("  mines               native Minesweeper; arrows/WASD, Enter reveals, f flags");
+    os::println!("  connect4            two local players; Left/Right or A/D, Enter drops");
     os::println!("  wc [-lwc] [PATH|-]  count newlines, ASCII words and bytes");
     os::println!("  head [-n COUNT] [PATH|-]  first lines (default 10)");
     os::println!("  tail [-n COUNT] [PATH|-]  last lines (4096-byte suffix limit)");

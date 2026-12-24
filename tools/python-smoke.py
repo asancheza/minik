@@ -187,6 +187,7 @@ def check_imports(guest, baseline):
 
 def main():
     guest = Minik(network=False)
+    transcript = bytearray()
     try:
         guest.until("minik> ")
         baseline = free_pages(guest.command("mem"))
@@ -255,18 +256,28 @@ def main():
         send(guest, "\x04")
         guest.until("minik> ")
         assert free_pages(guest.command("mem")) == baseline
+        contains(guest.command("control group"), "tasks=3/0 processes=3")
+        guest.halt()
+        transcript.extend(guest.transcript)
+        guest.close()
+        # Import fixtures use all available nodes; don't retain unrelated scripts.
+        guest = Minik(network=False)
+        guest.until("minik> ")
+        baseline = free_pages(guest.command("mem"))
+        contains(guest.command("control group"), "tasks=3/0 processes=3")
         check_imports(guest, baseline)
+        contains(guest.command("control group"), "tasks=3/0 processes=3")
         contains(guest.command("echo shell-still-running"), "shell-still-running\n")
         guest.halt()
         print("PASS: real MicroPython arithmetic, functions, exceptions, RAMFS scripts, "
               "REPL, source modules/packages/relative imports, streaming source bounds, "
               "import failure/FD/GC recovery, exhaustion, stack guard and process reclamation")
     except Exception:
-        sys.stderr.write(guest.transcript.decode(errors="replace"))
+        sys.stderr.write((transcript + guest.transcript).decode(errors="replace"))
         raise
     finally:
         guest.close()
-        (ROOT / "build/python-test.log").write_bytes(guest.transcript)
+        (ROOT / "build/python-test.log").write_bytes(transcript + guest.transcript)
 
 
 if __name__ == "__main__":
