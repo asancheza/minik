@@ -163,3 +163,13 @@ Tests create separate temporary publisher keys, TLS fixtures, target directories
 ISOs, and disposable disks. Test key/URL build inputs require
 `MINIK_PKG_TESTING=1` plus TLS test trust and must never target the production ISO.
 The production key is not used by tests.
+
+`python3 tools/packages.py` runs the real HTTPS fixture and disposable v3-disk
+suite, including invalid trust/catalog/payloads, contention, interrupted pending
+retry, reboot, capacity/permissions/quota, read-only/missing/corrupt disks and
+injected block I/O failures. With the optional app originals already built, use
+`python3 tools/packages.py --apps-dir target/x86_64-unknown-none/release --installed-image build/all11-pkg-test.img`.
+The image destination must not exist; it receives a stopped disposable image with
+all eleven apps genuinely installed via signed HTTPS. It is a test artifact, not
+a production disk or public release. The app suite can consume a copy with
+`python3 tools/optional-apps.py --pkg-image build/all11-pkg-test.img`.

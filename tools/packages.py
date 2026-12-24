@@ -189,7 +189,7 @@ def checks(server, root, key, catalog, apps, installed_image):
         sign(server, bad, key, root)
         rejected(guest, "pkg update", "Name")
         bad = copy.deepcopy(catalog)
-        bad["packages"].append(bad["packages"][0])
+        bad["packages"][1] = bad["packages"][0]
         sign(server, bad, key, root)
         rejected(guest, "pkg update", "Duplicate")
         sign(server, catalog, key, root)
@@ -286,6 +286,30 @@ def checks(server, root, key, catalog, apps, installed_image):
         guest.halt()
     finally:
         close(guest)
+    failure = root / "io-error.img"
+    shutil.copyfile(disk, failure)
+    original = hashlib.sha256(failure.read_bytes()).digest()
+    config = root / "io-error.conf"
+    config.write_text('[inject-error]\nevent = "pwritev"\niotype = "write"\nerrno = "5"\n'
+                      'sector = "0"\nimmediately = "on"\n')
+    guest = boot(f"blkdebug:{config}:{failure}", ",werror=report")
+    try:
+        rejected(guest, "pkg install fresh", "storage I/O failed")
+        rejected(guest, "pkg list", "storage I/O failed")
+        guest.halt()
+    finally:
+        close(guest)
+    assert hashlib.sha256(failure.read_bytes()).digest() == original
+    corrupt = root / "corrupt.img"
+    shutil.copyfile(disk, corrupt)
+    with corrupt.open("r+b") as output:
+        output.write(b"!")
+    guest = boot(corrupt)
+    try:
+        rejected(guest, "pkg update", "corrupt")
+        guest.halt()
+    finally:
+        close(guest)
     guest = boot(disk)
     try:
         # Invalid metadata refuses unsigned reset or a false installed listing.
@@ -357,7 +381,7 @@ def main():
             checks(server, root, key, catalog, apps, args.installed_image)
         print("PASS: real HTTPS signed update/search/install/list/run/reboot, strict trust/schema/"
               "digest/size/ELF/path/framing, lock competition, interrupted pending retry, "
-              "permissions/RO/quota/errors and repeated page/process reclamation")
+              "permissions/RO/quota/injected-I/O/corrupt-disk errors and repeated page/process reclamation")
     finally:
         server.close()
 
