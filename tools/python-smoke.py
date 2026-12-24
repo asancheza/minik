@@ -19,6 +19,19 @@ def repl_line(guest, text, prompt=">>> "):
     return guest.until(prompt).split("\n", 1)[1]
 
 
+def check_package_example(guest):
+    fixtures = {
+        "/tmp/calc.py": "def twice(value): return value*2",
+        "/tmp/greeting/__init__.py": "from .message import text",
+        "/tmp/greeting/message.py": "text='hello from a guest package'",
+    }
+    assert guest.command("mkdir /tmp/greeting") == "minik> "
+    for path, source in fixtures.items():
+        assert guest.command(f"write {path} {source}") == "minik> "
+    contains(guest.command("python -c import calc,greeting; print(greeting.text,calc.twice(21))"),
+             "hello from a guest package 42\n")
+
+
 def check_imports(guest, baseline):
     fixtures = {
         "/tmp/mathmod.py": "print('module-init'); answer=42",
@@ -34,18 +47,13 @@ def check_imports(guest, baseline):
         "/tmp/failing.py": "raise ImportError('inside-module')",
         "/tmp/memory.py": "a=[0]*1000000",
         "/tmp/compiled.mpy": "not a supported source module",
-        "/tmp/calc.py": "def twice(value): return value*2",
-        "/tmp/greeting/__init__.py": "from .message import text",
-        "/tmp/greeting/message.py": "text='hello from a guest package'",
     }
-    for path in ("/tmp/pkg", "/tmp/pkg/nested", "/tmp/apps", "/tmp/alt", "/tmp/greeting"):
+    for path in ("/tmp/pkg", "/tmp/pkg/nested", "/tmp/apps", "/tmp/alt"):
         assert guest.command(f"mkdir {path}") == "minik> "
     for path, source in fixtures.items():
         assert guest.command(f"write {path} {source}") == "minik> "
 
     contains(guest.command("python -c import sys; print(sys.path)"), "['/tmp']\n")
-    contains(guest.command("python -c import calc,greeting; print(greeting.text,calc.twice(21))"),
-             "hello from a guest package 42\n")
     output = guest.command(
         "python -c import mathmod,sys; import mathmod; "
         "print(mathmod.answer,mathmod.__file__,sys.modules['mathmod'] is mathmod)")
@@ -257,6 +265,9 @@ def main():
         guest.until("minik> ")
         assert free_pages(guest.command("mem")) == baseline
         contains(guest.command("control group"), "tasks=3/0 processes=3")
+        # Keep the documentation example intact without consuming import-fixture nodes.
+        check_package_example(guest)
+        assert free_pages(guest.command("mem")) == baseline
         guest.halt()
         transcript.extend(guest.transcript)
         guest.close()

@@ -1,27 +1,42 @@
-use minik_user::{self as os, buffer::Buffer};
 use core::fmt::Write;
+use minik_user::{self as os, buffer::Buffer};
 
 const PATH: &str = "/tmp/advisory-lock";
 
-fn get<T>(value: os::Result<T>) -> T { os::require(value, "probe locks") }
-fn check(value: bool) {
-    if !value { os::fail("probe locks: assertion", os::INVALID); }
+fn get<T>(value: os::Result<T>) -> T {
+    os::require(value, "probe locks")
 }
-fn independent() -> u64 { get(os::open(PATH, os::OPEN_READ)) }
-fn lock(fd: u64) -> os::Result<()> { os::control::fd_lock(fd, os::LOCK_EXCLUSIVE) }
-fn unlock(fd: u64) { get(os::control::fd_lock(fd, os::LOCK_UNLOCK)); }
+fn check(value: bool) {
+    if !value {
+        os::fail("probe locks: assertion", os::INVALID);
+    }
+}
+fn independent() -> u64 {
+    get(os::open(PATH, os::OPEN_READ))
+}
+fn lock(fd: u64) -> os::Result<()> {
+    os::control::fd_lock(fd, os::LOCK_EXCLUSIVE)
+}
+fn unlock(fd: u64) {
+    get(os::control::fd_lock(fd, os::LOCK_UNLOCK));
+}
 
 fn capacity() -> usize {
     let mut fds = [0; os::MAX_FDS];
     let mut count = 0;
     loop {
         match os::open(PATH, os::OPEN_READ) {
-            Ok(fd) => { fds[count] = fd; count += 1; }
+            Ok(fd) => {
+                fds[count] = fd;
+                count += 1;
+            }
             Err(os::NO_FDS) => break,
             Err(error) => os::fail("probe locks: capacity", error),
         }
     }
-    for &fd in &fds[..count] { get(os::close(fd)); }
+    for &fd in &fds[..count] {
+        get(os::close(fd));
+    }
     count
 }
 
@@ -37,7 +52,9 @@ pub fn run(args: &str) -> i32 {
         Some("locks-fault") => {
             let fd = independent();
             get(lock(fd));
-            unsafe { core::arch::asm!("ud2", options(noreturn)); }
+            unsafe {
+                core::arch::asm!("ud2", options(noreturn));
+            }
         }
         Some("locks-inherit") => {
             let fd: u64 = words.next().unwrap().parse().unwrap();
@@ -65,7 +82,9 @@ pub fn run(args: &str) -> i32 {
     check(lock(0) == Err(os::INVALID));
     let pipe = get(os::pipe());
     check(lock(pipe[0]) == Err(os::INVALID));
-    for fd in pipe { get(os::close(fd)); }
+    for fd in pipe {
+        get(os::close(fd));
+    }
     for _ in 0..4 {
         let first = independent();
         let second = independent();
@@ -87,7 +106,12 @@ pub fn run(args: &str) -> i32 {
         let ready = get(os::pipe());
         let release = get(os::pipe());
         let mut command = Buffer::<128>::default();
-        write!(command, "probe locks-inherit {duplicate} {} {}", ready[1], release[0]).unwrap();
+        write!(
+            command,
+            "probe locks-inherit {duplicate} {} {}",
+            ready[1], release[0]
+        )
+        .unwrap();
         let child = get(os::spawn(command.text()));
         let mut byte = [0];
         check(get(os::read(ready[0], &mut byte)) == 1);
@@ -98,7 +122,9 @@ pub fn run(args: &str) -> i32 {
         get(lock(second));
         unlock(second);
         get(os::close(second));
-        for fd in ready.into_iter().chain(release) { get(os::close(fd)); }
+        for fd in ready.into_iter().chain(release) {
+            get(os::close(fd));
+        }
         let child = get(os::spawn_io("probe locks-fault", [0, 1, 2]));
         check(get(os::wait(child)) == 134);
         let fd = independent();

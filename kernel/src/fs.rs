@@ -100,6 +100,7 @@ pub fn init() {
     executable!("free");
     executable!("disk");
     executable!("control");
+    executable!("pkg");
 }
 
 fn validate(path: &str) -> Result<(), i64> {

@@ -588,6 +588,10 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
         },
         FD_SEEK => unsafe { descriptor::seek(&PROCESSES[CURRENT].fds, a, b as i64, c) },
         FD_CONSOLE => unsafe { Ok(i64::from(descriptor::console(&PROCESSES[CURRENT].fds, a)?)) },
+        FD_LOCK => unsafe {
+            descriptor::lock(&PROCESSES[CURRENT].fds, a, b)?;
+            Ok(0)
+        },
         IDENTITY => {
             write_value(a, &identity())?;
             Ok(0)

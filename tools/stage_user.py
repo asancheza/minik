@@ -52,7 +52,7 @@ def main():
     if args.source.resolve() == args.output.resolve():
         parser.error("output must be separate from original debug artifacts")
     args.output.mkdir(parents=True, exist_ok=True)
-    names = sorted(path.stem for path in (ROOT / "user/src/bin").glob("*.rs")) + ["python"]
+    names = sorted(path.stem for path in (ROOT / "user/src/bin").glob("*.rs")) + ["python", "pkg"]
     before = after = 0
     for name in names:
         source = args.source / name

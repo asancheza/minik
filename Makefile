@@ -42,6 +42,7 @@ image:
 		{ echo "Test trust requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
 	mkdir -p $(ISO_ROOT)/boot/limine
 	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-user --bins
+	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-pkg --features native --bin pkg
 	$(MAKE) python
 	python3 tools/stage_user.py "$(OUT)" "$(EMBEDDED_USER_DIR)" --objcopy "$(OBJCOPY)"
 	MINIK_USER_DIR="$(abspath $(EMBEDDED_USER_DIR))" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel
@@ -81,6 +82,9 @@ check: image
 	python3 tools/storage.py
 	python3 tools/groups.py
 	python3 tools/disk-exec.py
+	cargo test --offline -p minik-json -p minik-pkg
+	python3 tools/pkg-publisher-test.py
+	python3 tools/packages.py
 
 .PHONY: disk-examples
 disk-examples:

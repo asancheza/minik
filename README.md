@@ -542,7 +542,7 @@ in `build/network-test.pcap`.
 
 The original six socket syscalls use IDs 20-25; listen/accept/local-address
 use 96-98. TLS platform services use 64-66 and storage uses 80-81
-(61 implemented syscalls, including capacity query 112, identity/group calls 128-138, descriptor calls 26-34 and scheduler/thread
+(62 implemented syscalls, including capacity query 112, advisory descriptor lock 113, identity/group calls 128-138, descriptor calls 26-34 and scheduler/thread
 calls 48-54). Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
@@ -1054,6 +1054,34 @@ upstream commit, build/link process, syscall bridge, garbage-collection roots,
 REPL/compiler flow, supported features, tests, and licensing.
 The upstream MIT notice is retained in `user/micropython/LICENSE` and included
 in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
+
+## Native packages
+
+The built-in `pkg` installs optional native x86_64 Minik ABI 1 ELFs from the
+public HTTPS repository at <https://alejandrosanchezacosta.com/minik/pkg/>.
+It verifies the exact detached P-256/SHA-256 catalog signature against the pinned
+publisher public key, then checks payload size, SHA-256, ELF compatibility and
+disk readback before executable activation and an installed receipt.
+
+```
+pkg update
+pkg search
+pkg install calc
+pkg list
+pkg run calc 6 * 7
+```
+
+Update/install require uid 0 and a writable MinikFSv3 disk. Packages live in
+`/data/apps`; use `pkg run NAME [ARGS]` rather than expecting the shell to search
+that directory. Limits are 16 packages, 256 KiB per artifact, and a 16 KiB strict
+signed catalog. A generic nonblocking advisory `FD_LOCK(113)` coordinates package
+processes and releases through final descriptor close/exit/fault. No unsigned
+fallback, insecure mode, hooks, upgrade/remove/dependency support, atomic rename
+or crash-journal guarantees are provided. Interrupted metadata writes fail
+explicitly and may require offline recovery. See [the package guide](docs/packages.md)
+for exact formats, bounds, pending retry semantics, offline signing/publication,
+third-party notices and disposable test trust. Private signing keys never belong
+in Git or the public repository.
 
 ## Next milestones
 

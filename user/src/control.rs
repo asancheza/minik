@@ -1,5 +1,9 @@
 use crate::*;
 
+pub fn fd_lock(fd: u64, operation: u64) -> Result<()> {
+    result(unsafe { raw_syscall(FD_LOCK, fd, operation, 0, 0) }).map(|_| ())
+}
+
 pub fn identity() -> Result<Identity> {
     let mut value = Identity::default();
     result(unsafe { raw_syscall(IDENTITY, &mut value as *mut _ as u64, 0, 0, 0) })?;

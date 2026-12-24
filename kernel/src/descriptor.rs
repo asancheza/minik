@@ -20,6 +20,7 @@ struct Description {
     kind: Kind,
     flags: u64,
     offset: usize,
+    locked: bool,
 }
 
 const FREE: Description = Description {
@@ -27,6 +28,7 @@ const FREE: Description = Description {
     kind: Kind::Console,
     flags: 0,
     offset: 0,
+    locked: false,
 };
 static mut DESCRIPTIONS: [Description; MAX_DESCRIPTIONS] = [FREE; MAX_DESCRIPTIONS];
 
@@ -67,6 +69,7 @@ fn allocate(kind: Kind, flags: u64) -> Result<usize, i64> {
             kind,
             flags,
             offset: 0,
+            locked: false,
         };
         Ok(id)
     }
@@ -119,6 +122,7 @@ pub fn close(table: &mut Table, fd: u64) -> Result<(), i64> {
     unsafe {
         DESCRIPTIONS[id].refs -= 1;
         if DESCRIPTIONS[id].refs == 0 {
+            DESCRIPTIONS[id].locked = false;
             if let Kind::Pipe(index, writing) = DESCRIPTIONS[id].kind {
                 let pipe = &mut PIPES[index];
                 if writing {
@@ -214,6 +218,36 @@ pub fn stat(table: &Table, fd: u64) -> Result<FileStat, i64> {
         Kind::File(node) => fs::stat_node(node),
         _ => Err(INVALID),
     }
+}
+
+pub fn lock(table: &Table, fd: u64, operation: u64) -> Result<(), i64> {
+    let owner = id(table, fd)?;
+    unsafe {
+        let Kind::File(node) = DESCRIPTIONS[owner].kind else {
+            return Err(INVALID);
+        };
+        match operation {
+            LOCK_EXCLUSIVE => {
+                if DESCRIPTIONS.iter().enumerate().any(|(index, description)| {
+                    index != owner
+                        && description.refs != 0
+                        && description.locked
+                        && matches!(description.kind, Kind::File(other) if other == node)
+                }) {
+                    return Err(WOULD_BLOCK);
+                }
+                DESCRIPTIONS[owner].locked = true;
+            }
+            LOCK_UNLOCK => {
+                if !DESCRIPTIONS[owner].locked {
+                    return Err(PERMISSION);
+                }
+                DESCRIPTIONS[owner].locked = false;
+            }
+            _ => return Err(INVALID),
+        }
+    }
+    Ok(())
 }
 
 pub fn ready(table: &Table, fd: u64, writing: bool) -> bool {

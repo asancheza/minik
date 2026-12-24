@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual 128 MiB guest signed-package checks; disposable trust and v3 disks."""
 import copy
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -134,7 +135,7 @@ def close(guest):
     guest.close()
 
 
-def checks(server, root, key, catalog):
+def checks(server, root, key, catalog, apps, installed_image):
     disk = root / "packages.img"
     provision(disk)
     guest = boot(disk)
@@ -229,12 +230,25 @@ def checks(server, root, key, catalog):
         contains(guest.command("control group 2"), "pages=0/300 tasks=0/4 processes=0")
         guest.command("control remove 2")
         assert free_pages(guest.command("mem")) == baseline
+        for name in apps:
+            contains(guest.command(f"pkg install {name}"), f"installed {name} 1.0.0")
+            assert free_pages(guest.command("mem")) == baseline
+        if apps:
+            listing = guest.command("pkg list")
+            for name in apps:
+                contains(listing, f"{name} 1.0.0 installed")
         guest.halt()
     except Exception:
         sys.stderr.write(guest.transcript.decode(errors="replace")[-24000:])
         raise
     finally:
         close(guest)
+    if installed_image is not None:
+        # Exclusive destination; never mutate a supplied image or running disk.
+        with installed_image.open("xb") as output, disk.open("rb") as source:
+            shutil.copyfileobj(source, output)
+            output.flush()
+            os.fsync(output.fileno())
     full = root / "full.img"
     shutil.copyfile(disk, full)
     guest = boot(full)
@@ -258,7 +272,7 @@ def checks(server, root, key, catalog):
         close(guest)
     guest = boot(None)
     try:
-        rejected(guest, "pkg update", "disk")
+        rejected(guest, "pkg update", "storage device unavailable")
         guest.halt()
     finally:
         close(guest)
@@ -284,6 +298,14 @@ def checks(server, root, key, catalog):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apps-dir", type=Path, help="directory with the 11 original app ELFs")
+    parser.add_argument("--installed-image", type=Path, help="NEW disposable all-apps installed image")
+    args = parser.parse_args()
+    if bool(args.apps_dir) != bool(args.installed_image):
+        parser.error("--apps-dir and --installed-image must be supplied together")
+    if args.installed_image is not None and args.installed_image.exists():
+        parser.error("--installed-image must be a NEW path")
     LOG.write_bytes(b"")
     tls.FIXTURES = ROOT / "build/pkg-tls-fixtures"
     tls.certificates()
@@ -308,10 +330,31 @@ def main():
                 server.files[path] = data
                 packages.append(dict(name=name, version="1.0.0", path=path, size=len(data),
                                      sha256=hashlib.sha256(data).hexdigest()))
+            apps = []
+            if args.apps_dir is not None:
+                for name, binary in [
+                    ("edit", "edit"), ("calc", "calc"), ("less", "less"),
+                    ("sysmon", "sysmon"), ("httpd", "httpd"), ("json", "json"),
+                    ("notes", "notes"), ("mdview", "mdview"), ("2048", "game2048"),
+                    ("tetris", "tetris"), ("sudoku", "sudoku"),
+                ]:
+                    destination = root / f"{name}.elf"
+                    original = (args.apps_dir / binary).read_bytes()
+                    destination.write_bytes(original)
+                    command("x86_64-linux-gnu-strip", "--strip-debug", "--strip-unneeded", destination)
+                    data = destination.read_bytes()
+                    publisher.elf(data)
+                    assert len(data) <= publisher.MAX_ARTIFACT
+                    assert (args.apps_dir / binary).read_bytes() == original
+                    path = f"{name}-1.0.0.elf"
+                    server.files[path] = data
+                    packages.append(dict(name=name, version="1.0.0", path=path, size=len(data),
+                                         sha256=hashlib.sha256(data).hexdigest()))
+                    apps.append(name)
             catalog = dict(format=1, arch="x86_64", abi=1, serial=100,
                            expires=int(time.time()) + 86400, packages=packages)
             sign(server, catalog, key, root)
-            checks(server, root, key, catalog)
+            checks(server, root, key, catalog, apps, args.installed_image)
         print("PASS: real HTTPS signed update/search/install/list/run/reboot, strict trust/schema/"
               "digest/size/ELF/path/framing, lock competition, interrupted pending retry, "
               "permissions/RO/quota/errors and repeated page/process reclamation")

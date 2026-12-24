@@ -299,7 +299,7 @@ fn app_path(name: &str) -> Result<Buffer<64>> {
     Ok(path)
 }
 
-fn load_state<'a>(buffer: &'a mut [u8]) -> Result<State<'a>> {
+fn load_state(buffer: &mut [u8]) -> Result<State<'_>> {
     if !exists(STATE)? {
         return State::parse(STATE_MAGIC).map_err(Error::from);
     }
