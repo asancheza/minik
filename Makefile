@@ -12,9 +12,9 @@ QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx -m 128M -smp 1 \
 	-netdev user,id=net0 -device rtl8139,netdev=net0 \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04 -cdrom build/minik.iso
 
-.PHONY: help docker-image build run test fmt image boot check
+.PHONY: help docker-image build run test fmt image boot check python check-python
 help:
-	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run boot, shell, process and filesystem checks\nmake fmt    Format Rust sources using Docker\n'
+	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS and MicroPython guest checks\nmake fmt    Format Rust sources using Docker\n'
 
 docker-image:
 	docker build -t $(IMAGE) .
@@ -34,9 +34,11 @@ fmt: docker-image
 image:
 	mkdir -p build/iso/boot/limine
 	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-user --bins
+	$(MAKE) python
 	MINIK_USER_DIR="$(CURDIR)/$(OUT)" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel
 	cp $(OUT)/minik-kernel build/iso/boot/minik
 	cp boot/limine.conf build/iso/boot/limine/limine.conf
+	cp user/micropython/LICENSE build/iso/MICROPYTHON-LICENSE.txt
 	cp /opt/limine/limine-bios.sys /opt/limine/limine-bios-cd.bin /opt/limine/limine-uefi-cd.bin build/iso/boot/limine/
 	xorriso -as mkisofs -quiet -b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
@@ -50,3 +52,10 @@ boot: image
 check: image
 	python3 tools/smoke.py
 	python3 tools/network.py
+	python3 tools/python-smoke.py
+
+python:
+	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python
+
+check-python: image
+	python3 tools/python-smoke.py

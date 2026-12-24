@@ -76,6 +76,7 @@ pub fn init() {
     executable!("udp");
     executable!("tcp");
     executable!("netprobe");
+    executable!("python");
 }
 
 fn validate(path: &str) -> Result<(), i64> {

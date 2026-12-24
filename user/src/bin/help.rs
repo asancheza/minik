@@ -4,7 +4,7 @@ use minik_user as os;
 os::entry!(main);
 
 fn main() -> i32 {
-    os::println!("Minik commands (independent Rust ELF programs in /bin):");
+    os::println!("Minik commands (independent Rust ELF programs plus upstream MicroPython):");
     os::println!("  ls [PATH]           list a directory (default /)");
     os::println!("  echo [TEXT]         print text");
     os::println!("  cat PATH            print a file (up to 4096 bytes)");
@@ -20,6 +20,9 @@ fn main() -> i32 {
     os::println!("  udp HOST PORT TEXT  send a datagram and print one reply");
     os::println!("  tcp HOST PORT TEXT  connect, send text, read until peer EOF");
     os::println!("  netprobe [PORT]     exercise socket ownership and transport");
+    os::println!("  python              upstream MicroPython REPL (Ctrl-D exits)");
+    os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
+    os::println!("  python /PATH.py     run a Python source file from RAMFS");
     os::println!("  probe               test syscall pointer validation");
     os::println!("  fault [kernel|nx]   test process isolation");
     os::println!("  halt                stop the virtual machine");
