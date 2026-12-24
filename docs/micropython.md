@@ -96,12 +96,12 @@ clobbered; Minik saves/restores the other user registers.
 | `GET_ARGS` (9) | Read the shell's original command string, up to 256 bytes |
 | `ALLOC_PAGES` (11) | Allocate 64 zeroed pages for the GC heap |
 | `FD_OPEN` (26) | Open guest files, or probe import candidates read-only |
-| `FD_READ` (27) | Read a file, console, or pipe with offsets/EOF and cooperative blocking |
+| `FD_READ` (27) | Read a file, console, or pipe with offsets/EOF, blocking only the calling task |
 | `FD_WRITE` (28) | Write at most 4096 bytes, handling partial writes |
 | `FD_CLOSE` (29) | Release a descriptor, including context-manager and GC cleanup |
 | `FD_SEEK` (33) | File seek/tell with start/current/end origins |
 
-Imports add no syscalls or ABI changes (the storage-integrated base has 39 calls).
+Imports add no syscalls or ABI changes; they reuse the descriptor/filesystem ABI.
 The interpreter no longer uses the whole-file `READ_FILE` syscall for scripts.
 File, argument, input, and allocation failures are surfaced as interpreter errors
 or explicit fatal diagnostics. Console-write failure terminates with status 1
@@ -135,7 +135,7 @@ The descriptor limit is 16 per process, including stdin/stdout/stderr.
 
 `sys.stdin`, `sys.stdout`, and `sys.stderr` are text objects backed by fds 0/1/2.
 Redirected/piped output has no UART newline translation or console escaping.
-Tracebacks go to fd 2. Interactive readline reads fd 0 cooperatively, with EOF
+Tracebacks go to fd 2. Interactive readline uses blocking reads from fd 0, with EOF
 mapped to its Ctrl-D action. There is no `.buffer` standard-stream attribute,
 keyword-argument open, encoding/newline configuration, `fileno` method, or
 general POSIX compatibility. Seek on pipes/console fails explicitly. Writable
