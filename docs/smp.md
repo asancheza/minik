@@ -89,6 +89,11 @@ non-global flush also handles shared-process siblings, empty intermediate
 page-table reclamation and stale stack translations. User roots never use
 PCIDs or global user mappings. There is no deferred shootdown queue or
 unsafe "eventually flushed" frame reuse.
+Ordinary translation, user-buffer validation and copying do not rendezvous:
+the held kernel gate and current task lease already prevent concurrent
+mapping mutation or address-space destruction. User code must still
+synchronize concurrent access to its own buffer contents. The native
+probe checks that ordinary copies do not generate cross-core IPIs.
 
 Whole-process exit/fault snapshots CPU charges, quiesces peers, and clears
 all remote leases of that process before shared descriptors/sockets are

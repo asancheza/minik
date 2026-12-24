@@ -164,6 +164,49 @@ fn free() -> u64 {
     get(os::memory_info()).free_pages
 }
 
+fn copy_without_rendezvous(count: usize) {
+    let mut tasks = [const { None }; 3];
+    for (index, task) in tasks.iter_mut().enumerate().take(count - 1) {
+        *task = Some(get(Thread::spawn(worker, index)));
+    }
+    until(|| STARTED.load(SeqCst) == count as u32 - 1);
+    get(thread::sleep_ms(40));
+    MASK.store(0, SeqCst);
+    let deadline = get(os::monotonic_ms()) + 5000;
+    while MASK.load(SeqCst) != (1 << count) - 1 {
+        sample_cpu();
+        check(
+            get(os::monotonic_ms()) < deadline,
+            "all copy observers running in user mode",
+        );
+    }
+    let ipis = || {
+        (0..count)
+            .map(|index| get(os::cpu_info(index)).unwrap().ipis)
+            .sum::<u64>()
+    };
+    let before = ipis();
+    for _ in 0..32 {
+        get(os::memory_info());
+        check(get(os::cpu_current()) < count, "CPU identity while copying");
+    }
+    check(
+        ipis() == before,
+        "user-copy validation must not rendezvous peers",
+    );
+    STOP.store(1, SeqCst);
+    for (index, task) in tasks.iter_mut().enumerate().take(count - 1) {
+        check(
+            get(task.take().unwrap().join()) == -(index as i64) - 1,
+            "copy observer join",
+        );
+    }
+    STARTED.store(0, SeqCst);
+    STOP.store(0, SeqCst);
+    MASK.store(0, SeqCst);
+    os::println!("probe: smp user-copy validation does not rendezvous peers OK");
+}
+
 pub fn run(args: &str) -> i32 {
     let mut words = args.split_whitespace().skip(1);
     let mode = words.next().unwrap_or("");
@@ -196,6 +239,7 @@ pub fn run(args: &str) -> i32 {
         "CPU record pointer and reserved argument bounds",
     );
     sample_cpu();
+    copy_without_rendezvous(count);
     let parent = get(ctl::group_create(1));
     let first = get(ctl::group_create(parent));
     let second = get(ctl::group_create(parent));
