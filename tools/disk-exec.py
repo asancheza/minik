@@ -40,6 +40,14 @@ def download_checks(empty, root):
         contains(frame(guest), "first 4096 bytes; truncated")
         send(guest, b"q")
         guest.until("minik> ")
+        contains(guest.command(f"curl -o /data/download {url.replace('large-file', 'exact-file')}"),
+                 "saved 4096 bytes")
+        send(guest, b"explore /data\r")
+        frame(guest)
+        send(guest, b"\r")
+        assert "truncated" not in frame(guest), "exact-capacity preview mislabeled"
+        send(guest, b"q")
+        guest.until("minik> ")
         storage.okay(guest, "python -c f=open('/data/large.py','w'); "
                      "f.write('#'+'x'*5000+'\\nprint(6*7)\\n'); f.close()")
         contains(guest.command("python /data/large.py"), "42\n")

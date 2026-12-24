@@ -118,8 +118,10 @@ impl Explorer {
         if entry.kind == 1 {
             self.directory(target.text())?;
         } else {
-            self.preview_truncated = entry.size > self.preview.len() as u64;
-            self.preview_len = os::read_file(target.text(), &mut self.preview)?;
+            let input = os::text::Input::open(Some(target.text()))?;
+            self.preview_len = input.read(&mut self.preview)?;
+            self.preview_truncated =
+                self.preview_len == self.preview.len() && input.read(&mut [0])? != 0;
             self.preview_lines = preview_lines(&self.preview[..self.preview_len], |_| {});
             self.scroll = 0;
             self.mode = Mode::Preview;
