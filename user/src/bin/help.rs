@@ -1,0 +1,24 @@
+#![no_std]
+#![no_main]
+use minik_user as os;
+os::entry!(main);
+
+fn main() -> i32 {
+    os::println!("Minik commands (independent Rust ELF programs in /bin):");
+    os::println!("  ls [PATH]           list a directory (default /)");
+    os::println!("  echo [TEXT]         print text");
+    os::println!("  cat PATH            print a file (up to 4096 bytes)");
+    os::println!("  mkdir PATH          create a RAM directory");
+    os::println!("  touch PATH          create an empty RAM file");
+    os::println!("  write PATH TEXT     create/replace a RAM text file");
+    os::println!("  ps                  show processes and parents");
+    os::println!("  mem                 show pages and test a user allocation");
+    os::println!("  ip                  show IPv4, MAC and packet counters");
+    os::println!("  arp                 show the ARP neighbor cache");
+    os::println!("  ping [IPv4] [COUNT]  send ICMP echoes (default: gateway, 4)");
+    os::println!("  probe               test syscall pointer validation");
+    os::println!("  fault [kernel|nx]   test process isolation");
+    os::println!("  halt                stop the virtual machine");
+    os::println!("  exit                shell builtin; init restarts the shell");
+    0
+}

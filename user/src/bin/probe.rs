@@ -1,0 +1,96 @@
+#![no_std]
+#![no_main]
+use minik_user as os;
+os::entry!(main);
+
+fn main() -> i32 {
+    let mut buffer = [0; os::MAX_ARGS];
+    let args = os::require(os::args(&mut buffer), "probe: args");
+    match args.split_whitespace().nth(1) {
+        Some("child") => return 37,
+        Some("orphan") => {
+            os::require(os::spawn("probe child"), "probe: orphan child");
+            return 0;
+        }
+        _ => {}
+    }
+
+    os::require(os::write(b""), "probe: empty write");
+    let bad_write = unsafe { os::raw_syscall(os::WRITE, 0xffff_ffff_8000_0000, 16, 0, 0) };
+    let overflow = unsafe { os::raw_syscall(os::WRITE, u64::MAX - 4, 16, 0, 0) };
+    let read_only = unsafe { os::raw_syscall(os::GET_ARGS, 0x400000, os::MAX_ARGS as u64, 0, 0) };
+    let bad_number = unsafe { os::raw_syscall(u64::MAX, 0, 0, 0, 0) };
+    if [bad_write, overflow, read_only, bad_number] != [os::INVALID; 4] {
+        os::println!(
+            "probe: FAILED: {} {} {} {}",
+            bad_write,
+            overflow,
+            read_only,
+            bad_number
+        );
+        return 1;
+    }
+    os::println!("probe: invalid pointers, read-only pages and unknown syscalls rejected");
+
+    let baseline = os::require(os::memory_info(), "probe: memory").free_pages;
+    let mut children = [0; 16];
+    let mut count = 0;
+    loop {
+        match os::spawn("probe child") {
+            Ok(pid) => {
+                check(count < children.len(), "unbounded process slots");
+                children[count] = pid;
+                count += 1;
+            }
+            Err(os::NO_PROCESS) => break,
+            Err(error) => os::fail("probe: spawn", error),
+        }
+    }
+    check(count > 1, "concurrent children");
+    for &pid in &children[..count] {
+        check(
+            os::require(os::wait(pid), "probe: wait") == 37,
+            "child exit status",
+        );
+        check(
+            os::wait(pid) == Err(os::NO_PROCESS),
+            "reaped child rejected",
+        );
+    }
+    let pid = os::require(os::spawn("probe orphan"), "probe: spawn orphan");
+    check(
+        os::require(os::wait(pid), "probe: wait orphan") == 0,
+        "orphan parent status",
+    );
+    check(
+        os::require(os::memory_info(), "probe: memory").free_pages == baseline,
+        "child and orphan page reclamation",
+    );
+    os::println!("probe: process capacity, exit status, wait and orphan reclamation OK");
+
+    let page = os::require(os::allocate_pages(1), "probe: allocate");
+    let boundary =
+        unsafe { os::raw_syscall(os::WRITE, page as u64 + os::PAGE_SIZE as u64 - 8, 16, 0, 0) };
+    check(boundary == os::INVALID, "unmapped buffer boundary");
+    let mut pages = 1;
+    loop {
+        match os::allocate_pages(1) {
+            Ok(_) => {
+                pages += 1;
+                check(pages < 512, "per-process page limit");
+            }
+            Err(os::NO_MEMORY) => break,
+            Err(error) => os::fail("probe: allocate", error),
+        }
+    }
+    check(pages > 64, "user allocation capacity");
+    os::println!("probe: page boundaries and allocation exhaustion OK");
+    0
+}
+
+fn check(condition: bool, message: &str) {
+    if !condition {
+        os::println!("probe: FAILED: {}", message);
+        os::exit(1);
+    }
+}

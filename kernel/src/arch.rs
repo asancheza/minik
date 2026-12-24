@@ -1,0 +1,316 @@
+use core::{
+    arch::{asm, global_asm},
+    mem::size_of,
+    ptr,
+};
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Frame {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    pub vector: u64,
+    pub error: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+impl Frame {
+    pub const EMPTY: Self = Self {
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        r11: 0,
+        r10: 0,
+        r9: 0,
+        r8: 0,
+        rsi: 0,
+        rdi: 0,
+        rbp: 0,
+        rdx: 0,
+        rcx: 0,
+        rbx: 0,
+        rax: 0,
+        vector: 0,
+        error: 0,
+        rip: 0,
+        cs: 0x1b,
+        rflags: 2,
+        rsp: 0,
+        ss: 0x23,
+    };
+}
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct Gate {
+    low: u16,
+    selector: u16,
+    ist: u8,
+    attributes: u8,
+    middle: u16,
+    high: u32,
+    reserved: u32,
+}
+
+impl Gate {
+    const EMPTY: Self = Self {
+        low: 0,
+        selector: 0,
+        ist: 0,
+        attributes: 0,
+        middle: 0,
+        high: 0,
+        reserved: 0,
+    };
+
+    fn new(address: u64, user: bool) -> Self {
+        Self {
+            low: address as u16,
+            selector: 8,
+            ist: 0,
+            attributes: if user { 0xee } else { 0x8e },
+            middle: (address >> 16) as u16,
+            high: (address >> 32) as u32,
+            reserved: 0,
+        }
+    }
+}
+
+#[repr(C, packed)]
+struct Descriptor {
+    limit: u16,
+    base: u64,
+}
+
+#[repr(align(16))]
+struct TaskState([u8; 104]);
+
+static mut TSS: TaskState = TaskState([0; 104]);
+static mut GDT: [u64; 7] = [0; 7];
+static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
+
+extern "C" {
+    static trap_table: [u64; 32];
+    fn syscall_entry();
+    pub fn enter_user(frame: *const Frame) -> !;
+}
+
+pub fn init() {
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+        crate::io::outb(0x21, 0xff);
+        crate::io::outb(0xa1, 0xff);
+
+        let tss = ptr::addr_of_mut!(TSS.0) as *mut u8;
+        ptr::write_unaligned(tss.add(102) as *mut u16, size_of::<TaskState>() as u16);
+        let base = tss as u64;
+        GDT = [
+            0,
+            0x00af9a000000ffff,
+            0x00cf92000000ffff,
+            0x00affa000000ffff,
+            0x00cff2000000ffff,
+            103 | ((base & 0xffffff) << 16) | (0x89 << 40) | (((base >> 24) & 0xff) << 56),
+            base >> 32,
+        ];
+        let gdtr = Descriptor {
+            limit: (size_of::<[u64; 7]>() - 1) as u16,
+            base: ptr::addr_of!(GDT) as u64,
+        };
+        asm!(
+            "lgdt [{}]",
+            "push 8",
+            "lea rax, [rip + 2f]",
+            "push rax",
+            "retfq",
+            "2:",
+            "mov ax, 16",
+            "mov ds, ax",
+            "mov es, ax",
+            "mov ss, ax",
+            "xor eax, eax",
+            "mov fs, ax",
+            "mov gs, ax",
+            "mov ax, 40",
+            "ltr ax",
+            in(reg) &gdtr,
+            out("rax") _,
+        );
+        for index in 0..32 {
+            IDT[index] = Gate::new(trap_table[index], false);
+        }
+        IDT[128] = Gate::new(syscall_entry as usize as u64, true);
+        let idtr = Descriptor {
+            limit: (size_of::<[Gate; 256]>() - 1) as u16,
+            base: ptr::addr_of!(IDT) as u64,
+        };
+        asm!("lidt [{}]", in(reg) &idtr, options(readonly, nostack));
+
+        // NX protects user data pages; WP enforces read-only mappings in ring 0 too.
+        asm!(
+            "mov ecx, 0xc0000080",
+            "rdmsr",
+            "or eax, 0x800",
+            "wrmsr",
+            "mov rax, cr0",
+            "or rax, 0x10000",
+            "mov cr0, rax",
+            out("rax") _, out("rcx") _, out("rdx") _,
+        );
+    }
+}
+
+pub fn kernel_stack(top: u64) {
+    unsafe {
+        ptr::write_unaligned(
+            (ptr::addr_of_mut!(TSS.0) as *mut u8).add(4) as *mut u64,
+            top,
+        );
+    }
+}
+
+pub fn fault_address() -> u64 {
+    let address;
+    unsafe { asm!("mov {}, cr2", out(reg) address, options(nomem, nostack)) };
+    address
+}
+
+pub fn stop() -> ! {
+    loop {
+        unsafe { asm!("cli; hlt", options(nomem, nostack)) };
+    }
+}
+
+pub fn poweroff() -> ! {
+    unsafe {
+        asm!("out dx, eax", in("dx") 0xf4u16, in("eax") 0x10u32, options(nomem, nostack));
+        asm!("out dx, ax", in("dx") 0x604u16, in("ax") 0x2000u16, options(nomem, nostack));
+    }
+    stop()
+}
+
+global_asm!(
+    r#"
+.section .text
+.macro noerr number
+.global trap\number
+trap\number:
+    push 0
+    push \number
+    jmp trap_common
+.endm
+.macro err number
+.global trap\number
+trap\number:
+    push \number
+    jmp trap_common
+.endm
+noerr 0
+noerr 1
+noerr 2
+noerr 3
+noerr 4
+noerr 5
+noerr 6
+noerr 7
+err 8
+noerr 9
+err 10
+err 11
+err 12
+err 13
+err 14
+noerr 15
+noerr 16
+err 17
+noerr 18
+noerr 19
+noerr 20
+err 21
+noerr 22
+noerr 23
+noerr 24
+noerr 25
+noerr 26
+noerr 27
+noerr 28
+err 29
+err 30
+noerr 31
+
+.global syscall_entry
+syscall_entry:
+    push 0
+    push 128
+trap_common:
+    cld
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rbp
+    push rdi
+    push rsi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp
+    and rsp, -16
+    call handle_trap
+    mov rsp, rax
+    jmp restore_frame
+
+.global enter_user
+enter_user:
+    mov rsp, rdi
+restore_frame:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
+    iretq
+
+.section .rodata
+.global trap_table
+trap_table:
+.quad trap0, trap1, trap2, trap3, trap4, trap5, trap6, trap7
+.quad trap8, trap9, trap10, trap11, trap12, trap13, trap14, trap15
+.quad trap16, trap17, trap18, trap19, trap20, trap21, trap22, trap23
+.quad trap24, trap25, trap26, trap27, trap28, trap29, trap30, trap31
+"#
+);
