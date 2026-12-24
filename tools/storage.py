@@ -81,8 +81,19 @@ def main():
             okay(guest, "touch /data/demo/nested/empty")
             okay(guest, "write /data/demo/nested/note hello-from-first-boot")
             okay(guest, "write /data/demo/program.py print('persistent-script', 6 * 7)")
+            okay(guest, "mkdir /data/lib")
+            okay(guest, "mkdir /data/lib/persistpkg")
+            okay(guest, "write /data/lib/persistpkg/__init__.py from .value import answer")
+            okay(guest, "write /data/lib/persistpkg/value.py answer=84")
+            package_command = (
+                "python -c import sys; sys.path.append('/data/lib'); import persistpkg; "
+                "print('persistent-package',persistpkg.answer,persistpkg.__file__)"
+            )
+            package_result = "persistent-package 84 /data/lib/persistpkg/__init__.py\n"
+            contains(guest.command(package_command), package_result)
             contains(guest.command("probe storage-write"), "exact 4096-byte persistent pattern OK")
             contains(guest.command("python /data/demo/program.py"), "persistent-script 42\n")
+            contains(guest.command(package_command), package_result)
             okay(guest, "echo first > /data/demo/redirect")
             okay(guest, "echo second >> /data/demo/redirect")
             contains(guest.command("cat /data/demo/redirect | wc -lc"), "2 13 -\n")
@@ -126,6 +137,7 @@ def main():
             contains(guest.command("cat /tmp/ephemeral"), "not found")
             contains(guest.command("probe storage-read"), "exact 4096-byte persistent pattern OK")
             contains(guest.command("python /data/demo/program.py"), "persistent-script 42\n")
+            contains(guest.command(package_command), package_result)
             contains(guest.command("python -c print(repr(open('/data/demo/offset','rb').read()))"),
                      "b'abXYef\\x00\\x00!+'\n")
             contains(guest.command("cat /data/demo/redirect | wc -lc"), "2 13 -\n")
@@ -147,6 +159,7 @@ def main():
             contains(startup, "/data mounted")
             contains(guest.command("disk"), "readonly=1")
             contains(guest.command("probe storage-read"), "exact 4096-byte persistent pattern OK")
+            contains(guest.command(package_command), package_result)
             contains(guest.command("write /data/acknowledged forbidden"), "read-only")
             contains(guest.command("touch /data/new"), "read-only")
             contains(guest.command("python -c open('/data/acknowledged','r+')"), "OSError")
@@ -226,6 +239,7 @@ def main():
             contains(output, "no persistence acknowledged")
             contains(guest.command("disk"), "mounted=0")
             contains(guest.command("disk flush"), "storage I/O failed")
+            contains(guest.command(package_command), "OSError: 81")
             okay(guest, "write /tmp/io-error RAM-still-usable")
             guest.halt()
         assert failure.read_bytes() == committed, "failed initial write changed image"
@@ -257,7 +271,8 @@ def main():
 
     assert (default.read_bytes() if default.exists() else None) == original_default
     print("PASS: real virtio-blk persistence across QEMU instances, exact 4KiB binary data, "
-          "RAMFS ephemerality, synchronous acknowledgement without halt, explicit provisioning, "
+          "persistent Python source packages/relative imports, RAMFS ephemerality, "
+          "synchronous acknowledgement without halt, explicit provisioning, "
           "missing/read-only/invalid/corrupt/full disks and injected guest I/O error")
 
 

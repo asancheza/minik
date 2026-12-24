@@ -23,7 +23,8 @@ fn main() -> i32 {
     os::println!("  netprobe [PORT]     exercise socket ownership and transport");
     os::println!("  python              upstream MicroPython REPL (Ctrl-D exits)");
     os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
-    os::println!("  python /PATH.py     run a Python source file from RAMFS or /data");
+    os::println!("  python /PATH.py     guest source script; imports search its directory, /tmp");
+    os::println!("  Python imports      .py modules/packages; opt in to /data/lib via sys.path");
     os::println!("  curl [-i] [-o PATH] URL  fetch HTTP/verified HTTPS (256 KiB body limit)");
     os::println!("  browse [--dump] URL  text browser: arrows/Enter, back, PgUp/PgDn, q");
     os::println!("                       --dump or non-console stdio: text without interaction");

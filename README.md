@@ -673,16 +673,39 @@ There is no shell quoting: pass Python source directly after `-c`, without
 wrapping the entire expression in outer quotes. Python string quotes inside
 that source work normally.
 
-The port supports core Python features, arbitrary-size integers, `sys`, and
-`gc`. It has a fixed 256 KiB GC heap. Floating point/complex arithmetic,
-native emitters, filesystem imports/packages, and Python socket/network modules
-are not enabled. `open(path[, mode])` provides real guest text/binary file objects
+Source modules and packages are real guest files, imported by upstream MicroPython:
+
+```text
+minik> write /tmp/calc.py def twice(value): return value*2
+minik> mkdir /tmp/greeting
+minik> write /tmp/greeting/__init__.py from .message import text
+minik> write /tmp/greeting/message.py text='hello from a guest package'
+minik> python -c import calc,greeting; print(greeting.text,calc.twice(21))
+hello from a guest package 42
+```
+
+`sys.path` defaults to `['/tmp']`; an absolute script's directory comes first.
+There is no current working directory: use absolute guest search paths, not `''`,
+`.` or `..`. Nested/relative package imports, `__file__`, and the `sys.modules`
+cache use upstream semantics. For a provisioned persistent disk, create
+`/data/lib`, place source modules/packages there, and explicitly add it with
+`import sys; sys.path.append('/data/lib')`. This is opt-in so diskless boots
+do not hide storage failures behind a missing-module error. `/tmp` disappears
+on reboot; `/data` persists. Interpreter state never persists between processes.
+
+The port supports core Python features, arbitrary-size integers, `sys`, `gc`,
+and `io`. It has a fixed 256 KiB GC heap. Floating point/complex arithmetic,
+native emitters, frozen/native/`.mpy` modules, pip/PyPI, the full CPython standard
+library, and Python socket/network modules are not enabled.
+`open(path[, mode])` provides real guest text/binary file objects
 with `r/w/a`, optional `+` and `b/t`, read/readinto/readline/readlines/iteration,
 write, seek/tell, flush, close, and context managers. `sys.stdin/stdout/stderr`
 use descriptors 0/1/2; files close on GC finalization or process exit as well.
 There is no keyword-argument `open`, encoding/newline configuration, or `.buffer`
 standard-stream attribute. RAMFS or `/data` scripts must be absolute paths
 and at most 4096 bytes; shell command lines remain limited to 256 ASCII bytes.
+Scripts and imported source use a streaming reader through actual guest
+descriptors, not a silently truncated source buffer or host import bridge.
 
 See the [port implementation document](docs/micropython.md) for the exact
 upstream commit, build/link process, syscall bridge, garbage-collection roots,

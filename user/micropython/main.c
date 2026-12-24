@@ -1,11 +1,13 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "py/builtin.h"
 #include "py/compile.h"
 #include "py/cstack.h"
 #include "py/gc.h"
 #include "py/mphal.h"
 #include "py/objlist.h"
+#include "py/reader.h"
 #include "py/repl.h"
 #include "py/runtime.h"
 #include "py/stream.h"
@@ -14,10 +16,11 @@
 
 enum {
     SYS_WRITE = 1, SYS_READ_KEY = 2, SYS_EXIT = 3, SYS_YIELD = 6,
-    SYS_READ_FILE = 8, SYS_GET_ARGS = 9, SYS_ALLOC_PAGES = 11,
+    SYS_GET_ARGS = 9, SYS_ALLOC_PAGES = 11,
     SYS_FD_OPEN = 26, SYS_FD_READ = 27, SYS_FD_WRITE = 28,
     SYS_FD_CLOSE = 29, SYS_FD_SEEK = 33,
-    FILE_CAPACITY = 4096, MAX_ARGS = 256, HEAP_PAGES = 64,
+    FILE_CAPACITY = 4096, MAX_PATH = 128, MAX_ARGS = 256, HEAP_PAGES = 64,
+    ERR_NOT_FOUND = 2, ERR_IS_DIR = 6,
 };
 
 static long syscall4(long number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) {
@@ -160,6 +163,104 @@ static mp_obj_t minik_open(size_t n_args, const mp_obj_t *args) {
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mp_builtin_open_obj, 1, 2, minik_open);
 
+// Upstream joins sys.path entries with '/', including entries such as '/'.
+// Only redundant separators are normalized; there is no guest cwd or '..'.
+static void import_path(const char *source, char path[MAX_PATH + 1]) {
+    if (*source != '/') {
+        mp_raise_ValueError(MP_ERROR_TEXT("import paths must be absolute"));
+    }
+    size_t len = 0;
+    for (; *source; ++source) {
+        if (*source == '/' && len && path[len - 1] == '/') {
+            continue;
+        }
+        if (len == MAX_PATH) {
+            mp_raise_OSError(1);
+        }
+        path[len++] = *source;
+    }
+    if (len > 1 && path[len - 1] == '/') {
+        --len;
+    }
+    path[len] = '\0';
+}
+
+mp_import_stat_t mp_import_stat(const char *source) {
+    char path[MAX_PATH + 1];
+    import_path(source, path);
+    long fd = syscall4(SYS_FD_OPEN, (uintptr_t)path, strlen(path), 1, 0);
+    if (fd == -ERR_NOT_FOUND) {
+        return MP_IMPORT_STAT_NO_EXIST;
+    }
+    if (fd == -ERR_IS_DIR) {
+        return MP_IMPORT_STAT_DIR;
+    }
+    if (fd < 0) {
+        mp_raise_OSError(-fd);
+    }
+    long result = syscall4(SYS_FD_CLOSE, fd, 0, 0, 0);
+    if (result < 0) {
+        mp_raise_OSError(-result);
+    }
+    return MP_IMPORT_STAT_FILE;
+}
+
+typedef struct {
+    minik_file_t file;
+    size_t pos, len;
+    byte buffer[128];
+} minik_reader_t;
+
+static mp_uint_t source_readbyte(void *data) {
+    minik_reader_t *reader = data;
+    if (reader->pos == reader->len) {
+        int error;
+        mp_uint_t result = file_read(MP_OBJ_FROM_PTR(&reader->file),
+            reader->buffer, sizeof(reader->buffer), &error);
+        if (result == MP_STREAM_ERROR) {
+            mp_raise_OSError(error);
+        }
+        if (!result) {
+            return MP_READER_EOF;
+        }
+        reader->pos = 0;
+        reader->len = result;
+    }
+    return reader->buffer[reader->pos++];
+}
+
+static void source_close(void *data) {
+    minik_reader_t *reader = data;
+    int error;
+    mp_uint_t result = file_ioctl(MP_OBJ_FROM_PTR(&reader->file), MP_STREAM_CLOSE, 0, &error);
+    m_del_obj(minik_reader_t, reader);
+    if (result == MP_STREAM_ERROR) {
+        mp_raise_OSError(error);
+    }
+}
+
+mp_lexer_t *mp_lexer_new_from_file(qstr filename) {
+    char path[MAX_PATH + 1];
+    import_path(qstr_str(filename), path);
+    minik_reader_t *reader = m_new_obj(minik_reader_t);
+    reader->pos = reader->len = 0;
+    reader->file.base.type = &minik_text_type;
+    reader->file.fd = syscall4(SYS_FD_OPEN, (uintptr_t)path, strlen(path), 1, 0);
+    if (reader->file.fd < 0) {
+        long error = -reader->file.fd;
+        m_del_obj(minik_reader_t, reader);
+        mp_raise_OSError(error);
+    }
+    // mp_parse owns a completed lexer's reader. Protect the earlier allocations
+    // and initial token read too, before that parser cleanup is registered.
+    MP_DEFINE_NLR_JUMP_CALLBACK_FUNCTION_1(cleanup, source_close, reader);
+    nlr_push_jump_callback(&cleanup.callback, mp_call_function_1_from_nlr_jump_callback);
+    mp_reader_t input = { reader, source_readbyte, source_close };
+    mp_lexer_t *lexer = mp_lexer_new(filename, input);
+    nlr_pop_jump_callback(false);
+    return lexer;
+}
+
 static void __attribute__((noreturn)) process_exit(int status) {
     syscall4(SYS_EXIT, status, 0, 0, 0);
     for (;;) {
@@ -210,13 +311,15 @@ void __attribute__((noreturn)) nlr_jump_fail(void *value) {
     fatal("unhandled interpreter exception");
 }
 
-static char script[FILE_CAPACITY];
-
-static void execute(const char *source, size_t len, qstr name, bool repl) {
-    mp_lexer_t *lexer = mp_lexer_new_from_str_len(name, source, len, 0);
+static void execute_lexer(mp_lexer_t *lexer, bool repl) {
+    qstr name = lexer->source_name;
     mp_parse_tree_t tree = mp_parse(lexer, repl ? MP_PARSE_SINGLE_INPUT : MP_PARSE_FILE_INPUT);
     mp_obj_t function = mp_compile(&tree, name, repl);
     mp_call_function_0(function);
+}
+
+static void execute(const char *source, size_t len, qstr name, bool repl) {
+    execute_lexer(mp_lexer_new_from_str_len(name, source, len, 0), repl);
 }
 
 static char *skip_space(char *text) {
@@ -279,12 +382,23 @@ static int run_command(char *arguments) {
                 char *argument = next_word(&cursor);
                 mp_obj_list_append(mp_sys_argv, mp_obj_new_str(argument, strlen(argument)));
             }
-            long len = syscall4(SYS_READ_FILE, (uintptr_t)option, strlen(option),
-                (uintptr_t)script, sizeof(script));
-            if (len < 0) {
-                mp_raise_OSError(-len);
+            const char *separator = option;
+            for (const char *p = option; *p; ++p) {
+                if (*p == '/') {
+                    separator = p;
+                }
             }
-            execute(script, len, qstr_from_str(option), false);
+            size_t dir_len = separator == option ? 1 : (size_t)(separator - option);
+            if (dir_len != 4 || memcmp(option, "/tmp", 4) != 0) {
+                mp_obj_t paths[] = {
+                    mp_obj_new_str(option, dir_len),
+                    mp_obj_new_str("/tmp", 4),
+                };
+                mp_sys_path = mp_obj_new_list(MP_ARRAY_SIZE(paths), paths);
+            }
+            qstr filename = qstr_from_str(option);
+            mp_store_global(MP_QSTR___file__, MP_OBJ_NEW_QSTR(filename));
+            execute_lexer(mp_lexer_new_from_file(filename), false);
         }
         nlr_pop();
         return 0;
@@ -294,7 +408,7 @@ static int run_command(char *arguments) {
 
 static void repl(void) {
     mp_hal_stdout_tx_str("MicroPython " MICROPY_VERSION_STRING " on Minik x86_64\n"
-        "Ctrl-D exits; Ctrl-C cancels input. Integer-only, no filesystem imports.\n");
+        "Ctrl-D exits; Ctrl-C cancels input. Integer-only, guest .py imports.\n");
     readline_init0();
     for (;;) {
         nlr_buf_t nlr;
@@ -334,6 +448,7 @@ void __attribute__((noreturn)) _start(void) {
     }
     gc_init((void *)heap, (void *)(heap + HEAP_PAGES * 4096));
     mp_init();
+    mp_obj_list_store(mp_sys_path, MP_OBJ_NEW_SMALL_INT(0), mp_obj_new_str("/tmp", 4));
     long length = syscall4(SYS_GET_ARGS, (uintptr_t)arguments, MAX_ARGS, 0, 0);
     if (length < 0 || length > MAX_ARGS) {
         fatal("cannot read command arguments");

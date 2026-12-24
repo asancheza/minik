@@ -93,15 +93,16 @@ clobbered; Minik saves/restores the other user registers.
 | Syscall | Interpreter use |
 | --- | --- |
 | `EXIT` (3) | Exit with success, exception, usage, or `SystemExit` status |
-| `READ_FILE` (8) | Read the entire RAMFS script, up to 4096 bytes |
 | `GET_ARGS` (9) | Read the shell's original command string, up to 256 bytes |
 | `ALLOC_PAGES` (11) | Allocate 64 zeroed pages for the GC heap |
-| `FD_OPEN` (26) | Open a guest RAMFS file, with read/write/create/truncate/append flags |
+| `FD_OPEN` (26) | Open guest files, or probe import candidates read-only |
 | `FD_READ` (27) | Read a file, console, or pipe with offsets/EOF and cooperative blocking |
 | `FD_WRITE` (28) | Write at most 4096 bytes, handling partial writes |
 | `FD_CLOSE` (29) | Release a descriptor, including context-manager and GC cleanup |
 | `FD_SEEK` (33) | File seek/tell with start/current/end origins |
 
+Imports add no syscalls or ABI changes (the storage-integrated base has 39 calls).
+The interpreter no longer uses the whole-file `READ_FILE` syscall for scripts.
 File, argument, input, and allocation failures are surfaced as interpreter errors
 or explicit fatal diagnostics. Console-write failure terminates with status 1
 because the failed output channel cannot reliably carry a diagnostic.
@@ -138,8 +139,100 @@ Tracebacks go to fd 2. Interactive readline reads fd 0 cooperatively, with EOF
 mapped to its Ctrl-D action. There is no `.buffer` standard-stream attribute,
 keyword-argument open, encoding/newline configuration, `fileno` method, or
 general POSIX compatibility. Seek on pipes/console fails explicitly. Writable
-RAMFS files remain limited to 4096 bytes; exceeding capacity raises an error
+RAMFS and MinikFS files remain limited to 4096 bytes; exceeding capacity raises an error
 after any accepted partial write, never a successful truncated result.
+
+## Source imports and packages
+
+The port enables upstream `MICROPY_ENABLE_EXTERNAL_IMPORT`, not a replacement
+parser or host importer. Create these files at the **Minik shell**:
+
+```text
+write /tmp/calc.py def twice(value): return value*2
+mkdir /tmp/greeting
+write /tmp/greeting/__init__.py from .message import text
+write /tmp/greeting/message.py text='hello from a guest package'
+python -c import calc,greeting; print(greeting.text,calc.twice(21))
+```
+
+The last command prints `hello from a guest package 42`. `greeting` is a source
+package directory with an executed `__init__.py`; `.message` is an actual relative
+import. Nested packages and `from ..module import name` also work. Upstream
+resolves these relative **module names**, so no forbidden `.`/`..` filesystem
+components are sent to the kernel.
+
+The search policy is deliberately guest-only:
+
+- REPL and `-c`: `sys.path == ['/tmp']`.
+- Absolute scripts: the script directory precedes `/tmp`, without duplicating
+  `/tmp` when it is already the script directory. For example
+  `python /data/app/main.py` starts with `['/data/app', '/tmp']`, allowing
+  `import helper` to find `/data/app/helper.py`.
+- Change `sys.path` with normal list operations or assignment. Entries must be
+  absolute guest paths. Empty/relative entries raise `ValueError` when searched;
+  there is no kernel cwd, host path, environment search path, or automatic
+  `sys.path` change when opening an ordinary file.
+- `/` and trailing/redundant separators in search entries work; the port
+  collapses separators for guest lookup. `.`/`..` components are still invalid.
+  Kernel limits remain 128 path bytes and 47 bytes per component, including
+  source suffixes. Invalid/oversized paths raise errors, not a prefix lookup.
+- `/data/lib` is an explicit persistent library location, not an unconditional
+  default. Create it on a provisioned mounted disk, then use
+  `import sys; sys.path.append('/data/lib')`. A missing disk or storage failure
+  must not be silently treated as a nonexistent Python module.
+
+For example, after provisioning the normal `/data` disk:
+
+```text
+mkdir /data/lib
+mkdir /data/lib/greeting
+write /data/lib/greeting/__init__.py from .message import text
+write /data/lib/greeting/message.py text='survives reboot'
+python -c import sys; sys.path.append('/data/lib'); import greeting; print(greeting.text)
+```
+
+After a genuine reboot, repeat only the last command to import the saved package.
+The files persist; `sys.path`, module objects, and all other interpreter state
+are rebuilt in each process. No boot script or automatic package installer runs.
+
+Upstream provides `sys.modules` caching and single initialization within a
+process, package `__path__`, relative-import resolution, and removal of failed
+modules from the cache. `__file__` and traceback filenames identify the guest
+source path; a directly executed script also has `__file__`. Upstream MicroPython
+uses a string `__path__` and permits a directory without `__init__.py` as an empty
+package; it is not CPython's full multi-location namespace-package machinery.
+Relative imports require a package context, not a directly executed script.
+An empty `sys.path` restricts upstream imports to built-ins, even if a source
+module was previously cached.
+
+`mp_import_stat` probes with read-only `FD_OPEN`, closes a successful probe
+immediately, and recognizes the kernel's directory error as a package candidate.
+Only `NOT_FOUND` means "try the next candidate"; invalid paths, wrong directory
+types, descriptor exhaustion, unavailable disks, and real I/O errors propagate
+as `OSError` with the actual Minik error number. A genuinely absent module raises
+upstream `ImportError`; syntax errors and exceptions *inside* a module retain
+their original types and guest traceback filenames.
+
+The port's `mp_lexer_new_from_file` feeds upstream `mp_lexer_new` through
+`mp_reader_t`, using a 128-byte buffer and the same descriptor read/close hooks
+as guest file objects. EOF is distinct from an I/O error. Scripts share this
+reader, so neither execution nor import ever silently parses only the first
+4096 bytes. Current mutable files themselves remain bounded to 4096 bytes by
+RAMFS/MinikFS; tokens, parse trees, and compiled modules still consume the fixed
+GC heap. Larger future files can stream, subject to heap/stack/backend limits.
+There is no write of `.pyc` or `.mpy` cache files.
+
+The reader is allocated before opening its descriptor. An NLR jump callback
+closes it if lexer allocation or the initial token read fails; after creation,
+upstream parser cleanup closes it on success or parse failure, before execution
+begins. Runtime/import failures therefore do not retain source descriptors.
+This cleanup does not wait for GC. Unreferenced parser/module objects remain
+the responsibility of the normal bounded collector.
+
+Imports work inside `-c`, scripts, the interactive REPL, and newline-terminated
+REPL input redirected from a file or pipe. This does not add a `python -` mode or
+change upstream readline's interactive EOF behavior; use an absolute script
+path for batch execution.
 
 ## Heap, GC, and stack roots
 
@@ -173,9 +266,9 @@ and `gc` enabled.
    `mp_repl_continue_with_input` detects unfinished compound statements;
    Ctrl-C discards the current input and Ctrl-D exits.
 3. With `-c`, the remainder of the command is passed unchanged (except leading
-   whitespace) to the upstream lexer. With a path, `READ_FILE` fills a static
-   4096-byte buffer and the lexer receives its explicit byte length, so a
-   full-capacity file does not require a trailing NUL.
+   whitespace) to the upstream lexer. With a path, the guest descriptor-backed
+   reader streams the complete file to that same lexer; a full-capacity file
+   does not require a trailing NUL.
 4. Upstream `mp_parse` builds a parse tree, `mp_compile` produces bytecode, and
    `mp_call_function_0` runs the module. REPL input uses single-input mode so
    expression values print; scripts and `-c` use file-input mode.
@@ -192,12 +285,16 @@ CPython or the full MicroPython Unix port**.
 
 - No floats or complex arithmetic, FPU/SIMD process context, or native/Viper/inline
   assembly emitters. Floating-point literals produce an explicit syntax error.
-- No POSIX layer, filesystem imports, packages,
-  `os`, `socket`, networking modules, threads, subprocesses, or dynamic loading.
-  Built-in modules such as `sys` and `gc` are importable; RAMFS modules are not.
-- RAMFS scripts are at most 4096 bytes, with absolute paths. Create/change them
-  with guest `open` or the shell `write` command.
-  Files and interpreter state disappear at reboot/process exit respectively.
+- Source `.py` modules/packages and built-in `sys`/`gc`/`io` are supported, but
+  there is no pip/PyPI installer, full CPython standard library, or promise of
+  arbitrary third-party compatibility. Frozen, native, shared-library and `.mpy`
+  imports are disabled. This change enables no unrelated built-in modules.
+- No POSIX layer, `os`, `socket`, networking modules, Python threads,
+  subprocesses, or dynamic loading.
+- Mutable RAMFS/MinikFS scripts/modules are at most 4096 bytes, with absolute
+  paths. Create/change them with guest `open` or the shell `write` command.
+  `/tmp` files disappear at reboot; `/data` files persist on a mounted disk.
+  Interpreter state disappears on process exit.
 - Shell command lines are at most 256 ASCII bytes and script arguments are
   whitespace-separated. Use a RAMFS file or multiline REPL for larger programs.
 - The heap is fixed at 256 KiB. Large programs/data can exhaust it.
@@ -214,7 +311,17 @@ integer and big-integer arithmetic, functions/comprehensions, handled/unhandled
 exceptions, source names, script arguments, RAMFS execution, multiline REPL,
 input cancellation, exit codes, unsupported features, explicit/automatic GC,
 local roots, heap/recursion exhaustion, repeated process-page reclamation, and
-return to a working shell. It imports the existing `tools/smoke.py` guest driver.
+return to a working shell. Guest-created imports cover modules, package
+initialization, nested/relative imports, script directories, `sys.path`,
+single-initialization caching, missing modules versus code/syntax/I/O/resource
+errors, guest traceback names, exactly 4096-byte source and errors at its end,
+file/pipe-driven input, repeated successful/failed imports, all 13 available
+nonstandard fds after failures, GC recovery, and page reclamation.
+`build/python-test.log` retains its serial transcript. It imports the existing
+`tools/smoke.py` guest driver. `tools/storage.py` additionally imports a persistent
+source package with relative imports before and after separate QEMU boots, on a
+read-only disk, and verifies that failed storage produces `OSError`, using only
+private disposable images.
 `tools/io.py` additionally checks real guest file/context-manager round trips,
 binary-byte equality, shared descriptor offsets, standard-stream redirection,
 closed/missing/invalid files and modes, GC finalizers, pipe capacity, EOF, broken
