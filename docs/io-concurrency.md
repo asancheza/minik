@@ -78,7 +78,8 @@ pressure as a permanent socket error. Cleanup failures remain logged.
 This is not a preemptible kernel or fine-grained multicore filesystem.
 Bounded synchronous steps still hold the gate. CPU dispatch stacks are now
 64 KiB to cover nested loopback/future polling; bottom canaries detect
-overwrite before idle/user release. At quiescent halt, fill-pattern scans
+overwrite before idle/user release. At halt, peers are stopped/acknowledged
+before fill-pattern scans
 report each CPU's observed high-water use and require at least 8 KiB margin.
 These are diagnostics, not guard pages or a proof for arbitrary new code.
 The nested TCP loopback/server regression measured 36,240 bytes used and

@@ -35,8 +35,8 @@ process, 64 KiB user stacks, and reserved 32 KiB task kernel entry stacks.
 Four additional fixed 64 KiB CPU dispatch stacks isolate in-flight kernel
 contexts from task-slot reuse. The dependent I/O implementation enlarged
 the original 32 KiB stacks for nested loopback/future polling, with bottom
-canaries checked before idle/return and quiescent high-water/margin checks
-at halt. Canaries detect overwrite; they are not memory-isolating guard
+canaries checked before idle/return and high-water/margin checks at halt
+after peers stop/acknowledge. Canaries detect overwrite; they are not memory-isolating guard
 pages. These, like the existing task stacks and other fixed kernel storage,
 are not charged to process frame quotas.
 Only general registers are switched: the no-FPU/no-SIMD/native ABI constraints

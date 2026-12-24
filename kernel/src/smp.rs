@@ -29,7 +29,7 @@ static STOPPED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_
 static mut LAPIC: *mut u32 = ptr::null_mut();
 static mut TIMER_COUNT: u32 = 0;
 
-#[repr(align(16))]
+#[repr(C, align(16))]
 struct DispatchStack {
     canary: [u64; 32],
     bytes: [u8; STACK_SIZE],
@@ -53,7 +53,7 @@ fn check_stack(index: usize) {
 }
 
 pub fn report_stacks() {
-    quiesce();
+    stop_others();
     for index in 0..count() {
         check_stack(index);
         let stack = unsafe { ptr::addr_of!(STACKS).cast::<DispatchStack>().add(index) };
