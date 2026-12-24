@@ -2,14 +2,16 @@ use crate::{buffer::Buffer, dns, Socket, SocketAddress, TCP};
 use core::fmt::{self, Write};
 
 pub const HEADER_LIMIT: usize = 4096;
-pub const BODY_LIMIT: usize = 32768;
+pub const BODY_LIMIT: usize = 256 * 1024;
 const TIMEOUT: u64 = 3000;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Error {
     System(i64),
     Url,
-    Https,
+    Downgrade,
+    Tls(i32, u32),
+    TlsPlatform(&'static str, i64),
     Limit,
     Response,
     Encoding,
@@ -33,11 +35,15 @@ impl fmt::Display for Error {
         match self {
             Self::System(error) => write!(out, "{} ({})", crate::error_message(*error), error),
             Self::Url => {
-                out.write_str("invalid URL (use http://HOST[:PORT]/PATH; no credentials or IPv6)")
+                out.write_str("invalid URL (use http[s]://HOST[:PORT]/PATH; no credentials or IPv6)")
             }
-            Self::Https => out.write_str("HTTPS is not supported: TLS is not available"),
+            Self::Downgrade => out.write_str("refusing HTTPS to HTTP redirect"),
+            Self::Tls(code, flags) => write!(out,
+                "TLS failed (-0x{:04x}, certificate flags 0x{:08x}; expired=1, hostname=4, untrusted=8, future=200)",
+                code.unsigned_abs(), flags),
+            Self::TlsPlatform(service, code) => write!(out, "TLS {}: {} ({})", service, crate::error_message(*code), code),
             Self::Limit => {
-                out.write_str("HTTP size or receive budget exceeded (4 KiB headers, 32 KiB body)")
+                out.write_str("HTTP size or receive budget exceeded (4 KiB headers, 256 KiB body)")
             }
             Self::Response => out.write_str("malformed, unsupported or truncated HTTP response"),
             Self::Encoding => out.write_str("unsupported HTTP transfer/content encoding"),
@@ -52,24 +58,26 @@ pub struct Url {
     host: Buffer<253>,
     port: u16,
     target: Buffer<768>,
+    secure: bool,
 }
 
 impl Url {
     pub fn parse(input: &str) -> Result<Self> {
-        if input
+        let secure = input
             .get(..8)
-            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
-        {
-            return Err(Error::Https);
-        }
-        if !input
-            .get(..7)
-            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+        if !(secure
+            || input
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("http://")))
             || !input.bytes().all(|b| (0x21..=0x7e).contains(&b))
         {
             return Err(Error::Url);
         }
-        let input = input[7..].split('#').next().ok_or(Error::Url)?;
+        let input = input[if secure { 8 } else { 7 }..]
+            .split('#')
+            .next()
+            .ok_or(Error::Url)?;
         let end = input.find(['/', '?']).unwrap_or(input.len());
         let authority = &input[..end];
         let (host, port) = match authority.split_once(':') {
@@ -79,7 +87,7 @@ impl Url {
                 }
                 (host, port.parse::<u16>().map_err(|_| Error::Url)?)
             }
-            None => (authority, 80),
+            None => (authority, if secure { 443 } else { 80 }),
         };
         if host.is_empty()
             || port == 0
@@ -93,6 +101,7 @@ impl Url {
             host: Buffer::default(),
             port,
             target: Buffer::default(),
+            secure,
         };
         for byte in host.bytes() {
             url.host.write_char(char::from(byte.to_ascii_lowercase()))?;
@@ -121,11 +130,11 @@ impl Url {
         }
         let mut absolute = Buffer::<1100>::default();
         if location.starts_with("//") {
-            write!(absolute, "http:{}", location)?;
+            write!(absolute, "{}:{}", self.scheme(), location)?;
             return Self::parse(absolute.text());
         }
-        write!(absolute, "http://{}", self.host.text())?;
-        if self.port != 80 {
+        write!(absolute, "{}://{}", self.scheme(), self.host.text())?;
+        if self.port != self.default_port() {
             write!(absolute, ":{}", self.port)?;
         }
         if location.starts_with('/') {
@@ -197,12 +206,28 @@ impl Url {
         next.target = normalized;
         Ok(next)
     }
+
+    fn scheme(&self) -> &'static str {
+        if self.secure {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
+    fn default_port(&self) -> u16 {
+        if self.secure {
+            443
+        } else {
+            80
+        }
+    }
 }
 
 impl fmt::Display for Url {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "http://{}", self.host.text())?;
-        if self.port != 80 {
+        write!(out, "{}://{}", self.scheme(), self.host.text())?;
+        if self.port != self.default_port() {
             write!(out, ":{}", self.port)?;
         }
         out.write_str(self.target.text())
@@ -211,6 +236,7 @@ impl fmt::Display for Url {
 
 struct Reader<'a> {
     socket: &'a Socket,
+    tls: &'a mut Option<crate::tls::Tls>,
     buffer: [u8; 1024],
     offset: usize,
     length: usize,
@@ -221,14 +247,17 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn byte(&mut self) -> Result<Option<u8>> {
         if self.offset == self.length {
-            if self.reads == 512 {
+            if self.reads == 4096 {
                 return Err(Error::Limit);
             }
             self.reads += 1;
-            self.length = self.socket.recv(&mut self.buffer, TIMEOUT)?;
+            self.length = match self.tls {
+                Some(tls) => tls.read(&mut self.buffer)?,
+                None => self.socket.recv(&mut self.buffer, TIMEOUT)?,
+            };
             self.offset = 0;
             self.received += self.length;
-            if self.received > 96 * 1024 {
+            if self.received > 512 * 1024 {
                 return Err(Error::Limit);
             }
             if self.length == 0 {
@@ -412,7 +441,8 @@ fn read_body(reader: &mut Reader<'_>, head: &Head<'_>, body: &mut [u8]) -> Resul
 }
 
 pub struct Response {
-    storage: &'static mut [u8],
+    headers: &'static mut [u8],
+    body: &'static mut [u8],
     header_len: usize,
     body_len: usize,
     pub status: u16,
@@ -421,23 +451,30 @@ pub struct Response {
 
 impl Response {
     pub fn headers(&self) -> &[u8] {
-        &self.storage[..self.header_len]
+        &self.headers[..self.header_len]
     }
 
     pub fn body(&self) -> &[u8] {
-        &self.storage[HEADER_LIMIT..HEADER_LIMIT + self.body_len]
+        &self.body[..self.body_len]
     }
 }
 
 pub fn get(input: &str) -> Result<Response> {
     let mut url = Url::parse(input)?;
-    let pointer = crate::allocate_pages((HEADER_LIMIT + BODY_LIMIT) / crate::PAGE_SIZE)?;
+    let pointer = crate::allocate_pages(HEADER_LIMIT / crate::PAGE_SIZE)?;
     // These pages belong exclusively to this command and live until process exit.
-    let storage = unsafe { core::slice::from_raw_parts_mut(pointer, HEADER_LIMIT + BODY_LIMIT) };
+    let headers = unsafe { core::slice::from_raw_parts_mut(pointer, HEADER_LIMIT) };
+    let pointer = crate::allocate_pages(BODY_LIMIT / crate::PAGE_SIZE)?;
+    let body = unsafe { core::slice::from_raw_parts_mut(pointer, BODY_LIMIT) };
     for redirects in 0..=5 {
         let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
         let socket = Socket::new(TCP)?;
         socket.connect(peer, TIMEOUT)?;
+        let mut tls = if url.secure {
+            Some(crate::tls::Tls::open(socket.handle(), url.host.text())?)
+        } else {
+            None
+        };
         let mut request = Buffer::<1536>::default();
         write!(
             request,
@@ -445,20 +482,23 @@ pub fn get(input: &str) -> Result<Response> {
             url.target.text(),
             url.host.text()
         )?;
-        if url.port != 80 {
+        if url.port != url.default_port() {
             write!(request, ":{}", url.port)?;
         }
         request.write_str("\r\nUser-Agent: Minik/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")?;
-        socket.send_all(request.bytes(), TIMEOUT)?;
+        match &mut tls {
+            Some(tls) => tls.send_all(request.bytes())?,
+            None => socket.send_all(request.bytes(), TIMEOUT)?,
+        }
         let mut reader = Reader {
             socket: &socket,
+            tls: &mut tls,
             buffer: [0; 1024],
             offset: 0,
             length: 0,
             received: 0,
             reads: 0,
         };
-        let (headers, body) = storage.split_at_mut(HEADER_LIMIT);
         let mut header_len = read_head(&mut reader, headers)?;
         let mut head = parse_head(&headers[..header_len])?;
         let mut informational = 0;
@@ -475,15 +515,27 @@ pub fn get(input: &str) -> Result<Response> {
                 return Err(Error::Redirects);
             }
             let next = url.resolve(head.location.ok_or(Error::Response)?)?;
+            if url.secure && !next.secure {
+                return Err(Error::Downgrade);
+            }
+            if let Some(tls) = &mut tls {
+                tls.close()?;
+            }
+            drop(tls);
             socket.close()?;
             url = next;
             continue;
         }
         let status = head.status;
         let body_len = read_body(&mut reader, &head, body)?;
+        if let Some(tls) = &mut tls {
+            tls.close()?;
+        }
+        drop(tls);
         socket.close()?;
         return Ok(Response {
-            storage,
+            headers,
+            body,
             header_len,
             body_len,
             status,

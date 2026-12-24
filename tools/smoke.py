@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class Minik:
-    def __init__(self, network=True, capture="network-test.pcap", filters=()):
+    def __init__(self, network=True, capture="network-test.pcap", filters=(),
+                 cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None):
         networking = [
             "-netdev", "user,id=net0",
             "-device", "rtl8139,netdev=net0",
@@ -25,7 +26,8 @@ class Minik:
             [
                 "qemu-system-x86_64",
                 "-machine", "pc",
-                "-cpu", "qemu64,+nx",
+                "-cpu", cpu,
+                "-rtc", rtc,
                 "-m", "128M",
                 "-smp", "1",
                 "-display", "none",
@@ -35,7 +37,7 @@ class Minik:
                 "-no-reboot",
                 *networking,
                 "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
-                "-cdrom", str(ROOT / "build/minik.iso"),
+                "-cdrom", str(iso or ROOT / "build/minik.iso"),
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

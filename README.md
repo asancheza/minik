@@ -178,7 +178,8 @@ in `build/network-test.pcap`.
 
 ### DNS and sockets
 
-The six socket syscalls retain IDs 20-25 within the **34-syscall ABI**. Socket handles are
+The six socket syscalls use IDs 20-25; TLS platform services use 64-66
+(37 implemented syscalls, including descriptor calls 26-34). Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
 drop; explicit `close()` performs the TCP FIN exchange with a one-second limit.
@@ -232,7 +233,7 @@ SYN retransmission. Captures in `build/transport-test.pcap` and
 The DNS test temporarily redirects only that test container's resolver to
 its own local DNS fixture and restores the original file afterward.
 
-### HTTP and text browsing
+### HTTP, verified HTTPS, and text browsing
 
 These are small native Minik programs, not the upstream curl or a host proxy:
 
@@ -240,6 +241,8 @@ These are small native Minik programs, not the upstream curl or a host proxy:
 minik> curl -i http://example.com/
 minik> curl -o /tmp/page.html http://example.com/
 minik> browse http://example.com/
+minik> curl -i https://google.com/
+minik> browse https://google.com/
 minik> grep -ni example /tmp/page.html
 ```
 
@@ -250,8 +253,8 @@ including relative locations. `-i` includes final response headers. `-o`
 stores exact bytes in RAMFS (including headers with `-i`), limited to 4096
 bytes; an oversized download does not overwrite the destination.
 
-Responses have a 4 KiB per-header-block limit and a 32 KiB decoded body limit,
-with additional 96 KiB wire and 512 receive-call budgets per connection.
+Responses have a 4 KiB per-header-block limit and a 256 KiB decoded body limit,
+with additional 512 KiB plaintext and 4096 receive-call budgets per connection.
 Connect/send/receive each use three-second operation timeouts, not one
 end-to-end deadline. Unsupported encodings, conflicting lengths, truncation,
 invalid URLs, and capacity failures are reported. HTTP 4xx/5xx responses print
@@ -261,8 +264,8 @@ their body/status and exit with status 22.
 It skips head/script/style/comments, decodes common and ASCII numeric entities,
 and resolves supported relative HTTP links. Unsupported targets are marked
 unresolved. It is a noninteractive text viewer, not a full browser: no CSS,
-JavaScript, images, forms, cookies, or DOM. Both commands reject HTTPS
-explicitly because TLS is not available; redirects to HTTPS fail clearly.
+JavaScript, images, forms, cookies, or DOM. HTTP-to-HTTPS redirects work;
+HTTPS-to-HTTP redirects are refused, including across redirect chains.
 Console output escapes binary/control bytes rather than executing terminal
 escape sequences. Saved files and redirected/piped output retain original bytes;
 only console display gains escaping and a final newline.
@@ -321,6 +324,67 @@ are unchanged. Legacy `WRITE` now targets fd 1 (and may return a partial write);
 `READ_KEY` reads fd 0 nonblockingly, returning an error at EOF.
 The Rust runtime loops for complete output and reports diagnostics on fd 2.
 This is a Minik API, not a POSIX ABI or a PTY layer.
+
+## Verified HTTPS implementation
+
+HTTPS runs **inside the ring-3 guest**, using Mbed TLS **3.6.8 LTS** pinned at
+`82e69999f91126589a28b70dd75b69fbcabe2711`, not handwritten crypto, a host
+proxy, or insecure curl options. It supports TLS 1.2 with ECDHE-RSA/ECDHE-ECDSA
+and AES-GCM, SNI, HTTP/1.1 ALPN, mandatory chain/hostname/validity verification,
+and authenticated TLS EOF. No TLS 1.3, client certificates, AIA fetching,
+online revocation/OCSP, certificate pinning, session cache, or TLS server API.
+SHA-1 is compiled only to parse legacy root signatures; the library's default
+certificate policy still excludes SHA-1-signed leaf/intermediate certificates.
+The 3.6 maintenance window ends **28 March 2027**; upgrade before then.
+
+Public trust is Mozilla's CA bundle from certifi commit
+`bf6a4859116b0cba96673893e394298bbe529b1f` (PEM SHA-256
+`bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1`).
+The build converts the pinned PEM to immutable DER with no runtime downloads.
+The upstream Apache-2.0-option Mbed TLS license, MPL-2.0 root notice, and
+`user/tls/NOTICE` accompany the ISO and built user binaries. For updates,
+review upstream security/root changes, update the exact Dockerfile pins and
+notice, rebuild the toolchain and ISO, and rerun guest checks.
+
+The kernel adds `UNIX_TIME` (64, UTC epoch seconds), `RANDOM_BYTES` (65,
+RDI=checked writable pointer, RSI=1..256 bytes, returns byte count), and
+`MONOTONIC_MS` (66). `UNAVAILABLE` (-23) reports missing platform services.
+RTC reads require a stable, valid battery-backed QEMU PC CMOS date, century
+register 0x32, and year 2000..2099. Set the virtual RTC to **UTC**. Hardware
+`RDRAND` is CPUID-checked and retried at most ten times per word; there is no
+time seed or fallback. Mbed TLS seeds its CTR-DRBG from this service. QEMU
+uses `-cpu qemu64,+nx,+rdrand -rtc base=utc`; its TCG RDRAND implementation uses
+the host's cryptographic random source. The hypervisor, CPU entropy source,
+RTC configuration, and host remain trusted; there is no authenticated time
+sync or defense against a malicious host. Missing entropy/time fails closed.
+
+A fixed 512 KiB library arena is reused and erased per TLS connection; roots
+are parsed without copying DER. The 256 KiB body uses a separate 64-page
+allocation plus one header page. The 512-owned-frame process limit, 64 KiB
+stack, 64-page allocation limit, and 16 MiB heap range are **unchanged**.
+TLS additionally limits each connection to 1 MiB transport bytes, 8192 I/O
+callbacks, and 60 seconds measured by the monotonic clock (a blocking syscall
+may add up to three seconds). Connect/DNS have their existing separate limits.
+There is no full-command deadline across all redirects. Oversized responses
+fail explicitly; nothing is silently truncated. Large modern pages may still
+exceed these bounds, and Google is a text view, not a functional search UI.
+
+`make check` adds `tools/tls.py`: real QEMU handshakes against disposable
+local certificates, production-root rejection of the test CA, wrong host,
+expired/future certificates, fragmented records, authenticated/abrupt EOF,
+redirects, exact 256 KiB bodies, overflow, cleanup, and unavailable entropy/RTC.
+It builds `build/tls-test.iso` with an isolated target/trust bundle, never
+modifies `build/minik.iso`, and runs with Docker `--network none`.
+For an optional actual public check, after building the ISO:
+
+```sh
+docker run --rm --network bridge -v "$PWD:/work" minik-dev python3 tools/tls-public.py
+```
+
+This separately exercises both guest `curl` and `browse` against
+`https://google.com/` and saves `build/tls-public.log`/`.pcap`. Public
+connectivity and returned content depend on Google, Docker, and host policy;
+they are not prerequisites for deterministic checks.
 
 ## Text utilities and the visual explorer
 

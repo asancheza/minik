@@ -13,6 +13,7 @@ pub mod http;
 pub mod shell;
 pub mod terminal;
 pub mod text;
+mod tls;
 
 pub type Result<T> = core::result::Result<T, i64>;
 
@@ -470,6 +471,7 @@ pub fn error_message(error: i64) -> &'static str {
         BAD_FD => "invalid descriptor or access mode",
         BROKEN_PIPE => "broken pipe",
         NO_FDS => "descriptor or pipe capacity exhausted",
+        UNAVAILABLE => "required platform service unavailable",
         _ => "unknown error",
     }
 }

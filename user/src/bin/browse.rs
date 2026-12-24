@@ -8,7 +8,7 @@ fn main() -> i32 {
     let args = os::require(os::args(&mut buffer), "browse: args");
     let mut parts = args.split_whitespace().skip(1);
     let Some(url) = parts.next().filter(|_| parts.next().is_none()) else {
-        os::println!("usage: browse http://HOST[:PORT]/PATH");
+        os::println!("usage: browse http[s]://HOST[:PORT]/PATH");
         return 2;
     };
     match os::http::get(url) {

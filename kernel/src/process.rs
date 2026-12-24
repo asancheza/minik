@@ -378,6 +378,24 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             }
         },
         YIELD => Ok(0),
+        UNIX_TIME => crate::security::unix_time(),
+        MONOTONIC_MS => Ok(crate::clock::millis() as i64),
+        RANDOM_BYTES => {
+            let mut bytes = [0; 256];
+            let length = usize::try_from(b).map_err(|_| TOO_LARGE)?;
+            let bytes = bytes
+                .get_mut(..length)
+                .filter(|b| !b.is_empty())
+                .ok_or(INVALID)?;
+            unsafe {
+                PROCESSES[CURRENT].space.check_write(a, length)?;
+            }
+            crate::security::random(bytes)?;
+            unsafe {
+                PROCESSES[CURRENT].space.write(a, bytes)?;
+            }
+            Ok(length as i64)
+        }
         READ_DIR => {
             let path = read_text(a, b, &mut path_buffer)?;
             if let Some(entry) = fs::read_dir(path, c as usize)? {

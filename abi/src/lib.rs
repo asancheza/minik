@@ -34,6 +34,9 @@ pub const FD_PIPE: u64 = 31;
 pub const SPAWN_IO: u64 = 32;
 pub const FD_SEEK: u64 = 33;
 pub const FD_CONSOLE: u64 = 34;
+pub const UNIX_TIME: u64 = 64;
+pub const RANDOM_BYTES: u64 = 65;
+pub const MONOTONIC_MS: u64 = 66;
 
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
@@ -72,6 +75,7 @@ pub const CONNECTION_REFUSED: i64 = -19;
 pub const CONNECTION_RESET: i64 = -20;
 pub const DNS_ERROR: i64 = -21;
 pub const DNS_NOT_FOUND: i64 = -22;
+pub const UNAVAILABLE: i64 = -23;
 
 pub const MAX_PATH: usize = 128;
 pub const MAX_ARGS: usize = 256;

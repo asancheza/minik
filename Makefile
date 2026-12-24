@@ -3,10 +3,12 @@ IMAGE := minik-dev
 DOCKER_NETWORK ?= bridge
 TARGET := x86_64-unknown-none
 OUT := target/$(TARGET)/release
+ISO_ROOT ?= build/iso
+ISO ?= build/minik.iso
 USER_FLAGS := -C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes
 KERNEL_FLAGS := -C link-arg=-Tkernel/linker.ld -C relocation-model=static -C code-model=kernel -C no-redzone=yes
 DOCKER := docker run --rm --network none -v "$(CURDIR):/work" $(IMAGE)
-QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx -m 128M -smp 1 \
+QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 128M -smp 1 \
 	-display none -chardev stdio,id=console,signal=off,mux=on \
 	-serial chardev:console -monitor none -no-reboot \
 	-netdev user,id=net0 -device rtl8139,netdev=net0 \
@@ -32,19 +34,26 @@ fmt: docker-image
 	$(DOCKER) cargo fmt --all
 
 image:
-	mkdir -p build/iso/boot/limine
+	@if [ -n "$(MINIK_TLS_TEST_CA)" ]; then \
+		test "$(ISO)" != build/minik.iso && test "$(ISO_ROOT)" != build/iso || \
+		{ echo "Test trust requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
+	mkdir -p $(ISO_ROOT)/boot/limine
 	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-user --bins
 	$(MAKE) python
 	MINIK_USER_DIR="$(CURDIR)/$(OUT)" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel
-	cp $(OUT)/minik-kernel build/iso/boot/minik
-	cp boot/limine.conf build/iso/boot/limine/limine.conf
-	cp user/micropython/LICENSE build/iso/MICROPYTHON-LICENSE.txt
-	cp /opt/limine/limine-bios.sys /opt/limine/limine-bios-cd.bin /opt/limine/limine-uefi-cd.bin build/iso/boot/limine/
+	cp $(OUT)/minik-kernel $(ISO_ROOT)/boot/minik
+	cp boot/limine.conf $(ISO_ROOT)/boot/limine/limine.conf
+	cp user/micropython/LICENSE $(ISO_ROOT)/MICROPYTHON-LICENSE.txt
+	cp /opt/mbedtls/LICENSE $(ISO_ROOT)/MBEDTLS-LICENSE.txt
+	cp /opt/certifi/LICENSE $(ISO_ROOT)/MOZILLA-ROOTS-LICENSE.txt
+	cp user/tls/NOTICE $(ISO_ROOT)/TLS-NOTICE.txt
+	cp $(ISO_ROOT)/MBEDTLS-LICENSE.txt $(ISO_ROOT)/MOZILLA-ROOTS-LICENSE.txt $(ISO_ROOT)/TLS-NOTICE.txt $(OUT)/
+	cp /opt/limine/limine-bios.sys /opt/limine/limine-bios-cd.bin /opt/limine/limine-uefi-cd.bin $(ISO_ROOT)/boot/limine/
 	xorriso -as mkisofs -quiet -b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part \
-		--efi-boot-image --protective-msdos-label build/iso -o build/minik.iso
-	/opt/limine/limine bios-install build/minik.iso
+		--efi-boot-image --protective-msdos-label $(ISO_ROOT) -o $(ISO)
+	/opt/limine/limine bios-install $(ISO)
 
 boot: image
 	@$(QEMU); result=$$?; test $$result -eq 0 -o $$result -eq 33
@@ -55,6 +64,7 @@ check: image
 	python3 tools/python-smoke.py
 	python3 tools/commands.py
 	python3 tools/io.py
+	python3 tools/tls.py
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

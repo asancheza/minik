@@ -73,7 +73,7 @@ class Handler(socketserver.BaseRequestHandler):
             b"/exact-file": response(b"a" * 4096),
             b"/large-file": response(b"b" * 4097),
             b"/limit": response(b"z" * 32768),
-            b"/over-limit": response(b"z" * 32769),
+            b"/over-limit": response(b"z" * 262145),
             b"/binary": response(b"before\x1b[2J\x00\xffafter"),
             b"/close": b"HTTP/1.0 200 OK\r\n\r\nEOF body",
             b"/keep": response(b"length without EOF"),
@@ -84,7 +84,7 @@ class Handler(socketserver.BaseRequestHandler):
             b"/dir/start": response(b"", b"307 Temporary Redirect", b"Location: ../length?from=relative\r\n"),
             b"/absolute": response(b"", b"301 Moved", b"Location: http://minik.test:" + port + b"/length\r\n"),
             b"/loop": response(b"", b"302 Found", b"Location: /loop\r\n"),
-            b"/https": response(b"", b"302 Found", b"Location: https://example.com/\r\n"),
+            b"/https": response(b"", b"302 Found", b"Location: https://minik.test:1/\r\n"),
             b"/bad": b"NOT HTTP\r\n\r\n",
             b"/duplicate": b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx",
             b"/conflict": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n",
@@ -275,11 +275,11 @@ def main():
                                 ("/short", "truncated"), ("/big-head", "budget exceeded"),
                                 ("/over-limit", "budget exceeded"), ("/bad-chunk", "malformed"),
                                 ("/short-chunk", "truncated"), ("/trailer", "malformed"),
-                                ("/loop", "too many HTTP redirects"), ("/https", "TLS is not available")):
+                                ("/loop", "too many HTTP redirects"), ("/https", "connection refused")):
                 output = guest.command(f"curl {base}{path}")
                 contains(output, error)
                 contains(output, "sh: exit status 1")
-            for url in ("https://example.com/", "http://user:pass@example.com/", "http://host:0/",
+            for url in ("http://user:pass@example.com/", "http://host:0/",
                         "http://[::1]/", "http://host:99999/", "ftp://example.com/"):
                 contains(guest.command(f"curl {url}"), "sh: exit status 1")
             text_commands(guest, base)

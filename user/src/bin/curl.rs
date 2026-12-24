@@ -27,7 +27,7 @@ fn main() -> i32 {
         }
     }
     let Some(url) = parts.next().filter(|_| parts.next().is_none()) else {
-        os::eprintln!("usage: curl [-i] [-o /PATH] http://HOST[:PORT]/PATH");
+        os::eprintln!("usage: curl [-i] [-o /PATH] http[s]://HOST[:PORT]/PATH");
         return 2;
     };
     match os::http::get(url) {

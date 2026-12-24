@@ -21,6 +21,41 @@ fn main() -> i32 {
             os::require(os::spawn("probe child"), "probe: orphan child");
             return 0;
         }
+        Some("security") => {
+            let time = unsafe { os::raw_syscall(os::UNIX_TIME, 0, 0, 0, 0) };
+            let mut first = [0u8; 32];
+            let mut second = [0u8; 32];
+            let random = |data: &mut [u8]| unsafe {
+                os::raw_syscall(
+                    os::RANDOM_BYTES,
+                    data.as_mut_ptr() as u64,
+                    data.len() as u64,
+                    0,
+                    0,
+                )
+            };
+            let a = random(&mut first);
+            let b = random(&mut second);
+            if a == os::UNAVAILABLE || b == os::UNAVAILABLE {
+                os::println!("probe: entropy unavailable");
+                return 0;
+            }
+            check(a == 32 && b == 32 && first != second, "entropy service");
+            let bad = unsafe { os::raw_syscall(os::RANDOM_BYTES, 0xffff_ffff_8000_0000, 32, 0, 0) };
+            let readonly = unsafe { os::raw_syscall(os::RANDOM_BYTES, 0x400000, 32, 0, 0) };
+            let empty = unsafe { os::raw_syscall(os::RANDOM_BYTES, 0, 0, 0, 0) };
+            let large = unsafe { os::raw_syscall(os::RANDOM_BYTES, 0, 257, 0, 0) };
+            check(
+                [bad, readonly, empty, large] == [os::INVALID; 4],
+                "entropy bounds",
+            );
+            if time < 0 {
+                os::println!("probe: UTC clock unavailable ({})", time);
+            } else {
+                os::println!("probe: UTC {} entropy and pointer bounds OK", time);
+            }
+            return 0;
+        }
         _ => {}
     }
 

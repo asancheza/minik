@@ -13,6 +13,7 @@ mod memory;
 mod net;
 mod process;
 mod rtl8139;
+mod security;
 mod serial;
 mod socket;
 

@@ -1,0 +1,23 @@
+Minik TLS integration
+
+Mbed TLS 3.6.8 LTS
+https://github.com/Mbed-TLS/mbedtls
+Commit: 82e69999f91126589a28b70dd75b69fbcabe2711
+Copyright The Mbed TLS Contributors
+SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
+Minik uses the Apache-2.0 option. Unmodified upstream sources are compiled
+with Minik's freestanding configuration and bridge. See MBEDTLS-LICENSE.txt.
+The 3.6 LTS maintenance window ends 28 March 2027; upgrade before that date.
+
+Mozilla CA certificates distributed by certifi
+https://github.com/certifi/python-certifi
+Commit: bf6a4859116b0cba96673893e394298bbe529b1f
+SPDX-License-Identifier: MPL-2.0
+See MOZILLA-ROOTS-LICENSE.txt. roots.py losslessly converts the pinned PEM
+certificates to DER; original PEM source remains in the pinned repository.
+No test certificate or private key is in the production trust bundle.
+
+No automatic trust update is performed. Review upstream releases/security
+advisories and Mozilla root changes, update the exact Dockerfile pins and
+this notice, rebuild the toolchain and ISO, and rerun all guest tests.
+The build image retains both upstream source trees and license files.
