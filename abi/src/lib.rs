@@ -68,6 +68,7 @@ pub const BROKEN_PIPE: i64 = -25;
 pub const NO_FDS: i64 = -26;
 pub const STORAGE_INFO: u64 = 80;
 pub const STORAGE_FLUSH: u64 = 81;
+pub const FILE_LIMIT: u64 = 112;
 pub const IDENTITY: u64 = 128;
 pub const SET_IDENTITY: u64 = 129;
 pub const STAT: u64 = 130;

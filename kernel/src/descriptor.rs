@@ -340,7 +340,7 @@ pub fn seek(table: &Table, fd: u64, offset: i64, whence: u64) -> Result<i64, i64
             return Err(INVALID);
         }
         // Bound positions so offset arithmetic cannot overflow, including on embedded ELFs.
-        if position as u64 > fs::size(node)?.max(FILE_CAPACITY) as u64 {
+        if position as u64 > fs::capacity(node)? as u64 {
             return Err(TOO_LARGE);
         }
         d.offset = position as usize;

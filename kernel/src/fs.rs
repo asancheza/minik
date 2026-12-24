@@ -218,16 +218,80 @@ pub fn read(path: &str, output: &mut [u8]) -> Result<usize, i64> {
     }
 }
 
-pub fn executable(path: &str) -> Result<&'static [u8], i64> {
+pub enum Executable {
+    Embedded(&'static [u8]),
+    Disk(usize),
+}
+
+impl Executable {
+    pub fn len(&self) -> Result<usize, i64> {
+        match self {
+            Self::Embedded(bytes) => Ok(bytes.len()),
+            Self::Disk(index) => crate::storage::size(*index),
+        }
+    }
+
+    pub fn read(&self, offset: usize, output: &mut [u8]) -> Result<(), i64> {
+        let end = offset.checked_add(output.len()).ok_or(INVALID)?;
+        if end > self.len()? {
+            return Err(INVALID);
+        }
+        match self {
+            Self::Embedded(bytes) => output.copy_from_slice(&bytes[offset..end]),
+            Self::Disk(index) => {
+                if crate::storage::read_at(*index, offset, output)? != output.len() {
+                    return Err(INVALID);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn executable(path: &str) -> Result<Executable, i64> {
     validate(path)?;
     if path == "/data" || path.starts_with("/data/") {
         let index = persistent(path)?;
         crate::access::check(&crate::storage::stat(index)?, 1)?;
-        return Err(INVALID);
+        crate::storage::size(index)?;
+        return Ok(Executable::Disk(index));
     }
     let index = lookup(path)?;
     crate::access::check(&stat_node(index)?, 1)?;
-    unsafe { NODES[index].executable.ok_or(INVALID) }
+    unsafe {
+        NODES[index]
+            .executable
+            .map(Executable::Embedded)
+            .ok_or(INVALID)
+    }
+}
+
+pub fn capacity(index: usize) -> Result<usize, i64> {
+    size(index)?;
+    if index >= MAX_NODES {
+        crate::storage::capacity()
+    } else {
+        Ok(FILE_CAPACITY.max(size(index)?))
+    }
+}
+
+pub fn path_capacity(path: &str) -> Result<usize, i64> {
+    match stat(path) {
+        Ok(stat) => capacity(stat.node as usize),
+        Err(NOT_FOUND) => {
+            let (parent, _) = path.rsplit_once('/').ok_or(INVALID)?;
+            let parent = stat(if parent.is_empty() { "/" } else { parent })?;
+            if parent.kind != 1 {
+                return Err(NOT_DIR);
+            }
+            if parent.node >= MAX_NODES as u64 {
+                crate::storage::capacity()
+            } else {
+                Ok(FILE_CAPACITY)
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn write(path: &str, data: &[u8]) -> Result<(), i64> {

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Exclusively create a MinikFS provisioning image, never format an existing file."""
 import argparse
+import os
 from pathlib import Path
 
-SECTORS = 261
+SECTORS = 131078
 
 
-def provision(path):
+def provision(path, version=3):
     with Path(path).open("xb") as image:
         image.write(b"MINIKNEW")
-        image.truncate(SECTORS * 512)
+        image.truncate((261 if version == 2 else SECTORS) * 512)
+        image.flush()
+        os.fsync(image.fileno())
 
 
 def main():
@@ -18,7 +21,6 @@ def main():
     parser.add_argument("--if-missing", action="store_true")
     args = parser.parse_args()
     # lexists also rejects dangling symlinks. Do not follow an existing path.
-    import os
     if args.if_missing and os.path.lexists(args.image):
         if not args.image.is_file() or args.image.is_symlink():
             parser.error("existing disk must be a regular file, not a symlink")

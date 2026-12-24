@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline MinikFS v1 -> v2 copy. Never write the source or replace an output."""
+"""Validate/copy MinikFS v1/v2/v3 to a NEW v3 image, optionally install files."""
 import argparse
 import os
 from pathlib import Path
@@ -9,6 +9,9 @@ NODES = 32
 DATA = 2560
 CAPACITY = 4096
 BYTES = 261 * 512
+LARGE_CAPACITY = 2 * 1024 * 1024
+METADATA = DATA + NODES * 16
+LARGE_BYTES = METADATA + NODES * LARGE_CAPACITY
 
 
 def checksum(data):
@@ -18,33 +21,47 @@ def checksum(data):
     return value
 
 
-def validate_v1(image):
+def validate_image(image):
     """Same strict structural contract as the guest; no repairing or guessing."""
-    if len(image) < BYTES or image[:8] != b"MINIKFS\0":
+    if len(image) < 512 or image[:8] != b"MINIKFS\0":
         raise ValueError("not a complete MinikFS image")
-    if struct.unpack_from("<6I", image, 8) != (1, 512, 261, 32, 4096, 1):
-        raise ValueError("requires a clean, supported v1 image")
+    version = struct.unpack_from("<I", image, 8)[0]
+    capacity = LARGE_CAPACITY if version == 3 else CAPACITY
+    size = LARGE_BYTES if version == 3 else BYTES
+    if (version not in (1, 2, 3) or len(image) < size
+            or struct.unpack_from("<5I", image, 12) != (512, size // 512, 32, capacity, 1)):
+        raise ValueError("requires a complete, clean, supported image")
     generation, stored = struct.unpack_from("<QQ", image, 32)
     if not 0 < generation < (1 << 64) - 1 or any(image[48:512]):
         raise ValueError("invalid generation or reserved header")
-    if stored != checksum(image[512:BYTES]):
+    if stored != checksum(image[512:METADATA if version == 3 else BYTES]):
         raise ValueError("payload checksum mismatch")
     nodes = []
     unused = False
     for index in range(NODES):
         record = image[512 + index * 64:512 + (index + 1) * 64]
-        data = image[DATA + index * CAPACITY:DATA + (index + 1) * CAPACITY]
+        start = (METADATA if version == 3 else DATA) + index * capacity
+        data = image[start:start + capacity]
         kind, length, parent, size = struct.unpack_from("<BBHI", record)
         if kind == 0:
             unused = True
-            if index == 0 or any(record) or any(data):
+            if (index == 0 or any(record) or (version != 3 and any(data))
+                    or (version >= 2 and any(image[DATA + index * 16:DATA + (index + 1) * 16]))):
                 raise ValueError("invalid unused node")
             nodes.append(None)
             continue
-        if (unused or kind not in (1, 2) or length >= 48 or size > CAPACITY
-                or any(record[8 + length:]) or any(data[size:])
+        if (unused or kind not in (1, 2) or length >= 48 or size > capacity
+                or any(record[8 + length:56 if version == 3 else 64])
+                or (version != 3 and any(data[NODES * 16 if index == 0 and version == 2 else size:]))
                 or (kind == 2 and size != 0)):
             raise ValueError("invalid node record or extent")
+        if version == 3 and struct.unpack_from("<Q", record, 56)[0] != (
+                checksum(data[:size]) if kind == 1 else 0):
+            raise ValueError("file checksum mismatch")
+        if version >= 2:
+            uid, gid, mode, reserved = struct.unpack_from("<4I", image, DATA + index * 16)
+            if mode & ~0o777 or reserved:
+                raise ValueError("invalid attributes")
         name = bytes(record[8:8 + length])
         name.decode("utf-8", errors="strict")
         if index == 0:
@@ -64,18 +81,95 @@ def validate_v1(image):
     return nodes
 
 
-def upgrade(source, output):
+def validate_v1(image):
+    if len(image) < 512 or struct.unpack_from("<I", image, 8)[0] != 1:
+        raise ValueError("requires a v1 image")
+    return validate_image(image)
+
+
+def upgrade(source, output, version=3, additions=()):
     source, output = Path(source), Path(output)
+    if source.is_symlink() or not source.is_file():
+        raise ValueError("source must be a regular image file, not a symlink or device")
     original = source.read_bytes()
-    nodes = validate_v1(original)
-    converted = bytearray(original)
-    struct.pack_into("<I", converted, 8, 2)
-    struct.pack_into("<Q", converted, 32, struct.unpack_from("<Q", original, 32)[0] + 1)
+    nodes = validate_image(original)
+    old_version = struct.unpack_from("<I", original, 8)[0]
+    if version == 2 and old_version != 1:
+        raise ValueError("v2 conversion only supports v1 sources")
+    capacity = LARGE_CAPACITY if version == 3 else CAPACITY
+    data_start = METADATA if version == 3 else DATA
+    converted = bytearray(LARGE_BYTES if version == 3 else BYTES)
+    converted[:DATA] = original[:DATA]
+    struct.pack_into("<6I", converted, 8, version, 512, len(converted) // 512, NODES, capacity, 1)
+    generation = struct.unpack_from("<Q", original, 32)[0] + 1
+    if generation >= (1 << 64) - 1:
+        raise ValueError("generation exhausted")
+    struct.pack_into("<Q", converted, 32, generation)
     for index, node in enumerate(nodes):
         if node is not None:
-            struct.pack_into("<4I", converted, DATA + index * 16,
-                             0, 0, 0o755 if node[0] == 2 else 0o644, 0)
-    struct.pack_into("<Q", converted, 40, checksum(converted[512:BYTES]))
+            if old_version >= 2:
+                converted[DATA + index * 16:DATA + (index + 1) * 16] = original[
+                    DATA + index * 16:DATA + (index + 1) * 16]
+            else:
+                struct.pack_into("<4I", converted, DATA + index * 16,
+                                 0, 0, 0o755 if node[0] == 2 else 0o644, 0)
+            if node[0] == 1:
+                length = struct.unpack_from("<I", original, 512 + index * 64 + 4)[0]
+                start = (METADATA if old_version == 3 else DATA) + index * (
+                    LARGE_CAPACITY if old_version == 3 else CAPACITY)
+                contents = original[start:start + length]
+                target = data_start + index * capacity
+                converted[target:target + length] = contents
+                if version == 3:
+                    struct.pack_into("<Q", converted, 512 + index * 64 + 56, checksum(contents))
+    for specification in additions:
+        if version != 3:
+            raise ValueError("file installation requires v3")
+        path, host = specification.split("=", 1)
+        encoded = path.encode()
+        if not path.startswith("/data/") or len(encoded) > 128:
+            raise ValueError("installation path must be under /data and at most 128 bytes")
+        parent = 0
+        parts = path[len("/data/"):].split("/")
+        for ordinal, part in enumerate(parts):
+            name = part.encode()
+            if not name or len(name) >= 48 or name in (b".", b"..") or b"\0" in name:
+                raise ValueError("invalid path component")
+            final = ordinal == len(parts) - 1
+            existing = next((i for i, n in enumerate(nodes) if n and n[1] == parent
+                             and n[2] == name and i != 0), None)
+            if existing is not None:
+                if final or nodes[existing][0] != 2:
+                    raise ValueError(f"refusing to overwrite {path}")
+                parent = existing
+                continue
+            try:
+                index = nodes.index(None)
+            except ValueError as error:
+                raise ValueError("filesystem node table full") from error
+            contents = b""
+            if final:
+                host_path = Path(host)
+                if host_path.is_symlink() or not host_path.is_file():
+                    raise ValueError("installed input must be a regular file, not a symlink or device")
+                if host_path.stat().st_size > capacity:
+                    raise ValueError("file exceeds 2MiB persistent capacity")
+                contents = host_path.read_bytes()
+                if len(contents) > capacity:
+                    raise ValueError("file grew beyond persistent capacity while reading")
+            kind = 1 if final else 2
+            nodes[index] = (kind, parent, name, b"")
+            offset = 512 + index * 64
+            struct.pack_into("<BBHI", converted, offset, kind, len(name), parent, len(contents))
+            converted[offset + 8:offset + 8 + len(name)] = name
+            struct.pack_into("<4I", converted, DATA + index * 16, 0, 0, 0o755, 0)
+            if final:
+                target = data_start + index * capacity
+                converted[target:target + len(contents)] = contents
+                struct.pack_into("<Q", converted, offset + 56, checksum(contents))
+            parent = index
+    struct.pack_into("<Q", converted, 40, checksum(converted[512:METADATA if version == 3 else BYTES]))
+    validate_image(converted)
     with output.open("xb") as image:
         image.write(converted)
         image.flush()
@@ -85,15 +179,19 @@ def upgrade(source, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="stopped guest's v1 image; retained as backup")
-    parser.add_argument("output", type=Path, help="new v2 path; must not exist")
+    parser.add_argument("source", type=Path, help="stopped guest's image; retained unchanged")
+    parser.add_argument("output", type=Path, help="new v3 path; must not exist")
+    parser.add_argument("--add", action="append", default=[], metavar="/data/PATH=HOST_FILE",
+                        help="install a new root-owned mode-755 file; may repeat, never overwrite")
+    parser.add_argument("--format", type=int, choices=(2, 3), default=3)
     args = parser.parse_args()
     try:
-        upgrade(args.source, args.output)
+        upgrade(args.source, args.output, args.format, args.add)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Upgrade failed: {error}\n")
     print(f"Created {args.output}; original backup remains unchanged at {args.source}. "
-          "Owners are root:root; directories 755, files 644. Boot/verify the copy before use.")
+          "Existing owners/modes retained (v1 gets root:root, 755/644). "
+          "New installed files are root:root 755. Boot/verify the copy before use.")
 
 
 if __name__ == "__main__":

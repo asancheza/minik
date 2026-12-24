@@ -80,6 +80,22 @@ check: image
 	python3 tools/tls.py
 	python3 tools/storage.py
 	python3 tools/groups.py
+	python3 tools/disk-exec.py
+
+.PHONY: disk-examples
+disk-examples:
+	mkdir -p build/disk-examples
+	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+		-fno-pie -no-pie -mno-red-zone -O2 -Wl,--build-id=none,-T,user/linker.ld \
+		user/examples/disk-hello.c -o build/disk-examples/hello-c
+	@for program in cat probe control fault; do \
+		x86_64-linux-gnu-strip -o build/disk-examples/$$program $(OUT)/$$program || exit; done
+	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+		-fno-pie -no-pie -mno-red-zone -O2 -DTEST_NX -Wl,--build-id=none,-T,user/linker.ld \
+		user/examples/disk-hello.c -o build/disk-examples/nx
+	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+		-fno-pie -no-pie -mno-red-zone -O2 -DTEST_TEXT -Wl,--build-id=none,-T,user/linker.ld \
+		user/examples/disk-hello.c -o build/disk-examples/text
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

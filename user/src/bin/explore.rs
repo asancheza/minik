@@ -25,6 +25,7 @@ struct Explorer {
     mode: Mode,
     preview: [u8; os::FILE_CAPACITY],
     preview_len: usize,
+    preview_truncated: bool,
     preview_lines: usize,
     scroll: usize,
     status: Buffer<160>,
@@ -117,9 +118,7 @@ impl Explorer {
         if entry.kind == 1 {
             self.directory(target.text())?;
         } else {
-            if entry.size > os::FILE_CAPACITY as u64 {
-                return Err(os::TOO_LARGE);
-            }
+            self.preview_truncated = entry.size > self.preview.len() as u64;
             self.preview_len = os::read_file(target.text(), &mut self.preview)?;
             self.preview_lines = preview_lines(&self.preview[..self.preview_len], |_| {});
             self.scroll = 0;
@@ -201,7 +200,14 @@ impl Explorer {
             )?;
             row(
                 &mut frame,
-                format_args!("Text preview | control/non-ASCII bytes shown as dots"),
+                format_args!(
+                    "Text preview{} | control/non-ASCII bytes shown as dots",
+                    if self.preview_truncated {
+                        " (first 4096 bytes; truncated)"
+                    } else {
+                        ""
+                    }
+                ),
             )?;
         } else {
             row(&mut frame, format_args!("Directory: {}", self.path.text()))?;
@@ -318,6 +324,7 @@ fn run(start: &str, processes: bool) -> os::Result<()> {
         mode: Mode::Files,
         preview: [0; os::FILE_CAPACITY],
         preview_len: 0,
+        preview_truncated: false,
         preview_lines: 0,
         scroll: 0,
         status: Buffer::default(),

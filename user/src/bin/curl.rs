@@ -35,18 +35,21 @@ fn main() -> i32 {
             if let Some(path) = output {
                 let headers = if include { response.headers() } else { &[] };
                 let length = headers.len() + response.body().len();
-                if length > os::FILE_CAPACITY {
-                    os::eprintln!("curl: output exceeds the RAMFS 4096-byte file limit");
+                let limit = os::require(os::file_limit(path), "curl: output capacity");
+                if length > limit {
+                    os::eprintln!("curl: output exceeds the {}-byte file limit", limit);
                     return 1;
                 }
-                let mut file = [0; os::FILE_CAPACITY];
-                file[..headers.len()].copy_from_slice(headers);
-                file[headers.len()..length].copy_from_slice(response.body());
-                match os::create(path, false) {
-                    Ok(()) | Err(os::EXISTS) => {}
-                    Err(error) => os::fail("curl: create", error),
+                let fd = os::require(
+                    os::open(path, os::OPEN_WRITE | os::OPEN_CREATE | os::OPEN_TRUNCATE),
+                    "curl: create",
+                );
+                for bytes in [headers, response.body()] {
+                    for chunk in bytes.chunks(os::FILE_CAPACITY) {
+                        os::require(os::write_all(fd, chunk), "curl: save");
+                    }
                 }
-                os::require(os::write_file(path, &file[..length]), "curl: save");
+                os::require(os::close(fd), "curl: close");
                 os::println!("curl: saved {} bytes to {}", length, path);
             } else {
                 if include {

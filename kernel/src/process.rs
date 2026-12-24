@@ -128,10 +128,15 @@ fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
         .map_err(|_| INVALID)
 }
 
-fn elf_load(space: &mut AddressSpace, data: &[u8]) -> Result<u64, i64> {
+fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64, i64> {
+    let mut data = [0; 64];
+    executable.read(0, &mut data)?;
+    let data = &data[..];
     if data.get(..7) != Some(b"\x7fELF\x02\x01\x01")
         || u16::from_le_bytes(field(data, 16)?) != 2
         || u16::from_le_bytes(field(data, 18)?) != 62
+        || u32::from_le_bytes(field(data, 20)?) != 1
+        || u16::from_le_bytes(field(data, 52)?) != 64
         || u16::from_le_bytes(field(data, 54)?) != 56
     {
         return Err(INVALID);
@@ -142,13 +147,20 @@ fn elf_load(space: &mut AddressSpace, data: &[u8]) -> Result<u64, i64> {
     if count == 0 || count > 16 {
         return Err(INVALID);
     }
+    if offset.checked_add(count * 56).ok_or(INVALID)? > executable.len()? {
+        return Err(INVALID);
+    }
     let mut valid_entry = false;
     for index in 0..count {
         let header = offset.checked_add(index * 56).ok_or(INVALID)?;
-        let header = data
-            .get(header..header.checked_add(56).ok_or(INVALID)?)
-            .ok_or(INVALID)?;
-        if u32::from_le_bytes(field(header, 0)?) != 1 {
+        let mut bytes = [0; 56];
+        executable.read(header, &mut bytes)?;
+        let header = &bytes[..];
+        let kind = u32::from_le_bytes(field(header, 0)?);
+        if kind == 2 || kind == 3 {
+            return Err(INVALID);
+        }
+        if kind != 1 {
             continue;
         }
         let flags = u32::from_le_bytes(field(header, 4)?);
@@ -156,16 +168,20 @@ fn elf_load(space: &mut AddressSpace, data: &[u8]) -> Result<u64, i64> {
         let address = u64::from_le_bytes(field(header, 16)?);
         let file_size = u64::from_le_bytes(field(header, 32)?);
         let mem_size = u64::from_le_bytes(field(header, 40)?);
+        let alignment = u64::from_le_bytes(field(header, 48)?);
         if file_size > mem_size
+            || flags & !7 != 0
             || flags & 3 == 3
+            || alignment > 1
+                && (!alignment.is_power_of_two() || address % alignment != file_offset % alignment)
             || address < 0x400000
             || address.checked_add(mem_size).ok_or(INVALID)? > 0x1000000
         {
             return Err(INVALID);
         }
-        let contents = data
-            .get(file_offset as usize..file_offset.checked_add(file_size).ok_or(INVALID)? as usize)
-            .ok_or(INVALID)?;
+        if file_offset.checked_add(file_size).ok_or(INVALID)? > executable.len()? as u64 {
+            return Err(INVALID);
+        }
         if mem_size == 0 {
             continue;
         }
@@ -175,12 +191,15 @@ fn elf_load(space: &mut AddressSpace, data: &[u8]) -> Result<u64, i64> {
             space.map(page, flags & 2 != 0, flags & 1 != 0)?;
         }
         let mut copied = 0;
-        while copied < contents.len() {
+        let mut contents = [0; PAGE_SIZE];
+        while copied < file_size as usize {
             let destination = address + copied as u64;
-            let chunk = (PAGE_SIZE - destination as usize % PAGE_SIZE).min(contents.len() - copied);
+            let chunk =
+                (PAGE_SIZE - destination as usize % PAGE_SIZE).min(file_size as usize - copied);
+            executable.read(file_offset as usize + copied, &mut contents[..chunk])?;
             unsafe {
                 ptr::copy_nonoverlapping(
-                    contents.as_ptr().add(copied),
+                    contents.as_ptr(),
                     memory::direct(space.translate(destination, false)?),
                     chunk,
                 );
@@ -265,7 +284,7 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
         let loaded = process
             .space
             .create()
-            .and_then(|()| elf_load(&mut process.space, executable));
+            .and_then(|()| elf_load(&mut process.space, &executable));
         let entry = match loaded {
             Ok(entry) => entry,
             Err(error) => {
@@ -822,6 +841,10 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             }
             log!("minik: halted\n");
             arch::poweroff()
+        }
+        FILE_LIMIT => {
+            let path = read_text(a, b, &mut path_buffer)?;
+            Ok(fs::path_capacity(path)? as i64)
         }
         STORAGE_INFO => {
             write_value(a, &crate::storage::info())?;

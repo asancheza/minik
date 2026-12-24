@@ -1,4 +1,4 @@
-//! MinikFS v2: ownership table in the root's unused extent; v1 mounts read-only.
+//! MinikFS v3 streams fixed extents; v1/v2 retain their original bounded backend.
 use crate::block;
 use minik_abi::{
     DirectoryEntry, FileStat, Identity, StorageInfo, DISK_FULL, EXISTS, FILE_CAPACITY, FS_CORRUPT,
@@ -10,6 +10,9 @@ const RECORD: usize = 64;
 const DATA: usize = 512 + NODES * RECORD;
 const BYTES: usize = DATA + NODES * FILE_CAPACITY;
 const SECTORS: u64 = (BYTES / 512) as u64;
+const LARGE_CAPACITY: usize = 2 * 1024 * 1024;
+const METADATA: usize = DATA + NODES * 16;
+const LARGE_SECTORS: u64 = ((METADATA + NODES * LARGE_CAPACITY) / 512) as u64;
 const MAGIC: &[u8; 8] = b"MINIKFS\0";
 static mut IMAGE: [u8; BYTES] = [0; BYTES];
 static mut MOUNTED: bool = false;
@@ -42,9 +45,72 @@ fn put64(bytes: &mut [u8], offset: usize, value: u64) {
 }
 fn checksum(bytes: &[u8]) -> u64 {
     // Non-cryptographic corruption detection, not authentication.
-    bytes.iter().fold(0xcbf29ce484222325u64, |sum, byte| {
+    extend_checksum(0xcbf29ce484222325, bytes)
+}
+fn extend_checksum(sum: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(sum, |sum, byte| {
         (sum ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
     })
+}
+pub fn capacity() -> Result<usize, i64> {
+    check()?;
+    Ok(capacity_value())
+}
+fn capacity_value() -> usize {
+    if unsafe { version() } == 3 {
+        LARGE_CAPACITY
+    } else {
+        FILE_CAPACITY
+    }
+}
+
+fn extent_read(index: usize, offset: usize, output: &mut [u8]) -> Result<(), i64> {
+    let mut sector = [0; 512];
+    let mut copied = 0;
+    while copied < output.len() {
+        let address = METADATA + index * LARGE_CAPACITY + offset + copied;
+        if address % 512 == 0 && output.len() - copied >= 512 {
+            let count = ((output.len() - copied).min(4096) / 512) * 512;
+            block::read((address / 512) as u64, &mut output[copied..copied + count])
+                .map_err(fail)?;
+            copied += count;
+        } else {
+            block::read((address / 512) as u64, &mut sector).map_err(fail)?;
+            let start = address % 512;
+            let count = (512 - start).min(output.len() - copied);
+            output[copied..copied + count].copy_from_slice(&sector[start..start + count]);
+            copied += count;
+        }
+    }
+    Ok(())
+}
+
+fn extent_write(index: usize, offset: usize, bytes: &[u8]) -> Result<(), i64> {
+    let mut sector = [0; 512];
+    let mut copied = 0;
+    while copied < bytes.len() {
+        let address = METADATA + index * LARGE_CAPACITY + offset + copied;
+        let start = address % 512;
+        let count = (512 - start).min(bytes.len() - copied);
+        if start != 0 || count != 512 {
+            block::read((address / 512) as u64, &mut sector).map_err(fail)?;
+        }
+        sector[start..start + count].copy_from_slice(&bytes[copied..copied + count]);
+        block::write((address / 512) as u64, &mut sector).map_err(fail)?;
+        copied += count;
+    }
+    Ok(())
+}
+
+fn extent_checksum(index: usize, length: usize) -> Result<u64, i64> {
+    let mut bytes = [0; 4096];
+    let mut sum = checksum(&[]);
+    for offset in (0..length).step_by(bytes.len()) {
+        let count = bytes.len().min(length - offset);
+        extent_read(index, offset, &mut bytes[..count])?;
+        sum = extend_checksum(sum, &bytes[..count]);
+    }
+    Ok(sum)
 }
 unsafe fn record(index: usize) -> &'static [u8] {
     &IMAGE[512 + index * RECORD..512 + (index + 1) * RECORD]
@@ -65,24 +131,37 @@ fn validate_image() -> Result<(), i64> {
         if &IMAGE[..8] != MAGIC {
             return Err(FS_CORRUPT);
         }
-        if !matches!(version(), 1 | 2) {
+        if !matches!(version(), 1..=3) {
             return Err(FS_VERSION);
         }
+        let large = version() == 3;
+        let capacity = if large { LARGE_CAPACITY } else { FILE_CAPACITY };
+        let end = if large { METADATA } else { BYTES };
         if get32(&IMAGE, 12) != 512
-            || get32(&IMAGE, 16) != SECTORS as u32
+            || get32(&IMAGE, 16)
+                != if large {
+                    LARGE_SECTORS as u32
+                } else {
+                    SECTORS as u32
+                }
             || get32(&IMAGE, 20) != NODES as u32
-            || get32(&IMAGE, 24) != FILE_CAPACITY as u32
+            || get32(&IMAGE, 24) != capacity as u32
             || get32(&IMAGE, 28) != 1
             || get64(&IMAGE, 32) == 0
+            || get64(&IMAGE, 32) == u64::MAX
             || IMAGE[48..512].iter().any(|&b| b != 0)
-            || get64(&IMAGE, 40) != checksum(&IMAGE[512..])
+            || get64(&IMAGE, 40) != checksum(&IMAGE[512..end])
         {
             return Err(FS_CORRUPT);
         }
         let mut unused_seen = false;
         for index in 0..NODES {
             let node = record(index);
-            let data = &IMAGE[DATA + index * FILE_CAPACITY..DATA + (index + 1) * FILE_CAPACITY];
+            let data = if large {
+                &[][..]
+            } else {
+                &IMAGE[DATA + index * FILE_CAPACITY..DATA + (index + 1) * FILE_CAPACITY]
+            };
             if node[0] == 0 {
                 unused_seen = true;
                 if index == 0 || node.iter().chain(data).any(|&b| b != 0) {
@@ -93,8 +172,10 @@ fn validate_image() -> Result<(), i64> {
             if unused_seen
                 || node[0] != 1 && node[0] != 2
                 || node[1] >= 48
-                || get32(node, 4) as usize > FILE_CAPACITY
-                || node[8 + node[1] as usize..].iter().any(|&b| b != 0)
+                || get32(node, 4) as usize > capacity
+                || node[8 + node[1] as usize..if large { 56 } else { RECORD }]
+                    .iter()
+                    .any(|&b| b != 0)
             {
                 return Err(FS_CORRUPT);
             }
@@ -104,10 +185,19 @@ fn validate_image() -> Result<(), i64> {
             } else {
                 length
             };
-            if data[tail..].iter().any(|&b| b != 0) || node[0] == 2 && length != 0 {
+            if !large && data[tail..].iter().any(|&b| b != 0) || node[0] == 2 && length != 0 {
                 return Err(FS_CORRUPT);
             }
-            if version() == 2 {
+            if large
+                && (if node[0] == 1 {
+                    get64(node, 56) != extent_checksum(index, length)?
+                } else {
+                    get64(node, 56) != 0
+                })
+            {
+                return Err(FS_CORRUPT);
+            }
+            if version() >= 2 {
                 let metadata = attributes(index);
                 if get32(metadata, 8) & !0o777 != 0 || get32(metadata, 12) != 0 {
                     return Err(FS_CORRUPT);
@@ -117,7 +207,7 @@ fn validate_image() -> Result<(), i64> {
                 if node[0] != 2 || node[1] != 0 || parent(0) != 0 {
                     return Err(FS_CORRUPT);
                 }
-                if version() == 2 {
+                if version() >= 2 {
                     for index in 0..NODES {
                         if record(index)[0] == 0 && attributes(index).iter().any(|&b| b != 0) {
                             return Err(FS_CORRUPT);
@@ -187,16 +277,20 @@ fn commit() -> Result<(), i64> {
     }
     let result = (|| {
         unsafe {
-            let generation = get64(&IMAGE, 32).checked_add(1).ok_or(FS_CORRUPT)?;
+            let generation = get64(&IMAGE, 32)
+                .checked_add(1)
+                .filter(|&value| value < u64::MAX)
+                .ok_or(FS_CORRUPT)?;
             put32(&mut IMAGE, 28, 0);
             block::write(0, &mut IMAGE[..512])?;
             block::flush()?;
-            for offset in (512..BYTES).step_by(4096) {
-                let end = (offset + 4096).min(BYTES);
+            let bytes = if version() == 3 { METADATA } else { BYTES };
+            for offset in (512..bytes).step_by(4096) {
+                let end = (offset + 4096).min(bytes);
                 block::write((offset / 512) as u64, &mut IMAGE[offset..end])?;
             }
             block::flush()?;
-            let sum = checksum(&IMAGE[512..]);
+            let sum = checksum(&IMAGE[512..bytes]);
             put64(&mut IMAGE, 32, generation);
             put64(&mut IMAGE, 40, sum);
             put32(&mut IMAGE, 28, 1);
@@ -216,20 +310,59 @@ pub fn init() {
             return Err(FS_CORRUPT);
         }
         unsafe {
-            for offset in (0..BYTES).step_by(4096) {
-                let end = (offset + 4096).min(BYTES);
+            block::read(0, &mut IMAGE[..512])?;
+            let fresh = &IMAGE[..8] == b"MINIKNEW";
+            let large = if fresh {
+                sectors >= LARGE_SECTORS
+            } else {
+                version() == 3
+            };
+            if large && sectors < LARGE_SECTORS {
+                return Err(FS_CORRUPT);
+            }
+            let bytes = if large { METADATA } else { BYTES };
+            for offset in (512..bytes).step_by(4096) {
+                let end = (offset + 4096).min(bytes);
                 block::read((offset / 512) as u64, &mut IMAGE[offset..end])?;
             }
-            if &IMAGE[..8] == b"MINIKNEW" && IMAGE[8..].iter().all(|&b| b == 0) {
+            if fresh {
+                if IMAGE[8..bytes].iter().any(|&b| b != 0) {
+                    return Err(FS_CORRUPT);
+                }
+                if large {
+                    let mut buffer = [0; 4096];
+                    for sector in (METADATA as u64 / 512..LARGE_SECTORS).step_by(8) {
+                        block::read(sector, &mut buffer)?;
+                        if buffer.iter().any(|&b| b != 0) {
+                            return Err(FS_CORRUPT);
+                        }
+                    }
+                }
                 if readonly {
                     return Err(READ_ONLY);
                 }
                 IMAGE[..8].copy_from_slice(MAGIC);
-                put32(&mut IMAGE, 8, 2);
+                put32(&mut IMAGE, 8, if large { 3 } else { 2 });
                 put32(&mut IMAGE, 12, 512);
-                put32(&mut IMAGE, 16, SECTORS as u32);
+                put32(
+                    &mut IMAGE,
+                    16,
+                    if large {
+                        LARGE_SECTORS as u32
+                    } else {
+                        SECTORS as u32
+                    },
+                );
                 put32(&mut IMAGE, 20, NODES as u32);
-                put32(&mut IMAGE, 24, FILE_CAPACITY as u32);
+                put32(
+                    &mut IMAGE,
+                    24,
+                    if large {
+                        LARGE_CAPACITY as u32
+                    } else {
+                        FILE_CAPACITY as u32
+                    },
+                );
                 record_mut(0)[0] = 2;
                 set_attributes(0, crate::access::ROOT, 0o755);
                 commit()?;
@@ -243,8 +376,9 @@ pub fn init() {
             ERROR = 0;
         }
         crate::log!(
-            "minikfs: /data mounted (v{}, 32 nodes, 4096 bytes/file, {})\n",
+            "minikfs: /data mounted (v{}, 32 nodes, {} bytes/file, {})\n",
             unsafe { version() },
+            capacity_value(),
             if readonly || unsafe { version() } == 1 {
                 "read-only"
             } else {
@@ -271,7 +405,7 @@ pub fn info() -> StorageInfo {
                 0
             },
             total_nodes: NODES as u64,
-            file_capacity: FILE_CAPACITY as u64,
+            file_capacity: capacity_value() as u64,
             generation: if MOUNTED { get64(&IMAGE, 32) } else { 0 },
             error: ERROR,
         }
@@ -328,6 +462,9 @@ pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
         node[1] = filename.len() as u8;
         node[2..4].copy_from_slice(&(parent_index as u16).to_le_bytes());
         node[8..8 + filename.len()].copy_from_slice(filename.as_bytes());
+        if version() == 3 && !directory {
+            put64(record_mut(index), 56, checksum(&[]));
+        }
         set_attributes(
             index,
             crate::process::identity(),
@@ -375,6 +512,10 @@ pub fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, 
     let len = size(index)?;
     let count = output.len().min(len.saturating_sub(offset));
     if count != 0 {
+        if unsafe { version() } == 3 {
+            extent_read(index, offset, &mut output[..count])?;
+            return Ok(count);
+        }
         unsafe {
             output[..count]
                 .copy_from_slice(&IMAGE[DATA + index * FILE_CAPACITY + offset..][..count]);
@@ -389,11 +530,34 @@ pub fn write_at(index: usize, offset: usize, bytes: &[u8]) -> Result<usize, i64>
     if bytes.is_empty() {
         return Ok(0);
     }
-    if offset >= FILE_CAPACITY {
+    let capacity = capacity()?;
+    if offset >= capacity {
         return Err(TOO_LARGE);
     }
-    let length = bytes.len().min(FILE_CAPACITY - offset);
+    let length = bytes.len().min(capacity - offset);
     let end = offset + length;
+    if unsafe { version() } == 3 {
+        begin_data()?;
+        let mut sum = unsafe { get64(record(index), 56) };
+        let zeros = [0; 4096];
+        for gap in (old_len..offset).step_by(zeros.len()) {
+            let count = zeros.len().min(offset - gap);
+            extent_write(index, gap, &zeros[..count])?;
+            sum = extend_checksum(sum, &zeros[..count]);
+        }
+        extent_write(index, offset, &bytes[..length])?;
+        sum = if offset >= old_len {
+            extend_checksum(sum, &bytes[..length])
+        } else {
+            extent_checksum(index, old_len.max(end))?
+        };
+        unsafe {
+            put32(record_mut(index), 4, old_len.max(end) as u32);
+            put64(record_mut(index), 56, sum);
+        }
+        commit()?;
+        return Ok(length);
+    }
     unsafe {
         IMAGE[DATA + index * FILE_CAPACITY + offset..][..length].copy_from_slice(&bytes[..length]);
         put32(record_mut(index), 4, old_len.max(end) as u32);
@@ -444,15 +608,36 @@ pub fn metadata(index: usize, identity: Identity, mode: u64) -> Result<(), i64> 
 }
 pub fn write(index: usize, bytes: &[u8]) -> Result<(), i64> {
     size(index)?;
-    if bytes.len() > FILE_CAPACITY {
+    if bytes.len() > capacity()? {
         return Err(TOO_LARGE);
     }
     writable()?;
+    if unsafe { version() } == 3 {
+        begin_data()?;
+        extent_write(index, 0, bytes)?;
+        unsafe {
+            put32(record_mut(index), 4, bytes.len() as u32);
+            put64(record_mut(index), 56, checksum(bytes));
+        }
+        return commit();
+    }
     unsafe {
         let data = &mut IMAGE[DATA + index * FILE_CAPACITY..DATA + (index + 1) * FILE_CAPACITY];
         data.fill(0);
         data[..bytes.len()].copy_from_slice(bytes);
         put32(record_mut(index), 4, bytes.len() as u32);
     }
+
     commit()
+}
+
+fn begin_data() -> Result<(), i64> {
+    unsafe {
+        if get64(&IMAGE, 32) >= u64::MAX - 1 {
+            return Err(fail(FS_CORRUPT));
+        }
+        put32(&mut IMAGE, 28, 0);
+        block::write(0, &mut IMAGE[..512]).map_err(fail)?;
+    }
+    block::flush().map_err(fail)
 }

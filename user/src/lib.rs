@@ -48,6 +48,10 @@ pub fn open(path: &str, flags: u64) -> Result<u64> {
         .map(|fd| fd as u64)
 }
 
+pub fn file_limit(path: &str) -> Result<usize> {
+    result(unsafe { raw_syscall(FILE_LIMIT, path.as_ptr() as u64, path.len() as u64, 0, 0) })
+}
+
 pub fn read(fd: u64, bytes: &mut [u8]) -> Result<usize> {
     result(unsafe {
         raw_syscall(

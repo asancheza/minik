@@ -10,8 +10,16 @@ import tempfile
 sys.dont_write_bytecode = True
 from smoke import Minik, ROOT, contains
 
-provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
-upgrade = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))["upgrade"]
+_provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
+_upgrade = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))["upgrade"]
+
+
+def provision(path):
+    return _provision(path, version=2)
+
+
+def upgrade(source, output):
+    return _upgrade(source, output, version=2)
 LOG = ROOT / "build/storage-test.log"
 
 
@@ -178,7 +186,7 @@ def main():
 
         for label, offset, replacement, expected in (
             ("unknown", 0, b"UNKNOWN!", "invalid, corrupt"),
-            ("version", 8, struct.pack("<I", 3), "unsupported MinikFS version"),
+            ("version", 8, struct.pack("<I", 99), "unsupported MinikFS version"),
             ("unclean", 28, struct.pack("<I", 0), "invalid, corrupt"),
             ("payload", 2560 + 4096, b"\xff", "invalid, corrupt"),
         ):
