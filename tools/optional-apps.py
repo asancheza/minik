@@ -28,6 +28,7 @@ GAMES = {
     "sudoku": "Bold: given | red: conflict | q/Ctrl-C quit",
     "tetris": "600ms gravity, no wall kicks",
 }
+TEST_ISO = None
 
 
 def send(guest, data):
@@ -59,6 +60,7 @@ def quit_app(guest, data=b"q"):
 def boot(disk, port=None, options=""):
     guest = Minik(
         disk=disk, disk_options=options, network=port is not None,
+        iso=TEST_ISO,
         capture="optional-apps.pcap",
         netdev=f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:8080",
     )
@@ -329,17 +331,32 @@ def http_cases(guest, run, port):
 
 
 def main():
+    global TEST_ISO
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pkg-image", type=Path,
                         help="read-only SOURCE image with all eleven packages installed; tests use a new copy")
+    parser.add_argument("--install-packages", action="store_true",
+                        help="first install all eleven packages over signed test HTTPS into a new private image")
+    parser.add_argument("--apps-dir", type=Path,
+                        default=ROOT / "target/x86_64-unknown-none/release",
+                        help="original debug ELF directory for --install-packages")
+    parser.add_argument("--iso", type=Path, help="override guest ISO (pkg mode defaults to build/pkg-test.iso)")
     args = parser.parse_args()
+    if args.pkg_image and args.install_packages:
+        parser.error("--pkg-image and --install-packages are mutually exclusive")
+    TEST_ISO = args.iso or (ROOT / "build/pkg-test.iso" if args.pkg_image or args.install_packages else None)
     (ROOT / "build/optional-apps-test.log").write_bytes(b"")
     with tempfile.TemporaryDirectory(prefix="optional-apps-", dir=ROOT / "build") as temp:
         directory = Path(temp)
-        original = hashlib.sha256(args.pkg_image.read_bytes()).digest() if args.pkg_image else None
-        image = provision(directory, args.pkg_image)
+        installed = args.pkg_image
+        if args.install_packages:
+            installed = directory / "installed.img"
+            subprocess.run([sys.executable, ROOT / "tools/packages.py",
+                            "--apps-dir", args.apps_dir, "--installed-image", installed], check=True)
+        original = hashlib.sha256(installed.read_bytes()).digest() if installed else None
+        image = provision(directory, installed)
         run = lambda name, arguments="": (
-            (f"pkg run {name}" if args.pkg_image else f"/data/apps/{name}")
+            (f"pkg run {name}" if installed else f"/data/apps/{name}")
             + (f" {arguments}" if arguments else "")
         )
         with socket.socket() as reserve:
@@ -402,8 +419,8 @@ def main():
             contains(key(guest, b"\x11", EDIT), "UNSAVED")
             quit_app(guest, b"\x11")
             guest.halt()
-        if args.pkg_image:
-            assert original == hashlib.sha256(args.pkg_image.read_bytes()).digest(), "source image changed"
+        if installed:
+            assert original == hashlib.sha256(installed.read_bytes()).digest(), "source image changed"
     print("optional-apps: eleven actual native disk ELFs, TUI/file safety, reboot, HTTP and resources OK")
 
 

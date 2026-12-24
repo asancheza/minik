@@ -67,6 +67,38 @@ Successful `/data` saves include the native storage flush, but this is not a
 power-failure transaction guarantee. There is no concurrent-editor conflict
 detection. Live/default user VM disks must never be used for development tests.
 
+## Verification
+
+`make check` builds the optional binaries separately, runs the rule tests and
+existing guest regressions, installs all eleven through the real signed HTTPS
+test repository, then exercises them through `pkg run` in real 128 MiB QEMU
+guests. The disposable test-trust ISO is separate from the production ISO.
+The installed source disk is stopped and copied to a new image before app
+fixtures, failed saves, or full-filesystem tests are applied.
+
+Focused invocation inside the toolchain:
+
+```sh
+make image optional-apps
+python3 tools/optional-apps.py --install-packages
+```
+
+For app-only development, `python3 tools/optional-apps.py` provisions and
+installs stripped copies into a private image with the offline image utility
+and exercises the actual native disk loader. This mode is not a substitute
+for the signed package installation check. An existing stopped test package
+image can be checked without modifying it using
+`--pkg-image SOURCE --iso build/pkg-test.iso`.
+
+Coverage includes text insert/delete/movement/newlines/save/confirmed quit,
+capacity/permission/read-only/full-table and injected real block-I/O failures
+with dirty buffers retained, literal pager search and escaped control bytes,
+JSON precision/query/errors, task persistence across reboot, all three games,
+timed Tetris gravity/pause, nonconsole guards, HTTP GET/HEAD and malformed
+requests/timeouts/traversal/header/path bounds, and repeated native resource
+reclamation. Rule tests independently verify one-merge-per-turn, collision and
+line-clear semantics, checked arithmetic and Sudoku puzzle uniqueness.
+
 HTTP test forwarding must bind **only** `127.0.0.1`; no host port is exposed by
 the application build. This server makes data available to its guest network;
 do not use it to serve secrets on an untrusted network.

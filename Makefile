@@ -76,7 +76,7 @@ boot: image disk-image
 	@$(QEMU) -drive if=none,id=data,format=raw,file=$(DISK),cache=writeback \
 		-device virtio-blk-pci,drive=data,disable-modern=on; result=$$?; test $$result -eq 0 -o $$result -eq 33
 
-check: image
+check: image optional-apps
 	python3 tools/test-stage-user.py
 	python3 tools/smoke.py
 	python3 tools/network.py
@@ -91,8 +91,9 @@ check: image
 	python3 tools/groups.py
 	python3 tools/disk-exec.py
 	cargo test --offline -p minik-json -p minik-pkg
+	cargo test --offline -p minik-apps --lib
 	python3 tools/pkg-publisher-test.py
-	python3 tools/packages.py
+	python3 tools/optional-apps.py --install-packages --apps-dir "$(OUT)"
 
 .PHONY: disk-examples
 disk-examples:
