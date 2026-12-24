@@ -24,7 +24,7 @@ The public 0.1.0 catalog contains `edit`, `calc`, `less`, `sysmon`, `httpd`,
 `json`, `notes`, `mdview`, `2048`, `tetris`, and `sudoku`. All are original
 MIT-licensed applications; the repository also distributes the applicable
 third-party notices. See [application controls and limitations](../apps/README.md).
-Payloads are 34,040–46,520 bytes after stripping separate distribution copies;
+Payloads are 34,040-46,520 bytes after stripping separate distribution copies;
 debug originals remain in the build output.
 
 ## Trust and bounds

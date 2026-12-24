@@ -35,6 +35,7 @@
           <button role="tab" id="tab-processes" aria-controls="panel-processes" aria-selected="false" tabindex="-1">Processes</button>
           <button role="tab" id="tab-shell" aria-controls="panel-shell" aria-selected="false" tabindex="-1">Shell &amp; pipes</button>
           <button role="tab" id="tab-disk" aria-controls="panel-disk" aria-selected="false" tabindex="-1">Persistent disk</button>
+          <button role="tab" id="tab-packages" aria-controls="panel-packages" aria-selected="false" tabindex="-1">Packages &amp; apps</button>
           <button role="tab" id="tab-control" aria-controls="panel-control" aria-selected="false" tabindex="-1">Users &amp; quotas</button>
           <button role="tab" id="tab-python" aria-controls="panel-python" aria-selected="false" tabindex="-1">Python</button>
           <button role="tab" id="tab-network" aria-controls="panel-network" aria-selected="false" tabindex="-1">Networking</button>
@@ -107,6 +108,96 @@ node=65 kind=0 size=21328 uid=0 gid=0 mode=755
             <pre><code><span class="prompt">minik&gt;</span> /data/cat /data/message
 <span class="output-bright">loaded-from-disk</span>
 <span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
+          </div>
+          <div id="panel-packages" role="tabpanel" aria-labelledby="tab-packages" tabindex="0" hidden>
+            <p class="console-note">Actual production-ISO downloads from our public HTTPS repository, verified with its pinned signing key. All eleven apps were installed and survived reboot. Selected commands and installed-app screens follow. <a href="guide.html#packages">Install packages yourself →</a></p>
+            <div class="console-games">
+              <div>
+                <p class="console-note">A signed catalog, small native payloads, and an integer calculator. Other installs are omitted from this excerpt.</p>
+                <pre><code><span class="prompt">minik&gt;</span> pkg update
+<span class="output-bright">pkg: updated signed catalog (11 packages)</span>
+<span class="prompt">minik&gt;</span> pkg search
+2048 0.1.0 38152 bytes
+calc 0.1.0 34040 bytes
+edit 0.1.0 46440 bytes
+httpd 0.1.0 46520 bytes
+json 0.1.0 46344 bytes
+less 0.1.0 42344 bytes
+mdview 0.1.0 38144 bytes
+notes 0.1.0 46440 bytes
+sudoku 0.1.0 38144 bytes
+sysmon 0.1.0 34048 bytes
+tetris 0.1.0 38144 bytes
+<span class="prompt">minik&gt;</span> pkg install calc
+pkg: installed calc 0.1.0 (34040 bytes)
+<span class="prompt">minik&gt;</span> pkg install tetris
+pkg: installed tetris 0.1.0 (38144 bytes)
+<span class="prompt">minik&gt;</span> pkg run calc (20+1)*2
+<span class="output-bright">42</span></code></pre>
+              </div>
+              <div>
+                <p class="console-note">Tetris paused after launch. Native gravity advances every 600 ms while playing.</p>
+                <pre><code><span class="prompt">minik&gt;</span> pkg run tetris
+<span class="output-bright">MINIK TETRIS | Score: 0 | Lines: 0 | Paused</span>
+|      []            |
+|      [][][]        |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
++--------------------+
+Arrows/A,D move | Up/W rotate | Down/S soft | Space drop
+p pause | r restart | q/Ctrl-C quit | 600ms gravity, no wall kicks</code></pre>
+              </div>
+              <div>
+                <p class="console-note">2048 starts with two tiles. Slide, merge, and continue after reaching 2048.</p>
+                <pre><code><span class="prompt">minik&gt;</span> pkg run 2048
+<span class="output-bright">MINIK 2048 | Score: 0 | Playing</span>
++-----------+-----------+-----------+-----------+
+|     0     |     0     |     0     |     0     |
++-----------+-----------+-----------+-----------+
+|     0     |     0     |     2     |     0     |
++-----------+-----------+-----------+-----------+
+|     0     |     0     |     0     |     2     |
++-----------+-----------+-----------+-----------+
+|     0     |     0     |     0     |     0     |
++-----------+-----------+-----------+-----------+
+Arrows/WASD move | r restart | q/Ctrl-C quit</code></pre>
+              </div>
+              <div>
+                <p class="console-note">Sudoku protects its givens and highlights conflicts. The included puzzle has one solution.</p>
+                <pre><code><span class="prompt">minik&gt;</span> pkg run sudoku
+<span class="output-bright">MINIK SUDOKU | Playing | Cursor: 1,1</span>
++---------+---------+---------+
+| 5  3  . | .  7  . | .  .  . |
+| 6  .  . | 1  9  5 | .  .  . |
+| .  9  8 | .  .  . | .  6  . |
++---------+---------+---------+
+| 8  .  . | .  6  . | .  .  3 |
+| 4  .  . | 8  .  3 | .  .  1 |
+| 7  .  . | .  2  . | .  .  6 |
++---------+---------+---------+
+| .  6  . | .  .  . | 2  8  . |
+| .  .  . | 4  1  9 | .  .  5 |
+| .  .  . | .  8  . | .  7  9 |
++---------+---------+---------+
+
+Arrows/WASD move | 1-9 enter | 0/Backspace erase | r restart
+Bold: given | red: conflict | q/Ctrl-C quit</code></pre>
+              </div>
+            </div>
           </div>
           <div id="panel-control" role="tabpanel" aria-labelledby="tab-control" tabindex="0" hidden>
             <p class="console-note">Numeric identities and enforced file permissions. Ownership and modes persist on /data, including across a separate recorded reboot. <a href="guide.html#groups">Understand identities and quotas →</a></p>
