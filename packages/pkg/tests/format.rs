@@ -101,7 +101,7 @@ fn elf() -> Vec<u8> {
     data[80..88].copy_from_slice(&0x400000u64.to_le_bytes());
     data[96..104].copy_from_slice(&8u64.to_le_bytes());
     data[104..112].copy_from_slice(&8u64.to_le_bytes());
-    data[112..120].copy_from_slice(&4096u64.to_le_bytes());
+    data[112..120].copy_from_slice(&1u64.to_le_bytes());
     data
 }
 
@@ -120,6 +120,7 @@ fn rejects_non_native_or_unbounded_executables() {
         (80, 0x300000u64.to_le_bytes().to_vec()),
         (104, (481u64 * 4096).to_le_bytes().to_vec()),
         (24, 0x400010u64.to_le_bytes().to_vec()),
+        (112, 4096u64.to_le_bytes().to_vec()),
     ] {
         let mut data = original.clone();
         data[offset..offset + bytes.len()].copy_from_slice(&bytes);

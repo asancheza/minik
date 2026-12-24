@@ -287,6 +287,7 @@ pub fn validate_elf(data: &[u8]) -> Result<()> {
             || flags & !7 != 0
             || flags & 3 == 3
             || !matches!(align, 0 | 1 | 4096)
+            || (align > 1 && addr % align != off % align)
         {
             return Err(Error::Elf);
         }

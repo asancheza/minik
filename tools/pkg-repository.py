@@ -81,7 +81,8 @@ def elf(data):
             continue
         if (filesz > memsz or offset + filesz > len(data) or address < 0x400000
                 or address + memsz > 0x1000000 or flags & ~7
-                or flags & 3 == 3 or align not in (0, 1, 4096)):
+                or flags & 3 == 3 or align not in (0, 1, 4096)
+                or (align > 1 and address % align != offset % align)):
             raise ValueError("invalid ELF load segment")
         if not memsz:
             continue
