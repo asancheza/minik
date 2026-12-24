@@ -315,7 +315,7 @@ def tui(guest, base):
     send(guest, b"explore /bin\r")
     frame(guest)
     send(guest, b"\r")
-    contains(frame(guest), "Error: input too large")
+    contains(frame(guest), "first 4096 bytes; truncated")
     send(guest, b"q")
     guest.until("minik> ")
     send(guest, b"explore --processes\r")
@@ -348,7 +348,7 @@ def text_commands(guest, base):
     contains(guest.command("wc /tmp/full"), "0 1 4096")
     contains(guest.command("wc -c /bin/python"),
              f"{(USER_ELFS / 'python').stat().st_size} /bin/python")
-    contains(guest.command(f"curl -o /tmp/notes {base}/large-file"), "RAMFS 4096-byte file limit")
+    contains(guest.command(f"curl -o /tmp/notes {base}/large-file"), "4096-byte file limit")
     contains(guest.command("wc /tmp/notes"), f"3 7 {len(LINES)}")
     contains(guest.command(f"curl -o /tmp/full {base}/trailing"), "saved")
     assert guest.command("tail -n1 /tmp/full") == "last\nminik> "

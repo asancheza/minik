@@ -5,9 +5,11 @@ import runpy
 import struct
 import subprocess
 import tempfile
+import threading
 
+from commands import Http, send, frame
 import storage
-from smoke import ROOT, contains, free_pages
+from smoke import ROOT, Minik, contains, free_pages
 
 format_tools = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))
 upgrade = format_tools["upgrade"]
@@ -17,6 +19,39 @@ DATA = format_tools["DATA"]
 METADATA = format_tools["METADATA"]
 CAPACITY = format_tools["LARGE_CAPACITY"]
 provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
+
+
+def download_checks(empty, root):
+    disk = root / "download.img"
+    disk.write_bytes(empty)
+    http = Http()
+    thread = threading.Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+    guest = Minik(disk=disk, capture="disk-exec-test.pcap")
+    try:
+        guest.until("minik> ")
+        url = f"http://10.0.2.2:{http.server_address[1]}/large-file"
+        contains(guest.command(f"curl -o /data/download {url}"), "saved 4097 bytes")
+        contains(guest.command("python -c print(open('/data/download','rb').read()==b'b'*4097)"),
+                 "True\n")
+        send(guest, b"explore /data\r")
+        frame(guest)
+        send(guest, b"\r")
+        contains(frame(guest), "first 4096 bytes; truncated")
+        send(guest, b"q")
+        guest.until("minik> ")
+        storage.okay(guest, "python -c f=open('/data/large.py','w'); "
+                     "f.write('#'+'x'*5000+'\\nprint(6*7)\\n'); f.close()")
+        contains(guest.command("python /data/large.py"), "42\n")
+        guest.halt()
+        assert not http.errors, http.errors
+    finally:
+        with storage.LOG.open("ab") as log:
+            log.write(guest.transcript)
+        guest.close()
+        http.shutdown()
+        http.server_close()
+        thread.join(timeout=5)
 
 
 def main():
@@ -38,6 +73,7 @@ def main():
             guest.halt()
         empty = blank.read_bytes()
         validate(empty)
+        download_checks(empty, root)
         additions = [
             f"/data/cat={examples / 'cat'}",
             f"/data/c={examples / 'hello-c'}",
@@ -179,6 +215,13 @@ def main():
             path = root / f"{label}.img"
             path.write_bytes(damaged)
             storage.rejected(path, expected)
+            absent = root / "invalid-must-not-create.img"
+            try:
+                upgrade(path, absent)
+                raise AssertionError("installer accepted invalid source")
+            except ValueError:
+                pass
+            assert not absent.exists()
         # Device write rejection must revoke the mount; no acknowledged success or repair.
         io = root / "io.img"
         io.write_bytes(committed)
@@ -207,6 +250,19 @@ def main():
             contains(guest.command("write /data/large forbidden"), "storage I/O failed")
             contains(guest.command("/data/c"), "storage I/O failed")
             guest.halt()
+        # Arm read failure only after a clean mount, then fail while loading the ELF.
+        index = next(i for i, node in enumerate(nodes) if node and node[3] == b"/data/c")
+        io.write_bytes(committed)
+        config.write_text('[set-state]\nevent = "flush_to_disk"\nnew_state = "2"\n'
+                          '[inject-error]\nevent = "read_aio"\niotype = "read"\n'
+                          f'sector = "{METADATA // 512 + index * CAPACITY // 512}"\n'
+                          'state = "2"\nerrno = "5"\nimmediately = "on"\n')
+        with storage.boot(f"blkdebug:{config}:{io}", ",rerror=report") as (guest, _):
+            contains(guest.command("disk flush"), "flush complete")
+            contains(guest.command("probe disk-io"), "ELF I/O error rollback OK")
+            contains(guest.command("disk"), "mounted=0")
+            guest.halt()
+        assert io.read_bytes() == committed
         assert (release / "cat").read_bytes() == original_cat, "debug artifact was changed"
     assert (default.read_bytes() if default.exists() else None) == original_default, \
         "default disk image was changed"

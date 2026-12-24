@@ -139,7 +139,8 @@ Tracebacks go to fd 2. Interactive readline uses blocking reads from fd 0, with 
 mapped to its Ctrl-D action. There is no `.buffer` standard-stream attribute,
 keyword-argument open, encoding/newline configuration, `fileno` method, or
 general POSIX compatibility. Seek on pipes/console fails explicitly. Writable
-RAMFS and MinikFS files remain limited to 4096 bytes; exceeding capacity raises an error
+RAMFS and legacy MinikFS v1/v2 files remain limited to 4096 bytes; MinikFSv3
+streams files up to 2 MiB. Exceeding backend capacity raises an error
 after any accepted partial write, never a successful truncated result.
 
 ## Source imports and packages
@@ -217,7 +218,7 @@ The port's `mp_lexer_new_from_file` feeds upstream `mp_lexer_new` through
 `mp_reader_t`, using a 128-byte buffer and the same descriptor read/close hooks
 as guest file objects. EOF is distinct from an I/O error. Scripts share this
 reader, so neither execution nor import ever silently parses only the first
-4096 bytes. Current mutable files themselves remain bounded to 4096 bytes by
+4096 bytes. Mutable RAMFS/v1/v2 files remain bounded to 4096 bytes by
 RAMFS/MinikFS; tokens, parse trees, and compiled modules still consume the fixed
 GC heap. Larger future files can stream, subject to heap/stack/backend limits.
 There is no write of `.pyc` or `.mpy` cache files.
@@ -291,7 +292,8 @@ CPython or the full MicroPython Unix port**.
   imports are disabled. This change enables no unrelated built-in modules.
 - No POSIX layer, `os`, `socket`, networking modules, Python threads,
   subprocesses, or dynamic loading.
-- Mutable RAMFS/MinikFS scripts/modules are at most 4096 bytes, with absolute
+- Mutable RAMFS/v1/v2 scripts/modules are at most 4096 bytes; v3 supports
+  larger source through the same streaming reader, within compiler/heap budgets. Use absolute
   paths. Create/change them with guest `open` or the shell `write` command.
   `/tmp` files disappear at reboot; `/data` files persist on a mounted disk.
   Interpreter state disappears on process exit.

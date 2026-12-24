@@ -104,7 +104,7 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Scheduling | User-mode timer preemption at 100 Hz and round-robin at syscalls; single CPU, nonpreemptible kernel |
 | Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
-| Filesystem | Ephemeral RAMFS (64 nodes) and persistent MinikFS v2 at `/data` (32 independent nodes); numeric ownership and enforced modes, 47-byte names, 128-byte absolute paths, 4 KiB mutable files |
+| Filesystem | Ephemeral RAMFS (64 nodes, 4 KiB mutable files) and streamed MinikFS v3 at `/data` (32 nodes, 2 MiB/file); numeric ownership/modes, 47-byte names, 128-byte absolute paths; legacy v1/v2 supported |
 | Identities and quotas | Process-owned UID/GID, inherited on spawn/shared by threads; 16 hierarchical groups with aggregate physical frame, task and CPU limits |
 | Block device | Guest legacy virtio-blk PCI driver, bounded DMA requests, polled completion and device flush |
 | I/O | Per-process descriptors for console/files/pipes; shared offsets, inheritance, blocking pipes |
@@ -124,8 +124,9 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   syscall ABI.
 - No USB, graphics, login/password database, supplementary groups, or jails.
   `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.
-- The filesystem has no links or deletion yet. Initial executables are embedded
-  and read-only; mutable files remain limited to 4096 bytes.
+- The filesystem has no links or deletion yet. Built-in executables remain
+  embedded and read-only; native static ELF files can also run from `/data`.
+  Mutable RAMFS and legacy v1/v2 files hold 4096 bytes; v3 files hold 2 MiB.
 - The shell supports ASCII lines up to 256 bytes, foreground execution, and
   absolute paths, bounded pipelines, and redirections described below.
   There is no `cd`, expansion, shell unquoting, or job control.
@@ -145,7 +146,7 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 `make run` preserves and attaches **`build/minik-data.img`**, an ordinary raw
 virtual-disk image, across boots. When that path does not exist, the host
-`tools/disk-image.py` tool exclusively creates a 133,632-byte (261-sector)
+`tools/disk-image.py` tool exclusively creates a 67,111,936-byte (131,078-sector)
 image with an explicit `MINIKNEW` provisioning marker. The **guest kernel**
 initializes MinikFS only when that marker and the entire filesystem region's
 remaining zero bytes match. A blank image is not a request to format.
@@ -163,20 +164,21 @@ minik> halt
 
 Run `make run` again, then `cat /data/demo/note`: its bytes remain, while
 `cat /tmp/temporary` reports not found. The existing file commands, explorer,
-and Python script loader accept `/data` paths. Executables are still embedded
-in `/bin`; execution of disk ELF files is not implemented.
+and Python script loader accept `/data` paths. Explicit `/data/PROGRAM` commands
+load the actual disk bytes through normal spawn, including redirections and
+pipelines; there is no embedded executable fallback by basename.
 
 MinikFS is our own deliberately small filesystem, not FAT/ext or a host
 directory proxy. It has 32 nodes including its root (31 usable files/directories),
 47-byte UTF-8 component names, 128-byte absolute paths including `/data`, and
-4,096 bytes per file. Every node has a fixed extent; directories consume a
+2 MiB per v3 file. Every node has a fixed extent; directories consume a
 node too. There is no deletion, resize, journal, recovery tool, timestamps,
-disk-space quotas, or jails. Numeric ownership and modes persist in v2.
+disk-space quotas, or jails. Numeric ownership and modes persist in v2/v3.
 More image space does not raise these fixed limits. Full directories/filesystems return errors without modifying
 existing files; existing files can still be replaced when all nodes are used.
 
 Successful create/write calls are synchronous: write and flush a dirty
-superblock, write and flush the full bounded payload, then write and flush
+superblock, write and flush changed data and metadata, then write and flush
 the clean superblock. `disk flush` explicitly flushes the device; `halt`
 also flushes a mounted filesystem before reporting shutdown. Write/flush
 failures report errors and disable the mount until reboot. Missing disks,
@@ -208,30 +210,93 @@ acknowledged writes without halt, missing/read-only/full/invalid/corrupt disks,
 and injected real block write/flush failures. Tests use private named disposable
 images under `build/storage-test-*/`, never the default disk, and no external
 network. The other test guests attach no disk. Storage transcripts are saved
-to `build/storage-test.log`.
+to `build/storage-test.log`. `tools/disk-exec.py` additionally uses private
+`build/disk-exec-*/` images for real Rust/C execution and reboot, larger exact
+files, seek/partial-write/hole bounds, ELF rejection, W^X/NX faults, execute-only
+permissions, inherited descriptors/credentials, quota rollback and exact
+frame/task/process reclamation. It also checks v3 corrupt/full/read-only media,
+data/metadata/flush failures, larger curl output, visible explorer truncation,
+and v1/v2 upgrades. Its transcript is `build/disk-exec-test.log`.
 
 ### Legacy image safety
 
-New provisioned images use **MinikFS v2**. Valid v1 images mount **read-only**,
+New provisioned images use **MinikFS v3**. Valid v1 images mount **read-only**,
 with root:root ownership, directories 0755 and files 0644. The kernel announces
 legacy mode; mutations (including chmod/chown and write-mode opens) return
-`READ_ONLY`. No automatic migration or formatting takes place.
+`READ_ONLY`. Existing v2 images retain their original writable 4 KiB format.
+Neither legacy version is silently rewritten or expanded.
 
 With the guest **stopped**, create a separate upgraded copy:
 
 ```sh
-python3 tools/upgrade-image.py build/minik-data.img build/minik-data-v2.img
+python3 tools/upgrade-image.py build/minik-data.img build/minik-data-v3.img
 ```
 
-The tool strictly validates the clean v1 checksum/tree/extents, exclusively
+The tool strictly validates clean v1/v2/v3 checksums/tree/extents, exclusively
 creates a new output, flushes it, and retains the original byte-for-byte as
 the backup. It never replaces an existing output or repairs malformed images.
 Boot and verify the copy before choosing it as your normal disk. To use it
-with the existing run target: `make run DISK=build/minik-data-v2.img`.
-The 261-sector region, 64-byte node records, names, node IDs and 4 KiB file
-contents remain unchanged; v2 uses the root directory's previously unused
-extent for 32 ownership/mode records. Separate actual-QEMU boots test v1
-read-only safety, upgraded contents and durable permission enforcement.
+with the existing run target: `make run DISK=build/minik-data-v3.img`.
+Node IDs, names, file contents and v2/v3 credentials/modes survive conversion;
+v1 receives the defaults above. `--format 2` retains explicit v1-to-v2 copying
+for compatibility. No repair, replacement, or automatic migration occurs.
+
+### Provision and run native executables
+
+Stop the VM before host-side copying. After `make build`, the following commands
+use the existing Docker toolchain (default image `minik-dev`; substitute your
+already-built image name if different):
+
+```sh
+docker run --rm --network none -v "$PWD:/work" minik-dev make disk-examples
+docker run --rm --network none -v "$PWD:/work" minik-dev \
+  python3 tools/upgrade-image.py build/minik-data.img build/minik-programs.img \
+  --add /data/bin/cat=build/disk-examples/cat \
+  --add /data/bin/hello-c=build/disk-examples/hello-c
+make run DISK=build/minik-programs.img
+```
+
+The source must be a clean initialized image: for a new disk, boot it once and
+`halt` before copying. The output must not exist. `--add` creates missing
+directories and new files (root:root, 0755), rejects existing destination names,
+and never changes the source. It can copy/upgrade a v3 volume too. Check the
+new image before selecting it as your normal disk; retain the old image.
+
+```text
+minik> /data/bin/hello-c
+disk-C: native static ELF
+minik> /data/bin/cat /etc/motd
+Welcome to Minik: our own Rust kernel and user programs.
+minik> halt
+```
+
+Both programs run again after a new VM boot without rebuilding the kernel or
+adding `/bin` nodes. `make disk-examples` strips separate Rust copies with the
+x86_64 cross tool, preserving original debug artifacts, and builds the tiny
+freestanding `user/examples/disk-hello.c`. Measured `cat`: 1,413,832-byte debug
+ELF, 21,328-byte provisioned copy; C demo: 13,064 bytes (sizes may vary by build).
+This C demo calls Minik's native ABI, not Linux or libc; a C/POSIX runtime is
+still future work.
+
+Normal descriptor/Python binary reads and writes can also copy executable
+bytes into `/data`; `control chmod 755 /data/PROGRAM` then enables execution.
+Bare commands still resolve only in `/bin`; use the absolute disk path.
+Ancestor search and file execute bits apply, including nonroot execute-only
+programs. Loading streams headers/segments through at most 4 KiB buffers,
+enforcing static ELF64 x86_64 ET_EXEC, bounds, W^X, executable entry and NX data.
+There is no dynamic linker, relocation, Linux startup stack, fork or exec.
+Process/group page limits still apply even to a valid file that fits on disk.
+The kernel keeps legacy v1/v2's 133,632-byte cache for compatibility but v3 uses
+only its first 3,072 bytes as metadata, never a 32-by-2-MiB resident file array.
+Mount reads/checks only used file bytes; append checksums are incremental,
+while overwrites rescan the affected file. Block operations remain synchronous.
+
+ABI **112 FILE_LIMIT(path_ptr, path_len)** returns backend byte capacity, or an
+error. It accepts a file or a not-yet-created child of an existing directory.
+`FileStat` remains 40 bytes. Descriptor calls still transfer at most 4096 bytes;
+legacy READ_FILE/WRITE_FILE remain bounded prefix-read/replace helpers, not
+large-file interfaces. Seek uses backend capacity (or embedded executable size).
+V3 metadata/checksum layout and crash semantics are in the implementation notes.
 
 ## Numeric identities, permissions and resource groups
 
@@ -245,7 +310,7 @@ There are no saved IDs, set-ID bits, ACLs, umask, or supplementary groups.
 DAC selects owner, primary group, then other bits, without fallback between
 classes. Search (execute) is checked on every ancestor directory. Listing
 requires read+search, creating requires parent write+search, path reads/writes
-require the respective file bit, and spawn requires execute on its embedded
+require the respective file bit, and spawn requires execute on its selected
 executable. Open checks all requested access before truncate/append; compatibility
 file APIs use the same policy. New files/directories belong to their creator
 with modes 0644/0755. `/tmp` is 0777 without sticky-bit semantics; `/data` starts
@@ -334,7 +399,7 @@ shared page deltas, ancestor and sibling aggregate caps, failed move/allocation
 rollback, zombie/fault/wait reclamation, stale handles and no-syscall CPU throttling
 with a progressing sibling and bounded idle wake. Repeated free-page baselines
 and separate-boot storage permissions are tested, not inferred from constants.
-Jails, disk executable loading and static-C POSIX remain separate future work.
+Jails and a static-C POSIX runtime remain separate future work.
 
 ## Native threads and timer scheduling
 
@@ -477,7 +542,7 @@ in `build/network-test.pcap`.
 
 The original six socket syscalls use IDs 20-25; listen/accept/local-address
 use 96-98. TLS platform services use 64-66 and storage uses 80-81
-(60 implemented syscalls, including identity/group calls 128-138, descriptor calls 26-34 and scheduler/thread
+(61 implemented syscalls, including capacity query 112, identity/group calls 128-138, descriptor calls 26-34 and scheduler/thread
 calls 48-54). Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
@@ -627,8 +692,10 @@ minik> grep -ni example /tmp/page.html
 requests identity encoding, and supports Content-Length, chunked bodies with
 trailers, or connection-close framing. It follows up to five HTTP redirects,
 including relative locations. `-i` includes final response headers. `-o`
-stores exact bytes in RAMFS or `/data` (including headers with `-i`), limited to 4096
-bytes; an oversized download does not overwrite the destination.
+stores exact bytes in RAMFS or `/data` (including headers with `-i`), preflighting
+the destination's backend capacity before opening/truncating it: 4096 bytes for
+RAMFS/v1/v2, 2 MiB for v3. An oversized download does not overwrite the destination;
+HTTP's smaller response budget still applies.
 
 Responses have a 4 KiB per-header-block limit and a 256 KiB decoded body limit,
 with additional 512 KiB plaintext and 4096 receive-call budgets per connection.
@@ -976,8 +1043,9 @@ with `r/w/a`, optional `+` and `b/t`, read/readinto/readline/readlines/iteration
 write, seek/tell, flush, close, and context managers. `sys.stdin/stdout/stderr`
 use descriptors 0/1/2; files close on GC finalization or process exit as well.
 There is no keyword-argument `open`, encoding/newline configuration, or `.buffer`
-standard-stream attribute. RAMFS or `/data` scripts must be absolute paths
-and at most 4096 bytes; shell command lines remain limited to 256 ASCII bytes.
+standard-stream attribute. RAMFS or `/data` scripts must be absolute paths,
+within the backend file limit and interpreter heap/stack budgets; RAMFS/v1/v2
+remain 4096 bytes while v3 permits larger source. Shell lines remain 256 ASCII bytes.
 Scripts and imported source use a streaming reader through actual guest
 descriptors, not a silently truncated source buffer or host import bridge.
 
@@ -989,9 +1057,8 @@ in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
 
 ## Next milestones
 
-Next milestones add users and permissions, memory/task/CPU resource groups,
-Minik jails, and
-native executable loading from persistent disk without rebuilding the kernel.
+Numeric credentials/DAC, memory/task/CPU resource groups, and native executable
+loading from persistent disk are implemented. Minik jails remain future work.
 
 The initial compatibility target is a bounded POSIX subset for cross-compiled
 static C programs, not a Linux binary ABI or full POSIX implementation. DHCP,

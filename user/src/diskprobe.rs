@@ -20,6 +20,22 @@ fn pattern(offset: usize) -> u8 {
 }
 
 fn exact(write: bool) {
+    check(
+        unsafe { os::raw_syscall(os::FILE_LIMIT, u64::MAX, 1, 0, 0) } == os::INVALID,
+        "capacity pointer bounds",
+    );
+    check(
+        os::file_limit("/data/../large") == Err(os::INVALID),
+        "capacity path validation",
+    );
+    check(
+        get(os::file_limit("/data/not-created")) == 2 * 1024 * 1024,
+        "missing leaf backend capacity",
+    );
+    check(
+        os::file_limit("/data/no-parent/leaf") == Err(os::NOT_FOUND),
+        "capacity missing parent",
+    );
     let fd = get(os::open(
         "/data/large",
         if write {
@@ -219,6 +235,15 @@ pub fn run(args: &str) -> i32 {
         Some("disk-life") => {
             lifecycle();
             os::println!("probe: disk lifecycle, W^X/NX, invalid ELF, quotas and inheritance OK");
+        }
+        Some("disk-io") => {
+            let baseline = resources();
+            check(
+                os::spawn("/data/c") == Err(os::DISK_IO),
+                "disk ELF read error",
+            );
+            check(resources() == baseline, "disk ELF read error rollback");
+            os::println!("probe: disk ELF I/O error rollback OK");
         }
         Some("disk-child") => {
             check(

@@ -86,15 +86,15 @@ check: image
 disk-examples:
 	mkdir -p build/disk-examples
 	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
-		-fno-pie -no-pie -mno-red-zone -O2 -Wl,--build-id=none,-T,user/linker.ld \
+		-fno-pie -no-pie -mno-red-zone -mgeneral-regs-only -O2 -Wl,--build-id=none,-T,user/linker.ld \
 		user/examples/disk-hello.c -o build/disk-examples/hello-c
 	@for program in cat probe control fault; do \
 		x86_64-linux-gnu-strip -o build/disk-examples/$$program $(OUT)/$$program || exit; done
 	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
-		-fno-pie -no-pie -mno-red-zone -O2 -DTEST_NX -Wl,--build-id=none,-T,user/linker.ld \
+		-fno-pie -no-pie -mno-red-zone -mgeneral-regs-only -O2 -DTEST_NX -Wl,--build-id=none,-T,user/linker.ld \
 		user/examples/disk-hello.c -o build/disk-examples/nx
 	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
-		-fno-pie -no-pie -mno-red-zone -O2 -DTEST_TEXT -Wl,--build-id=none,-T,user/linker.ld \
+		-fno-pie -no-pie -mno-red-zone -mgeneral-regs-only -O2 -DTEST_TEXT -Wl,--build-id=none,-T,user/linker.ld \
 		user/examples/disk-hello.c -o build/disk-examples/text
 
 python:
