@@ -117,10 +117,15 @@ fn main() -> i32 {
         os::require(os::wait(pid), "probe: wait orphan") == 0,
         "orphan parent status",
     );
-    check(
-        os::require(os::memory_info(), "probe: memory").free_pages == baseline,
-        "child and orphan page reclamation",
-    );
+    // Waiting for a direct child does not wait for its reparented descendants.
+    let deadline = unsafe { os::raw_syscall(os::MONOTONIC_MS, 0, 0, 0, 0) } + 1000;
+    while os::require(os::memory_info(), "probe: memory").free_pages != baseline {
+        check(
+            unsafe { os::raw_syscall(os::MONOTONIC_MS, 0, 0, 0, 0) } < deadline,
+            "child and orphan page reclamation",
+        );
+        os::require(os::thread::sleep_ms(1), "probe: orphan cleanup wait");
+    }
     os::println!("probe: process capacity, exit status, wait and orphan reclamation OK");
 
     let page = os::require(os::allocate_pages(1), "probe: allocate");
