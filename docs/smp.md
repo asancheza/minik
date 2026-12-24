@@ -143,6 +143,11 @@ coarse throttling, not a hard aggregate reservation: concurrently running
 CPUs may each overshoot by a timer quantum, and long polled syscalls can
 overshoot further. Total milliseconds round down; current-period usage
 rounds up. No wall-time speedup claim is made for x86-on-ARM QEMU.
+Delayed per-CPU charges may arrive out of timestamp order. Group periods
+only advance; a late charge adds historical CPU time but cannot rewind or
+reset a newer period's usage. `tools/test-groups.py` tests the actual pure
+kernel quota module with deterministic overlapping/delayed timestamps,
+including ancestor budgets and period replenishment.
 
 ## Native CPU diagnostics
 
