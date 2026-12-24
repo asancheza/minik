@@ -2,6 +2,7 @@
 """Real RTL8139 passive-open checks: hostfwd streams and injected wire packets."""
 
 import socket
+import re
 import struct
 import sys
 import time
@@ -34,6 +35,7 @@ def sum16(data):
 
 class Wire:
     def __init__(self, capture):
+        self.capture = capture
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -84,6 +86,7 @@ class Wire:
         self.guest.until(f"serverprobe: {mode} ready")
 
     def close(self):
+        (ROOT / "build" / f"{self.capture.removesuffix('.pcap')}-{self.guest.cpus}.log").write_bytes(self.guest.transcript)
         self.guest.close()
         self.connection.close()
         self.listener.close()
@@ -112,10 +115,15 @@ def host_forwarding():
         contains(guest.until("minik> "), "TCP server closed")
         assert free_pages(guest.command("mem")) == baseline, "server page leak"
         guest.halt()
+        stacks = re.findall(rb"dispatch stack used=(\d+) budget=65536 margin=(\d+)", guest.transcript)
+        assert len(stacks) == guest.cpus and all(int(margin) >= 8192 for _, margin in stacks), stacks
+        print(f"PASS: CPUs={guest.cpus} nested TCP/async stack max={max(int(used) for used, _ in stacks)} "
+              f"margin={min(int(margin) for _, margin in stacks)} bytes")
     except Exception:
         sys.stderr.write(guest.transcript.decode(errors="replace"))
         raise
     finally:
+        (ROOT / f"build/server-hostfwd-{guest.cpus}.log").write_bytes(guest.transcript)
         guest.close()
     capture = [body for proto, _, _, body in packets("server-hostfwd.pcap") if proto == 6]
     assert sum(body[13] == 2 for body in capture) >= 3, "host SYNs missing"

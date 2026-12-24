@@ -12,6 +12,7 @@ mod descriptor;
 mod fs;
 mod groups;
 mod io;
+mod jobs;
 mod memory;
 mod net;
 mod process;
@@ -42,9 +43,9 @@ pub extern "C" fn _start() -> ! {
         total,
         free
     );
-    fs::init();
+    jobs::boot(fs::init());
     log!("ramfs: /bin /etc /tmp mounted\n");
-    storage::init();
+    jobs::boot(storage::init());
     process::start()
 }
 

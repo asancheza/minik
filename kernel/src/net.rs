@@ -52,6 +52,7 @@ static mut PENDING: Pending = Pending {
     reply: None,
     error: None,
 };
+static mut PING_LOCK: crate::jobs::Mutex = crate::jobs::Mutex::NEW;
 
 pub(crate) fn word(data: &[u8], offset: usize) -> u16 {
     u16::from_be_bytes([data[offset], data[offset + 1]])
@@ -262,6 +263,26 @@ pub(crate) fn send_ipv4(
     }
 }
 
+pub(crate) async fn send_ipv4_wait(
+    destination: [u8; 4],
+    hardware: [u8; 6],
+    protocol: u8,
+    body: &[u8],
+) -> Result<(), i64> {
+    let start = clock::millis();
+    loop {
+        match send_ipv4(destination, hardware, protocol, body) {
+            Err(minik_abi::WOULD_BLOCK) => {
+                if clock::millis() - start > 100 {
+                    return Err(TIMED_OUT);
+                }
+                crate::jobs::cooperate().await;
+            }
+            result => return result,
+        }
+    }
+}
+
 fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
     if packet.len() < 20 || packet[0] >> 4 != 4 {
         return Err(INVALID);
@@ -376,7 +397,7 @@ pub fn poll() {
     socket::tick();
 }
 
-pub(crate) fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8; 6], i64> {
+pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8; 6], i64> {
     if destination == ADDRESS {
         return rtl8139::mac();
     }
@@ -386,19 +407,33 @@ pub(crate) fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8; 6], 
     if let Some(hardware) = neighbor(target) {
         return Ok(hardware);
     }
-    send_arp(1, target, [0; 6])?;
+    let tx_start = clock::millis();
+    loop {
+        match send_arp(1, target, [0; 6]) {
+            Err(minik_abi::WOULD_BLOCK) => {
+                if clock::millis() - tx_start > 100 {
+                    return Err(TIMED_OUT);
+                }
+                crate::jobs::cooperate().await;
+            }
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
     let start = clock::millis();
     while clock::millis() - start < timeout_ms {
         poll();
         if let Some(hardware) = neighbor(target) {
             return Ok(hardware);
         }
-        core::hint::spin_loop();
+        crate::jobs::cooperate().await;
     }
     Err(TIMED_OUT)
 }
 
-pub fn ping(
+pub async fn ping(
     destination: [u8; 4],
     sequence: u64,
     pid: u64,
@@ -408,7 +443,8 @@ pub fn ping(
     if !unicast(destination) || sequence > u16::MAX as u64 || !(1..=5000).contains(&timeout_ms) {
         return Err(INVALID);
     }
-    let hardware = resolve(destination, timeout_ms)?;
+    let _lease = unsafe { crate::jobs::acquire(core::ptr::addr_of_mut!(PING_LOCK)).await };
+    let hardware = resolve(destination, timeout_ms).await?;
     let identifier = 0x4d4b ^ pid as u16;
     let mut echo = [0; 8 + PAYLOAD_SIZE];
     echo[0] = 8;
@@ -431,8 +467,8 @@ pub fn ping(
             error: None,
         };
     }
-    let result = (|| {
-        send_ipv4(destination, hardware, 1, &echo)?;
+    let result = async {
+        send_ipv4_wait(destination, hardware, 1, &echo).await?;
         loop {
             poll();
             unsafe {
@@ -446,9 +482,10 @@ pub fn ping(
                     return Err(TIMED_OUT);
                 }
             }
-            core::hint::spin_loop();
+            crate::jobs::cooperate().await;
         }
-    })();
+    }
+    .await;
     unsafe {
         PENDING.active = false;
     }

@@ -4,7 +4,7 @@ use crate::{
     memory,
 };
 use core::sync::atomic::{fence, Ordering};
-use minik_abi::{INVALID, NETWORK_DOWN, TIMED_OUT};
+use minik_abi::{INVALID, NETWORK_DOWN, TIMED_OUT, WOULD_BLOCK};
 
 pub const FRAME_CAPACITY: usize = 1536;
 const RX_RING: usize = 8192;
@@ -116,11 +116,8 @@ pub fn send(frame: &[u8]) -> Result<(), i64> {
     unsafe {
         let device = DEVICE.as_mut().ok_or(NETWORK_DOWN)?;
         let status_port = device.port + 0x10 + device.tx_slot as u16 * 4;
-        let start = clock::millis();
-        while inl(status_port) & (1 << 13) == 0 {
-            if clock::millis() - start > 100 {
-                return Err(TIMED_OUT);
-            }
+        if inl(status_port) & (1 << 13) == 0 {
+            return Err(WOULD_BLOCK);
         }
         let buffer = memory::direct(device.dma + TX_START + device.tx_slot as u64 * TX_SIZE);
         let length = frame.len().max(60);

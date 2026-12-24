@@ -1,0 +1,112 @@
+# Cooperative I/O
+
+Syscalls execute as owned, stackless Rust futures in 32 permanent, aligned
+64 KiB job slots (2 MiB fixed kernel storage, not process-owned frames).
+Each job owns its original register frame and bounded arguments/buffers.
+Installation checks the actual future size/alignment. A future is pinned
+before its first poll, never moved, and destroyed only after completion.
+The executor uses raw field pointers around live erased storage; only the
+typed poller creates a pinned mutable future reference.
+The existing task entry and CPU dispatch stacks are not continuations.
+
+The fair kernel gate protects every poll and all shared subsystem state.
+`Pending` unwinds the entire Rust dispatch stack before the existing
+idle/return paths release the gate. There is no new unlock within a driver
+or a borrowed call chain. User roots are never activated for job polls.
+Only one bounded poll per eligible task is attempted in a round-robin scan;
+pending jobs are eligible again after 1 ms, and an otherwise idle CPU halts
+until an interrupt. While jobs are pending, idle CPUs use a 1 ms local
+timer reload, restoring the normal 10 ms reload before leaving idle; user
+preemption remains 100 Hz. A poll can submit at most eight immediately
+completed DMA requests before yielding, rather than monopolizing the gate
+through a large stream or imposing a 10 ms delay on every sector.
+Bootstrap alone drives futures synchronously before
+tasks/APs start. CPU charges include actual polls, not blocked wall time,
+and polls obey the same ancestor group eligibility checks as user dispatch.
+
+There is deliberately **one active syscall job per process**, identified by
+its monotonic task ID. Other sibling syscalls queue, rather than borrowing
+mutable process state concurrently. This includes sibling diagnostics and
+console calls; independent processes' console, pipes, RAMFS, clocks, CPU and
+memory diagnostics do not acquire the disk transaction lease. User-mode
+sibling instructions can continue until exit/fault starts retirement.
+No new public call, structure, limit, or nonblocking API is introduced.
+
+Exit or fault immediately quiesces peers, invalidates the process's remote
+CPU leases, and prevents any further sibling user returns. If a job is
+pending, it **drains before teardown**: a transaction is not dropped or
+replayed halfway through a commit. Its result is discarded in favor of the
+process's exit/fault status. Queued, unstarted jobs are discarded. Descriptors,
+sockets, address spaces and task/process slots remain owned until the active
+job and its destructors finish. No suspended future can target a reused
+process/task/address-space slot. Retirement latency includes an active
+operation's timeouts/streamed work and any prior bounded domain queue.
+
+Descriptor reads/writes/seeks copy the process FD table and OFD metadata,
+then serialize the shared offset through a per-description FIFO lease.
+The caller's live descriptor reference is retained by process lifetime, so
+another process closing an inherited descriptor cannot recycle that OFD.
+No reference into the global description table survives an await. Append's
+size selection and write share one disk transaction lease. ELF loading
+reserves child slots but keeps its partially constructed process/address
+space job-owned until publication or explicit rollback; disk executable
+leases prevent mixed-generation loads.
+
+MinikFS has one reentrant, task-ID-owned FIFO lease, covering metadata,
+streamed extents, and the original dirty-header/FLUSH, changed data/metadata/
+FLUSH, clean-header/FLUSH sequence. Only this domain retains references into
+its permanently allocated IMAGE across awaits; no other reader/writer enters
+until its lease is released. Storage diagnostics return the last completed
+outer-lease snapshot, never borrow an in-flight IMAGE. There is no new large
+extent cache. DMA requests copy submission metadata out of the device
+reference, yield, and inspect completion in subsequent bounded polls. The
+single request order, status/ring/fence checks, mandatory FLUSH and permanent
+DMA quarantine/device failure after ambiguous timeout remain intact.
+
+Network operations retain bounded job-owned buffers and socket indices.
+Socket handles and owning PIDs are monotonic; only the owning process can
+close them, and process serialization/retirement prevents reuse while its
+job is pending. ARP, TCP ACK/window/receive/close waits yield between polls.
+The single ICMP pending record has a FIFO ownership lease instead of being
+overwritten by concurrent pings. Existing timeout=0, blocking deadlines,
+partial send results and error propagation remain the synchronous ABI.
+RTL8139 TX-slot exhaustion is nonblocking internally: originating syscall
+jobs cooperatively retry with the existing 100 ms bound. Protocol callbacks
+do not wait; pending TCP transmissions retry without treating transient slot
+pressure as a permanent socket error. Cleanup failures remain logged.
+
+This is not a preemptible kernel or fine-grained multicore filesystem.
+Bounded synchronous steps still hold the gate. CPU dispatch stacks are now
+64 KiB to cover nested loopback/future polling; bottom canaries detect
+overwrite before idle/user release. At halt, peers are stopped/acknowledged
+before fill-pattern scans
+report each CPU's observed high-water use and require at least 8 KiB margin.
+These are diagnostics, not guard pages or a proof for arbitrary new code.
+The nested TCP loopback/server regression measured 36,240 bytes used and
+29,296 bytes margin on 1, 2 and 4 CPUs; the former 32 KiB dispatch budget
+was insufficient for this path.
+
+## Focused regressions
+
+`tools/io-progress.py --cpus 1 2 4` holds one native TCP receive per CPU,
+then requires unrelated MicroPython user/console progress before any peer
+sends data and below the original receive deadline. Exact pipe handshake
+lines reject EOF false positives; all echoes and frame baselines are exact.
+Repeated sibling exit/fault cases request retirement before releasing a held
+receive, reject any return into the retired user's receive call, and reuse
+task/process/socket slots with exact resource baselines.
+
+`tools/io-disk-progress.py --cpus 1 2 4` uses private real v3 images and QMP/
+blkdebug, never an artificial success/counter. The host positively observes
+a suspended backend `pwritev` before releasing an independent process to do
+user computation and clock/CPU/memory/console syscalls. As many writers as
+CPUs share an inherited OFD; completion checks each writer exactly once,
+noninterleaved data, shared offsets and exact resources. A separate
+`flush_to_disk` suspension verifies the dirty header is durable before any
+changed file length is written. Another run leaves the request suspended
+beyond 2000 ms, checks every queued caller's timeout, repeatedly reuses
+task/OFD slots while DMA is still pending, and resumes the late backend
+write only afterward. The device remains failed and the disk dirty; no
+pending operation is acknowledged as committed. Both focused runners are
+part of `make check`, alongside the existing storage/DAC/error/compatibility
+suites and unchanged published native application payloads.

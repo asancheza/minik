@@ -18,7 +18,7 @@ class Minik:
     def __init__(self, network=True, capture="network-test.pcap", filters=(),
                  cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None,
                  disk=None, disk_options="", netdev="user,id=net0", cpus=None,
-                 cpu_topology=None):
+                 cpu_topology=None, qmp=None):
         cpus = int(os.environ.get("CPUS", "2")) if cpus is None else cpus
         if not isinstance(cpus, int) or not 1 <= cpus <= 255:
             raise ValueError("cpus must be an integer in 1..255")
@@ -45,6 +45,7 @@ class Minik:
                 "-chardev", "stdio,id=console,signal=off,mux=on",
                 "-serial", "chardev:console",
                 "-monitor", "none",
+                *(["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []),
                 "-no-reboot",
                 *networking,
                 *storage,

@@ -7,7 +7,9 @@ use core::{
 use crate::arch::Frame;
 
 pub const MAX_CPUS: usize = 4;
-const STACK_SIZE: usize = 32 * 1024;
+const STACK_SIZE: usize = 64 * 1024;
+const STACK_CANARY: u64 = 0x6d69_6e69_6b73_746b;
+const STACK_FILL: u8 = 0xa5;
 static COUNT: AtomicUsize = AtomicUsize::new(1);
 static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(u32::MAX) }; MAX_CPUS];
 static ONLINE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
@@ -27,9 +29,53 @@ static STOPPED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_
 static mut LAPIC: *mut u32 = ptr::null_mut();
 static mut TIMER_COUNT: u32 = 0;
 
-#[repr(align(16))]
-struct Stacks([[u8; STACK_SIZE]; MAX_CPUS]);
-static mut STACKS: Stacks = Stacks([[0; STACK_SIZE]; MAX_CPUS]);
+#[repr(C, align(16))]
+struct DispatchStack {
+    canary: [u64; 32],
+    bytes: [u8; STACK_SIZE],
+}
+static mut STACKS: [DispatchStack; MAX_CPUS] = [const {
+    DispatchStack {
+        canary: [STACK_CANARY; 32],
+        bytes: [0; STACK_SIZE],
+    }
+}; MAX_CPUS];
+
+fn check_stack(index: usize) {
+    for word in 0..32 {
+        assert_eq!(
+            unsafe { ptr::addr_of!(STACKS[index].canary[word]).read_volatile() },
+            STACK_CANARY,
+            "CPU {} dispatch stack overflow",
+            index
+        );
+    }
+}
+
+pub fn report_stacks() {
+    stop_others();
+    for index in 0..count() {
+        check_stack(index);
+        let stack = unsafe { ptr::addr_of!(STACKS).cast::<DispatchStack>().add(index) };
+        let unused = (0..STACK_SIZE)
+            .find(|&offset| unsafe {
+                ptr::addr_of!((*stack).bytes[offset]).read_volatile() != STACK_FILL
+            })
+            .unwrap_or(STACK_SIZE);
+        assert!(
+            unused >= 8192,
+            "CPU {} dispatch stack margin below 8 KiB",
+            index
+        );
+        crate::log!(
+            "smp: CPU {} dispatch stack used={} budget={} margin={}\n",
+            index,
+            STACK_SIZE - unused,
+            STACK_SIZE,
+            unused
+        );
+    }
+}
 
 pub fn count() -> usize {
     COUNT.load(Acquire)
@@ -52,6 +98,16 @@ unsafe fn write(offset: usize, value: u32) {
 }
 
 pub fn init() {
+    for index in 0..MAX_CPUS {
+        unsafe {
+            let stack = ptr::addr_of_mut!(STACKS).cast::<DispatchStack>().add(index);
+            ptr::write_bytes(
+                ptr::addr_of_mut!((*stack).bytes).cast::<u8>(),
+                STACK_FILL,
+                STACK_SIZE,
+            );
+        }
+    }
     let topology = crate::boot::multiprocessors();
     assert!(
         (1..=MAX_CPUS as u64).contains(&topology.count),
@@ -191,13 +247,20 @@ pub fn entry_us(index: usize) -> u64 {
 }
 
 // No shared subsystem references may remain live after this operation.
-pub fn idle() {
+pub fn idle(poll_soon: bool) {
     let index = cpu();
+    check_stack(index);
+    if poll_soon {
+        unsafe { write(0x380, (TIMER_COUNT / 10).max(1)) };
+    }
     assert_eq!(OWNER.load(Relaxed), index, "idle without kernel gate");
     IDLE[index].store(true, Release);
     OWNER.store(MAX_CPUS, Relaxed);
     SERVING.fetch_add(1, Release);
     crate::arch::idle();
+    if poll_soon {
+        unsafe { write(0x380, TIMER_COUNT) };
+    }
     IDLE[index].store(false, Release);
     lock();
 }
@@ -272,7 +335,7 @@ pub fn info(index: usize) -> minik_abi::CpuInfo {
 
 fn frame_address() -> *mut Frame {
     unsafe {
-        (ptr::addr_of_mut!(STACKS.0[cpu()]) as *mut u8)
+        (ptr::addr_of_mut!(STACKS[cpu()].bytes) as *mut u8)
             .add(STACK_SIZE - core::mem::size_of::<Frame>())
             .cast()
     }
@@ -291,6 +354,7 @@ extern "C" fn leave_kernel(frame: *const Frame) -> *mut Frame {
     let target = frame_address();
     unsafe { ptr::copy(frame, target, 1) };
     let index = cpu();
+    check_stack(index);
     assert_eq!(
         OWNER.load(Relaxed),
         index,
