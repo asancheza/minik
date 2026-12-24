@@ -33,6 +33,7 @@ fn main() -> i32 {
     os::println!("  browse [--dump] URL  text browser: arrows/Enter, back, PgUp/PgDn, q");
     os::println!("                       --dump or non-console stdio: text without interaction");
     os::println!("  explore [PATH|--processes]  ANSI file/process explorer; q exits");
+    os::println!("  games snake|mines   native Snake / Minesweeper; arrows/WASD, q exits");
     os::println!("  wc [-lwc] [PATH|-]  count newlines, ASCII words and bytes");
     os::println!("  head [-n COUNT] [PATH|-]  first lines (default 10)");
     os::println!("  tail [-n COUNT] [PATH|-]  last lines (4096-byte suffix limit)");
@@ -43,6 +44,7 @@ fn main() -> i32 {
     os::println!("  probe threads       timer preemption, shared memory, join and mutex demo");
     os::println!("  probe groups        hierarchical frame/task quotas and cleanup checks");
     os::println!("  probe groups-cpu    real CPU throttling and scheduler wake checks");
+    os::println!("  probe games         bounded game rules and shared terminal key checks");
     os::println!("  fault [kernel|nx]   test process isolation");
     os::println!("  halt                stop the virtual machine (UID 0 only)");
     os::println!("  exit                shell builtin; init restarts the shell");

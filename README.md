@@ -802,6 +802,40 @@ Preview/control bytes are replaced by dots. No automatic refresh, terminal
 size discovery, resize handling, file editing, or CPU-time accounting yet.
 The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
 
+## Native terminal games
+
+```text
+minik> games snake
+minik> games mines
+```
+
+Both games are original native Rust user programs in one `/bin/games` ELF,
+not host programs or browser simulations. Use an ANSI console at least 80x24;
+there is no terminal-size discovery or resize handling. `games` prints usage.
+Arrows or WASD move, `r` restarts, and `q` or Ctrl-C exits and restores the
+alternate screen and cursor. Non-console stdin/stdout is rejected with a
+diagnostic on stderr and status 1, without emitting ANSI to a pipe or file.
+
+Snake has a 24x14 board, food (`*`), a head (`@`), and body (`o`). Each food adds
+one point and one segment; filling the board wins. Walls and self-collisions
+end the round, except moving into the tail cell that leaves on that step.
+Motion advances every 180 ms; `p` or Space pauses/resumes. Only the first legal
+turn between steps is accepted, preventing queued reversal into the body.
+
+Minesweeper (Buscaminas) has a 9x9 board and 10 mines. Enter or Space reveals;
+`f` toggles a flag. The first unflagged reveal is always safe. `#` is hidden,
+`F` is flagged, `.` is an empty revealed cell, and digits count neighboring
+mines. Empty areas expand automatically without crossing flags. Revealing a
+mine loses and displays all mines (`*`); revealing all 71 safe cells wins.
+Flags are optional and do not themselves win the round.
+
+Both use fixed-capacity arrays, allocation-free restarts, sleeping input polls,
+and monotonic timing. Gameplay uses a clock-seeded noncryptographic PRNG; no
+scores, layouts or settings persist. `probe games` checks deterministic rules
+and backward-compatible terminal decoding. `tools/games.py` drives both actual
+QEMU TUIs and checks memory reclamation; it also runs in disconnected `make check`.
+Games add no syscalls, assets, libraries or executable nodes beyond `/bin/games`.
+
 ## Layout
 
 - `abi/`: syscall numbers, errors, and shared records.
@@ -820,6 +854,7 @@ The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
 - `user/src/dns.rs`: user-space DNS queries, parsing, and TCP fallback.
 - `user/src/http.rs`, `html.rs`: bounded HTTP framing, redirects, and HTML text.
 - `user/src/{buffer,terminal,text}.rs`: bounded formatting, safe output, and file helpers.
+- `user/src/games.rs`, `bin/games.rs`: fixed-capacity game rules and native ANSI views.
 - `user/src/shell.rs`: raw-source-preserving pipeline parser and descriptor setup.
 - `user/micropython/`: upstream MicroPython port configuration, entry point,
   syscall adapter, and license.
@@ -830,6 +865,7 @@ The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
 - `tools/servers.py`: native server checks, localhost hostfwd, and raw TCP wire fixtures.
 - `tools/python-smoke.py`: real guest MicroPython, REPL, GC, and script checks.
 - `tools/commands.py`: local HTTP/DNS fixtures, text utilities, and raw-key ANSI TUI checks.
+- `tools/games.py`: native Snake/Minesweeper rules, controls, restarts, and page baselines.
 - `tools/io.py`: real-guest descriptor, pipe, shell, binary-stream, and Python-file checks.
 
 ## Add a command

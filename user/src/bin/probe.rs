@@ -34,6 +34,7 @@ fn main() -> i32 {
         return io_tests::run(args);
     }
     match args.split_whitespace().nth(1) {
+        Some("games") => return os::games::probe::run(),
         Some("child") => return 37,
         Some("orphan") => {
             os::require(os::spawn("probe child"), "probe: orphan child");

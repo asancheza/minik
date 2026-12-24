@@ -91,6 +91,7 @@ probe groups-cpu</code></pre></div>
       <tr data-command><td><code>curl [-i] [-o PATH] URL</code></td><td>Fetch HTTP or verified HTTPS with redirects and chunked decoding. Include final headers or save exact bytes to RAMFS or /data.</td></tr>
       <tr data-command><td><code>browse [--dump] URL</code></td><td>HTTP/verified HTTPS terminal browser: arrows select links, Enter follows, Left/Backspace/b goes back, PgUp/PgDn scroll, q exits. --dump or non-console stdio prints text without interaction.</td></tr>
       <tr data-command><td><code>explore [PATH | --processes]</code></td><td>Read-only ANSI file/process explorer; Tab switches views, q exits.</td></tr>
+      <tr data-command><td><code>games snake | games mines</code></td><td>Native Snake and Minesweeper (Buscaminas); arrows/WASD move, r restarts, q/Ctrl-C exits. Console only, 80x24 minimum.</td></tr>
       <tr data-command><td><code>ip</code></td><td>Show MAC/IPv4/DNS settings and packet counters.</td></tr>
       <tr data-command><td><code>arp</code></td><td>List the ARP neighbor cache.</td></tr>
       <tr data-command><td><code>ping [HOST] [COUNT]</code></td><td>Resolve a hostname or numeric IPv4 and send ICMP echoes; defaults to the gateway and four requests. Count: 1–100.</td></tr>
@@ -138,6 +139,15 @@ head -n 5 /tmp/page.html</code></pre></div>
 explore --processes</code></pre></div>
         <p>Our ANSI TUI, not ncurses/Ratatui, works through the existing serial console. Use an ANSI-capable terminal at least 80 columns by 24 rows. Tab switches between files and process snapshots. Arrows or j/k select; Enter opens a directory or a file preview; Backspace returns; Page Up/Down scroll; r refreshes; q or Ctrl-C exits and restores the cursor/alternate screen.</p>
         <p>It is read-only. Previews are bounded to 4 KiB and replace control/non-ASCII bytes with dots. There is no automatic refresh, terminal-size discovery, resize handling, editor, CPU-time accounting, or PTY support. <a href="implementation.html#tui">Read the implementation →</a></p>
+      </section>
+      <section id="games" class="guide-section">
+        <h2>Native terminal games</h2>
+        <div class="code-block"><pre><code>games snake
+games mines</code></pre></div>
+        <p>These are original native Rust programs, not host executables or web simulations. Both share one <code>/bin/games</code> command and require console input/output and an ANSI terminal at least 80x24. Arrows or WASD move, r restarts, and q/Ctrl-C restores the cursor and alternate screen. Pipes/redirections fail with status 1 and a stderr diagnostic before entering the screen. No terminal-size discovery, resize support, assets, dependencies, networking or saved scores.</p>
+        <p>Snake uses a 24x14 board with a 180 ms step: eat * to grow and score; @ is the head and o the body. Walls and self-collisions lose; filling the board wins. p or Space pauses/resumes. Only one legal turn is accepted per step; moving into a vacating tail is safe.</p>
+        <p>Minesweeper (Buscaminas) uses a 9x9 board with 10 mines. Enter/Space reveals, f toggles a flag, and the first unflagged reveal is safe. # is hidden, F is flagged, . is empty and digits count adjacent mines. Zero regions expand without crossing flags. A mine loses and displays all mines (*); revealing all 71 safe cells wins, whether or not mines are flagged. r starts a fresh hidden board.</p>
+        <p>Games use bounded arrays, allocation-free restarts, sleeping input polls and a gameplay-only noncryptographic PRNG. <code>probe games</code> checks rules and shared key decoding; <code>tools/games.py</code> drives the real guest TUIs, terminal restoration, non-console failures and page reclamation.</p>
       </section>
       <section id="python" class="guide-section">
         <h2>Python inside Minik</h2>

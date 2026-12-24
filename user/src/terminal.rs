@@ -21,9 +21,36 @@ pub struct Keys {
     escape: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Byte(u8),
+    Up,
+    Down,
+    Right,
+    Left,
+    PageUp,
+    PageDown,
+}
+
 impl Keys {
+    pub fn decode(&mut self, byte: u8) -> Option<u8> {
+        self.decode_key(byte).map(|key| match key {
+            Key::Byte(byte) => byte,
+            Key::Up => b'k',
+            Key::Down => b'j',
+            Key::Right => b'\r',
+            Key::Left => 127,
+            Key::PageUp => b'K',
+            Key::PageDown => b'J',
+        })
+    }
+
     /// Incremental CSI/SS3 decoder; quit remains usable after partial sequences.
-    pub fn decode(&mut self, mut byte: u8) -> Option<u8> {
+    pub fn decode_key(&mut self, byte: u8) -> Option<Key> {
+        if matches!(byte, b'q' | 3) {
+            self.escape = 0;
+            return Some(Key::Byte(byte));
+        }
         if self.escape == 1 {
             if matches!(byte, b'[' | b'O') {
                 self.escape = 2;
@@ -31,33 +58,38 @@ impl Keys {
             }
             self.escape = 0;
         } else if self.escape == 2 {
-            byte = match byte {
-                b'A' => b'k',
-                b'B' => b'j',
-                b'C' => b'\r',
-                b'D' => 127,
+            let key = match byte {
+                b'A' => Key::Up,
+                b'B' => Key::Down,
+                b'C' => Key::Right,
+                b'D' => Key::Left,
                 b'5' | b'6' => {
                     self.escape = byte;
                     return None;
                 }
-                b'q' | 3 => byte,
                 _ => {
                     self.escape = 0;
                     return None;
                 }
             };
             self.escape = 0;
+            return Some(key);
         } else if matches!(self.escape, b'5' | b'6') {
-            if byte == b'~' {
-                byte = if self.escape == b'6' { b'J' } else { b'K' };
-            }
+            let page = self.escape;
             self.escape = 0;
+            if byte == b'~' {
+                return Some(if page == b'6' {
+                    Key::PageDown
+                } else {
+                    Key::PageUp
+                });
+            }
         }
         if byte == 27 {
             self.escape = 1;
             None
         } else {
-            Some(byte)
+            Some(Key::Byte(byte))
         }
     }
 }

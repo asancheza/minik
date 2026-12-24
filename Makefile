@@ -70,6 +70,7 @@ check: image
 	python3 tools/servers.py
 	python3 tools/python-smoke.py
 	python3 tools/commands.py
+	python3 tools/games.py
 	python3 tools/io.py
 	python3 tools/threads.py
 	python3 tools/tls.py

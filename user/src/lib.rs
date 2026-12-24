@@ -9,6 +9,7 @@ pub use minik_abi::*;
 pub mod buffer;
 pub mod control;
 pub mod dns;
+pub mod games;
 pub mod html;
 pub mod http;
 pub mod shell;
@@ -130,12 +131,21 @@ pub fn monotonic_ms() -> Result<u64> {
 
 pub fn read_key() -> Result<u8> {
     loop {
-        let value = unsafe { raw_syscall(READ_KEY, 0, 0, 0, 0) };
-        if value == WOULD_BLOCK {
-            yield_now();
+        if let Some(byte) = poll_key()? {
+            return Ok(byte);
         } else {
-            return result(value).map(|value| value as u8);
+            yield_now();
         }
+    }
+}
+
+/// Nonblocking console key poll using READ_KEY (FD_READ intentionally blocks).
+pub fn poll_key() -> Result<Option<u8>> {
+    let value = unsafe { raw_syscall(READ_KEY, 0, 0, 0, 0) };
+    if value == WOULD_BLOCK {
+        Ok(None)
+    } else {
+        result(value).map(|value| Some(value as u8))
     }
 }
 
