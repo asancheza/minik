@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Minik is a small x86_64 operating system written in Rust. Explore native threads, persistent files, shell pipelines, Python packages, TCP servers, and verified HTTPS browsing.">
+  <meta name="description" content="Minik is a small x86_64 operating system written in Rust. Explore native threads, persistent files, permissions and quotas, Python packages, TCP servers, and verified HTTPS browsing.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08090a">
   <title>Minik — Small kernel. Real foundations.</title>
@@ -35,6 +35,7 @@
           <button role="tab" id="tab-processes" aria-controls="panel-processes" aria-selected="false" tabindex="-1">Processes</button>
           <button role="tab" id="tab-shell" aria-controls="panel-shell" aria-selected="false" tabindex="-1">Shell &amp; pipes</button>
           <button role="tab" id="tab-disk" aria-controls="panel-disk" aria-selected="false" tabindex="-1">Persistent disk</button>
+          <button role="tab" id="tab-control" aria-controls="panel-control" aria-selected="false" tabindex="-1">Users &amp; quotas</button>
           <button role="tab" id="tab-python" aria-controls="panel-python" aria-selected="false" tabindex="-1">Python</button>
           <button role="tab" id="tab-network" aria-controls="panel-network" aria-selected="false" tabindex="-1">Networking</button>
           <button role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" tabindex="-1">HTTPS browser</button>
@@ -47,11 +48,11 @@
 
 <span class="output-bright">MINIK 0.1 | Rust x86_64</span>
 network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2
-memory: 9221 usable pages, 9216 free (4 KiB/page)
+memory: 8359 usable pages, 8354 free (4 KiB/page)
 ramfs: /bin /etc /tmp mounted
 disk: virtio-blk 261 sectors, read/write, flush
 minikfs: explicitly provisioned new image
-minikfs: /data mounted (v1, 32 nodes, 4096 bytes/file, synchronous)
+minikfs: /data mounted (v2, 32 nodes, 4096 bytes/file, synchronous)
 minik: starting init pid=1 in ring 3
 init: pid 1 ready; launching /bin/sh
 
@@ -105,6 +106,25 @@ disk: flush complete
 <span class="prompt">minik&gt;</span> python /data/demo.py
 persistent-script 42
 <span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
+          </div>
+          <div id="panel-control" role="tabpanel" aria-labelledby="tab-control" tabindex="0" hidden>
+            <p class="console-note">Numeric identities and enforced file permissions. Ownership and modes persist on /data, including across a separate recorded reboot. <a href="guide.html#groups">Understand identities and quotas →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> control id
+uid=0 gid=0 group=1
+<span class="prompt">minik&gt;</span> write /data/secret owner-only
+<span class="prompt">minik&gt;</span> control chown 1000 1000 /data/secret
+<span class="prompt">minik&gt;</span> control chmod 600 /data/secret
+<span class="prompt">minik&gt;</span> control stat /data/secret
+node=65 kind=0 size=10 uid=1000 gid=1000 mode=600
+<span class="prompt">minik&gt;</span> control run 1001 1001 0 cat /data/secret
+<span class="output-bright">cat: open: permission denied (-140)</span>
+sh: exit status 1</code></pre>
+            <p class="console-note">Inherited group limits: 400 owned physical frames, 4 tasks, and 20 ms per 100 ms CPU period. CPU limits are soft/granular, not hard real-time or Linux cgroups.</p>
+            <pre><code><span class="prompt">minik&gt;</span> control create 1
+group=2
+<span class="prompt">minik&gt;</span> control limit 2 400 4 20
+<span class="prompt">minik&gt;</span> control run 1001 77 2 control id
+<span class="output-bright">uid=1001 gid=77 group=2</span></code></pre>
           </div>
           <div id="panel-python" role="tabpanel" aria-labelledby="tab-python" tabindex="0" hidden>
             <p class="console-note">Upstream MicroPython runs in ring 3, with real guest files, modules, packages, and relative imports. <a href="guide.html#python">Try Python →</a></p>
