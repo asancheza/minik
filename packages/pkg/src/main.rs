@@ -121,7 +121,9 @@ fn setup(mutate: bool) -> Result<File> {
         return Err(Error::System(os::READ_ONLY));
     }
     if storage.file_capacity != 2 * 1024 * 1024 {
-        return Err(Error::Policy("pkg requires an explicitly upgraded MinikFSv3 disk"));
+        return Err(Error::Policy(
+            "pkg requires an explicitly upgraded MinikFSv3 disk",
+        ));
     }
     // The persistent mount itself must not permit untrusted replacement of apps.
     safe("/data", true, false)?;

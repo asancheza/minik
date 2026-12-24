@@ -156,6 +156,9 @@ def checks(server, root, key, catalog):
         rejected(guest, "control run 1001 77 0 pkg update", "requires uid 0")
         rejected(guest, "control run 1001 77 0 pkg install fresh", "requires uid 0")
         contains(guest.command("control run 1001 77 0 pkg run fixture unprivileged"), "unprivileged\n")
+        guest.command("control chmod 777 /data/apps")
+        rejected(guest, "pkg install fresh", "unsafe path")
+        guest.command("control chmod 755 /data/apps")
         # Competing package processes share an inode lock, not a stale PID file.
         concurrent = guest.command("pkg update | pkg update")
         contains(concurrent, "would block")
@@ -232,11 +235,30 @@ def checks(server, root, key, catalog):
         raise
     finally:
         close(guest)
+    full = root / "full.img"
+    shutil.copyfile(disk, full)
+    guest = boot(full)
+    try:
+        contains(guest.command(
+            "python -c exec(\"for i in range(32):\\n try: open('/data/f'+str(i),'w').close()\\n"
+            " except OSError: print('full'); break\")"), "full\n")
+        rejected(guest, "pkg install fresh", "full")
+        contains(guest.command("pkg list"), "fresh 1.0.0 pending (not installed)")
+        contains(guest.command("control stat /data/apps/fresh"), "not found")
+        guest.halt()
+    finally:
+        close(guest)
     # Actual reboot, no network needed for list/run.
     guest = boot(disk)
     try:
         contains(guest.command("pkg list"), "fixture 1.0.0 installed")
         contains(guest.command("pkg run pending after-reboot"), "after-reboot\n")
+        guest.halt()
+    finally:
+        close(guest)
+    guest = boot(None)
+    try:
+        rejected(guest, "pkg update", "disk")
         guest.halt()
     finally:
         close(guest)

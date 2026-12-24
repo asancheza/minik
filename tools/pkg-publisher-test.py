@@ -66,12 +66,28 @@ class Publisher(unittest.TestCase):
         ]
         (self.root / "alias.pem").symlink_to(self.key)
         os.link(self.key, self.root / "hardlink.pem")
-        for alias in aliases:
-            self.package["license"] = alias
-            self.save()
-            with self.assertRaises(ValueError):
-                publisher.build(self.args())
-            self.assertFalse((self.root / "public").exists())
+        for field in ("elf", "license"):
+            original = self.package[field]
+            for alias in aliases:
+                self.package[field] = alias
+                self.save()
+                with self.assertRaises(ValueError):
+                    publisher.build(self.args())
+                self.assertFalse((self.root / "public").exists())
+            self.package[field] = original
+
+    def test_notices_preserved_and_private_notices_excluded(self):
+        notice = self.root / "UPSTREAM-NOTICE.txt"
+        notice.write_text("Retain this upstream notice\n")
+        args = self.args()
+        args.notice = [notice]
+        publisher.build(args)
+        self.assertEqual((self.root / "public/notices" / notice.name).read_bytes(), notice.read_bytes())
+        args = self.args("bad-public")
+        args.notice = [self.key]
+        with self.assertRaises(ValueError):
+            publisher.build(args)
+        self.assertFalse((self.root / "bad-public").exists())
 
     def test_private_permissions_and_manifest_rejected(self):
         os.chmod(self.key, 0o644)
