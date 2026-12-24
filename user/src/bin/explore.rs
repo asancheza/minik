@@ -2,6 +2,7 @@
 #![no_main]
 use core::fmt::{self, Write};
 use minik_user::{self as os, buffer::Buffer};
+use os::terminal::{Keys, Screen};
 os::entry!(main);
 
 const ROWS: usize = 16;
@@ -11,21 +12,6 @@ enum Mode {
     Files,
     Processes,
     Preview,
-}
-
-struct Screen;
-
-impl Screen {
-    fn enter() -> Self {
-        os::print!("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H");
-        Self
-    }
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        os::print!("\x1b[0m\x1b[?25h\x1b[?1049l");
-    }
 }
 
 struct Explorer {
@@ -342,48 +328,12 @@ fn run(start: &str, processes: bool) -> os::Result<()> {
         explorer.mode = Mode::Processes;
     }
     let _screen = Screen::enter();
-    let mut escape = 0;
+    let mut keys = Keys::default();
     explorer.render().map_err(|_| os::TOO_LARGE)?;
     loop {
-        let mut byte = os::read_key()?;
-        // Decode CSI/SS3 incrementally; q still works after incomplete escape input.
-        if escape == 1 {
-            if matches!(byte, b'[' | b'O') {
-                escape = 2;
-                continue;
-            }
-            escape = 0;
-        } else if escape == 2 {
-            byte = match byte {
-                b'A' => b'k',
-                b'B' => b'j',
-                b'C' => b'\r',
-                b'D' => 127,
-                b'5' => {
-                    escape = 5;
-                    continue;
-                }
-                b'6' => {
-                    escape = 6;
-                    continue;
-                }
-                b'q' | 3 => byte,
-                _ => {
-                    escape = 0;
-                    continue;
-                }
-            };
-            escape = 0;
-        } else if escape == 5 || escape == 6 {
-            if byte == b'~' {
-                byte = if escape == 6 { b'J' } else { b'K' };
-            }
-            escape = 0;
-        }
-        if byte == 27 {
-            escape = 1;
+        let Some(byte) = keys.decode(os::read_key()?) else {
             continue;
-        }
+        };
         let result = match byte {
             b'q' | 3 => return Ok(()),
             b'j' => {

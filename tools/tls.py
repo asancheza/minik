@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 
-from commands import Dns, PAGE, response
+from commands import Dns, PAGE, response, send, browser_frame
 from network import default_dns_fixture
 from smoke import Minik, ROOT, contains, free_pages
 
@@ -139,6 +139,11 @@ class Handler(socketserver.BaseRequestHandler):
                 payload = response(b"", b"302 Found", b"Location: http://minik.test/\r\n")
             elif path == b"/html":
                 payload = response(PAGE)
+            elif path.startswith(b"/length?"):
+                payload = response(b"Secure link success")
+            elif path == b"/browser":
+                payload = response(b'<a href="/html">Verified page</a>'
+                                   b'<a href="/downgrade">Rejected downgrade</a>')
             elif path == b"/chunked":
                 payload = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
                            b"7\r\nsecure \r\n4\r\nbody\r\n0\r\nX-Verified: yes\r\n\r\n")
@@ -207,13 +212,34 @@ def guest_checks(server, expired, future, iso, upgrade, broken):
                 ("/eof", "authenticated EOF"), ("/redirect", "Hello & welcome !"),
                 ("/scheme", "Hello & welcome !"),
             ]:
-                output = guest.command(f"browse {base}{path}")
+                output = guest.command(f"browse --dump {base}{path}")
                 contains(output, expected)
                 assert "exit status" not in output, output
                 contains(output, f"HTTP 200 | https://minik.test:{server.port}/")
             contains(guest.command(f"curl -i {base}/plain"), "Content-Length: 19")
             contains(guest.command(f"curl -o /tmp/secure {base}/plain"), "saved 19 bytes")
             contains(guest.command("cat /tmp/secure"), "saved secure bytes")
+            send(guest, f"browse {base}/redirect\r".encode())
+            contains(browser_frame(guest), "Link 1/1")
+            for _ in range(12):
+                send(guest, b"\r")
+                contains(browser_frame(guest), "Secure link success")
+                send(guest, b"b")
+                contains(browser_frame(guest), "Link 1/1")
+            send(guest, b"\x03")
+            contains(guest.until("minik> "), "\x1b[0m\x1b[?25h\x1b[?1049l")
+            send(guest, f"browse {base}/browser\r".encode())
+            browser_frame(guest)
+            send(guest, b"j")
+            browser_frame(guest)
+            send(guest, b"\r")
+            contains(browser_frame(guest), "refusing HTTPS to HTTP redirect")
+            send(guest, b"k")
+            browser_frame(guest)
+            send(guest, b"\r")
+            contains(browser_frame(guest), "Hello & welcome !")
+            send(guest, b"q")
+            guest.until("minik> ")
             contains(guest.command(f"curl https://10.0.2.2:{server.port}/plain"), "saved secure bytes")
             output = guest.command(f"curl {base}/large")
             contains(output, "z" * 262144)

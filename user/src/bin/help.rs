@@ -25,7 +25,8 @@ fn main() -> i32 {
     os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
     os::println!("  python /PATH.py     run a Python source file from RAMFS or /data");
     os::println!("  curl [-i] [-o PATH] URL  fetch HTTP/verified HTTPS (256 KiB body limit)");
-    os::println!("  browse URL          show HTTP/HTTPS HTML as text and link targets");
+    os::println!("  browse [--dump] URL  text browser: arrows/Enter, back, PgUp/PgDn, q");
+    os::println!("                       --dump or non-console stdio: text without interaction");
     os::println!("  explore [PATH|--processes]  ANSI file/process explorer; q exits");
     os::println!("  wc [-lwc] [PATH|-]  count newlines, ASCII words and bytes");
     os::println!("  head [-n COUNT] [PATH|-]  first lines (default 10)");

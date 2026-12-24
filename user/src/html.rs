@@ -1,15 +1,26 @@
 use crate::{buffer::Buffer, http::Url};
 use core::fmt::Write;
 
-struct Text {
-    line: Buffer<80>,
-    space: bool,
+pub trait Output {
+    fn line(&mut self, line: &str);
+    fn interactive(&self) -> bool {
+        false
+    }
+    fn link(&mut self, _url: &str) -> Option<usize> {
+        None
+    }
 }
 
-impl Text {
+struct Text<'a, O> {
+    line: Buffer<80>,
+    space: bool,
+    output: &'a mut O,
+}
+
+impl<O: Output> Text<'_, O> {
     fn newline(&mut self) {
         if !self.line.bytes().is_empty() {
-            crate::println!("{}", self.line.text());
+            self.output.line(self.line.text());
             self.line.clear();
         }
         self.space = false;
@@ -127,7 +138,7 @@ fn entity(bytes: &[u8]) -> Option<u8> {
     }
 }
 
-fn decoded(output: &mut Text, bytes: &[u8]) {
+fn decoded(output: &mut Text<'_, impl Output>, bytes: &[u8]) {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'&' {
@@ -145,9 +156,20 @@ fn decoded(output: &mut Text, bytes: &[u8]) {
 }
 
 pub fn render(body: &[u8], base: &Url) {
+    struct Dump;
+    impl Output for Dump {
+        fn line(&mut self, line: &str) {
+            crate::println!("{}", line);
+        }
+    }
+    render_to(body, base, &mut Dump);
+}
+
+pub fn render_to(body: &[u8], base: &Url, output: &mut impl Output) {
     let mut text = Text {
         line: Buffer::default(),
         space: false,
+        output,
     };
     let mut hidden: Option<&[u8]> = None;
     let mut link: Option<&[u8]> = None;
@@ -214,33 +236,56 @@ pub fn render(body: &[u8], base: &Url) {
                     if name.eq_ignore_ascii_case(b"a") {
                         if closing {
                             if let Some(target) = link.take() {
+                                if text.output.interactive() {
+                                    text.newline();
+                                }
                                 text.bytes(b" [");
-                                if target.len() > 256 {
-                                    text.bytes(b"link exceeds 256-byte limit");
+                                if target.len() > 1100 {
+                                    text.bytes(b"link exceeds 1100-byte limit");
                                 } else {
                                     // Decode common URL entities before resolving relative targets.
-                                    let mut decoded_url = Buffer::<256>::default();
+                                    let mut decoded_url = Buffer::<1100>::default();
                                     let mut cursor = 0;
                                     while cursor < target.len() {
-                                        if target[cursor..].starts_with(b"&amp;") {
-                                            decoded_url.write_char('&').expect("bounded link");
-                                            cursor += 5;
-                                        } else {
-                                            let byte = target[cursor];
-                                            if !byte.is_ascii() {
-                                                break;
+                                        if target[cursor] == b'&' {
+                                            if let Some(end) = target[cursor..]
+                                                .iter()
+                                                .take(16)
+                                                .position(|b| *b == b';')
+                                            {
+                                                if let Some(byte) =
+                                                    entity(&target[cursor + 1..cursor + end])
+                                                {
+                                                    decoded_url
+                                                        .write_char(char::from(byte))
+                                                        .expect("bounded link");
+                                                    cursor += end + 1;
+                                                    continue;
+                                                }
                                             }
-                                            decoded_url
-                                                .write_char(char::from(byte))
-                                                .expect("bounded link");
-                                            cursor += 1;
                                         }
+                                        let byte = target[cursor];
+                                        if !byte.is_ascii() {
+                                            break;
+                                        }
+                                        decoded_url
+                                            .write_char(char::from(byte))
+                                            .expect("bounded link");
+                                        cursor += 1;
                                     }
                                     if cursor == target.len() {
                                         match base.resolve(decoded_url.text()) {
                                             Ok(url) => {
                                                 let mut absolute = Buffer::<1100>::default();
                                                 write!(absolute, "{}", url).expect("bounded URL");
+                                                if let Some(number) =
+                                                    text.output.link(absolute.text())
+                                                {
+                                                    let mut marker = Buffer::<32>::default();
+                                                    write!(marker, "{}: ", number)
+                                                        .expect("bounded marker");
+                                                    text.bytes(marker.bytes());
+                                                }
                                                 text.bytes(absolute.bytes());
                                             }
                                             Err(error) => {
@@ -256,6 +301,9 @@ pub fn render(body: &[u8], base: &Url) {
                                     }
                                 }
                                 text.bytes(b"]");
+                                if text.output.interactive() {
+                                    text.newline();
+                                }
                             }
                         } else {
                             link = attribute(&tag[name_len..], b"href");

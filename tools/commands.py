@@ -18,6 +18,17 @@ PAGE = (b'<!doctype html><html><head><title>PRIVATE_HEAD</title>'
         b'<a href="/length?x=1&amp;y=2" title="a > b">Next page</a>'
         b'<a >No target</a><!-- PRIVATE_COMMENT --><p>Control: &#27;[2J</p></body></html>')
 
+LONG_TARGET = b"/length?long=" + b"x" * 400 + b"&end=preserved"
+BROWSER = (b'<p>Browser fixture</p><a href="next?relative=yes">Relative destination</a>'
+           b'<a href="' + LONG_TARGET + b'">Long destination</a>'
+           b'<a href="/bad">Failed fetch</a>'
+           b'<a href="javascript:alert(1)">Not selectable JS</a>'
+           b'<a href="mailto:test@example.com">Not selectable mail</a>'
+           b'<a href="/bad&#27;[2J">Not selectable control</a>'
+           b'<a href="/bad\x1b[2J">Not selectable raw control</a>'
+           b'<p>Unsafe label: &#27;[2J</p>'
+           + b"".join(f"<p>Scroll row {i:02}</p>".encode() for i in range(60)))
+
 
 def response(body, code=b"200 OK", extra=b""):
     return (b"HTTP/1.1 " + code + b"\r\nContent-Length: " + str(len(body)).encode()
@@ -65,6 +76,12 @@ class Handler(socketserver.BaseRequestHandler):
         routes = {
             b"/length": response(b"hello from HTTP\n"),
             b"/html": response(PAGE, extra=b"Content-Type: text/html\r\n"),
+            b"/browser": response(b"", b"302 Found", b"Location: /dir/browser\r\n"),
+            b"/dir/browser": response(BROWSER),
+            b"/dir/next": response(b"Relative success"),
+            b"/browser-limit": response(b"<p>line</p>" * 1100 + b'<a href="/length">omitted</a>'),
+            b"/browser-links": response(b'<a href="/length">link</a>' * 70),
+            b"/browser-cycle": response(b'<a href="/browser-cycle">Again</a>'),
             b"/plain": response(b"plain &amp; simple"),
             b"/lines": response(LINES),
             b"/trailing": response(LINES + b"\n"),
@@ -129,6 +146,89 @@ def frame(guest):
     output = guest.until("no automatic refresh or resize")
     assert "MINIK EXPLORER" in output and "user panic:" not in output, output
     return output
+
+
+def browser_frame(guest):
+    output = guest.until("no JS/forms/login")
+    contains(output, "MINIK BROWSER")
+    assert "user panic:" not in output, output
+    return output
+
+
+def browser_tui(guest, base):
+    send(guest, f"browse {base}/browser\r".encode())
+    output = browser_frame(guest)
+    contains(output, "\x1b[?1049h\x1b[?25l")
+    contains(output, "/dir/browser")
+    contains(output, "Link 1/3")
+    assert "\x1b[2J" not in output.split("MINIK BROWSER", 1)[1], output
+    send(guest, b"\r")
+    contains(browser_frame(guest), "Relative success")
+    for _ in range(12):
+        send(guest, b"\x1b[D")
+        contains(browser_frame(guest), "/dir/browser")
+        send(guest, b"\r")
+        contains(browser_frame(guest), "Relative success")
+    send(guest, b"b")
+    browser_frame(guest)
+    send(guest, b"\x1b[B")
+    contains(browser_frame(guest), "Link 2/3")
+    send(guest, b"\r")
+    contains(browser_frame(guest), "hello from HTTP")
+    send(guest, b"\x7f")
+    contains(browser_frame(guest), "Link 2/3")
+    send(guest, b"\x1b[B")
+    contains(browser_frame(guest), "Link 3/3")
+    send(guest, b"\r")
+    output = browser_frame(guest)
+    contains(output, "Error: malformed")
+    contains(output, "/dir/browser")
+    send(guest, b"\x1b[6~")
+    output = browser_frame(guest)
+    contains(output, "Scroll row")
+    assert "Lines 1-" not in output, output
+    send(guest, b"\x1b[5~")
+    browser_frame(guest)
+    send(guest, b"\x1b[A")
+    contains(browser_frame(guest), "Link 2/3")
+    send(guest, b"d")
+    contains(browser_frame(guest), "Lines 2-")
+    send(guest, b"u")
+    contains(browser_frame(guest), "Lines 1-")
+    send(guest, b"\x1b[")
+    send(guest, b"q")
+    contains(guest.until("minik> "), "\x1b[0m\x1b[?25h\x1b[?1049l")
+    for path in ("/empty", "/browser-limit", "/browser-links"):
+        send(guest, f"browse {base}{path}\r".encode())
+        output = browser_frame(guest)
+        if path == "/empty":
+            contains(output, "No supported links")
+        else:
+            contains(output, "TRUNCATED")
+            contains(output, "Link 1/64" if path == "/browser-links" else "/1024")
+        send(guest, b"\x1bO\x03")
+        contains(guest.until("minik> "), "\x1b[0m\x1b[?25h\x1b[?1049l")
+    send(guest, f"browse {base}/browser-cycle\r".encode())
+    browser_frame(guest)
+    for _ in range(16):
+        send(guest, b"\r")
+        browser_frame(guest)
+    send(guest, b"\r")
+    contains(browser_frame(guest), "History limit (16)")
+    send(guest, b"b")
+    contains(browser_frame(guest), "History 15/16")
+    for _ in range(12):
+        send(guest, b"r")
+        contains(browser_frame(guest), "History 15/16")
+    send(guest, b"q")
+    guest.until("minik> ")
+    send(guest, f"browse {base}/status\r".encode())
+    contains(browser_frame(guest), "HTTP error 404")
+    send(guest, b"q")
+    output = guest.until("minik> ")
+    contains(output, "\x1b[0m\x1b[?25h\x1b[?1049l")
+    contains(output, "browse: HTTP status 404")
+    contains(output, "sh: exit status 22")
 
 
 def tui(guest, base):
@@ -259,13 +359,24 @@ def main():
                 contains(guest.command(f"curl {base}{path}"), expected)
             contains(guest.command(f"curl -i {base}/length#fragment"), "Content-Length:")
             contains(guest.command(f"curl http://minik.test:{http.server_address[1]}/length"), "hello from HTTP")
-            output = guest.command(f"browse {base}/redirect")
+            output = guest.command(f"browse --dump {base}/redirect")
             contains(output, "Hello & welcome !")
             contains(output, f"Next page [{base}/length?x=1&y=2]")
             contains(output, "No target")
             contains(output, r"Control: \x1b[2J")
             assert "PRIVATE_" not in output, output
-            contains(guest.command(f"browse {base}/plain"), "plain & simple")
+            contains(guest.command(f"browse --dump {base}/plain"), "plain & simple")
+            for command in (f"browse {base}/html | cat",
+                            f"echo ignored | browse {base}/html",
+                            f"browse --dump {base}/html"):
+                output = guest.command(command)
+                contains(output, "Hello & welcome !")
+                assert "\x1b" not in output, output
+            contains(guest.command(f"browse {base}/bad"), "sh: exit status 1")
+            contains(guest.command(f"browse --dump {base}/status"), "sh: exit status 22")
+            output = guest.command(f"browse --dump {base}/browser-limit")
+            assert output.count("line\n") == 1100, "dump unexpectedly truncated"
+            assert "\x1b" not in output and "TRUNCATED" not in output, output
             contains(guest.command(f"curl {base}/binary"), r"before\x1b[2J\x00\xffafter")
             contains(guest.command(f"curl {base}/status"), "sh: exit status 22")
             contains(guest.command(f"curl -i {base}/no-content"), "204 No Content")
@@ -284,10 +395,18 @@ def main():
                 contains(guest.command(f"curl {url}"), "sh: exit status 1")
             text_commands(guest, base)
             tui(guest, base)
+            guest.command(f"browse {base}/plain > /tmp/notes")
+            output = guest.command("cat /tmp/notes")
+            contains(output, "plain & simple")
+            assert "\x1b" not in output, output
+            browser_tui(guest, base)
+            assert any(target == LONG_TARGET for target, _ in http.requests), "long URL clipped"
+            assert any(target == b"/dir/next?relative=yes" for target, _ in http.requests)
             assert free_pages(guest.command("mem")) == baseline, "command process pages leaked"
         guest.halt()
         assert not http.errors, http.errors
-        print("PASS: HTTP framing/redirects/limits, HTML text, file tools, free and interactive ANSI explorer")
+        print("PASS: HTTP framing/redirects/limits, HTML text, file tools, free, "
+              "interactive browser navigation/limits/reuse/restoration and ANSI explorer")
     except Exception:
         sys.stderr.write(guest.transcript.decode(errors="replace")[-24000:])
         raise

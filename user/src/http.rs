@@ -440,16 +440,16 @@ fn read_body(reader: &mut Reader<'_>, head: &Head<'_>, body: &mut [u8]) -> Resul
     }
 }
 
-pub struct Response {
-    headers: &'static mut [u8],
-    body: &'static mut [u8],
+pub struct Response<'a> {
+    headers: &'a mut [u8],
+    body: &'a mut [u8],
     header_len: usize,
     body_len: usize,
     pub status: u16,
     pub url: Url,
 }
 
-impl Response {
+impl Response<'_> {
     pub fn headers(&self) -> &[u8] {
         &self.headers[..self.header_len]
     }
@@ -459,13 +459,34 @@ impl Response {
     }
 }
 
-pub fn get(input: &str) -> Result<Response> {
+pub struct Client {
+    headers: &'static mut [u8],
+    body: &'static mut [u8],
+}
+
+impl Client {
+    /// Allocate once per command; all subsequent requests reuse these pages.
+    pub fn new() -> Result<Self> {
+        let pointer = crate::allocate_pages(HEADER_LIMIT / crate::PAGE_SIZE)?;
+        // Fresh process-owned pages are exclusive and live until process exit.
+        let headers = unsafe { core::slice::from_raw_parts_mut(pointer, HEADER_LIMIT) };
+        let pointer = crate::allocate_pages(BODY_LIMIT / crate::PAGE_SIZE)?;
+        let body = unsafe { core::slice::from_raw_parts_mut(pointer, BODY_LIMIT) };
+        Ok(Self { headers, body })
+    }
+
+    pub fn get(&mut self, input: &str) -> Result<Response<'_>> {
+        fetch(self.headers, self.body, input)
+    }
+}
+
+pub fn get(input: &str) -> Result<Response<'static>> {
+    let client = Client::new()?;
+    fetch(client.headers, client.body, input)
+}
+
+fn fetch<'a>(headers: &'a mut [u8], body: &'a mut [u8], input: &str) -> Result<Response<'a>> {
     let mut url = Url::parse(input)?;
-    let pointer = crate::allocate_pages(HEADER_LIMIT / crate::PAGE_SIZE)?;
-    // These pages belong exclusively to this command and live until process exit.
-    let headers = unsafe { core::slice::from_raw_parts_mut(pointer, HEADER_LIMIT) };
-    let pointer = crate::allocate_pages(BODY_LIMIT / crate::PAGE_SIZE)?;
-    let body = unsafe { core::slice::from_raw_parts_mut(pointer, BODY_LIMIT) };
     for redirects in 0..=5 {
         let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
         let socket = Socket::new(TCP)?;

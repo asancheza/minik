@@ -332,11 +332,27 @@ end-to-end deadline. Unsupported encodings, conflicting lengths, truncation,
 invalid URLs, and capacity failures are reported. HTTP 4xx/5xx responses print
 their body/status and exit with status 22.
 
-`browse URL` displays wrapped ASCII-oriented HTML text and link targets.
+`browse URL` opens an 80x24 ANSI terminal browser when both stdin and stdout
+are consoles. Arrows or j/k select numbered links, Enter follows, Left/Backspace/b
+returns, r reloads, and q/Ctrl-C exits. PgUp/PgDn (K/J) scroll pages; u/d
+scroll individual lines. Selection reveals its link row; the footer shows its
+destination (clipped for display only). Back refetches the page and restores its
+selection/scroll; failed fetches leave the current document usable. Network
+operations are blocking, so keys are processed after the request finishes.
+Exiting on an HTTP error page returns status 22 and prints the HTTP status to
+stderr; initial transport/parse errors return status 1 without entering the TUI.
+`browse --dump URL` prints the complete wrapped text without interaction; this
+is also automatic when either stdin or stdout is not a console, including pipes.
+The interactive view stores at most 1024 lines, 64 selectable links and 16 back
+entries; truncation is visible, and a full history refuses further navigation
+until Back. HTTP buffers and document/history pages are allocated once and
+reused. The HTTP body remains bounded to 256 KiB. URLs retain their full
+supported destination (253-byte host, 768-byte path/query), even when clipped.
 It skips head/script/style/comments, decodes common and ASCII numeric entities,
-and resolves supported relative HTTP links. Unsupported targets are marked
-unresolved. It is a noninteractive text viewer, not a full browser: no CSS,
-JavaScript, images, forms, cookies, or DOM. HTTP-to-HTTPS redirects work;
+and resolves supported relative links against the final redirect URL. Unsupported
+targets are marked unresolved and are not selectable. It is a text browser,
+not a full browser: no CSS, JavaScript, images, forms, login, cookies, or DOM.
+HTTP-to-HTTPS redirects work;
 HTTPS-to-HTTP redirects are refused, including across redirect chains.
 Console output escapes binary/control bytes rather than executing terminal
 escape sequences. Saved files and redirected/piped output retain original bytes;
@@ -587,6 +603,13 @@ REPL/compiler flow, supported features, tests, and licensing.
 The upstream MIT notice is retained in `user/micropython/LICENSE` and included
 in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
 
-Natural next extensions: a timer and preemption,
-permissions, quotas, jails, DHCP and TCP server sockets, and loading
-programs without recompiling the kernel.
+## Next milestones
+
+Work in progress includes timer preemption and native threads, TCP server
+sockets, and MicroPython source-module/package imports. Following milestones
+add users and permissions, memory/task/CPU resource groups, Minik jails, and
+native executable loading from persistent disk without rebuilding the kernel.
+
+The initial compatibility target is a bounded POSIX subset for cross-compiled
+static C programs, not a Linux binary ABI or full POSIX implementation. DHCP,
+IPv6, and fork/exec remain longer-term extensions.
