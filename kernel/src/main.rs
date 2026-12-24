@@ -4,6 +4,7 @@
 #![allow(static_mut_refs)]
 
 mod arch;
+mod block;
 mod boot;
 mod clock;
 mod descriptor;
@@ -16,6 +17,7 @@ mod rtl8139;
 mod security;
 mod serial;
 mod socket;
+mod storage;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -37,6 +39,7 @@ pub extern "C" fn _start() -> ! {
     );
     fs::init();
     log!("ramfs: /bin /etc /tmp mounted\n");
+    storage::init();
     process::start()
 }
 

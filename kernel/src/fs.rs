@@ -39,6 +39,7 @@ pub fn init() {
     create("/bin", true).expect("create /bin");
     create("/etc", true).expect("create /etc");
     create("/tmp", true).expect("create /tmp");
+    create("/data", true).expect("reserve /data mount");
     create("/etc/motd", false).expect("create motd");
     write(
         "/etc/motd",
@@ -85,6 +86,7 @@ pub fn init() {
     executable!("tail");
     executable!("grep");
     executable!("free");
+    executable!("disk");
 }
 
 fn validate(path: &str) -> Result<(), i64> {
@@ -125,6 +127,9 @@ fn lookup(path: &str) -> Result<usize, i64> {
 
 pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
     validate(path)?;
+    if path.starts_with("/data/") {
+        return crate::storage::create(path, directory).map(|index| MAX_NODES + index);
+    }
     match lookup(path) {
         Ok(_) => return Err(EXISTS),
         Err(NOT_FOUND) => {}
@@ -148,6 +153,10 @@ pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
 }
 
 pub fn read_dir(path: &str, index: usize) -> Result<Option<DirectoryEntry>, i64> {
+    validate(path)?;
+    if path == "/data" || path.starts_with("/data/") {
+        return crate::storage::read_dir(path, index);
+    }
     let parent = lookup(path)?;
     unsafe {
         if !NODES[parent].directory {
@@ -167,6 +176,10 @@ pub fn read_dir(path: &str, index: usize) -> Result<Option<DirectoryEntry>, i64>
 }
 
 pub fn read(path: &str, output: &mut [u8]) -> Result<usize, i64> {
+    validate(path)?;
+    if path == "/data" || path.starts_with("/data/") {
+        return crate::storage::read_at(crate::storage::lookup(path)?, 0, output);
+    }
     let index = lookup(path)?;
     unsafe {
         let node = &NODES[index];
@@ -181,6 +194,11 @@ pub fn read(path: &str, output: &mut [u8]) -> Result<usize, i64> {
 }
 
 pub fn executable(path: &str) -> Result<&'static [u8], i64> {
+    validate(path)?;
+    if path == "/data" || path.starts_with("/data/") {
+        crate::storage::lookup(path)?;
+        return Err(INVALID);
+    }
     let index = lookup(path)?;
     unsafe { NODES[index].executable.ok_or(INVALID) }
 }
@@ -188,6 +206,10 @@ pub fn executable(path: &str) -> Result<&'static [u8], i64> {
 pub fn write(path: &str, data: &[u8]) -> Result<(), i64> {
     if data.len() > FILE_CAPACITY {
         return Err(TOO_LARGE);
+    }
+    validate(path)?;
+    if path == "/data" || path.starts_with("/data/") {
+        return crate::storage::write(crate::storage::lookup(path)?, data);
     }
     let index = lookup(path)?;
     unsafe {
@@ -212,6 +234,21 @@ pub fn open(path: &str, flags: u64) -> Result<usize, i64> {
     {
         return Err(INVALID);
     }
+    validate(path)?;
+    if path == "/data" || path.starts_with("/data/") {
+        let index = match crate::storage::lookup(path) {
+            Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => crate::storage::create(path, false)?,
+            other => other?,
+        };
+        crate::storage::size(index)?;
+        if flags & OPEN_WRITE != 0 {
+            crate::storage::writable()?;
+        }
+        if flags & OPEN_TRUNCATE != 0 {
+            crate::storage::write(index, &[])?;
+        }
+        return Ok(MAX_NODES + index);
+    }
     let index = match lookup(path) {
         Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => create(path, false)?,
         other => other?,
@@ -232,6 +269,9 @@ pub fn open(path: &str, flags: u64) -> Result<usize, i64> {
 }
 
 pub fn size(index: usize) -> Result<usize, i64> {
+    if index >= MAX_NODES {
+        return crate::storage::size(index - MAX_NODES);
+    }
     unsafe {
         let node = NODES.get(index).filter(|node| node.used).ok_or(NOT_FOUND)?;
         if node.directory {
@@ -242,6 +282,9 @@ pub fn size(index: usize) -> Result<usize, i64> {
 }
 
 pub fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, i64> {
+    if index >= MAX_NODES {
+        return crate::storage::read_at(index - MAX_NODES, offset, output);
+    }
     unsafe {
         let node = NODES.get(index).filter(|node| node.used).ok_or(NOT_FOUND)?;
         if node.directory {
@@ -256,6 +299,9 @@ pub fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, 
 }
 
 pub fn write_at(index: usize, offset: usize, data: &[u8]) -> Result<usize, i64> {
+    if index >= MAX_NODES {
+        return crate::storage::write_at(index - MAX_NODES, offset, data);
+    }
     unsafe {
         let node = NODES
             .get_mut(index)

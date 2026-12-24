@@ -8,9 +8,10 @@ fn main() -> i32 {
     os::println!("  ls [PATH]           list a directory (default /)");
     os::println!("  echo [TEXT]         print text");
     os::println!("  cat [PATH|-]        stream a file or stdin");
-    os::println!("  mkdir PATH          create a RAM directory");
-    os::println!("  touch PATH          create an empty RAM file");
-    os::println!("  write PATH TEXT     create/replace a RAM text file");
+    os::println!("  mkdir PATH          create a directory (/data is persistent)");
+    os::println!("  touch PATH          create an empty file");
+    os::println!("  write PATH TEXT     create/replace a text file");
+    os::println!("  disk [flush]        show /data status or flush the disk");
     os::println!("  ps                  show processes and parents");
     os::println!("  mem                 show pages and test a user allocation");
     os::println!("  ip                  show IPv4, MAC and packet counters");
@@ -22,7 +23,7 @@ fn main() -> i32 {
     os::println!("  netprobe [PORT]     exercise socket ownership and transport");
     os::println!("  python              upstream MicroPython REPL (Ctrl-D exits)");
     os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
-    os::println!("  python /PATH.py     run a Python source file from RAMFS");
+    os::println!("  python /PATH.py     run a Python source file from RAMFS or /data");
     os::println!("  curl [-i] [-o PATH] URL  fetch HTTP/verified HTTPS (256 KiB body limit)");
     os::println!("  browse URL          show HTTP/HTTPS HTML as text and link targets");
     os::println!("  explore [PATH|--processes]  ANSI file/process explorer; q exits");

@@ -59,7 +59,8 @@ minik> halt
 
 `halt` shuts down the VM. `Ctrl-a x` exits QEMU. Alternatively, use `docker ps`
 and `docker stop <minik-container-ID>` from another terminal. The guest only
-has a virtual CD and RAM; no Mac disks are attached. The Docker project mount
+has a virtual CD, RAM, and the image file `build/minik-data.img`; no physical
+Mac disks are attached. The Docker project mount
 is used for compilation and is not exposed to Minik's filesystem.
 
 ```sh
@@ -90,7 +91,8 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Processes | Up to 16 slots; static ELF64, ring 3, private stacks, `spawn`, `wait`, `exit`, reparenting, and page reclamation |
 | Scheduling | Cooperative round-robin at system calls; single CPU |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
-| Filesystem | Hierarchical RAMFS, 64 nodes, 47-byte names, absolute paths up to 128 bytes, mutable files up to 4 KiB |
+| Filesystem | Ephemeral RAMFS (64 nodes) and persistent MinikFS v1 at `/data` (32 independent nodes); 47-byte names, 128-byte absolute paths, 4 KiB mutable files |
+| Block device | Guest legacy virtio-blk PCI driver, bounded DMA requests, polled completion and device flush |
 | I/O | Per-process descriptors for console/files/pipes; shared offsets, inheritance, blocking pipes |
 | Console | Polled UART 16550 serial port; standard descriptors 0/1/2 |
 | Network device | PCI RTL8139 with contiguous DMA buffers and polled RX/TX |
@@ -106,8 +108,8 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 - This is not Linux and does not implement its binary format conventions or
   syscall ABI.
-- No persistent disk, USB, graphics, file permissions, or multiple
-  users. Files disappear on reboot.
+- No USB, graphics, file permissions, quotas, jails, or multiple users.
+  `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.
 - The filesystem has no links or deletion yet. Initial executables are embedded
   and read-only; mutable files remain limited to 4096 bytes.
 - The shell supports ASCII lines up to 256 bytes, foreground execution, and
@@ -123,6 +125,75 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   MicroPython has its own bounded 256 KiB garbage-collected heap.
 - This is an educational prototype, not a sandbox for untrusted code or an
   operating system ready to boot on physical hardware.
+
+## Persistent storage
+
+`make run` preserves and attaches **`build/minik-data.img`**, an ordinary raw
+virtual-disk image, across boots. When that path does not exist, the host
+`tools/disk-image.py` tool exclusively creates a 133,632-byte (261-sector)
+image with an explicit `MINIKNEW` provisioning marker. The **guest kernel**
+initializes MinikFS only when that marker and the entire filesystem region's
+remaining zero bytes match. A blank image is not a request to format.
+Existing images are never overwritten by the provisioning tool; existing
+symlinks/non-regular paths are rejected. No physical host device is attached.
+
+```text
+minik> disk
+minik> mkdir /data/demo
+minik> write /data/demo/note survives a VM reboot
+minik> write /tmp/temporary disappears on reboot
+minik> disk flush
+minik> halt
+```
+
+Run `make run` again, then `cat /data/demo/note`: its bytes remain, while
+`cat /tmp/temporary` reports not found. The existing file commands, explorer,
+and Python script loader accept `/data` paths. Executables are still embedded
+in `/bin`; execution of disk ELF files is not implemented.
+
+MinikFS is our own deliberately small filesystem, not FAT/ext or a host
+directory proxy. It has 32 nodes including its root (31 usable files/directories),
+47-byte UTF-8 component names, 128-byte absolute paths including `/data`, and
+4,096 bytes per file. Every node has a fixed extent; directories consume a
+node too. There is no deletion, resize, journal, recovery tool, permissions,
+ownership, timestamps, quotas, or jails. More image space does not raise these
+fixed v1 limits. Full directories/filesystems return errors without modifying
+existing files; existing files can still be replaced when all nodes are used.
+
+Successful create/write calls are synchronous: write and flush a dirty
+superblock, write and flush the full bounded payload, then write and flush
+the clean superblock. `disk flush` explicitly flushes the device; `halt`
+also flushes a mounted filesystem before reporting shutdown. Write/flush
+failures report errors and disable the mount until reboot. Missing disks,
+unknown/corrupt/unclean images, unsupported versions, or unavailable flush
+support leave RAMFS boot usable, with `/data` reporting the failure, not an
+empty successful filesystem. Invalid mounts never write the image.
+
+**This is corruption detection, not crash recovery.** An interrupted commit
+may leave the entire filesystem unmountable. Do not exit QEMU while a write
+is in progress. A completed write survives QEMU exit without a guest halt,
+subject to the host filesystem/storage honoring QEMU's flush. A failed
+commit has an indeterminate outcome; no persistence is acknowledged.
+Keep backups of valuable images while the VM is stopped. To start over,
+move the old image to a backup name while stopped; the next `make run`
+creates a new one. There is no implicit repair or automatic reformat.
+Do not attach one writable image to concurrent guests.
+
+`disk` exposes device sectors, mount/read-only state, used/total nodes,
+file capacity, commit generation, and the last mount/I/O error.
+ABI 80 (`STORAGE_INFO`) returns the integer-only `StorageInfo` record;
+81 (`STORAGE_FLUSH`) reports completion or an error. Storage-specific errors
+are -80 through -85; ABI 1–25 is unchanged. The versioned on-disk contract
+and descriptor integration hooks are documented in
+[implementation notes](docs/implementation.html#storage).
+
+`make test` includes `tools/storage.py`: separate QEMU instances verify exact
+4 KiB binary contents, nested directories, Python scripts, `/tmp` ephemerality,
+acknowledged writes without halt, missing/read-only/full/invalid/corrupt disks,
+and injected real block write/flush failures. Tests use private named disposable
+images under `build/storage-test-*/`, never the default disk, and no external
+network. The other test guests attach no disk. Storage transcripts are saved
+to `build/storage-test.log`.
 
 ## Networking
 
@@ -179,7 +250,8 @@ in `build/network-test.pcap`.
 ### DNS and sockets
 
 The six socket syscalls use IDs 20-25; TLS platform services use 64-66
-(37 implemented syscalls, including descriptor calls 26-34). Socket handles are
+and storage uses 80-81 (39 implemented syscalls, including descriptor calls
+26-34). Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
 drop; explicit `close()` performs the TCP FIN exchange with a one-second limit.
@@ -250,7 +322,7 @@ minik> grep -ni example /tmp/page.html
 requests identity encoding, and supports Content-Length, chunked bodies with
 trailers, or connection-close framing. It follows up to five HTTP redirects,
 including relative locations. `-i` includes final response headers. `-o`
-stores exact bytes in RAMFS (including headers with `-i`), limited to 4096
+stores exact bytes in RAMFS or `/data` (including headers with `-i`), limited to 4096
 bytes; an oversized download does not overwrite the destination.
 
 Responses have a 4 KiB per-header-block limit and a 256 KiB decoded body limit,
@@ -506,7 +578,7 @@ with `r/w/a`, optional `+` and `b/t`, read/readinto/readline/readlines/iteration
 write, seek/tell, flush, close, and context managers. `sys.stdin/stdout/stderr`
 use descriptors 0/1/2; files close on GC finalization or process exit as well.
 There is no keyword-argument `open`, encoding/newline configuration, or `.buffer`
-standard-stream attribute. RAMFS scripts must be absolute paths
+standard-stream attribute. RAMFS or `/data` scripts must be absolute paths
 and at most 4096 bytes; shell command lines remain limited to 256 ASCII bytes.
 
 See the [port implementation document](docs/micropython.md) for the exact
@@ -515,6 +587,6 @@ REPL/compiler flow, supported features, tests, and licensing.
 The upstream MIT notice is retained in `user/micropython/LICENSE` and included
 in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
 
-Natural next extensions: a timer and preemption, a persistent filesystem on a
-virtual disk, DHCP and TCP server sockets, and loading
+Natural next extensions: a timer and preemption,
+permissions, quotas, jails, DHCP and TCP server sockets, and loading
 programs without recompiling the kernel.

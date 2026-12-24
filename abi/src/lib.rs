@@ -48,6 +48,8 @@ pub const PIPE_CAPACITY: usize = 1024;
 pub const BAD_FD: i64 = -24;
 pub const BROKEN_PIPE: i64 = -25;
 pub const NO_FDS: i64 = -26;
+pub const STORAGE_INFO: u64 = 80;
+pub const STORAGE_FLUSH: u64 = 81;
 
 pub const UDP: u64 = 1;
 pub const TCP: u64 = 2;
@@ -76,6 +78,25 @@ pub const CONNECTION_RESET: i64 = -20;
 pub const DNS_ERROR: i64 = -21;
 pub const DNS_NOT_FOUND: i64 = -22;
 pub const UNAVAILABLE: i64 = -23;
+pub const DISK_MISSING: i64 = -80;
+pub const DISK_IO: i64 = -81;
+pub const FS_CORRUPT: i64 = -82;
+pub const FS_VERSION: i64 = -83;
+pub const DISK_FULL: i64 = -84;
+pub const FS_UNMOUNTED: i64 = -85;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct StorageInfo {
+    pub sectors: u64,
+    pub mounted: u64,
+    pub readonly: u64,
+    pub used_nodes: u64,
+    pub total_nodes: u64,
+    pub file_capacity: u64,
+    pub generation: u64,
+    pub error: i64,
+}
 
 pub const MAX_PATH: usize = 128;
 pub const MAX_ARGS: usize = 256;

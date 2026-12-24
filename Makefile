@@ -1,5 +1,6 @@
 .DEFAULT_GOAL := help
-IMAGE := minik-dev
+IMAGE ?= minik-dev
+DISK := build/minik-data.img
 DOCKER_NETWORK ?= bridge
 TARGET := x86_64-unknown-none
 OUT := target/$(TARGET)/release
@@ -14,7 +15,7 @@ QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 
 	-netdev user,id=net0 -device rtl8139,netdev=net0 \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04 -cdrom build/minik.iso
 
-.PHONY: help docker-image build run test fmt image boot check python check-python
+.PHONY: help docker-image build run test fmt image boot check python check-python disk-image
 help:
 	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\n'
 
@@ -55,8 +56,13 @@ image:
 		--efi-boot-image --protective-msdos-label $(ISO_ROOT) -o $(ISO)
 	/opt/limine/limine bios-install $(ISO)
 
-boot: image
-	@$(QEMU); result=$$?; test $$result -eq 0 -o $$result -eq 33
+disk-image:
+	mkdir -p build
+	python3 tools/disk-image.py --if-missing $(DISK)
+
+boot: image disk-image
+	@$(QEMU) -drive if=none,id=data,format=raw,file=$(DISK),cache=writeback \
+		-device virtio-blk-pci,drive=data,disable-modern=on; result=$$?; test $$result -eq 0 -o $$result -eq 33
 
 check: image
 	python3 tools/smoke.py
@@ -65,6 +71,7 @@ check: image
 	python3 tools/commands.py
 	python3 tools/io.py
 	python3 tools/tls.py
+	python3 tools/storage.py
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

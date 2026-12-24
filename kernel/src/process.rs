@@ -463,8 +463,19 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             Ok(0)
         }
         HALT => {
+            if crate::storage::info().mounted != 0 {
+                crate::storage::flush()?;
+            }
             log!("minik: halted\n");
             arch::poweroff()
+        }
+        STORAGE_INFO => {
+            write_value(a, &crate::storage::info())?;
+            Ok(0)
+        }
+        STORAGE_FLUSH => {
+            crate::storage::flush()?;
+            Ok(0)
         }
         WRITE_FILE => {
             let path = read_text(a, b, &mut path_buffer)?;

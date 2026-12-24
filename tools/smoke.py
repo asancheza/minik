@@ -15,13 +15,17 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class Minik:
     def __init__(self, network=True, capture="network-test.pcap", filters=(),
-                 cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None):
+                 cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None, disk=None, disk_options=""):
         networking = [
             "-netdev", "user,id=net0",
             "-device", "rtl8139,netdev=net0",
             "-object", f"filter-dump,id=capture,netdev=net0,file={ROOT / 'build' / capture}",
             *filters,
         ] if network else ["-nic", "none"]
+        storage = [
+            "-drive", f"if=none,id=data,format=raw,file={disk},cache=writeback{disk_options}",
+            "-device", "virtio-blk-pci,drive=data,disable-modern=on",
+        ] if disk is not None else []
         self.process = subprocess.Popen(
             [
                 "qemu-system-x86_64",
@@ -36,6 +40,7 @@ class Minik:
                 "-monitor", "none",
                 "-no-reboot",
                 *networking,
+                *storage,
                 "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
                 "-cdrom", str(iso or ROOT / "build/minik.iso"),
             ],

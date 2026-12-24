@@ -56,6 +56,8 @@ fn main() -> i32 {
             }
             return 0;
         }
+        Some("storage-write") => return storage(true),
+        Some("storage-read") => return storage(false),
         _ => {}
     }
 
@@ -129,6 +131,55 @@ fn main() -> i32 {
     }
     check(pages > 64, "user allocation capacity");
     os::println!("probe: page boundaries and allocation exhaustion OK");
+    0
+}
+
+fn storage(write: bool) -> i32 {
+    let path = "/data/demo/pattern";
+    let mut expected = [0; os::FILE_CAPACITY];
+    for (index, byte) in expected.iter_mut().enumerate() {
+        *byte = (index % 251) as u8;
+    }
+    if write {
+        os::require(os::create(path, false), "probe: storage create");
+        os::require(os::write_file(path, &expected), "probe: storage full write");
+        let oversized = [0; os::FILE_CAPACITY + 1];
+        check(
+            os::write_file(path, &oversized) == Err(os::TOO_LARGE),
+            "oversized storage write",
+        );
+        os::require(os::write_file(path, b"x"), "probe: storage truncate");
+        let mut output = [0; os::FILE_CAPACITY];
+        check(
+            os::require(os::read_file(path, &mut output), "probe: storage read") == 1
+                && output[0] == b'x',
+            "storage truncation",
+        );
+        os::require(os::write_file(path, &[]), "probe: storage empty write");
+        check(
+            os::require(
+                os::read_file(path, &mut output),
+                "probe: storage empty read",
+            ) == 0,
+            "storage empty file",
+        );
+        os::require(os::write_file(path, &expected), "probe: storage restore");
+    }
+    let mut output = [0; os::FILE_CAPACITY];
+    check(
+        os::require(os::read_file(path, &mut output), "probe: storage read") == expected.len()
+            && output == expected,
+        "exact persisted binary bytes",
+    );
+    let mut prefix = [0; 17];
+    check(
+        os::require(os::read_file(path, &mut prefix), "probe: storage prefix") == prefix.len()
+            && prefix == expected[..17],
+        "storage short read",
+    );
+    let bad_info = unsafe { os::raw_syscall(os::STORAGE_INFO, u64::MAX, 0, 0, 0) };
+    check(bad_info == os::INVALID, "storage info pointer validation");
+    os::println!("probe: exact 4096-byte persistent pattern OK");
     0
 }
 

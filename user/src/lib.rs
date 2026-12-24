@@ -437,6 +437,16 @@ pub fn halt() -> ! {
     fail("halt returned", value)
 }
 
+pub fn storage_info() -> Result<StorageInfo> {
+    let mut info = StorageInfo::default();
+    result(unsafe { raw_syscall(STORAGE_INFO, &mut info as *mut _ as u64, 0, 0, 0) })?;
+    Ok(info)
+}
+
+pub fn storage_flush() -> Result<()> {
+    result(unsafe { raw_syscall(STORAGE_FLUSH, 0, 0, 0, 0) }).map(|_| ())
+}
+
 pub fn name(bytes: &[u8]) -> Result<&str> {
     let end = bytes
         .iter()
@@ -454,11 +464,11 @@ pub fn error_message(error: i64) -> &'static str {
         NOT_DIR => "not a directory",
         IS_DIR => "is a directory",
         EXISTS => "already exists",
-        READ_ONLY => "read-only executable",
+        READ_ONLY => "read-only executable or filesystem",
         NO_PROCESS => "no child process or process slots exhausted",
         WOULD_BLOCK => "would block",
         NETWORK_DOWN => "network interface unavailable",
-        TIMED_OUT => "network request timed out",
+        TIMED_OUT => "device or network request timed out",
         HOST_UNREACHABLE => "destination unreachable",
         TTL_EXPIRED => "TTL expired",
         BAD_SOCKET => "invalid or foreign socket handle",
@@ -472,6 +482,12 @@ pub fn error_message(error: i64) -> &'static str {
         BROKEN_PIPE => "broken pipe",
         NO_FDS => "descriptor or pipe capacity exhausted",
         UNAVAILABLE => "required platform service unavailable",
+        DISK_MISSING => "storage device unavailable",
+        DISK_IO => "storage I/O failed",
+        FS_CORRUPT => "invalid, corrupt or unclean MinikFS image",
+        FS_VERSION => "unsupported MinikFS version",
+        DISK_FULL => "persistent filesystem full",
+        FS_UNMOUNTED => "persistent filesystem not mounted",
         _ => "unknown error",
     }
 }
