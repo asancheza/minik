@@ -77,6 +77,14 @@ pub fn init() {
     executable!("tcp");
     executable!("netprobe");
     executable!("python");
+    executable!("curl");
+    executable!("browse");
+    executable!("explore");
+    executable!("wc");
+    executable!("head");
+    executable!("tail");
+    executable!("grep");
+    executable!("free");
 }
 
 fn validate(path: &str) -> Result<(), i64> {

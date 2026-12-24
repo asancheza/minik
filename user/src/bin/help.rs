@@ -23,6 +23,14 @@ fn main() -> i32 {
     os::println!("  python              upstream MicroPython REPL (Ctrl-D exits)");
     os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
     os::println!("  python /PATH.py     run a Python source file from RAMFS");
+    os::println!("  curl [-i] [-o PATH] URL  fetch HTTP (no HTTPS; 32 KiB body limit)");
+    os::println!("  browse URL          show HTTP HTML as text and link targets");
+    os::println!("  explore [PATH|--processes]  ANSI file/process explorer; q exits");
+    os::println!("  wc [-lwc] PATH      count newlines, ASCII words and bytes");
+    os::println!("  head [-n COUNT] PATH  show first lines (default 10)");
+    os::println!("  tail [-n COUNT] PATH  show last lines (default 10)");
+    os::println!("  grep [-niv] TEXT PATH  match literal text (not regex)");
+    os::println!("  free                report physical memory in KiB");
     os::println!("  probe               test syscall pointer validation");
     os::println!("  fault [kernel|nx]   test process isolation");
     os::println!("  halt                stop the virtual machine");

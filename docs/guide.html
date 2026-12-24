@@ -15,7 +15,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="header"><nav class="nav wrap" aria-label="Main navigation"><a class="brand" href="index.html"><img src="favicon.svg" width="30" height="30" alt="">minik<span class="version">docs</span></a><div class="nav-links"><a href="index.html">Overview</a><a href="#commands">Commands</a><a href="#syscalls">Syscalls</a></div><div class="nav-actions"><button class="theme-toggle" type="button" aria-label="Switch color theme" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button><a class="button small" href="https://github.com/asancheza/minik">GitHub ↗</a></div></nav></header>
   <div class="guide-layout wrap">
-    <aside class="guide-sidebar" aria-label="Documentation sections"><p>The field guide</p><a href="#quickstart">Getting started</a><a href="#architecture">Architecture</a><a href="#memory">Memory</a><a href="#processes">Processes &amp; init</a><a href="#filesystem">RAM filesystem</a><a href="#commands">Command reference</a><a href="#python">MicroPython</a><a href="#networking">Networking</a><a href="#syscalls">System calls</a><a href="#add-command">Write a command</a><a href="implementation.html">Implementation notes ↗</a><a href="#limits">Limits &amp; roadmap</a></aside>
+    <aside class="guide-sidebar" aria-label="Documentation sections"><p>The field guide</p><a href="#quickstart">Getting started</a><a href="#architecture">Architecture</a><a href="#memory">Memory</a><a href="#processes">Processes &amp; init</a><a href="#filesystem">RAM filesystem</a><a href="#commands">Command reference</a><a href="#web">HTTP &amp; text browsing</a><a href="#explorer">Visual explorer</a><a href="#python">MicroPython</a><a href="#networking">Networking</a><a href="#syscalls">System calls</a><a href="#add-command">Write a command</a><a href="implementation.html">Implementation notes ↗</a><a href="#limits">Limits &amp; roadmap</a></aside>
     <main id="main" class="guide-main">
       <p class="eyebrow">Minik / Documentation</p><h1>A small OS.<br>A readable field guide.</h1><p>Understand what runs, how the pieces connect, and where to add your next idea. For a source-level walkthrough of every subsystem, read the <a href="implementation.html">implementation notes →</a>.</p>
       <section id="quickstart" class="guide-section"><h2>Getting started</h2><p>You need Git, Make, and a running Docker installation. On macOS, Docker Desktop works on both Apple Silicon and Intel. The container compiles Rust for x86_64 and runs QEMU; the guest never receives a host disk.</p><div class="code-block"><div class="code-bar"><span>Host terminal</span><button type="button" data-copy="quickstart-code" hidden>Copy</button></div><pre><code id="quickstart-code">git clone https://github.com/asancheza/minik.git
@@ -46,6 +46,14 @@ cat /tmp/demo/note</code></pre></div><p>Files survive a shell restart but not a 
       <tr data-command><td><code>write PATH TEXT</code></td><td>Create or replace a RAM text file.</td></tr>
       <tr data-command><td><code>ps</code></td><td>Show process IDs, parents, names, and states.</td></tr>
       <tr data-command><td><code>mem</code></td><td>Show physical memory page counts and test allocation.</td></tr>
+      <tr data-command><td><code>free</code></td><td>Show allocator total, used, and free memory in KiB; no swap/cache/RSS accounting.</td></tr>
+      <tr data-command><td><code>wc [-lwc] PATH</code></td><td>Count LF bytes, ASCII-whitespace-separated words, and bytes. One file, up to 4 KiB.</td></tr>
+      <tr data-command><td><code>head [-n COUNT] PATH</code></td><td>Show first lines; default 10, zero allowed. Also accepts <code>-nCOUNT</code>.</td></tr>
+      <tr data-command><td><code>tail [-n COUNT] PATH</code></td><td>Show last lines; default 10. Final unterminated text counts as a line.</td></tr>
+      <tr data-command><td><code>grep [-niv] [--] TEXT PATH</code></td><td>Literal matching, not regex. Line numbers, ASCII case-insensitive, or inverted selection; statuses 0/1/2 for matches/no matches/errors.</td></tr>
+      <tr data-command><td><code>curl [-i] [-o PATH] URL</code></td><td>Fetch HTTP with redirects and chunked decoding. Include final headers or save exact bytes to RAMFS. No HTTPS.</td></tr>
+      <tr data-command><td><code>browse URL</code></td><td>Fetch HTTP and display wrapped HTML text with link targets; no CSS/JavaScript or interactive navigation.</td></tr>
+      <tr data-command><td><code>explore [PATH | --processes]</code></td><td>Read-only ANSI file/process explorer; Tab switches views, q exits.</td></tr>
       <tr data-command><td><code>ip</code></td><td>Show MAC/IPv4/DNS settings and packet counters.</td></tr>
       <tr data-command><td><code>arp</code></td><td>List the ARP neighbor cache.</td></tr>
       <tr data-command><td><code>ping [HOST] [COUNT]</code></td><td>Resolve a hostname or numeric IPv4 and send ICMP echoes; defaults to the gateway and four requests. Count: 1–100.</td></tr>
@@ -58,7 +66,27 @@ cat /tmp/demo/note</code></pre></div><p>Files survive a shell restart but not a 
       <tr data-command><td><code>fault [kernel|nx]</code></td><td>Deliberately fault the current user process.</td></tr>
       <tr data-command><td><code>halt</code></td><td>Shut down the virtual machine.</td></tr>
       <tr data-command><td><code>exit</code></td><td>Exit the shell; init starts a new one.</td></tr>
-      </tbody></table></div><p><code>grep</code>, <code>top</code>, <code>df</code>, <code>du</code>, and <code>free</code> are not implemented. Use <code>ps</code> and <code>mem</code> for the current process and memory views. A useful next command set would add search, file metadata, filesystem accounting, and process CPU-time accounting before claiming their Unix-style equivalents.</p></section>
+      </tbody></table></div><p><code>top</code>, <code>df</code>, <code>du</code>, and <code>bc</code> remain unavailable. File utilities accept one absolute file up to 4 KiB, without stdin/pipes or shell quoting. Control/binary bytes are escaped for console display; counts and saved HTTP files use original bytes.</p></section>
+      <section id="web" class="guide-section">
+        <h2>Fetch a page, then read it</h2>
+        <div class="code-block"><div class="code-bar"><span>At the Minik prompt</span><button type="button" data-copy="web-example" hidden>Copy</button></div><pre><code id="web-example">curl -i http://example.com/
+curl -o /tmp/page.html http://example.com/
+browse http://example.com/
+wc /tmp/page.html
+grep -ni example /tmp/page.html
+head -n 5 /tmp/page.html</code></pre></div>
+        <p>These are native Minik programs, not upstream curl or a Linux process. HTTP/1.1 GET supports Content-Length, chunked bodies/trailers, connection-close framing, and up to five redirects, including relative URLs. The response is buffered before display; HTTP 4xx/5xx bodies are shown and exit with status 22.</p>
+        <p>Limits: 4 KiB per header block, 32 KiB decoded body, 96 KiB received wire bytes, and 512 receives per connection. Network operations have three-second timeouts, not one overall deadline. <code>-o</code> is limited to 4 KiB and leaves an existing destination unchanged if the download is too large.</p>
+        <div class="notice">HTTP only: HTTPS and redirects to HTTPS fail with an explicit TLS-unavailable message. No compression, cookies, authentication, POST, IPv6, or persistent HTTP sessions. Public connectivity still depends on Docker and the host.</div>
+        <p><code>browse</code> is an ASCII-oriented text viewer: basic entities, paragraph breaks, and link targets, with head/script/style/comments skipped. Unsupported links are marked unresolved. No CSS, JavaScript, images, forms, or full HTML layout. Terminal control bytes are escaped. <a href="implementation.html#http">Read the implementation →</a></p>
+      </section>
+      <section id="explorer" class="guide-section">
+        <h2>A small visual explorer</h2>
+        <div class="code-block"><pre><code>explore /tmp
+explore --processes</code></pre></div>
+        <p>Our ANSI TUI, not ncurses/Ratatui, works through the existing serial console. Use an ANSI-capable terminal at least 80 columns by 24 rows. Tab switches between files and process snapshots. Arrows or j/k select; Enter opens a directory or a file preview; Backspace returns; Page Up/Down scroll; r refreshes; q or Ctrl-C exits and restores the cursor/alternate screen.</p>
+        <p>It is read-only. Previews are bounded to 4 KiB and replace control/non-ASCII bytes with dots. There is no automatic refresh, terminal-size discovery, resize handling, editor, CPU-time accounting, or PTY support. <a href="implementation.html#tui">Read the implementation →</a></p>
+      </section>
       <section id="python" class="guide-section">
         <h2>Python inside Minik</h2>
         <p><code>/bin/python</code> is the real upstream MicroPython v1.24.1 interpreter, compiled as a static C ELF and running in ring 3. The kernel and existing commands remain Rust. This is not a host Python process and not CPython.</p>

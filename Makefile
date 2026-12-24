@@ -14,7 +14,7 @@ QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx -m 128M -smp 1 \
 
 .PHONY: help docker-image build run test fmt image boot check python check-python
 help:
-	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS and MicroPython guest checks\nmake fmt    Format Rust sources using Docker\n'
+	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\n'
 
 docker-image:
 	docker build -t $(IMAGE) .
@@ -53,6 +53,7 @@ check: image
 	python3 tools/smoke.py
 	python3 tools/network.py
 	python3 tools/python-smoke.py
+	python3 tools/commands.py
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

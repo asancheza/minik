@@ -49,6 +49,7 @@ minik> ping
 minik> nslookup google.com
 minik> ping google.com 1
 minik> python -c print(6 * 7)
+minik> free
 minik> arp
 minik> mkdir /tmp/demo
 minik> write /tmp/demo/note hello from minik
@@ -229,6 +230,73 @@ SYN retransmission. Captures in `build/transport-test.pcap` and
 The DNS test temporarily redirects only that test container's resolver to
 its own local DNS fixture and restores the original file afterward.
 
+### HTTP and text browsing
+
+These are small native Minik programs, not the upstream curl or a host proxy:
+
+```text
+minik> curl -i http://example.com/
+minik> curl -o /tmp/page.html http://example.com/
+minik> browse http://example.com/
+minik> grep -ni example /tmp/page.html
+```
+
+`curl [-i] [-o /PATH] URL` sends an HTTP/1.1 GET with the correct Host header,
+requests identity encoding, and supports Content-Length, chunked bodies with
+trailers, or connection-close framing. It follows up to five HTTP redirects,
+including relative locations. `-i` includes final response headers. `-o`
+stores exact bytes in RAMFS (including headers with `-i`), limited to 4096
+bytes; an oversized download does not overwrite the destination.
+
+Responses have a 4 KiB per-header-block limit and a 32 KiB decoded body limit,
+with additional 96 KiB wire and 512 receive-call budgets per connection.
+Connect/send/receive each use three-second operation timeouts, not one
+end-to-end deadline. Unsupported encodings, conflicting lengths, truncation,
+invalid URLs, and capacity failures are reported. HTTP 4xx/5xx responses print
+their body/status and exit with status 22.
+
+`browse URL` displays wrapped ASCII-oriented HTML text and link targets.
+It skips head/script/style/comments, decodes common and ASCII numeric entities,
+and resolves supported relative HTTP links. Unsupported targets are marked
+unresolved. It is a noninteractive text viewer, not a full browser: no CSS,
+JavaScript, images, forms, cookies, or DOM. Both commands reject HTTPS
+explicitly because TLS is not available; redirects to HTTPS fail clearly.
+Console output escapes binary/control bytes rather than executing terminal
+escape sequences. Saved files retain their original bytes.
+
+## Text utilities and the visual explorer
+
+```text
+minik> wc -lwc /etc/motd
+minik> head -n 5 /etc/motd
+minik> tail -n 5 /etc/motd
+minik> grep -ni minik /etc/motd
+minik> free
+minik> explore /tmp
+minik> explore --processes
+```
+
+`wc` counts LF bytes, ASCII-whitespace-separated words, and bytes. `head` and
+`tail` default to ten lines; `-n COUNT` or `-nCOUNT` accepts zero. `grep`
+performs **literal**, not regex, matching; `-n` adds line numbers, `-i` ignores
+ASCII case, `-v` selects nonmatching lines, and `--` ends options. Its statuses
+are 0 for matches, 1 for none, and 2 for errors. These commands accept one
+absolute file path, no stdin/pipes, and reject files larger than 4 KiB instead
+of reporting counts for a silently truncated prefix. Displayed fragments gain
+a final newline if needed; counts use original bytes. `free` reports the
+physical allocator's total/used/free KiB, not swap/cache or process RSS.
+
+`explore [/PATH | --processes]` is our read-only ANSI TUI, not ncurses or
+Ratatui. It uses the existing console, directory, file, process, and memory
+syscalls: no additional ABI calls. It requires an ANSI terminal of at least
+80 columns by 24 rows. Tab switches files/processes; arrows or j/k move;
+Enter opens a directory or a bounded file preview; Backspace returns;
+Page Up/Down scroll; r refreshes the directory/process snapshot; q or Ctrl-C
+exits. It restores the cursor and alternate screen on normal/error returns.
+Preview/control bytes are replaced by dots. No automatic refresh, terminal
+size discovery, resize handling, file editing, or CPU-time accounting yet.
+The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
+
 ## Layout
 
 - `abi/`: syscall numbers, errors, and shared records.
@@ -244,6 +312,8 @@ its own local DNS fixture and restores the original file afterward.
 - `kernel/src/socket.rs`: owned UDP sockets and bounded TCP client state.
 - `user/src/lib.rs`: runtime, console, and syscall wrappers.
 - `user/src/dns.rs`: user-space DNS queries, parsing, and TCP fallback.
+- `user/src/http.rs`, `html.rs`: bounded HTTP framing, redirects, and HTML text.
+- `user/src/{buffer,terminal,text}.rs`: bounded formatting, safe output, and file helpers.
 - `user/micropython/`: upstream MicroPython port configuration, entry point,
   syscall adapter, and license.
 - `user/src/bin/`: `init`, `sh`, and standalone commands.
@@ -251,6 +321,7 @@ its own local DNS fixture and restores the original file afterward.
   reclamation after repeated process execution.
 - `tools/network.py`: deterministic transport/DNS fixtures and packet checks.
 - `tools/python-smoke.py`: real guest MicroPython, REPL, GC, and script checks.
+- `tools/commands.py`: local HTTP/DNS fixtures, text utilities, and raw-key ANSI TUI checks.
 
 ## Add a command
 

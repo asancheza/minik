@@ -146,6 +146,8 @@ def verify_no_nic():
         contains(guest.command("ping 10.0.2.2 1"), "network interface unavailable")
         for command in ("nslookup minik.test", "udp 10.0.2.2 9000 hello", "tcp 10.0.2.2 9001 hello"):
             contains(guest.command(command), "network interface unavailable")
+        for command in ("curl http://10.0.2.2/", "browse http://10.0.2.2/"):
+            contains(guest.command(command), "network interface unavailable")
         contains(guest.command("echo still-running"), "still-running\n")
         guest.halt()
     except Exception:

@@ -1,0 +1,494 @@
+use crate::{buffer::Buffer, dns, Socket, SocketAddress, TCP};
+use core::fmt::{self, Write};
+
+pub const HEADER_LIMIT: usize = 4096;
+pub const BODY_LIMIT: usize = 32768;
+const TIMEOUT: u64 = 3000;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Error {
+    System(i64),
+    Url,
+    Https,
+    Limit,
+    Response,
+    Encoding,
+    Redirects,
+}
+
+impl From<i64> for Error {
+    fn from(error: i64) -> Self {
+        Self::System(error)
+    }
+}
+
+impl From<fmt::Error> for Error {
+    fn from(_: fmt::Error) -> Self {
+        Self::Limit
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::System(error) => write!(out, "{} ({})", crate::error_message(*error), error),
+            Self::Url => {
+                out.write_str("invalid URL (use http://HOST[:PORT]/PATH; no credentials or IPv6)")
+            }
+            Self::Https => out.write_str("HTTPS is not supported: TLS is not available"),
+            Self::Limit => {
+                out.write_str("HTTP size or receive budget exceeded (4 KiB headers, 32 KiB body)")
+            }
+            Self::Response => out.write_str("malformed, unsupported or truncated HTTP response"),
+            Self::Encoding => out.write_str("unsupported HTTP transfer/content encoding"),
+            Self::Redirects => out.write_str("too many HTTP redirects (maximum 5)"),
+        }
+    }
+}
+
+type Result<T> = core::result::Result<T, Error>;
+
+pub struct Url {
+    host: Buffer<253>,
+    port: u16,
+    target: Buffer<768>,
+}
+
+impl Url {
+    pub fn parse(input: &str) -> Result<Self> {
+        if input
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        {
+            return Err(Error::Https);
+        }
+        if !input
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+            || !input.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        {
+            return Err(Error::Url);
+        }
+        let input = input[7..].split('#').next().ok_or(Error::Url)?;
+        let end = input.find(['/', '?']).unwrap_or(input.len());
+        let authority = &input[..end];
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Error::Url);
+                }
+                (host, port.parse::<u16>().map_err(|_| Error::Url)?)
+            }
+            None => (authority, 80),
+        };
+        if host.is_empty()
+            || port == 0
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        {
+            return Err(Error::Url);
+        }
+        let mut url = Self {
+            host: Buffer::default(),
+            port,
+            target: Buffer::default(),
+        };
+        for byte in host.bytes() {
+            url.host.write_char(char::from(byte.to_ascii_lowercase()))?;
+        }
+        let target = &input[end..];
+        if !target.starts_with('/') {
+            url.target.write_char('/')?;
+        }
+        url.target.write_str(target)?;
+        Ok(url)
+    }
+
+    pub fn resolve(&self, location: &str) -> Result<Self> {
+        let location = location.trim_matches([' ', '\t']);
+        if location.is_empty() {
+            return Err(Error::Url);
+        }
+        if location
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+            || location
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        {
+            return Self::parse(location);
+        }
+        let mut absolute = Buffer::<1100>::default();
+        if location.starts_with("//") {
+            write!(absolute, "http:{}", location)?;
+            return Self::parse(absolute.text());
+        }
+        write!(absolute, "http://{}", self.host.text())?;
+        if self.port != 80 {
+            write!(absolute, ":{}", self.port)?;
+        }
+        if location.starts_with('/') {
+            absolute.write_str(location)?;
+        } else if location.starts_with('#') {
+            write!(absolute, "{}{}", self.target.text(), location)?;
+        } else if location.starts_with('?') {
+            write!(
+                absolute,
+                "{}{}",
+                self.target.text().split('?').next().ok_or(Error::Url)?,
+                location
+            )?;
+        } else {
+            // A colon in the first component denotes a different URI scheme.
+            if location
+                .split(['/', '?', '#'])
+                .next()
+                .ok_or(Error::Url)?
+                .contains(':')
+            {
+                return Err(Error::Url);
+            }
+            let path = self.target.text().split('?').next().ok_or(Error::Url)?;
+            let end = path.rfind('/').ok_or(Error::Url)? + 1;
+            write!(absolute, "{}{}", &path[..end], location)?;
+        }
+        let mut next = Self::parse(absolute.text())?;
+        let (path, query) = next
+            .target
+            .text()
+            .split_once('?')
+            .map_or((next.target.text(), None), |(p, q)| (p, Some(q)));
+        let mut normalized = Buffer::<768>::default();
+        let mut ends = [0usize; 384];
+        let mut depth = 0;
+        let parts = path[1..].split('/');
+        for part in parts {
+            match part {
+                "." => {}
+                ".." => {
+                    if depth > 0 {
+                        depth -= 1;
+                        let prefix = &normalized.text()[..ends[depth]];
+                        let mut shortened = Buffer::default();
+                        shortened.write_str(prefix)?;
+                        normalized = shortened;
+                    }
+                }
+                _ => {
+                    if depth == ends.len() {
+                        return Err(Error::Limit);
+                    }
+                    ends[depth] = normalized.bytes().len();
+                    depth += 1;
+                    write!(normalized, "/{}", part)?;
+                }
+            }
+        }
+        if normalized.bytes().is_empty()
+            || ((path.ends_with("/.") || path.ends_with("/.."))
+                && !normalized.text().ends_with('/'))
+        {
+            normalized.write_char('/')?;
+        }
+        if let Some(query) = query {
+            write!(normalized, "?{}", query)?;
+        }
+        next.target = normalized;
+        Ok(next)
+    }
+}
+
+impl fmt::Display for Url {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "http://{}", self.host.text())?;
+        if self.port != 80 {
+            write!(out, ":{}", self.port)?;
+        }
+        out.write_str(self.target.text())
+    }
+}
+
+struct Reader<'a> {
+    socket: &'a Socket,
+    buffer: [u8; 1024],
+    offset: usize,
+    length: usize,
+    received: usize,
+    reads: usize,
+}
+
+impl Reader<'_> {
+    fn byte(&mut self) -> Result<Option<u8>> {
+        if self.offset == self.length {
+            if self.reads == 512 {
+                return Err(Error::Limit);
+            }
+            self.reads += 1;
+            self.length = self.socket.recv(&mut self.buffer, TIMEOUT)?;
+            self.offset = 0;
+            self.received += self.length;
+            if self.received > 96 * 1024 {
+                return Err(Error::Limit);
+            }
+            if self.length == 0 {
+                return Ok(None);
+            }
+        }
+        let byte = self.buffer[self.offset];
+        self.offset += 1;
+        Ok(Some(byte))
+    }
+
+    fn required(&mut self) -> Result<u8> {
+        self.byte()?.ok_or(Error::Response)
+    }
+
+    fn line(&mut self, output: &mut [u8]) -> Result<usize> {
+        for i in 0..output.len() {
+            output[i] = self.required()?;
+            if output[i] == b'\n' {
+                if i == 0 || output[i - 1] != b'\r' {
+                    return Err(Error::Response);
+                }
+                return Ok(i - 1);
+            }
+        }
+        Err(Error::Limit)
+    }
+}
+
+struct Head<'a> {
+    status: u16,
+    length: Option<usize>,
+    chunked: bool,
+    location: Option<&'a str>,
+}
+
+fn header(line: &str) -> Result<(&str, &str)> {
+    let (name, value) = line.split_once(':').ok_or(Error::Response)?;
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        || !value
+            .bytes()
+            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+    {
+        return Err(Error::Response);
+    }
+    Ok((name, value.trim_matches([' ', '\t'])))
+}
+
+fn parse_head(data: &[u8]) -> Result<Head<'_>> {
+    if !data
+        .iter()
+        .all(|b| matches!(b, b'\r' | b'\n' | b'\t' | 0x20..=0x7e))
+    {
+        return Err(Error::Response);
+    }
+    let text = core::str::from_utf8(data).map_err(|_| Error::Response)?;
+    let mut lines = text.split("\r\n");
+    let mut status = lines.next().ok_or(Error::Response)?.splitn(3, ' ');
+    if !matches!(status.next(), Some("HTTP/1.1" | "HTTP/1.0")) {
+        return Err(Error::Response);
+    }
+    let code = status.next().ok_or(Error::Response)?;
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Response);
+    }
+    let status = code.parse().map_err(|_| Error::Response)?;
+    if !(100..=599).contains(&status) {
+        return Err(Error::Response);
+    }
+    let mut head = Head {
+        status,
+        length: None,
+        chunked: false,
+        location: None,
+    };
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = header(line)?;
+        if name.eq_ignore_ascii_case("content-length") {
+            if head.length.is_some()
+                || value.is_empty()
+                || !value.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(Error::Response);
+            }
+            head.length = Some(value.parse().map_err(|_| Error::Limit)?);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if head.chunked || !value.eq_ignore_ascii_case("chunked") {
+                return Err(Error::Encoding);
+            }
+            head.chunked = true;
+        } else if name.eq_ignore_ascii_case("content-encoding")
+            && !value.eq_ignore_ascii_case("identity")
+        {
+            return Err(Error::Encoding);
+        } else if name.eq_ignore_ascii_case("location") && head.location.replace(value).is_some() {
+            return Err(Error::Response);
+        }
+    }
+    if head.chunked && head.length.is_some() {
+        return Err(Error::Response);
+    }
+    Ok(head)
+}
+
+fn read_head(reader: &mut Reader<'_>, output: &mut [u8]) -> Result<usize> {
+    for i in 0..output.len() {
+        output[i] = reader.required()?;
+        if i >= 3 && &output[i - 3..=i] == b"\r\n\r\n" {
+            return Ok(i + 1);
+        }
+    }
+    Err(Error::Limit)
+}
+
+fn read_body(reader: &mut Reader<'_>, head: &Head<'_>, body: &mut [u8]) -> Result<usize> {
+    if matches!(head.status, 204 | 304) {
+        return Ok(0);
+    }
+    let mut length = 0;
+    if head.chunked {
+        let mut line = [0; 512];
+        loop {
+            let size = reader.line(&mut line)?;
+            let size = line[..size]
+                .split(|b| *b == b';')
+                .next()
+                .ok_or(Error::Response)?;
+            if size.is_empty() || !size.iter().all(u8::is_ascii_hexdigit) {
+                return Err(Error::Response);
+            }
+            let size =
+                usize::from_str_radix(core::str::from_utf8(size).map_err(|_| Error::Response)?, 16)
+                    .map_err(|_| Error::Limit)?;
+            if size == 0 {
+                let mut trailers = 0;
+                loop {
+                    let size = reader.line(&mut line)?;
+                    trailers += size + 2;
+                    if trailers > HEADER_LIMIT {
+                        return Err(Error::Limit);
+                    }
+                    if size == 0 {
+                        return Ok(length);
+                    }
+                    let (name, _) =
+                        header(core::str::from_utf8(&line[..size]).map_err(|_| Error::Response)?)?;
+                    if name.eq_ignore_ascii_case("content-length")
+                        || name.eq_ignore_ascii_case("transfer-encoding")
+                    {
+                        return Err(Error::Response);
+                    }
+                }
+            }
+            let end = length.checked_add(size).ok_or(Error::Limit)?;
+            for byte in body.get_mut(length..end).ok_or(Error::Limit)? {
+                *byte = reader.required()?;
+            }
+            length = end;
+            if reader.required()? != b'\r' || reader.required()? != b'\n' {
+                return Err(Error::Response);
+            }
+        }
+    } else if let Some(count) = head.length {
+        for byte in body.get_mut(..count).ok_or(Error::Limit)? {
+            *byte = reader.required()?;
+        }
+        Ok(count)
+    } else {
+        while let Some(byte) = reader.byte()? {
+            *body.get_mut(length).ok_or(Error::Limit)? = byte;
+            length += 1;
+        }
+        Ok(length)
+    }
+}
+
+pub struct Response {
+    storage: &'static mut [u8],
+    header_len: usize,
+    body_len: usize,
+    pub status: u16,
+    pub url: Url,
+}
+
+impl Response {
+    pub fn headers(&self) -> &[u8] {
+        &self.storage[..self.header_len]
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.storage[HEADER_LIMIT..HEADER_LIMIT + self.body_len]
+    }
+}
+
+pub fn get(input: &str) -> Result<Response> {
+    let mut url = Url::parse(input)?;
+    let pointer = crate::allocate_pages((HEADER_LIMIT + BODY_LIMIT) / crate::PAGE_SIZE)?;
+    // These pages belong exclusively to this command and live until process exit.
+    let storage = unsafe { core::slice::from_raw_parts_mut(pointer, HEADER_LIMIT + BODY_LIMIT) };
+    for redirects in 0..=5 {
+        let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
+        let socket = Socket::new(TCP)?;
+        socket.connect(peer, TIMEOUT)?;
+        let mut request = Buffer::<1536>::default();
+        write!(
+            request,
+            "GET {} HTTP/1.1\r\nHost: {}",
+            url.target.text(),
+            url.host.text()
+        )?;
+        if url.port != 80 {
+            write!(request, ":{}", url.port)?;
+        }
+        request.write_str("\r\nUser-Agent: Minik/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")?;
+        socket.send_all(request.bytes(), TIMEOUT)?;
+        let mut reader = Reader {
+            socket: &socket,
+            buffer: [0; 1024],
+            offset: 0,
+            length: 0,
+            received: 0,
+            reads: 0,
+        };
+        let (headers, body) = storage.split_at_mut(HEADER_LIMIT);
+        let mut header_len = read_head(&mut reader, headers)?;
+        let mut head = parse_head(&headers[..header_len])?;
+        let mut informational = 0;
+        while head.status < 200 {
+            if head.status == 101 || informational == 4 {
+                return Err(Error::Response);
+            }
+            informational += 1;
+            header_len = read_head(&mut reader, headers)?;
+            head = parse_head(&headers[..header_len])?;
+        }
+        if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+            if redirects == 5 {
+                return Err(Error::Redirects);
+            }
+            let next = url.resolve(head.location.ok_or(Error::Response)?)?;
+            socket.close()?;
+            url = next;
+            continue;
+        }
+        let status = head.status;
+        let body_len = read_body(&mut reader, &head, body)?;
+        socket.close()?;
+        return Ok(Response {
+            storage,
+            header_len,
+            body_len,
+            status,
+            url,
+        });
+    }
+    Err(Error::Redirects)
+}

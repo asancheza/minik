@@ -6,7 +6,12 @@ use core::{
     str,
 };
 pub use minik_abi::*;
+pub mod buffer;
 pub mod dns;
+pub mod html;
+pub mod http;
+pub mod terminal;
+pub mod text;
 
 pub type Result<T> = core::result::Result<T, i64>;
 
