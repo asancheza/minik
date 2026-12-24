@@ -17,7 +17,7 @@ QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 
 	-netdev user,id=net0 -device rtl8139,netdev=net0 \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04 -cdrom build/minik.iso
 
-.PHONY: help docker-image build run test fmt image boot check python check-python disk-image
+.PHONY: help docker-image build run test fmt image boot check python check-python disk-image optional-apps check-app-rules
 help:
 	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\n'
 
@@ -63,6 +63,14 @@ image:
 disk-image:
 	mkdir -p build
 	python3 tools/disk-image.py --if-missing $(DISK)
+
+# Optional executables are not kernel resources. Keep debug originals here;
+# the package publisher stages and strips separate distribution copies.
+optional-apps:
+	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-apps --bins
+
+check-app-rules:
+	cargo test --offline -p minik-apps --lib
 
 boot: image disk-image
 	@$(QEMU) -drive if=none,id=data,format=raw,file=$(DISK),cache=writeback \

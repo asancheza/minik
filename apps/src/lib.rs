@@ -3,6 +3,7 @@
 pub mod calculator;
 pub mod document;
 pub mod game2048;
+pub mod json;
 pub mod markdown;
 pub mod sudoku;
 pub mod tetris;

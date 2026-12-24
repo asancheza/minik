@@ -65,7 +65,14 @@ mod tests {
     #[test]
     fn subset_and_terminal_escape() {
         let mut out = std::string::String::new();
-        render(&mut out, "# Title\n- [link](https://x)\n```\n# literal\n```\n\x1b[2J").unwrap();
-        assert_eq!(out, "Title\n  * link <https://x>\n---- code ----\n# literal\n---- code ----\n\\x1b[2J\n");
+        render(
+            &mut out,
+            "# Title\n- [link](https://x)\n```\n# literal\n```\n\x1b[2J",
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "Title\n  * link <https://x>\n---- code ----\n# literal\n---- code ----\n\\x1b[2J\n"
+        );
     }
 }

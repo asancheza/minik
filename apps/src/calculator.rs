@@ -31,7 +31,11 @@ struct Parser<'a> {
 
 impl Parser<'_> {
     fn space(&mut self) {
-        while self.input.get(self.pos).is_some_and(u8::is_ascii_whitespace) {
+        while self
+            .input
+            .get(self.pos)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
             self.pos += 1;
         }
     }
@@ -112,7 +116,10 @@ mod tests {
     fn precedence_and_errors() {
         assert_eq!(evaluate("-(2+3)*4 + 19/3%4"), Ok(-18));
         assert_eq!(evaluate("10-3-2"), Ok(5));
-        assert_eq!(evaluate("(-9223372036854775807-1)/-1"), Err(Error::Overflow));
+        assert_eq!(
+            evaluate("(-9223372036854775807-1)/-1"),
+            Err(Error::Overflow)
+        );
         assert_eq!(evaluate("7/(3-3)"), Err(Error::DivideByZero));
         assert_eq!(evaluate("9223372036854775807+1"), Err(Error::Overflow));
         for text in ["1 2", "(2+3", "2**4", "", "2x", "0x10"] {

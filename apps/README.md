@@ -1,0 +1,70 @@
+# Optional native applications
+
+These eleven separate static x86_64 Minik-ABI ELF applications live in `apps/`,
+not in the kernel or the built-in `/bin` image. They need no Linux ABI, allocator,
+external game assets, or additional Rust crates from the network. The package
+manager installs each optional executable at `/data/apps/NAME`; run it with
+`pkg run NAME [ARGUMENTS]`. Installing applications requires a compatible
+MinikFS v3 data disk and the signed package catalog. They are not aliases for
+embedded shell commands and are not installed merely by building the ISO.
+
+Build using the existing toolchain:
+
+```sh
+docker run --rm --network none -v "$PWD:/work" minik-storage-dev make optional-apps
+docker run --rm --network none -v "$PWD:/work" minik-storage-dev make check-app-rules
+```
+
+`apps/manifest.tsv` maps package names to original binaries in
+`target/x86_64-unknown-none/release/`. `2048` uses Rust target `game2048`.
+Debug originals must be retained. Package tooling strips separate copies;
+do not embed these executables into the kernel or add permanent RAMFS nodes.
+
+## Applications and controls
+
+Interactive programs require console input **and** console output. They reject
+pipes and redirected files before entering the alternate screen. Arrow keys
+include CSI and SS3 forms. Partial escape sequences do not trap Ctrl-C/quit.
+Use an ANSI-compatible terminal at least 80 columns by 24 rows. Terminal/file
+content is treated as untrusted: file control bytes cannot inject escape
+sequences. No application claims GNU or POSIX compatibility.
+
+| Package | Usage and behavior |
+|---|---|
+| `edit` | `pkg run edit /data/file`. Small ASCII/LF/tab editor, maximum 8192 bytes. Arrows move; Ctrl-A/E line start/end; Backspace deletes before cursor; Ctrl-D deletes at cursor; Enter inserts LF. Ctrl-S saves. Ctrl-Q or Ctrl-C quits, with a second consecutive quit required to discard modified text. `q` inserts ordinary text. No Unicode editing, CRLF conversion, mouse, undo, or automatic wrapping. Unsupported input files are rejected unchanged. Long lines scroll horizontally with the cursor. |
+| `calc` | `pkg run calc -(2+3)*4`. Checked signed 64-bit integer expression calculator, unary signs, parentheses, `+ - * / %`, standard precedence and left associativity. Division truncates toward zero. Divide-by-zero, overflow, invalid syntax, decimals and scientific notation are errors. Nesting is bounded to 32. Not full `bc`; no variables or floating point. |
+| `less` | `pkg run less /data/file`. Reads at most 8192 bytes; j/k or arrows navigate lines, Space/b or PageDown/PageUp navigate 19-line pages, g/G first/last page, h/l or Left/Right scroll horizontally. `/` prompts for a literal ASCII search; n finds the next matching line with wraparound. Long lines are clipped, not discarded; horizontal navigation exposes them. q/Ctrl-C exits. Filename required; not a stdin pager. |
+| `sysmon` | `pkg run sysmon`. Live native global free/total physical pages and process PID, parent, numeric state, name, refreshed each second; Space refreshes, q/Ctrl-C exits. `--once` prints a noninteractive snapshot and supports redirection. No invented per-process CPU/RSS figures. |
+| `httpd` | `pkg run httpd [/data[/subdir] [PORT]]`, default `/data`, TCP 8080. Sequential, read-only plain HTTP static files; GET/HEAD, exact Content-Length, connection-close framing, `/` maps to `index.html`. Canonical served root must be within `/data`; no directory listing, uploads, symlinks, TLS server, or files outside root. Header cap 2048 bytes, 5-second header deadline, bounded socket waits; malformed framing, control bytes, dot segments, encoded separators and ambiguous/double-encoded paths rejected. ASCII paths without spaces only. q/Ctrl-C stops between connections; a current bounded request finishes first. File changes during a response may abort the connection; no snapshot isolation. |
+| `json` | `pkg run json /data/file [--check \| .key.0]`. Strict UTF-8 JSON validation, pretty output, or dot-separated object-key/zero-based array-index lookup. `.` selects root. Keys containing dots/empty keys cannot be addressed by this deliberately small query language. Exact number and string lexemes are preserved, including escapes/surrogates and numbers larger than machine integers; no float conversion. Uses shared `minik-json`, rejects duplicate keys, 8192-byte input, 512 tokens, depth 16, encoded string cap 4096 bytes. No input from stdin. |
+| `notes` | `pkg run notes [/data/notes.db]`. Persistent single-file task list: a adds 1-160 printable ASCII characters, arrows/j/k select, Space toggles done, v views the whole selected task, Ctrl-S saves, q/Ctrl-C exits with unsaved confirmation. Maximum total file size 8192 bytes. Format: `[ ] text` or `[x] text`, each LF-terminated. Existing malformed files are rejected unchanged. No deletion/reordering/edit command; individual tasks do not consume filesystem nodes. |
+| `mdview` | `pkg run mdview /data/file`. Noninteractive text Markdown reader, 8192-byte UTF-8 input. Renders headings, dash/star lists, quotes, fenced code and inline `[label](URL)` links. Inline emphasis markers remain literal. Non-ASCII UTF-8 bytes and terminal controls are visibly escaped; no link execution, HTML, images or CommonMark claim. Safe to redirect. |
+| `2048` | Arrow/WASD sliding, single merge per turn, score, win indication and legal-move loss detection. r restarts; q/Ctrl-C quits. Continue after reaching 2048. Tile arithmetic never wraps; unrepresentable merges are disabled and the score saturates. |
+| `tetris` | Arrows/A,D move, Up/W rotates clockwise, Down/S soft-drops, Space hard-drops. 600ms gravity, collision/lock, line clearing, score, game over. p pauses, r restarts, q/Ctrl-C exits. Simplified independent random pieces and 4x4-box rotations without wall kicks, SRS, hold, next-piece preview or level speedups. |
+| `sudoku` | Arrows/WASD move; 1-9 enter, 0/Backspace erase, r restarts the fixed puzzle, q/Ctrl-C exits. Givens are protected/bold; conflicts are marked red and completed valid boards recognized. The included puzzle is checked for **exactly one solution** by the host rule test. No unverified random generation. |
+
+Game randomness is for gameplay only, not cryptographic use. Interactive loops
+sleep when idle; Tetris uses a monotonic timer rather than busy-waiting.
+Native descriptors and sockets are closed on exit; the alternate screen and
+cursor are restored on ordinary exit and surfaced runtime errors.
+
+## File safety and bounded limitations
+
+All paths must be absolute, shorter than 128 bytes and contain no whitespace or
+control bytes. File reads are checked for a byte beyond the application limit;
+an oversized file is rejected rather than silently truncated. File I/O is
+chunked below the 4096-byte syscall transfer bound. RAMFS has its own smaller
+backend capacity; `/data` is recommended for edited documents and tasks.
+
+Saves are **in place**, not atomic replacements: Minik currently has no rename,
+unlink or general transaction/journal API. A failed or interrupted write can
+leave a partially overwritten/truncated file. Back up important data first.
+The editor/task buffer stays modified on a reported save/flush failure, allowing
+retry or deliberate discard; it does not display a false successful save.
+Successful `/data` saves include the native storage flush, but this is not a
+power-failure transaction guarantee. There is no concurrent-editor conflict
+detection. Live/default user VM disks must never be used for development tests.
+
+HTTP test forwarding must bind **only** `127.0.0.1`; no host port is exposed by
+the application build. This server makes data available to its guest network;
+do not use it to serve secrets on an untrusted network.

@@ -81,6 +81,12 @@ host debug sections out of the guest's embedded executables without changing
 program code, the ABI, the original debug artifacts, or the default 128 MiB RAM.
 Guest `/bin` file lengths refer to these stripped copies.
 
+Eleven separately installed native applications (`edit`, `calc`, `less`,
+`sysmon`, `httpd`, `json`, `notes`, `mdview`, `2048`, `tetris`, `sudoku`)
+are documented in [the optional application guide](apps/README.md).
+They build with `make optional-apps` inside the toolchain and are not
+automatically embedded in the ISO/kernel.
+
 ## Initial architecture
 
 ```text

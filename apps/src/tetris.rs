@@ -99,7 +99,8 @@ impl Board {
                 self.score = self.score.saturating_add(100);
             } else {
                 dst -= 1;
-                self.cells.copy_within(src * WIDTH..(src + 1) * WIDTH, dst * WIDTH);
+                self.cells
+                    .copy_within(src * WIDTH..(src + 1) * WIDTH, dst * WIDTH);
             }
         }
         self.cells[..dst * WIDTH].fill(false);
@@ -131,7 +132,9 @@ mod tests {
         assert!(!b.lost);
         b.cells.fill(false);
         b.cells[..WIDTH * 4].fill(true);
-        b.cells[0] = false;
+        for row in 0..4 {
+            b.cells[row * WIDTH] = false;
+        }
         b.step(&mut rng);
         assert!(b.lost);
     }

@@ -18,7 +18,11 @@ pub fn path<'a>(root: &str, target: &str, output: &'a mut [u8; 128]) -> Result<&
     if !target.starts_with('/') || target.starts_with("//") || target.contains('#') {
         return Err(Error::BadRequest);
     }
-    let target = target.split('?').next().ok_or(Error::BadRequest)?.as_bytes();
+    let target = target
+        .split('?')
+        .next()
+        .ok_or(Error::BadRequest)?
+        .as_bytes();
     if root.len() >= output.len() {
         return Err(Error::TooLong);
     }
@@ -49,10 +53,13 @@ pub fn path<'a>(root: &str, target: &str, output: &'a mut [u8; 128]) -> Result<&
         i += 1;
     }
     let suffix = core::str::from_utf8(&output[root.len()..len]).map_err(|_| Error::BadRequest)?;
-    if suffix.split('/').skip(1).any(|part| matches!(part, "." | ".." | "")) {
-        if suffix != "/" {
-            return Err(Error::Forbidden);
-        }
+    if suffix != "/"
+        && suffix
+            .split('/')
+            .skip(1)
+            .any(|part| matches!(part, "." | ".." | ""))
+    {
+        return Err(Error::Forbidden);
     }
     if suffix == "/" {
         let index = b"index.html";
@@ -73,7 +80,16 @@ mod tests {
         let mut p = [0; 128];
         assert_eq!(path("/data", "/doc.txt?v=1", &mut p), Ok("/data/doc.txt"));
         assert_eq!(path("/data/site", "/", &mut p), Ok("/data/site/index.html"));
-        for target in ["/../x", "/%2e%2e/x", "/%2fetc", "/a\\b", "/a//b", "/%252e", "/%00", "/%1b"] {
+        for target in [
+            "/../x",
+            "/%2e%2e/x",
+            "/%2fetc",
+            "/a\\b",
+            "/a//b",
+            "/%252e",
+            "/%00",
+            "/%1b",
+        ] {
             assert_eq!(path("/data", target, &mut p), Err(Error::Forbidden));
         }
         assert_eq!(path("/data", "/%q1", &mut p), Err(Error::BadRequest));

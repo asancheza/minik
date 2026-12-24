@@ -29,7 +29,8 @@ impl Document {
         if self.len == CAPACITY || !supported(&[byte]) {
             return false;
         }
-        self.bytes.copy_within(self.cursor..self.len, self.cursor + 1);
+        self.bytes
+            .copy_within(self.cursor..self.len, self.cursor + 1);
         self.bytes[self.cursor] = byte;
         self.cursor += 1;
         self.len += 1;
@@ -46,7 +47,8 @@ impl Document {
 
     pub fn delete(&mut self) {
         if self.cursor < self.len {
-            self.bytes.copy_within(self.cursor + 1..self.len, self.cursor);
+            self.bytes
+                .copy_within(self.cursor + 1..self.len, self.cursor);
             self.len -= 1;
             self.dirty = true;
         }
