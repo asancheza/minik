@@ -29,7 +29,7 @@ def private_key(path):
         raise ValueError("private key must be a regular, non-symlink file with mode 0600")
     if path.parent.stat().st_mode & 0o077:
         raise ValueError("private key directory must have mode 0700")
-    return path
+    return path.resolve(strict=True)
 
 
 def public_der(key, output):
@@ -106,6 +106,8 @@ def build(args):
     for package in spec:
         if not isinstance(package, dict) or set(package) != {"name", "version", "elf", "license"}:
             raise ValueError("manifest entries require name, version, elf, license only")
+        if not all(isinstance(value, str) for value in package.values()):
+            raise ValueError("manifest fields must be strings")
         name, version = package["name"], package["version"]
         if not NAME.fullmatch(name) or not VERSION.fullmatch(version) or name in names:
             raise ValueError("invalid/duplicate package name or version")
@@ -119,7 +121,7 @@ def build(args):
         if license_path.stat().st_size > 65536:
             raise ValueError("oversized license")
         inputs.append((package, source, license_path))
-    output = Path(args.output).absolute()
+    output = Path(args.output).resolve()
     # Never publish a private-key ancestor, source directory, or existing output.
     if output == key.parent or output in key.parents or key.parent in output.parents:
         raise ValueError("output must be separate from private publisher storage")

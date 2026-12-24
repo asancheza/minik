@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Disposable-key offline publisher contract tests (never reads production keys)."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("publisher", ROOT / "tools/pkg-repository.py")
+publisher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(publisher)
+
+
+class Publisher(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="minik-pkg-test-")
+        self.root = Path(self.temporary.name)
+        publisher.init(SimpleNamespace(directory=self.root / "private"))
+        self.key = self.root / "private/publisher.pem"
+        self.public = self.root / "private/publisher.der"
+        source = self.root / "app.s"
+        source.write_text(".global _start\n.text\n_start:\nmov $3,%rax\nint $0x80\n"
+                          ".section .rodata\n.byte 1\n.data\n.byte 1\n")
+        subprocess.run(["x86_64-linux-gnu-as", "--64", "-o", str(self.root / "app.o"), str(source)], check=True)
+        subprocess.run(["x86_64-linux-gnu-ld", "-T", str(ROOT / "user/linker.ld"), "-o",
+                        str(self.root / "app"), str(self.root / "app.o")], check=True)
+        (self.root / "LICENSE").write_text("Disposable test fixture, CC0\n")
+        self.manifest = self.root / "manifest.json"
+        self.package = dict(name="fixture", version="1.0.0", elf="app", license="LICENSE")
+        self.save()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def save(self):
+        self.manifest.write_text(json.dumps([self.package]))
+
+    def args(self, output="public"):
+        return SimpleNamespace(key=self.key, public_key=self.public, manifest=self.manifest,
+                               output=self.root / output, strip="x86_64-linux-gnu-strip", serial=7, days=30)
+
+    def test_build_preserves_original_and_signs_exact_public_bytes(self):
+        before = (self.root / "app").read_bytes()
+        publisher.build(self.args())
+        self.assertEqual((self.root / "app").read_bytes(), before)
+        catalog = json.loads((self.root / "public/catalog.json").read_bytes())
+        artifact = self.root / "public" / catalog["packages"][0]["path"]
+        self.assertEqual(catalog["packages"][0]["sha256"], hashlib.sha256(artifact.read_bytes()).hexdigest())
+        self.assertFalse(any(b"PRIVATE KEY" in p.read_bytes() for p in (self.root / "public").iterdir()))
+        with self.assertRaises(FileExistsError):
+            publisher.build(self.args())
+        with self.assertRaises(FileExistsError):
+            publisher.init(SimpleNamespace(directory=self.root / "private"))
+
+    def test_private_input_aliases_rejected_before_output_created(self):
+        aliases = [
+            "private/publisher.pem",
+            "private/publisher.der",
+            "alias.pem",
+            "hardlink.pem",
+        ]
+        (self.root / "alias.pem").symlink_to(self.key)
+        os.link(self.key, self.root / "hardlink.pem")
+        for alias in aliases:
+            self.package["license"] = alias
+            self.save()
+            with self.assertRaises(ValueError):
+                publisher.build(self.args())
+            self.assertFalse((self.root / "public").exists())
+
+    def test_private_permissions_and_manifest_rejected(self):
+        os.chmod(self.key, 0o644)
+        with self.assertRaises(ValueError):
+            publisher.build(self.args())
+        os.chmod(self.key, 0o600)
+        for name in ("../oops", "UPPER", "a" * 25, ""):
+            self.package["name"] = name
+            self.save()
+            with self.assertRaises(ValueError):
+                publisher.build(self.args())
+
+
+if __name__ == "__main__":
+    unittest.main()
