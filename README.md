@@ -715,9 +715,8 @@ in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
 
 ## Next milestones
 
-Work in progress includes TCP server sockets and MicroPython source-module/package
-imports. Following milestones
-add users and permissions, memory/task/CPU resource groups, Minik jails, and
+Work in progress includes TCP server sockets. Following milestones add users
+and permissions, memory/task/CPU resource groups, Minik jails, and
 native executable loading from persistent disk without rebuilding the kernel.
 
 The initial compatibility target is a bounded POSIX subset for cross-compiled
