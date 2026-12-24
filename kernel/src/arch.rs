@@ -52,7 +52,7 @@ impl Frame {
         error: 0,
         rip: 0,
         cs: 0x1b,
-        rflags: 2,
+        rflags: 0x202,
         rsp: 0,
         ss: 0x23,
     };
@@ -110,6 +110,7 @@ static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
 extern "C" {
     static trap_table: [u64; 32];
     fn syscall_entry();
+    fn trap32();
     pub fn enter_user(frame: *const Frame) -> !;
 }
 
@@ -158,6 +159,7 @@ pub fn init() {
             IDT[index] = Gate::new(trap_table[index], false);
         }
         IDT[128] = Gate::new(syscall_entry as usize as u64, true);
+        IDT[32] = Gate::new(trap32 as usize as u64, false);
         let idtr = Descriptor {
             limit: (size_of::<[Gate; 256]>() - 1) as u16,
             base: ptr::addr_of!(IDT) as u64,
@@ -176,6 +178,41 @@ pub fn init() {
             out("rax") _, out("rcx") _, out("rdx") _,
         );
     }
+}
+
+pub fn timer_init() {
+    use crate::io::outb;
+    // Remap the PIC; only PIT channel 0 (100 Hz) is unmasked. Channel 2
+    // remains reserved for TSC calibration. IF stays clear throughout ring 0.
+    unsafe {
+        for (port, value) in [
+            (0x20, 0x11),
+            (0xa0, 0x11),
+            (0x21, 0x20),
+            (0xa1, 0x28),
+            (0x21, 4),
+            (0xa1, 2),
+            (0x21, 1),
+            (0xa1, 1),
+            (0x21, 0xfe),
+            (0xa1, 0xff),
+            (0x43, 0x36),
+            (0x40, 0x9c),
+            (0x40, 0x2e),
+        ] {
+            outb(port, value);
+            outb(0x80, 0);
+        }
+    }
+}
+
+pub fn timer_ack() {
+    unsafe { crate::io::outb(0x20, 0x20) };
+}
+
+pub fn idle() {
+    // STI's interrupt shadow makes the check-to-halt transition atomic.
+    unsafe { asm!("sti; hlt; cli", options(nomem, nostack)) };
 }
 
 pub fn kernel_stack(top: u64) {
@@ -255,6 +292,7 @@ noerr 28
 err 29
 err 30
 noerr 31
+noerr 32
 
 .global syscall_entry
 syscall_entry:

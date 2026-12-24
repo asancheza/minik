@@ -89,7 +89,8 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Physical memory | 4 KiB page bitmap initialized from the boot memory map; 512 MiB ceiling |
 | Virtual memory | Per-process page tables; supervisor-only kernel; NX user data and read-only code |
 | Processes | Up to 16 slots; static ELF64, ring 3, private stacks, `spawn`, `wait`, `exit`, reparenting, and page reclamation |
-| Scheduling | Cooperative round-robin at system calls; single CPU |
+| Scheduling | User-mode timer preemption at 100 Hz and round-robin at syscalls; single CPU, nonpreemptible kernel |
+| Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
 | Filesystem | Ephemeral RAMFS (64 nodes) and persistent MinikFS v1 at `/data` (32 independent nodes); 47-byte names, 128-byte absolute paths, 4 KiB mutable files |
 | Block device | Guest legacy virtio-blk PCI driver, bounded DMA requests, polled completion and device flush |
@@ -117,9 +118,10 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   There is no `cd`, expansion, shell unquoting, or job control.
 - `exit` closes the shell; `init` starts a new one. `Ctrl-C` cancels input,
   not a running process.
-- Scheduling is cooperative: a program that never makes a syscall can
-  monopolize the CPU. There is no timer/preemption, device IRQ handling,
-  SIMD/FPU support, or multiprocessing; external interrupts are masked.
+- Timer preemption applies to user mode, not kernel calls. Network syscalls
+  still poll synchronously with bounded per-operation waits, delaying every
+  task. Only the PIT IRQ is enabled; other devices remain polled.
+  There is no SIMD/FPU context switching, SMP, or preemptible kernel.
 - User pages are allocated on request and reclaimed on process exit. There
   is no general-purpose Rust user allocator, `fork`, `exec`, or kernel heap yet.
   MicroPython has its own bounded 256 KiB garbage-collected heap.
@@ -195,6 +197,91 @@ images under `build/storage-test-*/`, never the default disk, and no external
 network. The other test guests attach no disk. Storage transcripts are saved
 to `build/storage-test.log`.
 
+## Native threads and timer scheduling
+
+Run `probe threads` in the guest for a working native concurrency exercise:
+syscall-free CPU loops, shared heap/data, independent stacks, contended counters,
+blocking pipes, join, sleep, error bounds and repeated cleanup checks. It reuses
+the existing executable rather than consuming another RAMFS node.
+
+The kernel has **16 process slots and 32 task slots** (including main tasks).
+A process owns one address space and its 512-frame limit, heap cursor, descriptors,
+socket handles, arguments and children. Tasks share these resources without copying
+or charging shared pages again. Each has an independent general-register context,
+32 KiB kernel stack, and 64 KiB user stack. Worker stacks occupy reserved slots
+starting at `0x60000000`, separated by unmapped 64 KiB gaps; callers cannot supply
+arbitrary stacks/register contexts. Entries and return trampolines must be mapped,
+user-accessible executable addresses. Stack pages are writable and NX.
+
+The remapped PIC unmasks only IRQ0; PIT channel 0 interrupts at approximately
+100 Hz. PIT channel 2 still calibrates the TSC clock. User RFLAGS enables IF;
+interrupt gates disable it throughout kernel execution, protecting the existing
+allocator, descriptors and network globals from reentry. A timer received in
+kernel idle is acknowledged without saving over a user's context. Idle uses
+`sti; hlt; cli`, then checks wakeups and polls devices. Sleep deadlines use
+monotonic milliseconds; wakeups can be late by a timer tick, runnable-task load,
+or synchronous kernel calls, and are not real-time guarantees.
+
+```rust
+use minik_user::thread::{Mutex, Thread, sleep_ms};
+static COUNTER: Mutex<u64> = Mutex::new(0);
+
+extern "C" fn worker(n: usize) -> i64 {
+    for _ in 0..n {
+        *COUNTER.lock().unwrap() += 1;
+        sleep_ms(1).unwrap();
+    }
+    37
+}
+// Inside a native command:
+// let child = Thread::spawn(worker, 20).unwrap();
+// assert_eq!(child.join().unwrap(), 37);
+// assert_eq!(*COUNTER.lock().unwrap(), 20);
+```
+
+`user/src/thread.rs` exposes `Thread::spawn`, `id`, consuming `join` (signed
+64-bit return values), `thread::exit`, `sleep_ms`, `futex_wait`, `futex_wake`,
+and `Mutex<T>` with RAII guards. Sleep accepts 0 (yield) through 60,000 ms.
+Futex wait atomically compares an aligned, writable process-local `AtomicU32`
+and blocks only if equal, closing the compare/sleep lost-wakeup race. A mismatch
+returns `WOULD_BLOCK`; timeout 1-60,000 ms returns `TIMED_OUT`; zero waits
+indefinitely. Wake releases at most 32 matching waiters in the same process;
+callers must recheck their condition. Mutex uses acquire/release atomics and
+futex waits/wakes, not syscall-spinning.
+
+Only one task can claim a thread join or child-process wait (`BUSY`, -42).
+Joining a foreign/stale TID gives `NO_TASK` (-40); self, main-task and cyclic
+thread joins give `DEADLOCK` (-41). Join has no timeout. General application
+deadlocks (locks, futex protocols or mixed dependency chains) are not detected.
+A finished worker's stack and empty page tables are freed after switching;
+its task slot and result remain until joined. Dropping a `Thread` handle does
+not detach/reap it; process exit cleans it up. There is no cancellation,
+robust-mutex recovery or unwinding.
+
+`EXIT`, user panic and **any user fault** terminate the whole process, including
+workers, and release shared resources once. `THREAD_EXIT` (also used on worker
+function return) ends only that task. Main-task `THREAD_EXIT` lets workers
+continue with the process resources; the last live task's exit ends the process
+with status zero. Normal process exit preserves the existing low-eight-bit exit
+status; faults report 128 + exception vector. PID 1 exiting remains fatal.
+Threads share a trust boundary: memory safety still requires normal Rust
+synchronization and unsafe-pointer discipline. Raw shared-fd close/reuse affects
+blocked retries too; coordinate descriptor lifetime in user space.
+
+Only general registers are supported: no FPU/SIMD, per-thread FS/GS/TLS,
+POSIX/pthreads ABI, SMP or Linux binary compatibility. Native threads do not
+enable MicroPython `_thread`. The native HTTPS bridge has one C arena/context
+per process: concurrent session ownership is explicitly rejected with `BUSY`
+before accessing C state; sequential reuse remains supported. HTTP response
+allocations remain independent, bounded and process-lifetime allocations.
+
+`tools/threads.py` exercises these cases in the actual 128 MiB QEMU guest,
+including invalid entries/pointers, stack guards/NX, task/memory exhaustion
+rollback and repeated equal free-page baselines. `make check` runs it alongside
+the seven existing smoke/network/Python/commands/I/O/TLS/storage suites,
+disconnected from external networks. Synchronous block commits, like network
+calls, run with IRQs disabled and can delay task scheduling.
+
 ## Networking
 
 The kernel drives the emulated RTL8139 itself. `ping` is a Minik user process
@@ -250,8 +337,8 @@ in `build/network-test.pcap`.
 ### DNS and sockets
 
 The six socket syscalls use IDs 20-25; TLS platform services use 64-66
-and storage uses 80-81 (39 implemented syscalls, including descriptor calls
-26-34). Socket handles are
+and storage uses 80-81 (46 implemented syscalls, including descriptor calls
+26-34 and scheduler/thread calls 48-54). Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
 drop; explicit `close()` performs the TCP FIN exchange with a one-second limit.
@@ -292,7 +379,7 @@ nonblocking; timeouts above 5000 ms are rejected. ARP resolution has a separate
 timeout from the following transport operation. DNS stream reads have
 per-read timeouts rather than a single end-to-end resolution deadline.
 Network I/O and retransmission timers are polled at syscalls; blocking network
-calls temporarily block the cooperative scheduler. A missing NIC is reported
+calls temporarily block scheduling, even with user-mode preemption. A missing NIC is reported
 without preventing the shell from running.
 
 `make test` also runs deterministic UDP, TCP, and DNS fixture servers inside
@@ -379,9 +466,9 @@ gaps; append selects the current file end on each write.
 
 Pipes hold 1024 bytes. Reads/writes may be partial, with at most 4096 bytes per
 syscall. Empty pipes with writers and full pipes with readers suspend only the
-calling process, retrying after data, space, or endpoint closure becomes
+calling task, retrying after data, space, or endpoint closure becomes
 available. Readers drain buffered bytes before EOF after the last writer closes;
-writes with no readers return `BROKEN_PIPE` (no signals). The cooperative
+writes with no readers return `BROKEN_PIPE` (no signals). The
 scheduler can run other stages while one is blocked. Existing network syscalls
 still poll synchronously and may temporarily delay all processes.
 
@@ -605,8 +692,8 @@ in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
 
 ## Next milestones
 
-Work in progress includes timer preemption and native threads, TCP server
-sockets, and MicroPython source-module/package imports. Following milestones
+Work in progress includes TCP server sockets and MicroPython source-module/package
+imports. Following milestones
 add users and permissions, memory/task/CPU resource groups, Minik jails, and
 native executable loading from persistent disk without rebuilding the kernel.
 

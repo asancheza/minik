@@ -9,6 +9,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 
 from commands import Dns, PAGE, response, send, browser_frame
 from network import default_dns_fixture
@@ -155,7 +156,7 @@ class Handler(socketserver.BaseRequestHandler):
                 payload = response(b"z" * 262144)
             elif path == b"/over":
                 payload = response(b"z" * 262145)
-            elif path == b"/plain":
+            elif path in (b"/plain", b"/thread"):
                 payload = response(b"saved secure bytes\n")
             else:
                 raise AssertionError(path)
@@ -163,6 +164,8 @@ class Handler(socketserver.BaseRequestHandler):
                 # The first records split headers and chunk syntax into tiny
                 # independent authenticated TLS records; the rest exercise 16K records.
                 for offset in range(0, min(len(payload), 128), 7):
+                    if path == b"/thread":
+                        time.sleep(0.03)
                     connection.sendall(payload[offset:min(offset + 7, 128)])
                 for offset in range(128, len(payload), 16384):
                     connection.sendall(payload[offset:offset + 16384])
@@ -202,6 +205,8 @@ def guest_checks(server, expired, future, iso, upgrade, broken):
         contains(guest.command("probe security"), "entropy and pointer bounds OK")
         with default_dns_fixture(dns):
             base = f"https://minik.test:{server.port}"
+            contains(guest.command(f"probe threads-tls {base}/thread"),
+                     "concurrent TLS rejected, owner preserved and arena reusable OK")
             contains(guest.command(f"curl http://minik.test:{upgrade}/"),
                      "saved secure bytes")
             output = guest.command(f"curl https://minik.test:{broken}/")

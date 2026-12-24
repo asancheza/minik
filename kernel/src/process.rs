@@ -9,7 +9,10 @@ use crate::{
 };
 
 const MAX_PROCESSES: usize = 16;
+const MAX_TASKS: usize = 32;
 const KERNEL_STACK: usize = 32 * 1024;
+const THREAD_STACKS: u64 = 0x6000_0000;
+const THREAD_STRIDE: u64 = 0x20000;
 const STACK_TOP: u64 = 0x7000_0000;
 const STACK_PAGES: u64 = 16;
 const HEAP_START: u64 = 0x1000_0000;
@@ -23,13 +26,16 @@ enum State {
     Waiting,
     Blocked,
     Zombie,
+    Sleeping,
+    Joining,
+    Futex,
 }
 
 struct Process {
     pid: u64,
     parent: u64,
     state: State,
-    waiting: u64,
+    waiter: u64,
     code: i64,
     reap: bool,
     orphan: bool,
@@ -38,10 +44,7 @@ struct Process {
     args_len: usize,
     heap: u64,
     space: AddressSpace,
-    frame: Frame,
     fds: descriptor::Table,
-    io_fd: u64,
-    io_write: bool,
 }
 
 impl Process {
@@ -49,7 +52,7 @@ impl Process {
         pid: 0,
         parent: 0,
         state: State::Free,
-        waiting: 0,
+        waiter: 0,
         code: 0,
         reap: false,
         orphan: false,
@@ -58,20 +61,58 @@ impl Process {
         args_len: 0,
         heap: HEAP_START,
         space: AddressSpace::EMPTY,
-        frame: Frame::EMPTY,
         fds: descriptor::EMPTY,
+    };
+}
+
+struct Task {
+    tid: u64,
+    owner: usize,
+    state: State,
+    frame: Frame,
+    leader: bool,
+    waiting: u64,
+    waiter: u64,
+    result_address: u64,
+    code: i64,
+    stack: u64,
+    reap: bool,
+    deadline: u64,
+    futex: u64,
+    io_fd: u64,
+    io_write: bool,
+}
+
+impl Task {
+    const EMPTY: Self = Self {
+        tid: 0,
+        owner: 0,
+        state: State::Free,
+        frame: Frame::EMPTY,
+        leader: false,
+        waiting: 0,
+        waiter: 0,
+        result_address: 0,
+        code: 0,
+        stack: 0,
+        reap: false,
+        deadline: 0,
+        futex: 0,
         io_fd: 0,
         io_write: false,
     };
 }
 
 #[repr(align(16))]
-struct Stacks([[u8; KERNEL_STACK]; MAX_PROCESSES]);
+struct Stacks([[u8; KERNEL_STACK]; MAX_TASKS]);
 
-static mut STACKS: Stacks = Stacks([[0; KERNEL_STACK]; MAX_PROCESSES]);
+static mut STACKS: Stacks = Stacks([[0; KERNEL_STACK]; MAX_TASKS]);
 static mut PROCESSES: [Process; MAX_PROCESSES] = [const { Process::EMPTY }; MAX_PROCESSES];
-static mut CURRENT: usize = MAX_PROCESSES - 1;
+static mut TASKS: [Task; MAX_TASKS] = [const { Task::EMPTY }; MAX_TASKS];
+static mut CURRENT: usize = 0;
+static mut CURRENT_TASK: usize = MAX_TASKS - 1;
 static mut NEXT_PID: u64 = 1;
+static mut NEXT_TID: u64 = 1;
 
 fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
     data.get(offset..offset.checked_add(N).ok_or(INVALID)?)
@@ -185,6 +226,10 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
             .iter()
             .position(|process| process.state == State::Free)
             .ok_or(NO_PROCESS)?;
+        let task_index = TASKS
+            .iter()
+            .position(|t| t.state == State::Free)
+            .ok_or(NO_TASK)?;
         let mut fds = if parent == 0 {
             descriptor::initial()?
         } else {
@@ -214,9 +259,20 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
         process.args[..command.len()].copy_from_slice(command.as_bytes());
         process.args_len = command.len();
         process.fds = fds;
-        process.frame.rip = entry;
-        process.frame.rsp = STACK_TOP - 8;
         process.state = State::Ready;
+        TASKS[task_index] = Task {
+            tid: NEXT_TID,
+            owner: index,
+            state: State::Ready,
+            leader: true,
+            frame: Frame {
+                rip: entry,
+                rsp: STACK_TOP - 8,
+                ..Frame::EMPTY
+            },
+            ..Task::EMPTY
+        };
+        NEXT_TID += 1;
         Ok(process.pid)
     }
 }
@@ -266,14 +322,28 @@ fn finish(code: i64) {
         descriptor::release(&mut PROCESSES[CURRENT].fds);
         PROCESSES[CURRENT].code = code;
         PROCESSES[CURRENT].state = State::Zombie;
+        for task in TASKS
+            .iter_mut()
+            .filter(|t| t.state != State::Free && t.owner == CURRENT)
+        {
+            task.state = State::Zombie;
+            task.reap = true;
+        }
         let mut reap = PROCESSES[CURRENT].orphan;
         let parent = PROCESSES[CURRENT].parent;
-        for process in PROCESSES.iter_mut() {
-            if process.pid == parent && process.state == State::Waiting && process.waiting == pid {
-                process.frame.rax = code as u64;
-                process.state = State::Ready;
+        let waiter = PROCESSES[CURRENT].waiter;
+        for task in TASKS.iter_mut() {
+            if task.tid == waiter
+                && task.state == State::Waiting
+                && PROCESSES[task.owner].pid == parent
+                && task.waiting == pid
+            {
+                task.frame.rax = code as u64;
+                task.state = State::Ready;
                 reap = true;
             }
+        }
+        for process in PROCESSES.iter_mut() {
             if process.state != State::Free && process.parent == pid {
                 process.parent = 1;
                 process.orphan = true;
@@ -284,6 +354,135 @@ fn finish(code: i64) {
         }
         PROCESSES[CURRENT].reap = reap;
     }
+}
+
+fn thread_create(entry: u64, argument: u64, trampoline: u64, reserved: u64) -> Result<i64, i64> {
+    if reserved != 0 {
+        return Err(INVALID);
+    }
+    unsafe {
+        let process = &mut PROCESSES[CURRENT];
+        process.space.check_execute(entry)?;
+        process.space.check_execute(trampoline)?;
+        let index = TASKS
+            .iter()
+            .position(|t| t.state == State::Free)
+            .ok_or(NO_TASK)?;
+        if process.space.remaining() < STACK_PAGES as usize + 4
+            || memory::stats().1 < STACK_PAGES as usize + 4
+        {
+            return Err(NO_MEMORY);
+        }
+        let stack = THREAD_STACKS + index as u64 * THREAD_STRIDE;
+        for page in 0..STACK_PAGES {
+            if let Err(error) = process
+                .space
+                .map(stack + page * PAGE_SIZE as u64, true, false)
+            {
+                for mapped in 0..page {
+                    process.space.unmap(stack + mapped * PAGE_SIZE as u64);
+                }
+                return Err(error);
+            }
+        }
+        let rsp = stack + STACK_PAGES * PAGE_SIZE as u64 - 8;
+        process.space.write(rsp, &trampoline.to_ne_bytes())?;
+        TASKS[index] = Task {
+            tid: NEXT_TID,
+            owner: CURRENT,
+            state: State::Ready,
+            stack,
+            frame: Frame {
+                rip: entry,
+                rsp,
+                rdi: argument,
+                ..Frame::EMPTY
+            },
+            ..Task::EMPTY
+        };
+        NEXT_TID += 1;
+        Ok(TASKS[index].tid as i64)
+    }
+}
+
+fn thread_exit(code: i64) {
+    unsafe {
+        let task = &mut TASKS[CURRENT_TASK];
+        task.state = State::Zombie;
+        task.code = code;
+        task.reap = task.leader;
+        let waiter = task.waiter;
+        let target = TASKS
+            .iter()
+            .position(|t| t.tid == waiter && t.state == State::Joining);
+        if let Some(index) = target {
+            let address = TASKS[index].result_address;
+            TASKS[index].frame.rax = PROCESSES[CURRENT]
+                .space
+                .write(address, &code.to_ne_bytes())
+                .map_or_else(|error| error as u64, |()| 0);
+            TASKS[index].state = State::Ready;
+            TASKS[CURRENT_TASK].reap = true;
+        }
+        if !TASKS
+            .iter()
+            .any(|t| t.owner == CURRENT && !matches!(t.state, State::Free | State::Zombie))
+        {
+            finish(0);
+        }
+    }
+}
+
+fn join(tid: u64, address: u64) -> Result<i64, i64> {
+    unsafe {
+        PROCESSES[CURRENT]
+            .space
+            .check_write(address, size_of::<i64>())?;
+        let index = TASKS
+            .iter()
+            .position(|t| t.tid == tid && t.owner == CURRENT && t.state != State::Free)
+            .ok_or(NO_TASK)?;
+        if index == CURRENT_TASK || TASKS[index].leader {
+            return Err(DEADLOCK);
+        }
+        let mut cursor = index;
+        for _ in 0..MAX_TASKS {
+            if TASKS[cursor].state != State::Joining {
+                break;
+            }
+            let next = TASKS[cursor].waiting;
+            if next == TASKS[CURRENT_TASK].tid {
+                return Err(DEADLOCK);
+            }
+            cursor = TASKS
+                .iter()
+                .position(|t| t.tid == next && t.state != State::Free)
+                .ok_or(NO_TASK)?;
+        }
+        if TASKS[index].waiter != 0 {
+            return Err(BUSY);
+        }
+        if TASKS[index].state == State::Zombie {
+            write_value(address, &TASKS[index].code)?;
+            TASKS[index].reap = true;
+        } else {
+            TASKS[index].waiter = TASKS[CURRENT_TASK].tid;
+            TASKS[CURRENT_TASK].state = State::Joining;
+            TASKS[CURRENT_TASK].waiting = tid;
+            TASKS[CURRENT_TASK].result_address = address;
+        }
+        Ok(0)
+    }
+}
+
+fn futex_address(address: u64) -> Result<u32, i64> {
+    if address % 4 != 0 {
+        return Err(INVALID);
+    }
+    unsafe {
+        PROCESSES[CURRENT].space.check_write(address, 4)?;
+    }
+    read_value(address)
 }
 
 fn syscall(frame: &Frame) -> Result<i64, i64> {
@@ -368,16 +567,73 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
                     process.state != State::Free && process.pid == a && process.parent == parent
                 })
                 .ok_or(NO_PROCESS)?;
+            if PROCESSES[index].waiter != 0 {
+                return Err(BUSY);
+            }
             if PROCESSES[index].state == State::Zombie {
                 PROCESSES[index].reap = true;
                 Ok(PROCESSES[index].code)
             } else {
-                PROCESSES[CURRENT].state = State::Waiting;
-                PROCESSES[CURRENT].waiting = a;
+                PROCESSES[index].waiter = TASKS[CURRENT_TASK].tid;
+                TASKS[CURRENT_TASK].state = State::Waiting;
+                TASKS[CURRENT_TASK].waiting = a;
                 Ok(0)
             }
         },
         YIELD => Ok(0),
+        SLEEP_MS => unsafe {
+            if a > MAX_SLEEP_MS {
+                return Err(INVALID);
+            }
+            if a != 0 {
+                TASKS[CURRENT_TASK].deadline = crate::clock::millis() + a;
+                TASKS[CURRENT_TASK].state = State::Sleeping;
+            }
+            Ok(0)
+        },
+        THREAD_CREATE => thread_create(a, b, c, d),
+        THREAD_EXIT => {
+            thread_exit(a as i64);
+            Ok(0)
+        }
+        THREAD_JOIN => join(a, b),
+        TASK_ID => unsafe { Ok(TASKS[CURRENT_TASK].tid as i64) },
+        FUTEX_WAIT => unsafe {
+            if b > u32::MAX as u64 || c > MAX_SLEEP_MS {
+                return Err(INVALID);
+            }
+            if futex_address(a)? != b as u32 {
+                return Err(WOULD_BLOCK);
+            }
+            let task = &mut TASKS[CURRENT_TASK];
+            task.futex = a;
+            task.deadline = if c == 0 {
+                0
+            } else {
+                crate::clock::millis() + c
+            };
+            task.state = State::Futex;
+            Ok(0)
+        },
+        FUTEX_WAKE => unsafe {
+            futex_address(a)?;
+            if b > MAX_TASKS as u64 {
+                return Err(INVALID);
+            }
+            let mut count = 0;
+            for task in TASKS.iter_mut() {
+                if count < b
+                    && task.owner == CURRENT
+                    && task.state == State::Futex
+                    && task.futex == a
+                {
+                    task.state = State::Ready;
+                    task.deadline = 0;
+                    count += 1;
+                }
+            }
+            Ok(count as i64)
+        },
         UNIX_TIME => crate::security::unix_time(),
         MONOTONIC_MS => Ok(crate::clock::millis() as i64),
         RANDOM_BYTES => {
@@ -497,13 +753,17 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
                 let info = ProcessInfo {
                     pid: process.pid,
                     parent: process.parent,
-                    state: match process.state {
-                        State::Ready => 1,
-                        State::Running => 2,
-                        State::Waiting => 3,
-                        State::Blocked => 3,
-                        State::Zombie => 4,
-                        State::Free => unreachable!(),
+                    state: if process.state == State::Zombie {
+                        4
+                    } else if process.pid == PROCESSES[CURRENT].pid {
+                        2
+                    } else if TASKS
+                        .iter()
+                        .any(|t| t.state == State::Ready && PROCESSES[t.owner].pid == process.pid)
+                    {
+                        1
+                    } else {
+                        3
                     },
                     name: process.name,
                 };
@@ -587,40 +847,74 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
 fn schedule() -> *const Frame {
     unsafe {
         let next = loop {
-            for process in PROCESSES.iter_mut() {
-                if process.state == State::Blocked
-                    && descriptor::ready(&process.fds, process.io_fd, process.io_write)
+            let now = crate::clock::millis();
+            for task in TASKS.iter_mut() {
+                if task.state == State::Blocked
+                    && descriptor::ready(&PROCESSES[task.owner].fds, task.io_fd, task.io_write)
                 {
-                    process.state = State::Ready;
+                    task.state = State::Ready;
+                }
+                if matches!(task.state, State::Sleeping | State::Futex)
+                    && task.deadline != 0
+                    && now >= task.deadline
+                {
+                    if task.state == State::Futex {
+                        task.frame.rax = TIMED_OUT as u64;
+                    }
+                    task.state = State::Ready;
+                    task.deadline = 0;
                 }
             }
-            if let Some(next) = (1..=MAX_PROCESSES)
-                .map(|offset| (CURRENT + offset) % MAX_PROCESSES)
-                .find(|&index| PROCESSES[index].state == State::Ready)
+            if let Some(next) = (1..=MAX_TASKS)
+                .map(|offset| (CURRENT_TASK + offset) % MAX_TASKS)
+                .find(|&index| TASKS[index].state == State::Ready)
             {
                 break next;
             }
-            // Hardware interrupts are masked: only idle console/network polling remains.
             net::poll();
-            core::hint::spin_loop();
+            arch::idle();
         };
-        CURRENT = next;
-        PROCESSES[next].state = State::Running;
-        PROCESSES[next].space.activate();
+        CURRENT_TASK = next;
+        CURRENT = TASKS[next].owner;
+        TASKS[next].state = State::Running;
+        PROCESSES[CURRENT].space.activate();
         arch::kernel_stack(ptr::addr_of!(STACKS.0[next]) as u64 + KERNEL_STACK as u64);
-        // Reclaim only after switching away from the dead process's page tables.
+        // Task stacks and shared process resources have distinct owners. Flush
+        // translations after stack unmapping, and never free the active root.
+        for (index, task) in TASKS.iter_mut().enumerate() {
+            if index != next && task.state == State::Zombie {
+                if task.stack != 0 {
+                    for page in 0..STACK_PAGES {
+                        PROCESSES[task.owner]
+                            .space
+                            .unmap(task.stack + page * PAGE_SIZE as u64);
+                    }
+                    task.stack = 0;
+                }
+                if task.reap {
+                    *task = Task::EMPTY;
+                }
+            }
+        }
         for (index, process) in PROCESSES.iter_mut().enumerate() {
-            if index != next && process.state == State::Zombie && process.reap {
+            if index != CURRENT && process.state == State::Zombie && process.reap {
                 process.space.destroy();
                 *process = Process::EMPTY;
             }
         }
-        ptr::addr_of!(PROCESSES[next].frame)
+        PROCESSES[CURRENT].space.activate();
+        ptr::addr_of!(TASKS[next].frame)
     }
 }
 
 #[no_mangle]
 extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
+    if frame.vector == 32 {
+        arch::timer_ack();
+        if frame.cs & 3 == 0 {
+            return frame;
+        }
+    }
     if frame.cs & 3 != 3 {
         panic!(
             "kernel exception {} at {:#x}, error={:#x}, cr2={:#x}",
@@ -631,24 +925,24 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
         );
     }
     unsafe {
-        PROCESSES[CURRENT].frame = *frame;
+        TASKS[CURRENT_TASK].frame = *frame;
     }
     net::poll();
     if frame.vector == 128 {
         let result = syscall(frame).unwrap_or_else(|error| error);
         unsafe {
-            let process = &mut PROCESSES[CURRENT];
+            let task = &mut TASKS[CURRENT_TASK];
             if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
-                process.state = State::Blocked;
-                process.io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
-                process.io_write = frame.rax != FD_READ;
+                task.state = State::Blocked;
+                task.io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
+                task.io_write = matches!(frame.rax, WRITE | FD_WRITE);
                 // Retry the two-byte int 0x80 instruction with its original registers.
-                process.frame.rip -= 2;
+                task.frame.rip -= 2;
             } else {
-                process.frame.rax = result as u64;
+                task.frame.rax = result as u64;
             }
         }
-    } else {
+    } else if frame.vector != 32 {
         unsafe {
             log!(
                 "minik: pid {} fault {} at {:#x}, address={:#x}; terminated\n",
@@ -661,8 +955,8 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
         finish(128 + frame.vector as i64);
     }
     unsafe {
-        if PROCESSES[CURRENT].state == State::Running {
-            PROCESSES[CURRENT].state = State::Ready;
+        if TASKS[CURRENT_TASK].state == State::Running {
+            TASKS[CURRENT_TASK].state = State::Ready;
         }
     }
     schedule()
@@ -671,5 +965,6 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
 pub fn start() -> ! {
     let pid = spawn("/bin/init", 0).expect("load /bin/init");
     log!("minik: starting init pid={} in ring 3\n", pid);
+    arch::timer_init();
     unsafe { arch::enter_user(schedule()) }
 }

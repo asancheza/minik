@@ -35,6 +35,7 @@ fn main() -> i32 {
     os::println!("  free                report physical memory in KiB");
     os::println!("  probe               test syscall pointer validation");
     os::println!("  probe io            test descriptors, pipes and cleanup");
+    os::println!("  probe threads       timer preemption, shared memory, join and mutex demo");
     os::println!("  fault [kernel|nx]   test process isolation");
     os::println!("  halt                stop the virtual machine");
     os::println!("  exit                shell builtin; init restarts the shell");

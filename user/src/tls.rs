@@ -1,5 +1,6 @@
 use crate::{http::Error, raw_syscall, SocketIo, MONOTONIC_MS, RANDOM_BYTES, UNIX_TIME};
 use core::ffi::{c_char, c_int};
+use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 extern "C" {
     fn minik_tls_open(handle: u64, hostname: *const c_char, flags: *mut u32) -> c_int;
@@ -10,12 +11,33 @@ extern "C" {
     fn minik_tls_test_trust() -> c_int;
 }
 
-static mut IO_ERROR: i64 = 0;
+static IO_ERROR: AtomicI64 = AtomicI64::new(0);
+static OWNED: AtomicBool = AtomicBool::new(false);
 
-pub struct Tls;
+struct Lease;
+
+impl Lease {
+    fn acquire() -> Result<Self, Error> {
+        OWNED
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self)
+            .map_err(|_| Error::TlsPlatform("session ownership", crate::BUSY))
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        OWNED.store(false, Ordering::Release);
+    }
+}
+
+pub struct Tls {
+    _lease: Lease,
+}
 
 impl Tls {
     pub fn open(handle: u64, hostname: &str) -> Result<Self, Error> {
+        let lease = Lease::acquire()?;
         let time = unsafe { raw_syscall(UNIX_TIME, 0, 0, 0, 0) };
         if time < 0 {
             return Err(Error::TlsPlatform("UTC clock", time));
@@ -26,9 +48,9 @@ impl Tls {
         if unsafe { minik_tls_test_trust() } != 0 {
             crate::println!("TLS: TEST TRUST BUNDLE (not for production)");
         }
-        unsafe { IO_ERROR = 0 };
+        IO_ERROR.store(0, Ordering::Relaxed);
         let result = unsafe { minik_tls_open(handle, name.as_ptr().cast(), &mut flags) };
-        let session = Self;
+        let session = Self { _lease: lease };
         if result != 0 {
             return Err(session.error(result, flags));
         }
@@ -36,7 +58,7 @@ impl Tls {
     }
 
     fn error(&self, code: i32, flags: u32) -> Error {
-        let io = unsafe { IO_ERROR };
+        let io = IO_ERROR.load(Ordering::Relaxed);
         if io != 0 {
             Error::TlsPlatform("entropy or socket I/O", io)
         } else {
@@ -101,7 +123,7 @@ extern "C" fn minik_tls_entropy(data: *mut u8, length: usize) -> c_int {
         let result =
             unsafe { raw_syscall(RANDOM_BYTES, data.add(offset) as u64, count as u64, 0, 0) };
         if result < 0 {
-            unsafe { IO_ERROR = result };
+            IO_ERROR.store(result, Ordering::Relaxed);
             return -0x34;
         }
     }
@@ -125,7 +147,7 @@ fn socket_io(handle: u64, pointer: u64, length: usize, operation: u64) -> i64 {
         )
     };
     if result < 0 {
-        unsafe { IO_ERROR = result };
+        IO_ERROR.store(result, Ordering::Relaxed);
     }
     result
 }

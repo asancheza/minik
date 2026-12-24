@@ -140,29 +140,96 @@ impl AddressSpace {
             (address >> 21) & 511,
             (address >> 12) & 511,
         ];
-        let mut table = self.root;
-        for &index in &indices[..3] {
-            unsafe {
-                let entry = (direct(table) as *mut u64).add(index as usize);
-                if *entry & PRESENT == 0 {
-                    *entry = self.frame()? | PRESENT | WRITABLE | USER;
+        let checkpoint = self.count;
+        let mut linked = [ptr::null_mut::<u64>(); 3];
+        let result = (|| {
+            let mut table = self.root;
+            for (level, &index) in indices[..3].iter().enumerate() {
+                unsafe {
+                    let entry = (direct(table) as *mut u64).add(index as usize);
+                    if *entry & PRESENT == 0 {
+                        *entry = self.frame()? | PRESENT | WRITABLE | USER;
+                        linked[level] = entry;
+                    }
+                    table = *entry & ADDRESS_MASK;
                 }
-                table = *entry & ADDRESS_MASK;
+            }
+            unsafe {
+                let entry = (direct(table) as *mut u64).add(indices[3] as usize);
+                if *entry & PRESENT != 0 {
+                    return Err(INVALID);
+                }
+                let frame = self.frame()?;
+                *entry = frame
+                    | PRESENT
+                    | USER
+                    | if writable { WRITABLE } else { 0 }
+                    | if executable { 0 } else { NX };
+                Ok(frame)
+            }
+        })();
+        if result.is_err() {
+            for entry in linked.into_iter().rev().filter(|entry| !entry.is_null()) {
+                unsafe { *entry = 0 };
+            }
+            while self.count > checkpoint {
+                self.count -= 1;
+                unsafe { free_frame(self.frames[self.count]) };
             }
         }
-        unsafe {
-            let entry = (direct(table) as *mut u64).add(indices[3] as usize);
-            if *entry & PRESENT != 0 {
+        result
+    }
+
+    fn release(&mut self, physical: u64) {
+        let index = self.frames[..self.count]
+            .iter()
+            .position(|&p| p == physical)
+            .expect("owned user frame");
+        self.count -= 1;
+        self.frames[index] = self.frames[self.count];
+        unsafe { free_frame(physical) };
+    }
+
+    pub fn unmap(&mut self, address: u64) {
+        let mut entries = [ptr::null_mut::<u64>(); 4];
+        let mut table = self.root;
+        for (level, shift) in [39, 30, 21, 12].into_iter().enumerate() {
+            let entry =
+                unsafe { (direct(table) as *mut u64).add(((address >> shift) & 511) as usize) };
+            if unsafe { *entry } & PRESENT == 0 {
+                return;
+            }
+            entries[level] = entry;
+            table = unsafe { *entry } & ADDRESS_MASK;
+        }
+        unsafe { *entries[3] = 0 };
+        self.release(table);
+        for level in (0..3).rev() {
+            let physical = unsafe { *entries[level] } & ADDRESS_MASK;
+            let empty = unsafe { core::slice::from_raw_parts(direct(physical).cast::<u64>(), 512) }
+                .iter()
+                .all(|&entry| entry == 0);
+            if !empty {
+                break;
+            }
+            unsafe { *entries[level] = 0 };
+            self.release(physical);
+        }
+    }
+
+    pub fn check_execute(&self, address: u64) -> Result<(), i64> {
+        self.translate(address, false)?;
+        let mut table = self.root;
+        for shift in [39, 30, 21, 12] {
+            let entry = unsafe {
+                *((direct(table) as *const u64).add(((address >> shift) & 511) as usize))
+            };
+            if entry & NX != 0 {
                 return Err(INVALID);
             }
-            let frame = self.frame()?;
-            *entry = frame
-                | PRESENT
-                | USER
-                | if writable { WRITABLE } else { 0 }
-                | if executable { 0 } else { NX };
-            Ok(frame)
+            table = entry & ADDRESS_MASK;
         }
+        Ok(())
     }
 
     pub fn translate(&self, address: u64, writable: bool) -> Result<u64, i64> {

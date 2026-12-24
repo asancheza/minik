@@ -13,6 +13,7 @@ pub mod http;
 pub mod shell;
 pub mod terminal;
 pub mod text;
+pub mod thread;
 mod tls;
 
 pub type Result<T> = core::result::Result<T, i64>;
@@ -488,6 +489,9 @@ pub fn error_message(error: i64) -> &'static str {
         FS_VERSION => "unsupported MinikFS version",
         DISK_FULL => "persistent filesystem full",
         FS_UNMOUNTED => "persistent filesystem not mounted",
+        NO_TASK => "no thread or task slots exhausted",
+        DEADLOCK => "self, leader or cyclic thread join",
+        BUSY => "resource already owned or wait already claimed",
         _ => "unknown error",
     }
 }

@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
-// One CPU, masked hardware interrupts, and no references survive a context switch.
+// One CPU; interrupt gates keep all kernel code nonpreemptible. No references
+// survive a task switch. Idle IRQs only acknowledge the timer and return.
 #![allow(static_mut_refs)]
 
 mod arch;
