@@ -22,8 +22,14 @@ fn row_start(bytes: &[u8], row: usize) -> usize {
 fn clipped(out: &mut impl Write, bytes: &[u8]) -> fmt::Result {
     let mut width = 0;
     for &byte in bytes {
-        let n = match byte { b'\t' => 4, 0x20..=0x7e => 1, _ => 4 };
-        if width + n > 72 { break; }
+        let n = match byte {
+            b'\t' => 4,
+            0x20..=0x7e => 1,
+            _ => 4,
+        };
+        if width + n > 72 {
+            break;
+        }
         safe(out, &[byte])?;
         width += n;
     }
@@ -116,7 +122,11 @@ pub fn edit(args: &str) -> Result {
         let column = document.cursor - document.line_start();
         let mut horizontal = column.saturating_sub(60);
         while document.bytes[document.line_start() + horizontal..document.cursor]
-            .iter().map(|b| if *b == b'\t' {4} else {1}).sum::<usize>() > 60 {
+            .iter()
+            .map(|b| if *b == b'\t' { 4 } else { 1 })
+            .sum::<usize>()
+            > 60
+        {
             horizontal += 1;
         }
         document_frame(

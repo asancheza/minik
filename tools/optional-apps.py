@@ -125,7 +125,7 @@ def applications(guest, run):
     contains(guest.command(run("calc", "-(2+3)*4+19/3%4")), "-18\n")
     contains(guest.command(run("calc", "-9223372036854775808")), "-9223372036854775808\n")
     for expression, error in [("1/0", "DivideByZero"), ("9223372036854775807+1", "Overflow"),
-                              ("2.5", "UnsupportedNumber"), ("(3+2", "Syntax")]:
+                              ("2.5", "UnsupportedNumber"), ("2**4", "Syntax")]:
         contains(guest.command(run("calc", expression)), error)
     contains(guest.command(run("json", "/data/fixtures/value.json .a.2")), "9007199254740993\n")
     pretty = guest.command(run("json", "/data/fixtures/value.json"))
@@ -227,7 +227,8 @@ def applications(guest, run):
                 contains(key(guest, b"r", footer), "Score: 0")
             elif app == "sudoku":
                 contains(key(guest, b"1", footer), "Given cells are protected")
-                key(guest, b"dd", footer)
+                key(guest, b"d", footer)
+                key(guest, b"d", footer)
                 contains(key(guest, b"5", footer), "Conflict")
                 key(guest, b"0", footer)
                 key(guest, b"r", footer)
@@ -244,7 +245,7 @@ def applications(guest, run):
     assert free_pages(guest.command("mem")) == baseline
 
 
-def http(guest, run, port):
+def http_cases(guest, run, port):
     send(guest, (run("httpd", "/data/fixtures 8080") + "\r").encode())
     guest.until("plain HTTP, read-only, sequential)")
     for method in ("GET", "HEAD"):
@@ -301,7 +302,7 @@ def main():
             port = reserve.getsockname()[1]
         with boot(image, port) as guest:
             applications(guest, run)
-            http(guest, run, port)
+            http_cases(guest, run, port)
             guest.halt()
         # A real reboot reads the task data, not a process-local copy.
         with boot(image, options=",readonly=on") as guest:
