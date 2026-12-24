@@ -54,6 +54,7 @@ check: image
 	python3 tools/network.py
 	python3 tools/python-smoke.py
 	python3 tools/commands.py
+	python3 tools/io.py
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

@@ -2,10 +2,19 @@
 #![no_main]
 use minik_user as os;
 os::entry!(main);
+#[path = "../ioprobe.rs"]
+mod io_tests;
 
 fn main() -> i32 {
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut buffer), "probe: args");
+    if args
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|mode| mode.starts_with("io"))
+    {
+        return io_tests::run(args);
+    }
     match args.split_whitespace().nth(1) {
         Some("child") => return 37,
         Some("orphan") => {

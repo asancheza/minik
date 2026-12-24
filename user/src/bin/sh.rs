@@ -51,12 +51,8 @@ fn main() -> i32 {
         if command == "exit" {
             return 0;
         }
-        match os::spawn(command) {
-            Ok(pid) => match os::wait(pid) {
-                Ok(0) => {}
-                Ok(status) => os::println!("sh: exit status {}", status),
-                Err(error) => os::println!("sh: wait: {}", os::error_message(error)),
-            },
+        match os::shell::run(command) {
+            Ok(()) => {}
             Err(error) => os::println!(
                 "sh: {}: {}",
                 command.split_whitespace().next().expect("command"),

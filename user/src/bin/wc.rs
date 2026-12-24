@@ -18,42 +18,47 @@ fn main() -> i32 {
                     b'w' => words = true,
                     b'c' => bytes = true,
                     _ => {
-                        os::println!("usage: wc [-lwc] /PATH");
+                        os::eprintln!("usage: wc [-lwc] [/PATH | -]");
                         return 2;
                     }
                 }
             }
         } else if path.replace(part).is_some() {
-            os::println!("usage: wc [-lwc] /PATH");
+            os::eprintln!("usage: wc [-lwc] [/PATH | -]");
             return 2;
         }
     }
-    let Some(path) = path else {
-        os::println!("usage: wc [-lwc] /PATH");
-        return 2;
-    };
     if !lines && !words && !bytes {
         lines = true;
         words = true;
         bytes = true;
     }
     let mut buffer = [0; os::FILE_CAPACITY];
-    let size = os::require(os::text::read(path, &mut buffer), "wc");
-    let data = &buffer[..size];
+    let input = os::require(os::text::Input::open(path), "wc: open");
+    let (mut size, mut line_count, mut word_count) = (0u64, 0u64, 0u64);
+    let mut in_word = false;
+    loop {
+        let len = os::require(input.read(&mut buffer), "wc: read");
+        if len == 0 {
+            break;
+        }
+        size += len as u64;
+        for &byte in &buffer[..len] {
+            line_count += u64::from(byte == b'\n');
+            let word = !byte.is_ascii_whitespace();
+            word_count += u64::from(word && !in_word);
+            in_word = word;
+        }
+    }
     if lines {
-        os::print!("{} ", data.iter().filter(|b| **b == b'\n').count());
+        os::print!("{} ", line_count);
     }
     if words {
-        os::print!(
-            "{} ",
-            data.split(u8::is_ascii_whitespace)
-                .filter(|word| !word.is_empty())
-                .count()
-        );
+        os::print!("{} ", word_count);
     }
     if bytes {
         os::print!("{} ", size);
     }
-    os::println!("{}", path);
+    os::println!("{}", path.unwrap_or("-"));
     0
 }

@@ -3,9 +3,9 @@ use minik_abi::*;
 
 use crate::{
     arch::{self, Frame},
-    fs, log,
+    descriptor, fs, log,
     memory::{self, AddressSpace},
-    net, serial, socket,
+    net, socket,
 };
 
 const MAX_PROCESSES: usize = 16;
@@ -21,6 +21,7 @@ enum State {
     Ready,
     Running,
     Waiting,
+    Blocked,
     Zombie,
 }
 
@@ -38,6 +39,9 @@ struct Process {
     heap: u64,
     space: AddressSpace,
     frame: Frame,
+    fds: descriptor::Table,
+    io_fd: u64,
+    io_write: bool,
 }
 
 impl Process {
@@ -55,6 +59,9 @@ impl Process {
         heap: HEAP_START,
         space: AddressSpace::EMPTY,
         frame: Frame::EMPTY,
+        fds: descriptor::EMPTY,
+        io_fd: 0,
+        io_write: false,
     };
 }
 
@@ -144,6 +151,10 @@ fn elf_load(space: &mut AddressSpace, data: &[u8]) -> Result<u64, i64> {
 }
 
 pub fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
+    spawn_io(command, parent, None)
+}
+
+fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, i64> {
     if command.is_empty() || command.len() > MAX_ARGS || command.as_bytes().contains(&0) {
         return Err(INVALID);
     }
@@ -174,6 +185,15 @@ pub fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
             .iter()
             .position(|process| process.state == State::Free)
             .ok_or(NO_PROCESS)?;
+        let mut fds = if parent == 0 {
+            descriptor::initial()?
+        } else {
+            let source = PROCESSES
+                .iter()
+                .find(|p| p.pid == parent && p.state != State::Free)
+                .ok_or(NO_PROCESS)?;
+            descriptor::inherit(&source.fds, stdio)?
+        };
         let process = &mut PROCESSES[index];
         let loaded = process
             .space
@@ -183,6 +203,7 @@ pub fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
             Ok(entry) => entry,
             Err(error) => {
                 process.space.destroy();
+                descriptor::release(&mut fds);
                 return Err(error);
             }
         };
@@ -192,6 +213,7 @@ pub fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
         process.name[..name.len()].copy_from_slice(name.as_bytes());
         process.args[..command.len()].copy_from_slice(command.as_bytes());
         process.args_len = command.len();
+        process.fds = fds;
         process.frame.rip = entry;
         process.frame.rsp = STACK_TOP - 8;
         process.state = State::Ready;
@@ -241,6 +263,7 @@ fn finish(code: i64) {
             panic!("init exited with status {}", code);
         }
         socket::release(pid);
+        descriptor::release(&mut PROCESSES[CURRENT].fds);
         PROCESSES[CURRENT].code = code;
         PROCESSES[CURRENT].state = State::Zombie;
         let mut reap = PROCESSES[CURRENT].orphan;
@@ -267,26 +290,75 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
     let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
     let mut path_buffer = [0; MAX_PATH];
     match frame.rax {
-        WRITE => {
+        WRITE | FD_WRITE => {
             let mut buffer = [0; FILE_CAPACITY];
-            let len = usize::try_from(b).map_err(|_| TOO_LARGE)?;
-            let bytes = buffer.get_mut(..len).ok_or(TOO_LARGE)?;
+            let (fd, address, length) = if frame.rax == WRITE {
+                (1, a, b)
+            } else {
+                (a, b, c)
+            };
+            let len = usize::try_from(length)
+                .map_err(|_| TOO_LARGE)?
+                .min(buffer.len());
+            let bytes = &mut buffer[..len];
             unsafe {
-                PROCESSES[CURRENT].space.read(a, bytes)?;
+                PROCESSES[CURRENT].space.read(address, bytes)?;
+                Ok(descriptor::write(&PROCESSES[CURRENT].fds, fd, bytes)? as i64)
             }
-            serial::write(bytes);
-            Ok(len as i64)
         }
-        READ_KEY => Ok(serial::read().map_or(WOULD_BLOCK, i64::from)),
+        READ_KEY => {
+            let mut byte = [0];
+            unsafe {
+                match descriptor::read(&PROCESSES[CURRENT].fds, 0, &mut byte)? {
+                    0 => Err(INVALID),
+                    _ => Ok(byte[0] as i64),
+                }
+            }
+        }
+        FD_READ => {
+            let mut buffer = [0; FILE_CAPACITY];
+            let len = usize::try_from(c).map_err(|_| TOO_LARGE)?.min(buffer.len());
+            unsafe {
+                let process = &PROCESSES[CURRENT];
+                process.space.check_write(b, len)?;
+                let len = descriptor::read(&process.fds, a, &mut buffer[..len])?;
+                process.space.write(b, &buffer[..len])?;
+                Ok(len as i64)
+            }
+        }
+        FD_OPEN => {
+            let path = read_text(a, b, &mut path_buffer)?;
+            unsafe { descriptor::open(&mut PROCESSES[CURRENT].fds, path, c) }
+        }
+        FD_CLOSE => unsafe {
+            descriptor::close(&mut PROCESSES[CURRENT].fds, a)?;
+            Ok(0)
+        },
+        FD_DUP2 => unsafe { descriptor::dup2(&mut PROCESSES[CURRENT].fds, a, b) },
+        FD_PIPE => unsafe {
+            PROCESSES[CURRENT]
+                .space
+                .check_write(a, size_of::<[u64; 2]>())?;
+            let pair = descriptor::pipe(&mut PROCESSES[CURRENT].fds)?;
+            write_value(a, &pair)?;
+            Ok(0)
+        },
+        FD_SEEK => unsafe { descriptor::seek(&PROCESSES[CURRENT].fds, a, b as i64, c) },
+        FD_CONSOLE => unsafe { Ok(i64::from(descriptor::console(&PROCESSES[CURRENT].fds, a)?)) },
         EXIT => {
             finish(a as u8 as i64);
             Ok(0)
         }
-        SPAWN => {
+        SPAWN | SPAWN_IO => {
             let mut buffer = [0; MAX_ARGS];
             let command = read_text(a, b, &mut buffer)?;
             let parent = unsafe { PROCESSES[CURRENT].pid };
-            Ok(spawn(command, parent)? as i64)
+            let stdio = if frame.rax == SPAWN_IO {
+                Some(read_value::<[u64; 3]>(c)?)
+            } else {
+                None
+            };
+            Ok(spawn_io(command, parent, stdio)? as i64)
         }
         WAIT => unsafe {
             let parent = PROCESSES[CURRENT].pid;
@@ -400,6 +472,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
                         State::Ready => 1,
                         State::Running => 2,
                         State::Waiting => 3,
+                        State::Blocked => 3,
                         State::Zombie => 4,
                         State::Free => unreachable!(),
                     },
@@ -484,10 +557,24 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
 
 fn schedule() -> *const Frame {
     unsafe {
-        let next = (1..=MAX_PROCESSES)
-            .map(|offset| (CURRENT + offset) % MAX_PROCESSES)
-            .find(|&index| PROCESSES[index].state == State::Ready)
-            .expect("no runnable process (cooperative scheduler deadlock)");
+        let next = loop {
+            for process in PROCESSES.iter_mut() {
+                if process.state == State::Blocked
+                    && descriptor::ready(&process.fds, process.io_fd, process.io_write)
+                {
+                    process.state = State::Ready;
+                }
+            }
+            if let Some(next) = (1..=MAX_PROCESSES)
+                .map(|offset| (CURRENT + offset) % MAX_PROCESSES)
+                .find(|&index| PROCESSES[index].state == State::Ready)
+            {
+                break next;
+            }
+            // Hardware interrupts are masked: only idle console/network polling remains.
+            net::poll();
+            core::hint::spin_loop();
+        };
         CURRENT = next;
         PROCESSES[next].state = State::Running;
         PROCESSES[next].space.activate();
@@ -521,7 +608,16 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     if frame.vector == 128 {
         let result = syscall(frame).unwrap_or_else(|error| error);
         unsafe {
-            PROCESSES[CURRENT].frame.rax = result as u64;
+            let process = &mut PROCESSES[CURRENT];
+            if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
+                process.state = State::Blocked;
+                process.io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
+                process.io_write = frame.rax != FD_READ;
+                // Retry the two-byte int 0x80 instruction with its original registers.
+                process.frame.rip -= 2;
+            } else {
+                process.frame.rax = result as u64;
+            }
         }
     } else {
         unsafe {

@@ -6,6 +6,7 @@
 mod arch;
 mod boot;
 mod clock;
+mod descriptor;
 mod fs;
 mod io;
 mod memory;

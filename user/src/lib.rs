@@ -10,6 +10,7 @@ pub mod buffer;
 pub mod dns;
 pub mod html;
 pub mod http;
+pub mod shell;
 pub mod terminal;
 pub mod text;
 
@@ -33,7 +34,75 @@ fn result(value: i64) -> Result<usize> {
 }
 
 pub fn write(bytes: &[u8]) -> Result<usize> {
-    result(unsafe { raw_syscall(WRITE, bytes.as_ptr() as u64, bytes.len() as u64, 0, 0) })
+    write_all(1, bytes)?;
+    Ok(bytes.len())
+}
+
+pub fn open(path: &str, flags: u64) -> Result<u64> {
+    result(unsafe { raw_syscall(FD_OPEN, path.as_ptr() as u64, path.len() as u64, flags, 0) })
+        .map(|fd| fd as u64)
+}
+
+pub fn read(fd: u64, bytes: &mut [u8]) -> Result<usize> {
+    result(unsafe {
+        raw_syscall(
+            FD_READ,
+            fd,
+            bytes.as_mut_ptr() as u64,
+            bytes.len() as u64,
+            0,
+        )
+    })
+}
+
+pub fn write_fd(fd: u64, bytes: &[u8]) -> Result<usize> {
+    result(unsafe { raw_syscall(FD_WRITE, fd, bytes.as_ptr() as u64, bytes.len() as u64, 0) })
+}
+
+pub fn write_all(fd: u64, mut bytes: &[u8]) -> Result<()> {
+    while !bytes.is_empty() {
+        let len = write_fd(fd, bytes)?;
+        if len == 0 {
+            return Err(BROKEN_PIPE);
+        }
+        bytes = &bytes[len..];
+    }
+    Ok(())
+}
+
+pub fn close(fd: u64) -> Result<()> {
+    result(unsafe { raw_syscall(FD_CLOSE, fd, 0, 0, 0) }).map(|_| ())
+}
+
+pub fn dup2(from: u64, to: u64) -> Result<u64> {
+    result(unsafe { raw_syscall(FD_DUP2, from, to, 0, 0) }).map(|fd| fd as u64)
+}
+
+pub fn pipe() -> Result<[u64; 2]> {
+    let mut fds = [0; 2];
+    result(unsafe { raw_syscall(FD_PIPE, fds.as_mut_ptr() as u64, 0, 0, 0) })?;
+    Ok(fds)
+}
+
+pub fn spawn_io(command: &str, stdio: [u64; 3]) -> Result<u64> {
+    result(unsafe {
+        raw_syscall(
+            SPAWN_IO,
+            command.as_ptr() as u64,
+            command.len() as u64,
+            stdio.as_ptr() as u64,
+            0,
+        )
+    })
+    .map(|pid| pid as u64)
+}
+
+pub fn seek(fd: u64, offset: i64, whence: u64) -> Result<usize> {
+    result(unsafe { raw_syscall(FD_SEEK, fd, offset as u64, whence, 0) })
+}
+
+pub fn is_console(fd: u64) -> Result<bool> {
+    result(unsafe { raw_syscall(FD_CONSOLE, fd, 0, 0, 0) }).map(|value| value != 0)
 }
 
 pub fn exit(code: i32) -> ! {
@@ -398,12 +467,20 @@ pub fn error_message(error: i64) -> &'static str {
         CONNECTION_RESET => "connection reset or premature EOF",
         DNS_ERROR => "invalid DNS response or DNS server failure",
         DNS_NOT_FOUND => "DNS name or IPv4 record not found",
+        BAD_FD => "invalid descriptor or access mode",
+        BROKEN_PIPE => "broken pipe",
+        NO_FDS => "descriptor or pipe capacity exhausted",
         _ => "unknown error",
     }
 }
 
 pub fn fail(operation: &str, error: i64) -> ! {
-    println!("{}: {} ({})", operation, error_message(error), error);
+    eprint(core::format_args!(
+        "{}: {} ({})\n",
+        operation,
+        error_message(error),
+        error
+    ));
     exit(1)
 }
 
@@ -415,16 +492,30 @@ pub fn require<T>(value: Result<T>, operation: &str) -> T {
 }
 
 pub fn print(arguments: fmt::Arguments<'_>) {
-    struct Console;
+    print_to(1, arguments);
+}
+
+pub fn eprint(arguments: fmt::Arguments<'_>) {
+    print_to(2, arguments);
+}
+
+fn print_to(fd: u64, arguments: fmt::Arguments<'_>) {
+    struct Console(u64);
     impl Write for Console {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            match write(text.as_bytes()) {
-                Ok(length) if length == text.len() => Ok(()),
-                _ => Err(fmt::Error),
-            }
+            write_all(self.0, text.as_bytes()).map_err(|error| {
+                if self.0 != 2 {
+                    eprint(core::format_args!(
+                        "output: {} ({})\n",
+                        error_message(error),
+                        error
+                    ));
+                }
+                fmt::Error
+            })
         }
     }
-    if Console.write_fmt(arguments).is_err() {
+    if Console(fd).write_fmt(arguments).is_err() {
         exit(1);
     }
 }
@@ -438,6 +529,11 @@ macro_rules! print {
 macro_rules! println {
     () => { $crate::print!("\n") };
     ($($arg:tt)*) => { $crate::print!("{}\n", core::format_args!($($arg)*)) };
+}
+
+#[macro_export]
+macro_rules! eprintln {
+    ($($arg:tt)*) => { $crate::eprint(core::format_args!("{}\n", core::format_args!($($arg)*))) };
 }
 
 #[macro_export]

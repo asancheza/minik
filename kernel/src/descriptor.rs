@@ -1,0 +1,342 @@
+use crate::{fs, serial};
+use minik_abi::*;
+
+const NONE: usize = usize::MAX;
+const MAX_DESCRIPTIONS: usize = 128;
+const MAX_PIPES: usize = 16;
+pub type Table = [usize; MAX_FDS];
+pub const EMPTY: Table = [NONE; MAX_FDS];
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Console,
+    File(usize),
+    Pipe(usize, bool),
+}
+
+#[derive(Clone, Copy)]
+struct Description {
+    refs: usize,
+    kind: Kind,
+    flags: u64,
+    offset: usize,
+}
+
+const FREE: Description = Description {
+    refs: 0,
+    kind: Kind::Console,
+    flags: 0,
+    offset: 0,
+};
+static mut DESCRIPTIONS: [Description; MAX_DESCRIPTIONS] = [FREE; MAX_DESCRIPTIONS];
+
+struct Pipe {
+    used: bool,
+    readers: usize,
+    writers: usize,
+    start: usize,
+    len: usize,
+    bytes: [u8; PIPE_CAPACITY],
+}
+
+impl Pipe {
+    const EMPTY: Self = Self {
+        used: false,
+        readers: 0,
+        writers: 0,
+        start: 0,
+        len: 0,
+        bytes: [0; PIPE_CAPACITY],
+    };
+}
+static mut PIPES: [Pipe; MAX_PIPES] = [const { Pipe::EMPTY }; MAX_PIPES];
+static mut KEY: Option<u8> = None;
+
+fn slot(table: &Table) -> Result<usize, i64> {
+    table.iter().position(|&id| id == NONE).ok_or(NO_FDS)
+}
+
+fn allocate(kind: Kind, flags: u64) -> Result<usize, i64> {
+    unsafe {
+        let id = DESCRIPTIONS
+            .iter()
+            .position(|d| d.refs == 0)
+            .ok_or(NO_FDS)?;
+        DESCRIPTIONS[id] = Description {
+            refs: 1,
+            kind,
+            flags,
+            offset: 0,
+        };
+        Ok(id)
+    }
+}
+
+fn id(table: &Table, fd: u64) -> Result<usize, i64> {
+    table
+        .get(usize::try_from(fd).map_err(|_| BAD_FD)?)
+        .copied()
+        .filter(|&id| id != NONE)
+        .ok_or(BAD_FD)
+}
+
+pub fn initial() -> Result<Table, i64> {
+    let mut table = EMPTY;
+    for (fd, flags) in [OPEN_READ, OPEN_WRITE, OPEN_WRITE].into_iter().enumerate() {
+        match allocate(Kind::Console, flags) {
+            Ok(id) => table[fd] = id,
+            Err(error) => {
+                release(&mut table);
+                return Err(error);
+            }
+        }
+    }
+    Ok(table)
+}
+
+pub fn inherit(source: &Table, stdio: Option<[u64; 3]>) -> Result<Table, i64> {
+    let mut table = EMPTY;
+    if let Some(fds) = stdio {
+        for (index, fd) in fds.into_iter().enumerate() {
+            table[index] = id(source, fd)?;
+        }
+    } else {
+        table = *source;
+    }
+    unsafe {
+        for &id in &table {
+            if id != NONE {
+                DESCRIPTIONS[id].refs += 1;
+            }
+        }
+    }
+    Ok(table)
+}
+
+pub fn close(table: &mut Table, fd: u64) -> Result<(), i64> {
+    let id = id(table, fd)?;
+    table[fd as usize] = NONE;
+    unsafe {
+        DESCRIPTIONS[id].refs -= 1;
+        if DESCRIPTIONS[id].refs == 0 {
+            if let Kind::Pipe(index, writing) = DESCRIPTIONS[id].kind {
+                let pipe = &mut PIPES[index];
+                if writing {
+                    pipe.writers -= 1;
+                } else {
+                    pipe.readers -= 1;
+                }
+                if pipe.readers == 0 && pipe.writers == 0 {
+                    *pipe = Pipe::EMPTY;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn release(table: &mut Table) {
+    for fd in 0..MAX_FDS {
+        if table[fd] != NONE {
+            close(table, fd as u64).expect("live descriptor");
+        }
+    }
+}
+
+pub fn dup2(table: &mut Table, from: u64, to: u64) -> Result<i64, i64> {
+    let source = id(table, from)?;
+    if to >= MAX_FDS as u64 {
+        return Err(BAD_FD);
+    }
+    if from != to {
+        if table[to as usize] != NONE {
+            close(table, to)?;
+        }
+        unsafe {
+            DESCRIPTIONS[source].refs += 1;
+        }
+        table[to as usize] = source;
+    }
+    Ok(to as i64)
+}
+
+pub fn open(table: &mut Table, path: &str, flags: u64) -> Result<i64, i64> {
+    let fd = slot(table)?;
+    let description = allocate(Kind::Console, flags)?;
+    match fs::open(path, flags) {
+        Ok(node) => unsafe {
+            DESCRIPTIONS[description].kind = Kind::File(node);
+            table[fd] = description;
+            Ok(fd as i64)
+        },
+        Err(error) => {
+            unsafe {
+                DESCRIPTIONS[description].refs = 0;
+            }
+            Err(error)
+        }
+    }
+}
+
+pub fn pipe(table: &mut Table) -> Result<[u64; 2], i64> {
+    let read = slot(table)?;
+    let mut probe = *table;
+    probe[read] = 0;
+    let write = slot(&probe)?;
+    unsafe {
+        let index = PIPES.iter().position(|p| !p.used).ok_or(NO_FDS)?;
+        let reader = allocate(Kind::Pipe(index, false), OPEN_READ)?;
+        let writer = match allocate(Kind::Pipe(index, true), OPEN_WRITE) {
+            Ok(id) => id,
+            Err(error) => {
+                DESCRIPTIONS[reader].refs = 0;
+                return Err(error);
+            }
+        };
+        PIPES[index] = Pipe {
+            used: true,
+            readers: 1,
+            writers: 1,
+            ..Pipe::EMPTY
+        };
+        table[read] = reader;
+        table[write] = writer;
+    }
+    Ok([read as u64, write as u64])
+}
+
+pub fn console(table: &Table, fd: u64) -> Result<bool, i64> {
+    Ok(unsafe { matches!(DESCRIPTIONS[id(table, fd)?].kind, Kind::Console) })
+}
+
+pub fn ready(table: &Table, fd: u64, writing: bool) -> bool {
+    let Ok(id) = id(table, fd) else {
+        return true;
+    };
+    unsafe {
+        match DESCRIPTIONS[id].kind {
+            Kind::Console if !writing => {
+                if KEY.is_none() {
+                    KEY = serial::read();
+                }
+                KEY.is_some()
+            }
+            Kind::Pipe(index, _) => {
+                let p = &PIPES[index];
+                if writing {
+                    p.readers == 0 || p.len < PIPE_CAPACITY
+                } else {
+                    p.writers == 0 || p.len > 0
+                }
+            }
+            _ => true,
+        }
+    }
+}
+
+pub fn read(table: &Table, fd: u64, output: &mut [u8]) -> Result<usize, i64> {
+    let id = id(table, fd)?;
+    unsafe {
+        let d = &mut DESCRIPTIONS[id];
+        if d.flags & OPEN_READ == 0 {
+            return Err(BAD_FD);
+        }
+        if output.is_empty() {
+            return Ok(0);
+        }
+        match d.kind {
+            Kind::Console => {
+                let byte = KEY.take().or_else(serial::read).ok_or(WOULD_BLOCK)?;
+                output[0] = byte;
+                Ok(1)
+            }
+            Kind::File(node) => {
+                let len = fs::read_at(node, d.offset, output)?;
+                d.offset += len;
+                Ok(len)
+            }
+            Kind::Pipe(index, _) => {
+                let p = &mut PIPES[index];
+                if p.len == 0 && p.writers > 0 {
+                    return Err(WOULD_BLOCK);
+                }
+                let len = output.len().min(p.len);
+                for byte in &mut output[..len] {
+                    *byte = p.bytes[p.start];
+                    p.start = (p.start + 1) % PIPE_CAPACITY;
+                }
+                p.len -= len;
+                Ok(len)
+            }
+        }
+    }
+}
+
+pub fn write(table: &Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
+    let id = id(table, fd)?;
+    unsafe {
+        let d = &mut DESCRIPTIONS[id];
+        if d.flags & OPEN_WRITE == 0 {
+            return Err(BAD_FD);
+        }
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        match d.kind {
+            Kind::Console => {
+                serial::write(bytes);
+                Ok(bytes.len())
+            }
+            Kind::File(node) => {
+                let offset = if d.flags & OPEN_APPEND != 0 {
+                    fs::size(node)?
+                } else {
+                    d.offset
+                };
+                let len = fs::write_at(node, offset, bytes)?;
+                d.offset = offset + len;
+                Ok(len)
+            }
+            Kind::Pipe(index, _) => {
+                let p = &mut PIPES[index];
+                if p.readers == 0 {
+                    return Err(BROKEN_PIPE);
+                }
+                if p.len == PIPE_CAPACITY {
+                    return Err(WOULD_BLOCK);
+                }
+                let len = bytes.len().min(PIPE_CAPACITY - p.len);
+                for &byte in &bytes[..len] {
+                    p.bytes[(p.start + p.len) % PIPE_CAPACITY] = byte;
+                    p.len += 1;
+                }
+                Ok(len)
+            }
+        }
+    }
+}
+
+pub fn seek(table: &Table, fd: u64, offset: i64, whence: u64) -> Result<i64, i64> {
+    unsafe {
+        let d = &mut DESCRIPTIONS[id(table, fd)?];
+        let Kind::File(node) = d.kind else {
+            return Err(INVALID);
+        };
+        let base = match whence {
+            0 => 0,
+            1 => d.offset,
+            2 => fs::size(node)?,
+            _ => return Err(INVALID),
+        };
+        let position = (base as i64).checked_add(offset).ok_or(INVALID)?;
+        if position < 0 {
+            return Err(INVALID);
+        }
+        // Bound positions so offset arithmetic cannot overflow, including on embedded ELFs.
+        if position as u64 > fs::size(node)?.max(FILE_CAPACITY) as u64 {
+            return Err(TOO_LARGE);
+        }
+        d.offset = position as usize;
+        Ok(position)
+    }
+}

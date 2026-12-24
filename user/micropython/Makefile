@@ -15,7 +15,7 @@ LDFLAGS = -nostdlib -static -no-pie -Wl,--build-id=none,--gc-sections \
 SRC_C = main.c shared/libc/string0.c shared/libc/printf.c \
 	shared/readline/readline.c shared/runtime/stdout_helpers.c \
 	shared/runtime/gchelper_generic.c
-SRC_QSTR += shared/readline/readline.c
+SRC_QSTR += main.c shared/readline/readline.c
 OBJ = $(PY_CORE_O) $(addprefix $(BUILD)/,$(SRC_C:.c=.o))
 
 .PHONY: all

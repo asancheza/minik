@@ -203,3 +203,82 @@ pub fn write(path: &str, data: &[u8]) -> Result<(), i64> {
     }
     Ok(())
 }
+
+pub fn open(path: &str, flags: u64) -> Result<usize, i64> {
+    use minik_abi::*;
+    if flags & !(OPEN_READ | OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE | OPEN_APPEND) != 0
+        || flags & (OPEN_READ | OPEN_WRITE) == 0
+        || (flags & (OPEN_CREATE | OPEN_TRUNCATE | OPEN_APPEND) != 0 && flags & OPEN_WRITE == 0)
+    {
+        return Err(INVALID);
+    }
+    let index = match lookup(path) {
+        Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => create(path, false)?,
+        other => other?,
+    };
+    unsafe {
+        let node = &mut NODES[index];
+        if node.directory {
+            return Err(IS_DIR);
+        }
+        if flags & OPEN_WRITE != 0 && node.executable.is_some() {
+            return Err(READ_ONLY);
+        }
+        if flags & OPEN_TRUNCATE != 0 {
+            node.len = 0;
+        }
+    }
+    Ok(index)
+}
+
+pub fn size(index: usize) -> Result<usize, i64> {
+    unsafe {
+        let node = NODES.get(index).filter(|node| node.used).ok_or(NOT_FOUND)?;
+        if node.directory {
+            return Err(IS_DIR);
+        }
+        Ok(node.executable.map_or(node.len, |data| data.len()))
+    }
+}
+
+pub fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, i64> {
+    unsafe {
+        let node = NODES.get(index).filter(|node| node.used).ok_or(NOT_FOUND)?;
+        if node.directory {
+            return Err(IS_DIR);
+        }
+        let data = node.executable.unwrap_or(&node.data[..node.len]);
+        let start = offset.min(data.len());
+        let len = output.len().min(data.len() - start);
+        output[..len].copy_from_slice(&data[start..start + len]);
+        Ok(len)
+    }
+}
+
+pub fn write_at(index: usize, offset: usize, data: &[u8]) -> Result<usize, i64> {
+    unsafe {
+        let node = NODES
+            .get_mut(index)
+            .filter(|node| node.used)
+            .ok_or(NOT_FOUND)?;
+        if node.directory {
+            return Err(IS_DIR);
+        }
+        if node.executable.is_some() {
+            return Err(READ_ONLY);
+        }
+        if data.is_empty() {
+            return Ok(0);
+        }
+        if offset >= FILE_CAPACITY {
+            return Err(TOO_LARGE);
+        }
+        let len = data.len().min(FILE_CAPACITY - offset);
+        if offset > node.len {
+            node.data[node.len..offset].fill(0);
+        }
+        node.data[offset..offset + len].copy_from_slice(&data[..len]);
+        node.len = node.len.max(offset + len);
+        Ok(len)
+    }
+}

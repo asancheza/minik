@@ -25,14 +25,16 @@ fn run(args: &str) -> os::Result<bool> {
         }
     }
     let pattern = parts.next().ok_or(os::INVALID)?.as_bytes();
-    let path = parts.next().ok_or(os::INVALID)?;
+    let path = parts.next();
     if parts.next().is_some() {
         return Err(os::INVALID);
     }
     let mut buffer = [0; os::FILE_CAPACITY];
-    let size = os::text::read(path, &mut buffer)?;
+    let input = os::text::Input::open(path)?;
+    let mut chunk = [0; 512];
+    let (mut size, mut number) = (0, 0);
     let mut matched = false;
-    for (i, line) in buffer[..size].split_inclusive(|b| *b == b'\n').enumerate() {
+    let mut emit = |line: &[u8], number: usize| {
         let found = pattern.is_empty()
             || line.windows(pattern.len()).any(|word| {
                 if insensitive {
@@ -44,9 +46,30 @@ fn run(args: &str) -> os::Result<bool> {
         if found != invert {
             matched = true;
             if numbers {
-                os::print!("{}:", i + 1);
+                os::print!("{}:", number);
             }
             os::text::print(line);
+        }
+    };
+    loop {
+        let len = input.read(&mut chunk)?;
+        if len == 0 {
+            if size > 0 {
+                emit(&buffer[..size], number + 1);
+            }
+            break;
+        }
+        for &byte in &chunk[..len] {
+            if size == buffer.len() {
+                return Err(os::TOO_LARGE);
+            }
+            buffer[size] = byte;
+            size += 1;
+            if byte == b'\n' {
+                number += 1;
+                emit(&buffer[..size], number);
+                size = 0;
+            }
         }
     }
     Ok(matched)
@@ -59,9 +82,9 @@ fn main() -> i32 {
         Ok(true) => 0,
         Ok(false) => 1,
         Err(error) => {
-            os::println!("grep: {}", os::error_message(error));
+            os::eprintln!("grep: {}", os::error_message(error));
             if error == os::INVALID {
-                os::println!("usage: grep [-niv] [--] LITERAL /PATH");
+                os::eprintln!("usage: grep [-niv] [--] LITERAL [/PATH | -]");
             }
             2
         }

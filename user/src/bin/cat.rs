@@ -6,12 +6,20 @@ os::entry!(main);
 fn main() -> i32 {
     let mut args_buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut args_buffer), "cat: args");
-    let Some(path) = args.split_whitespace().nth(1) else {
-        os::println!("usage: cat /absolute/path");
-        return 1;
-    };
+    let mut parts = args.split_whitespace().skip(1);
+    let path = parts.next();
+    if parts.next().is_some() {
+        os::eprintln!("usage: cat [/absolute/path | -]");
+        return 2;
+    }
+    let input = os::require(os::text::Input::open(path), "cat: open");
     let mut buffer = [0; os::FILE_CAPACITY];
-    let length = os::require(os::read_file(path, &mut buffer), "cat");
-    os::require(os::write(&buffer[..length]), "cat: output");
+    loop {
+        let length = os::require(input.read(&mut buffer), "cat: read");
+        if length == 0 {
+            break;
+        }
+        os::terminal::print_safe(&buffer[..length]);
+    }
     0
 }

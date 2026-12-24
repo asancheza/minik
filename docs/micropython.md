@@ -30,10 +30,12 @@ write /tmp/demo.py import sys; print('RAMFS', sum(range(10)), sys.argv)
 python /tmp/demo.py hello world
 ```
 
-The shell does **not** implement quotes or escapes. Everything after `-c` is
-Python source, with its spaces and Python string quotes preserved. Do not surround
-the whole source with shell-style quotes. In the `exec` example the literal
-backslash-n sequences are decoded by Python, not the shell.
+The shell does **not** remove quotes or interpret argument escapes. Python source,
+spaces, and string quotes are preserved. Do not surround the whole source with
+shell-style quotes. In the `exec` example literal backslash-n sequences are
+decoded by Python, not the shell. Whitespace-separated pipeline/redirection
+operators outside quotes and balanced `()[]{}` are shell syntax, even after `-c`.
+Protect top-level Python operator statements inside `exec("...")` or parentheses.
 
 Script paths must be absolute. Additional whitespace-separated words become
 `sys.argv[1:]`; `sys.argv[0]` is the script path (`-c` for command execution).
@@ -90,17 +92,54 @@ clobbered; Minik saves/restores the other user registers.
 
 | Syscall | Interpreter use |
 | --- | --- |
-| `WRITE` (1) | Console output, split into chunks no larger than 4096 bytes |
-| `READ_KEY` (2) | Serial console input; `-11` means no input yet |
 | `EXIT` (3) | Exit with success, exception, usage, or `SystemExit` status |
-| `YIELD` (6) | Wait cooperatively when input is unavailable |
 | `READ_FILE` (8) | Read the entire RAMFS script, up to 4096 bytes |
 | `GET_ARGS` (9) | Read the shell's original command string, up to 256 bytes |
 | `ALLOC_PAGES` (11) | Allocate 64 zeroed pages for the GC heap |
+| `FD_OPEN` (26) | Open a guest RAMFS file, with read/write/create/truncate/append flags |
+| `FD_READ` (27) | Read a file, console, or pipe with offsets/EOF and cooperative blocking |
+| `FD_WRITE` (28) | Write at most 4096 bytes, handling partial writes |
+| `FD_CLOSE` (29) | Release a descriptor, including context-manager and GC cleanup |
+| `FD_SEEK` (33) | File seek/tell with start/current/end origins |
 
 File, argument, input, and allocation failures are surfaced as interpreter errors
 or explicit fatal diagnostics. Console-write failure terminates with status 1
 because the failed output channel cannot reliably carry a diagnostic.
+
+## Real guest file objects and standard streams
+
+The port implements upstream's `mp_stream_p_t` read/write/ioctl protocol over
+Minik descriptors; it does not use host Python, host files, libc, or a VFS shim.
+The enabled upstream `io`/`sys` support supplies the generic stream methods and
+standard-stream output machinery. Port file objects provide text and binary
+variants and `open(path[, mode])` with `r`, `w`, or `a`, optional `+`, and one
+`b` or `t` modifier. The default is `r`; paths are absolute and embedded NULs
+are rejected. Only positional open arguments are implemented.
+
+```text
+python -c f=open('/tmp/note','w'); f.write('hello\n'); f.close()
+python -c print(open('/tmp/note').read())
+python -c exec("with open('/tmp/note','a') as f:\n f.write('again\\n')")
+python -c import sys; print(sys.stdin.read()) < /tmp/note
+python -c import sys; sys.stderr.write('diagnostic\n') 2> /tmp/errors
+```
+
+`read`, `readinto`, `readline`, `readlines`, iteration, `write`, `seek`, `tell`,
+`flush`, `close`, and `with` use the real upstream stream helpers. `flush` is
+an unbuffered no-op after validating that the file object remains open. `close`
+is idempotent on an already-closed object. Unreachable file objects have a GC
+finalizer; all remaining fds close on process exit/fault. Prefer explicit
+close/context managers because collection is conservative and not immediate.
+The descriptor limit is 16 per process, including stdin/stdout/stderr.
+
+`sys.stdin`, `sys.stdout`, and `sys.stderr` are text objects backed by fds 0/1/2.
+Redirected/piped output has no UART newline translation or console escaping.
+Tracebacks go to fd 2. Interactive readline reads fd 0 cooperatively, with EOF
+mapped to its Ctrl-D action. There is no `.buffer` standard-stream attribute,
+keyword-argument open, encoding/newline configuration, `fileno` method, or
+general POSIX compatibility. Seek on pipes/console fails explicitly. Writable
+RAMFS files remain limited to 4096 bytes; exceeding capacity raises an error
+after any accepted partial write, never a successful truncated result.
 
 ## Heap, GC, and stack roots
 
@@ -153,11 +192,11 @@ CPython or the full MicroPython Unix port**.
 
 - No floats or complex arithmetic, FPU/SIMD process context, or native/Viper/inline
   assembly emitters. Floating-point literals produce an explicit syntax error.
-- No POSIX layer, file descriptors, `open`, streams, filesystem imports, packages,
+- No POSIX layer, filesystem imports, packages,
   `os`, `socket`, networking modules, threads, subprocesses, or dynamic loading.
   Built-in modules such as `sys` and `gc` are importable; RAMFS modules are not.
-- RAMFS scripts are read-only to this interpreter, at most 4096 bytes, with
-  absolute paths. Create/change them with the existing shell `write` command.
+- RAMFS scripts are at most 4096 bytes, with absolute paths. Create/change them
+  with guest `open` or the shell `write` command.
   Files and interpreter state disappear at reboot/process exit respectively.
 - Shell command lines are at most 256 ASCII bytes and script arguments are
   whitespace-separated. Use a RAMFS file or multiline REPL for larger programs.
@@ -165,8 +204,8 @@ CPython or the full MicroPython Unix port**.
 - Ctrl-C cancels input only; it does not interrupt executing Python bytecode.
   An infinite Python loop requires restarting the VM. Raw/paste REPL protocols,
   terminal auto-indent, and soft-reset semantics are not implemented.
-- `sys.stdin`, `sys.stdout`, and `sys.stderr` file objects are disabled. Console
-  `print` works through the direct syscall output bridge.
+- UART input remains raw without a general terminal line discipline; the
+  interpreter's own REPL handles Ctrl-D/Ctrl-C input actions.
 
 ## Validation and licensing
 
@@ -176,7 +215,11 @@ exceptions, source names, script arguments, RAMFS execution, multiline REPL,
 input cancellation, exit codes, unsupported features, explicit/automatic GC,
 local roots, heap/recursion exhaustion, repeated process-page reclamation, and
 return to a working shell. It imports the existing `tools/smoke.py` guest driver.
-`make check` runs both the existing OS/network regression suite and these checks.
+`tools/io.py` additionally checks real guest file/context-manager round trips,
+binary-byte equality, shared descriptor offsets, standard-stream redirection,
+closed/missing/invalid files and modes, GC finalizers, pipe capacity, EOF, broken
+pipe, and exit/fault cleanup. `make check` runs all suites, with no external
+network dependence.
 
 MicroPython is MIT-licensed, copyright Damien P. George and individual upstream
 contributors. The source and its per-file notices remain intact in

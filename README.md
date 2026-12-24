@@ -91,7 +91,8 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Scheduling | Cooperative round-robin at system calls; single CPU |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
 | Filesystem | Hierarchical RAMFS, 64 nodes, 47-byte names, absolute paths up to 128 bytes, mutable files up to 4 KiB |
-| Console | Polled UART 16550 serial port |
+| I/O | Per-process descriptors for console/files/pipes; shared offsets, inheritance, blocking pipes |
+| Console | Polled UART 16550 serial port; standard descriptors 0/1/2 |
 | Network device | PCI RTL8139 with contiguous DMA buffers and polled RX/TX |
 | Network protocols | Ethernet, ARP, IPv4, ICMP, UDP, bounded TCP client streams, and user-space DNS |
 | User space | Custom `no_std` Rust runtime and commands, plus a freestanding upstream C MicroPython port; separate ELF executables |
@@ -107,10 +108,11 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   syscall ABI.
 - No persistent disk, USB, graphics, file permissions, or multiple
   users. Files disappear on reboot.
-- The filesystem has no descriptors, offsets, links, or deletion yet.
-  Initial executables are embedded and read-only.
+- The filesystem has no links or deletion yet. Initial executables are embedded
+  and read-only; mutable files remain limited to 4096 bytes.
 - The shell supports ASCII lines up to 256 bytes, foreground execution, and
-  absolute paths. There is no `cd`, piping, redirection, or quoting.
+  absolute paths, bounded pipelines, and redirections described below.
+  There is no `cd`, expansion, shell unquoting, or job control.
 - `exit` closes the shell; `init` starts a new one. `Ctrl-C` cancels input,
   not a running process.
 - Scheduling is cooperative: a program that never makes a syscall can
@@ -176,7 +178,7 @@ in `build/network-test.pcap`.
 
 ### DNS and sockets
 
-The six socket syscalls bring the ABI to **25 syscalls**. Socket handles are
+The six socket syscalls retain IDs 20-25 within the **34-syscall ABI**. Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
 drop; explicit `close()` performs the TCP FIN exchange with a one-second limit.
@@ -262,7 +264,63 @@ unresolved. It is a noninteractive text viewer, not a full browser: no CSS,
 JavaScript, images, forms, cookies, or DOM. Both commands reject HTTPS
 explicitly because TLS is not available; redirects to HTTPS fail clearly.
 Console output escapes binary/control bytes rather than executing terminal
-escape sequences. Saved files retain their original bytes.
+escape sequences. Saved files and redirected/piped output retain original bytes;
+only console display gains escaping and a final newline.
+
+## Descriptors, pipes, and redirection
+
+```text
+minik> echo hello > /tmp/note
+minik> echo again >> /tmp/note
+minik> wc < /tmp/note
+minik> curl http://example.com/ | grep -ni example
+minik> python -c print('hello world', 6 * 7) > /tmp/python
+minik> cat /tmp/python | head -n 1
+minik> cat /missing 2> /tmp/errors
+```
+
+Processes initially have stdin (0), stdout (1), and stderr (2). Each process has
+16 descriptor slots; 128 shared open descriptions and 16 pipes exist globally.
+Opening a file creates an independent offset; `dup2` and normal `spawn` share the
+same reference-counted open description and offset. Exit and faults close every
+descriptor. File writes support creation, truncation, append, and zero-filled
+gaps; append selects the current file end on each write.
+
+Pipes hold 1024 bytes. Reads/writes may be partial, with at most 4096 bytes per
+syscall. Empty pipes with writers and full pipes with readers suspend only the
+calling process, retrying after data, space, or endpoint closure becomes
+available. Readers drain buffered bytes before EOF after the last writer closes;
+writes with no readers return `BROKEN_PIPE` (no signals). The cooperative
+scheduler can run other stages while one is blocked. Existing network syscalls
+still poll synchronously and may temporarily delay all processes.
+
+The shell accepts up to eight concurrent stages and four redirection actions
+per stage, within the existing 256-byte ASCII line limit. Supported operators
+are **whitespace-separated tokens**: `|`, `<`, `>`, `>>`, `2>`, `2>>`, `2>&1`,
+and `1>&2`. Redirections must follow a stage's command/arguments, use unquoted
+absolute paths without spaces, and are applied left to right after pipeline
+wiring. `>` truncates before spawning, even if execution subsequently fails;
+unlike `curl -o`, shell redirection does not preflight whole-output capacity.
+Pipeline children receive only the selected descriptors 0/1/2; the parent closes
+all unused pipe ends, waits for every started child in stage order, and reports
+each nonzero status. Failed setup closes endpoints and reaps earlier stages.
+
+Single/double quotes, backslash-protected bytes, and balanced `()[]{}` protect
+operator-looking content from shell recognition; they are passed **unchanged**,
+not removed or expanded. This preserves raw Python `-c` source and string quotes.
+Standalone top-level operator tokens remain reserved, including inside `-c`;
+put such Python statements inside `exec("...")` or parenthesized expressions.
+No general shell argument quoting, escapes/unquoting, variables, globbing,
+command substitution, `;`/`&&`/`||`, background jobs, or fork/exec is implemented.
+The UART remains raw, without terminal line discipline or Ctrl-D EOF for generic
+tools; use files/pipes for finite stdin. MicroPython's REPL still handles Ctrl-D.
+
+ABI IDs 26-34 add `FD_OPEN`, `FD_READ`, `FD_WRITE`, `FD_CLOSE`, `FD_DUP2`,
+`FD_PIPE`, `SPAWN_IO`, `FD_SEEK`, and `FD_CONSOLE`. IDs 1-25 and socket records
+are unchanged. Legacy `WRITE` now targets fd 1 (and may return a partial write);
+`READ_KEY` reads fd 0 nonblockingly, returning an error at EOF.
+The Rust runtime loops for complete output and reports diagnostics on fd 2.
+This is a Minik API, not a POSIX ABI or a PTY layer.
 
 ## Text utilities and the visual explorer
 
@@ -281,9 +339,11 @@ minik> explore --processes
 performs **literal**, not regex, matching; `-n` adds line numbers, `-i` ignores
 ASCII case, `-v` selects nonmatching lines, and `--` ends options. Its statuses
 are 0 for matches, 1 for none, and 2 for errors. These commands accept one
-absolute file path, no stdin/pipes, and reject files larger than 4 KiB instead
-of reporting counts for a silently truncated prefix. Displayed fragments gain
-a final newline if needed; counts use original bytes. `free` reports the
+absolute file path, `-`, or omitted path for stdin. `cat`, `wc`, and `head`
+stream without a whole-input size limit. `grep` rejects lines exceeding 4096
+bytes (including LF); `tail` retains up to 4096 bytes of requested final lines
+and errors rather than silently truncating that suffix. Displayed fragments gain
+a final newline only on the console; pipes/files preserve exact bytes. `free` reports the
 physical allocator's total/used/free KiB, not swap/cache or process RSS.
 
 `explore [/PATH | --processes]` is our read-only ANSI TUI, not ncurses or
@@ -305,6 +365,7 @@ The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
 - `kernel/src/memory.rs`: physical frames, paging, and validated buffer copies.
 - `kernel/src/process.rs`: ELF loading, processes, scheduler, and syscalls.
 - `kernel/src/fs.rs`: RAMFS and initial executables.
+- `kernel/src/descriptor.rs`: descriptor tables, shared offsets, and bounded pipes.
 - `kernel/src/io.rs`: shared x86 port I/O.
 - `kernel/src/clock.rs`: PIT-calibrated TSC clock for polled deadlines.
 - `kernel/src/rtl8139.rs`: PCI discovery, DMA, and Ethernet packet I/O.
@@ -314,6 +375,7 @@ The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
 - `user/src/dns.rs`: user-space DNS queries, parsing, and TCP fallback.
 - `user/src/http.rs`, `html.rs`: bounded HTTP framing, redirects, and HTML text.
 - `user/src/{buffer,terminal,text}.rs`: bounded formatting, safe output, and file helpers.
+- `user/src/shell.rs`: raw-source-preserving pipeline parser and descriptor setup.
 - `user/micropython/`: upstream MicroPython port configuration, entry point,
   syscall adapter, and license.
 - `user/src/bin/`: `init`, `sh`, and standalone commands.
@@ -322,6 +384,7 @@ The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
 - `tools/network.py`: deterministic transport/DNS fixtures and packet checks.
 - `tools/python-smoke.py`: real guest MicroPython, REPL, GC, and script checks.
 - `tools/commands.py`: local HTTP/DNS fixtures, text utilities, and raw-key ANSI TUI checks.
+- `tools/io.py`: real-guest descriptor, pipe, shell, binary-stream, and Python-file checks.
 
 ## Add a command
 
@@ -373,8 +436,13 @@ that source work normally.
 
 The port supports core Python features, arbitrary-size integers, `sys`, and
 `gc`. It has a fixed 256 KiB GC heap. Floating point/complex arithmetic,
-native emitters, file streams/open, filesystem imports/packages, and Python
-socket/network modules are not enabled. RAMFS scripts must be absolute paths
+native emitters, filesystem imports/packages, and Python socket/network modules
+are not enabled. `open(path[, mode])` provides real guest text/binary file objects
+with `r/w/a`, optional `+` and `b/t`, read/readinto/readline/readlines/iteration,
+write, seek/tell, flush, close, and context managers. `sys.stdin/stdout/stderr`
+use descriptors 0/1/2; files close on GC finalization or process exit as well.
+There is no keyword-argument `open`, encoding/newline configuration, or `.buffer`
+standard-stream attribute. RAMFS scripts must be absolute paths
 and at most 4096 bytes; shell command lines remain limited to 256 ASCII bytes.
 
 See the [port implementation document](docs/micropython.md) for the exact
@@ -383,6 +451,6 @@ REPL/compiler flow, supported features, tests, and licensing.
 The upstream MIT notice is retained in `user/micropython/LICENSE` and included
 in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
 
-Natural next extensions: a timer and preemption, file and console descriptors,
-a persistent filesystem on a virtual disk, DHCP and TCP server sockets, and loading
+Natural next extensions: a timer and preemption, a persistent filesystem on a
+virtual disk, DHCP and TCP server sockets, and loading
 programs without recompiling the kernel.

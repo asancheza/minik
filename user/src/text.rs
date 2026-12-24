@@ -20,9 +20,11 @@ pub fn read(path: &str, output: &mut [u8; FILE_CAPACITY]) -> Result<usize> {
     Ok(length)
 }
 
-pub fn counted_path(args: &str) -> Result<(&str, usize)> {
+pub fn counted_path(args: &str) -> Result<(Option<&str>, usize)> {
     let mut parts = args.split_whitespace().skip(1);
-    let first = parts.next().ok_or(INVALID)?;
+    let Some(first) = parts.next() else {
+        return Ok((None, 10));
+    };
     let (path, count) = if first == "-n" || first.starts_with("-n") {
         let value = if first == "-n" {
             parts.next().ok_or(INVALID)?
@@ -32,14 +34,11 @@ pub fn counted_path(args: &str) -> Result<(&str, usize)> {
         if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
             return Err(INVALID);
         }
-        (
-            parts.next().ok_or(INVALID)?,
-            value.parse::<usize>().map_err(|_| INVALID)?,
-        )
+        (parts.next(), value.parse::<usize>().map_err(|_| INVALID)?)
     } else {
-        (first, 10)
+        (Some(first), 10)
     };
-    if parts.next().is_some() || path.starts_with('-') {
+    if parts.next().is_some() || path.is_some_and(|p| p.starts_with('-') && p != "-") {
         return Err(INVALID);
     }
     Ok((path, count))
@@ -47,7 +46,37 @@ pub fn counted_path(args: &str) -> Result<(&str, usize)> {
 
 pub fn print(bytes: &[u8]) {
     crate::terminal::print_safe(bytes);
-    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+    if crate::require(crate::is_console(1), "output descriptor")
+        && !bytes.is_empty()
+        && !bytes.ends_with(b"\n")
+    {
         crate::println!();
+    }
+}
+
+pub struct Input {
+    fd: u64,
+}
+
+impl Input {
+    pub fn open(path: Option<&str>) -> Result<Self> {
+        Ok(Self {
+            fd: match path {
+                None | Some("-") => 0,
+                Some(path) => crate::open(path, crate::OPEN_READ)?,
+            },
+        })
+    }
+
+    pub fn read(&self, bytes: &mut [u8]) -> Result<usize> {
+        crate::read(self.fd, bytes)
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        if self.fd != 0 {
+            crate::require(crate::close(self.fd), "close input");
+        }
     }
 }

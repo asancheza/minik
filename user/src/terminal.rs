@@ -2,6 +2,10 @@ use crate::buffer::Buffer;
 use core::fmt::Write;
 
 pub fn print_safe(bytes: &[u8]) {
+    if !crate::require(crate::is_console(1), "output descriptor") {
+        crate::require(crate::write(bytes), "stream output");
+        return;
+    }
     let mut output = Buffer::<256>::default();
     for (index, &byte) in bytes.iter().enumerate() {
         if output.bytes().len() + 4 > 256 {

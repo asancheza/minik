@@ -7,21 +7,33 @@ fn main() -> i32 {
     let mut args = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut args), "head: args");
     let Ok((path, count)) = os::text::counted_path(args) else {
-        os::println!("usage: head [-n COUNT] /PATH");
+        os::eprintln!("usage: head [-n COUNT] [/PATH | -]");
         return 2;
     };
     let mut data = [0; os::FILE_CAPACITY];
-    let size = os::require(os::text::read(path, &mut data), "head");
-    let end = if count == 0 {
-        0
-    } else {
-        data[..size]
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| **b == b'\n')
-            .nth(count - 1)
-            .map_or(size, |(i, _)| i + 1)
-    };
-    os::text::print(&data[..end]);
+    let input = os::require(os::text::Input::open(path), "head: open");
+    let mut remaining = count;
+    let mut last = None;
+    while remaining > 0 {
+        let size = os::require(input.read(&mut data), "head: read");
+        if size == 0 {
+            break;
+        }
+        let mut end = size;
+        for (index, &byte) in data[..size].iter().enumerate() {
+            if byte == b'\n' {
+                remaining -= 1;
+                if remaining == 0 {
+                    end = index + 1;
+                    break;
+                }
+            }
+        }
+        os::terminal::print_safe(&data[..end]);
+        last = data[..end].last().copied();
+    }
+    if os::require(os::is_console(1), "head: output") && last.is_some_and(|b| b != b'\n') {
+        os::println!();
+    }
     0
 }

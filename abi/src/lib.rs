@@ -25,6 +25,26 @@ pub const SOCKET_CONNECT: u64 = 22;
 pub const SOCKET_SEND: u64 = 23;
 pub const SOCKET_RECV: u64 = 24;
 pub const SOCKET_CLOSE: u64 = 25;
+pub const FD_OPEN: u64 = 26;
+pub const FD_READ: u64 = 27;
+pub const FD_WRITE: u64 = 28;
+pub const FD_CLOSE: u64 = 29;
+pub const FD_DUP2: u64 = 30;
+pub const FD_PIPE: u64 = 31;
+pub const SPAWN_IO: u64 = 32;
+pub const FD_SEEK: u64 = 33;
+pub const FD_CONSOLE: u64 = 34;
+
+pub const OPEN_READ: u64 = 1;
+pub const OPEN_WRITE: u64 = 2;
+pub const OPEN_CREATE: u64 = 4;
+pub const OPEN_TRUNCATE: u64 = 8;
+pub const OPEN_APPEND: u64 = 16;
+pub const MAX_FDS: usize = 16;
+pub const PIPE_CAPACITY: usize = 1024;
+pub const BAD_FD: i64 = -24;
+pub const BROKEN_PIPE: i64 = -25;
+pub const NO_FDS: i64 = -26;
 
 pub const UDP: u64 = 1;
 pub const TCP: u64 = 2;

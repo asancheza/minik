@@ -19,7 +19,7 @@ fn main() -> i32 {
                 parts.next();
                 output = parts.next();
                 if output.is_none() {
-                    os::println!("curl: -o requires an absolute output path");
+                    os::eprintln!("curl: -o requires an absolute output path");
                     return 2;
                 }
             }
@@ -27,7 +27,7 @@ fn main() -> i32 {
         }
     }
     let Some(url) = parts.next().filter(|_| parts.next().is_none()) else {
-        os::println!("usage: curl [-i] [-o /PATH] http://HOST[:PORT]/PATH");
+        os::eprintln!("usage: curl [-i] [-o /PATH] http://HOST[:PORT]/PATH");
         return 2;
     };
     match os::http::get(url) {
@@ -36,7 +36,7 @@ fn main() -> i32 {
                 let headers = if include { response.headers() } else { &[] };
                 let length = headers.len() + response.body().len();
                 if length > os::FILE_CAPACITY {
-                    os::println!("curl: output exceeds the RAMFS 4096-byte file limit");
+                    os::eprintln!("curl: output exceeds the RAMFS 4096-byte file limit");
                     return 1;
                 }
                 let mut file = [0; os::FILE_CAPACITY];
@@ -53,19 +53,22 @@ fn main() -> i32 {
                     os::terminal::print_safe(response.headers());
                 }
                 os::terminal::print_safe(response.body());
-                if !response.body().is_empty() && !response.body().ends_with(b"\n") {
+                if os::require(os::is_console(1), "curl: output")
+                    && !response.body().is_empty()
+                    && !response.body().ends_with(b"\n")
+                {
                     os::println!();
                 }
             }
             if response.status >= 400 {
-                os::println!("curl: HTTP status {}", response.status);
+                os::eprintln!("curl: HTTP status {}", response.status);
                 22
             } else {
                 0
             }
         }
         Err(error) => {
-            os::println!("curl: {}", error);
+            os::eprintln!("curl: {}", error);
             1
         }
     }
