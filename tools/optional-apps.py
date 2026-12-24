@@ -6,6 +6,7 @@ import hashlib
 import http.client
 from pathlib import Path
 import runpy
+import re
 import shutil
 import socket
 import subprocess
@@ -161,6 +162,16 @@ def applications(guest, run):
     contains(key(guest, b"\x13", EDIT), "Saved")
     quit_app(guest, b"\x11")
     contains(guest.command("cat /data/fixtures/edit.txt"), "Zalpha\nbeta\n")
+    start(guest, run("edit", "/data/edit-new"), EDIT)
+    for data in (b"a", b"b", b"c", b"\x1b[D", b"X", b"\x7f", b"\x04", b"\r", b"z",
+                 b"\x1b[A", b"Y", b"\x01\x01", b"p"):
+        key(guest, data, EDIT)
+    contains(key(guest, b"\xc3", EDIT), "non-ASCII input rejected")
+    key(guest, b"\x13", EDIT)
+    quit_app(guest, b"\x11")
+    contains(guest.command("cat /data/edit-new"), "paYb\nzminik> ")
+    contains(guest.command(run("edit", "/data/fixtures/document.md")), "original file unchanged")
+    contains(guest.command(run("notes", "/data/fixtures/value.json")), "invalid notes file")
     start(guest, run("edit", "/data/fixtures/edit.txt"), EDIT)
     key(guest, b"X", EDIT)
     contains(key(guest, b"\x11", EDIT), "UNSAVED")
@@ -196,6 +207,9 @@ def applications(guest, run):
     contains(key(guest, b"line-42\r", PAGER), "Match (n for next; wraps)")
     contains(key(guest, b"n", PAGER), "line-42")
     quit_app(guest, b"\x1b[q")
+    output = start(guest, run("less", "/data/fixtures/document.md"), PAGER)
+    contains(output, "\\x1b[2J")
+    quit_app(guest)
 
     start(guest, run("notes"), NOTES)
     send(guest, b"a")
@@ -217,6 +231,11 @@ def applications(guest, run):
     contains(key(guest, b"\x11", EDIT), "UNSAVED")
     quit_app(guest, b"\x11")
     guest.command("control chmod 755 /data/fixtures/edit.txt")
+    start(guest, "control run 1000 1000 0 " + run("notes"), NOTES)
+    key(guest, b" ", NOTES)
+    contains(key(guest, b"\x13", NOTES), "permission denied")
+    contains(key(guest, b"q", NOTES), "UNSAVED")
+    quit_app(guest)
 
     for app, footer in GAMES.items():
         for _ in range(3):
@@ -233,6 +252,17 @@ def applications(guest, run):
                 key(guest, b"0", footer)
                 key(guest, b"r", footer)
             else:
+                def highest(frame):
+                    rows = re.findall(r"\|([ \[\]]{20})\|", frame)
+                    assert len(rows) == 18, frame
+                    return next(i for i, row in enumerate(rows) if "[" in row)
+                falling = guest.until(footer, timeout=3)
+                assert highest(falling) == highest(output) + 1
+                paused = key(guest, b"p", footer)
+                contains(paused, "Paused")
+                time.sleep(0.7)
+                still = key(guest, b"\x1b[A", footer)
+                assert highest(still) == highest(paused)
                 key(guest, b"p", footer)
                 key(guest, b"\x1b[A", footer)
                 key(guest, b"r", footer)
@@ -246,6 +276,7 @@ def applications(guest, run):
 
 
 def http_cases(guest, run, port):
+    baseline = free_pages(guest.command("mem"))
     send(guest, (run("httpd", "/data/fixtures 8080") + "\r").encode())
     guest.until("plain HTTP, read-only, sequential)")
     for method in ("GET", "HEAD"):
@@ -258,11 +289,18 @@ def http_cases(guest, run, port):
         assert int(response.getheader("Content-Length")) == len(expected)
         assert body == (expected if method == "GET" else b"")
         client.close()
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+    client.request("GET", "/full.txt")
+    response = client.getresponse()
+    assert response.status == 200 and response.read() == b"x" * 8192
+    client.close()
     cases = [
         (b"GET /../notes.db HTTP/1.1\r\nHost: test\r\n\r\n", 403),
         (b"GET /%2e%2e/notes.db HTTP/1.1\r\nHost: test\r\n\r\n", 403),
         (b"GET /%2fetc/motd HTTP/1.1\r\nHost: test\r\n\r\n", 403),
         (b"GET /%00 HTTP/1.1\r\nHost: test\r\n\r\n", 403),
+        (b"GET /%252e%252e/notes.db HTTP/1.1\r\nHost: test\r\n\r\n", 403),
+        (b"GET /" + b"x" * 140 + b" HTTP/1.1\r\nHost: test\r\n\r\n", 414),
         (b"GET /%zz HTTP/1.1\r\nHost: test\r\n\r\n", 400),
         (b"GET /missing HTTP/1.1\r\nHost: test\r\n\r\n", 404),
         (b"POST / HTTP/1.1\r\nHost: test\r\n\r\n", 405),
@@ -279,8 +317,15 @@ def http_cases(guest, run, port):
             reply.begin()
             assert reply.status == status, (request[:80], reply.status)
             assert reply.read()
+    with socket.create_connection(("127.0.0.1", port), timeout=8) as client:
+        client.settimeout(8)
+        client.sendall(b"GET / HTTP/1.1\r\n")
+        reply = http.client.HTTPResponse(client)
+        reply.begin()
+        assert reply.status == 408 and reply.read()
     send(guest, b"\x03")
     guest.until("minik> ")
+    assert free_pages(guest.command("mem")) == baseline, "HTTP descriptor/page leak"
 
 
 def main():
@@ -317,7 +362,30 @@ def main():
             contains(key(guest, b"\x11", EDIT), "UNSAVED")
             quit_app(guest, b"\x11")
             guest.halt()
-        # Full node table must preserve the modified notes buffer.
+        # Genuine device-write rejection after apps load must preserve both
+        # modified buffers, never report saved, and leave the source intact.
+        for app, path, footer, modify, quitting in (
+            ("edit", "/data/fixtures/edit.txt", EDIT, b"x", b"\x11"),
+            ("notes", "", NOTES, b" ", b"q"),
+        ):
+            failure = directory / f"io-{app}.img"
+            shutil.copyfile(image, failure)
+            before = hashlib.sha256(failure.read_bytes()).digest()
+            config = directory / f"io-{app}.conf"
+            config.write_text('[inject-error]\nevent = "pwritev"\niotype = "write"\n'
+                              'errno = "5"\nsector = "0"\nimmediately = "on"\n')
+            with boot(f"blkdebug:{config}:{failure}", options=",werror=report") as guest:
+                start(guest, run(app, path), footer)
+                key(guest, modify, footer)
+                output = key(guest, b"\x13", footer)
+                contains(output, "storage I/O failed")
+                contains(output, "MODIFIED")
+                assert "Saved" not in output
+                contains(key(guest, quitting, footer), "UNSAVED")
+                quit_app(guest, quitting)
+                guest.halt()
+            assert before == hashlib.sha256(failure.read_bytes()).digest()
+        # Full node table must preserve both writing applications' buffers.
         with boot(image) as guest:
             for n in range(32):
                 guest.command(f"touch /data/fill{n}")
@@ -328,6 +396,11 @@ def main():
             contains(key(guest, b"\x13", NOTES), "full")
             contains(key(guest, b"q", NOTES), "UNSAVED")
             quit_app(guest)
+            start(guest, run("edit", "/data/unavailable.txt"), EDIT)
+            key(guest, b"x", EDIT)
+            contains(key(guest, b"\x13", EDIT), "full")
+            contains(key(guest, b"\x11", EDIT), "UNSAVED")
+            quit_app(guest, b"\x11")
             guest.halt()
         if args.pkg_image:
             assert original == hashlib.sha256(args.pkg_image.read_bytes()).digest(), "source image changed"

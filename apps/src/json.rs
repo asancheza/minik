@@ -34,7 +34,16 @@ pub fn lookup<'a, 't>(mut value: Value<'a, 't>, path: &str) -> Result<Value<'a, 
 
 pub fn pretty(out: &mut impl Write, value: Value<'_, '_>, depth: usize) -> fmt::Result {
     if !matches!(value.kind(), Kind::Array | Kind::Object) {
-        return out.write_str(value.raw());
+        // JSON permits literal C1 control codepoints inside strings; escape
+        // these for terminal output without changing their JSON string value.
+        for ch in value.raw().chars() {
+            if ('\u{7f}'..='\u{9f}').contains(&ch) {
+                write!(out, "\\u{:04x}", u32::from(ch))?;
+            } else {
+                out.write_char(ch)?;
+            }
+        }
+        return Ok(());
     }
     let object = value.kind() == Kind::Object;
     out.write_char(if object { '{' } else { '[' })?;
@@ -46,7 +55,7 @@ pub fn pretty(out: &mut impl Write, value: Value<'_, '_>, depth: usize) -> fmt::
                 out.write_str("  ")?;
             }
             if object {
-                out.write_str(child.raw())?;
+                pretty(out, child, depth + 1)?;
                 out.write_str(": ")?;
                 pretty(out, children.next().ok_or(fmt::Error)?, depth + 1)?;
             } else {
@@ -86,5 +95,18 @@ mod tests {
         assert_eq!(lookup(d.root(), ".x.2").unwrap().raw(), "9007199254740993");
         assert!(lookup(d.root(), ".x.3").is_err());
         assert!(lookup(d.root(), ".x..1").is_err());
+    }
+    #[test]
+    fn terminal_c1_controls_are_json_escaped() {
+        let mut tokens = [Token::EMPTY; 8];
+        let d = Document::parse(
+            "{\"\u{9b}\":\"\u{7f}\u{85}\"}",
+            &mut tokens,
+            Limits::default(),
+        )
+        .unwrap();
+        let mut out = std::string::String::new();
+        pretty(&mut out, d.root(), 0).unwrap();
+        assert_eq!(out, "{\n  \"\\u009b\": \"\\u007f\\u0085\"\n}");
     }
 }

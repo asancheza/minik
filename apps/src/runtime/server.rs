@@ -2,7 +2,11 @@ use super::*;
 
 fn response(socket: &os::Socket, code: &str, body: &[u8], head: bool) -> Result {
     let mut header = Buffer::<512>::default();
-    write!(header, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n", body.len())?;
+    write!(header, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n", body.len())?;
+    if code.starts_with("405 ") {
+        header.write_str("Allow: GET, HEAD\r\n")?;
+    }
+    header.write_str("\r\n")?;
     socket.send_all(header.bytes(), 2000)?;
     if !head {
         socket.send_all(body, 2000)?;
@@ -149,12 +153,38 @@ fn request(socket: &os::Socket, root: &str) -> Result {
     if stat.kind != 0 {
         return response(socket, "403 Forbidden", b"not a regular file\n", head);
     }
+    let mut chunk = [0; 1024];
+    let initial = if !head && stat.size != 0 {
+        let amount = stat.size.min(chunk.len() as u64) as usize;
+        match os::read(file.0, &mut chunk[..amount]) {
+            Ok(0) => {
+                return response(
+                    socket,
+                    "500 Internal Server Error",
+                    b"file shortened before serving\n",
+                    head,
+                )
+            }
+            Ok(n) => n,
+            Err(e) => {
+                os::eprintln!("httpd read: {} ({e})", os::error_message(e));
+                return response(
+                    socket,
+                    "500 Internal Server Error",
+                    b"file read error\n",
+                    head,
+                );
+            }
+        }
+    } else {
+        0
+    };
     let mut header = Buffer::<512>::default();
     write!(header, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n", stat.size)?;
     socket.send_all(header.bytes(), 2000)?;
     if !head {
-        let mut remaining = stat.size;
-        let mut chunk = [0; 1024];
+        socket.send_all(&chunk[..initial], 2000)?;
+        let mut remaining = stat.size - initial as u64;
         while remaining != 0 {
             let amount = remaining.min(chunk.len() as u64) as usize;
             let read = os::read(file.0, &mut chunk[..amount])?;
@@ -215,7 +245,9 @@ pub fn httpd(args: &str) -> Result {
                         Error::Message(e) => os::eprintln!("httpd connection: {e}"),
                     }
                 }
-                socket.close()?;
+                if let Err(e) = socket.close() {
+                    os::eprintln!("httpd close: {} ({e})", os::error_message(e));
+                }
             }
             Err(os::WOULD_BLOCK) => os::thread::sleep_ms(20)?,
             Err(e) => return Err(e.into()),

@@ -28,6 +28,8 @@ include CSI and SS3 forms. Partial escape sequences do not trap Ctrl-C/quit.
 Use an ANSI-compatible terminal at least 80 columns by 24 rows. Terminal/file
 content is treated as untrusted: file control bytes cannot inject escape
 sequences. No application claims GNU or POSIX compatibility.
+QEMU's multiplexed serial console reserves Ctrl-A: press Ctrl-A twice to send
+one literal Ctrl-A to the editor (Ctrl-A then x still exits QEMU).
 
 | Package | Usage and behavior |
 |---|---|

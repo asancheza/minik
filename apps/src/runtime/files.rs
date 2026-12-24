@@ -171,6 +171,9 @@ pub fn edit(args: &str) -> Result {
                     status.write_str("FULL: 8192-byte limit; input rejected, buffer retained")?;
                 }
             }
+            Key::Byte(0x80..=0xff) => {
+                status.write_str("Unsupported non-ASCII input rejected; buffer unchanged")?;
+            }
             _ => {}
         }
     }
