@@ -172,6 +172,7 @@ impl AddressSpace {
         if !(PAGE_SIZE as u64..USER_LIMIT).contains(&address) || address % PAGE_SIZE as u64 != 0 {
             return Err(INVALID);
         }
+        crate::smp::quiesce();
         let indices = [
             (address >> 39) & 511,
             (address >> 30) & 511,
@@ -288,7 +289,6 @@ impl AddressSpace {
             {
                 return Err(INVALID);
             }
-            crate::smp::quiesce();
             table = entry & ADDRESS_MASK;
         }
         Ok(table + address % PAGE_SIZE as u64)

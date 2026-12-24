@@ -16,6 +16,7 @@ def verify(cpus, repeats, cpu_topology=None):
         for _ in range(repeats):
             output = guest.command(f"probe smp {cpus}", timeout=120)
             contains(output, f"CPUs={cpus} user-CPUID-mask={hex((1 << cpus) - 1)}")
+            contains(output, "user-copy validation does not rendezvous peers OK")
             contains(output, "exact stack baselines OK")
             contains(output, "TLB revocation and exact resource baselines OK")
             assert "FAILED" not in output, output
