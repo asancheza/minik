@@ -1,0 +1,141 @@
+//! Gate-protected, pinned syscall storage. No suspended CPU stack is retained.
+use core::{
+    future::Future,
+    mem::{align_of, size_of, MaybeUninit},
+    pin::Pin,
+    task::{Context, Poll, Waker},
+};
+
+const CAPACITY: usize = 32;
+const BYTES: usize = 64 * 1024;
+type Result = core::result::Result<i64, i64>;
+type Poller = unsafe fn(*mut u8, &mut Context<'_>) -> Poll<Result>;
+
+#[repr(C, align(16))]
+struct Slot {
+    bytes: [MaybeUninit<u8>; BYTES],
+    poll: Option<Poller>,
+    drop: Option<unsafe fn(*mut u8)>,
+}
+
+impl Slot {
+    const EMPTY: Self = Self {
+        bytes: [MaybeUninit::uninit(); BYTES],
+        poll: None,
+        drop: None,
+    };
+}
+
+static mut SLOTS: [Slot; CAPACITY] = [const { Slot::EMPTY }; CAPACITY];
+
+pub fn install<F: Future<Output = Result> + 'static>(index: usize, future: F) {
+    assert!(size_of::<F>() <= BYTES, "syscall job exceeds fixed storage");
+    assert!(align_of::<F>() <= align_of::<Slot>());
+    unsafe {
+        let slot = &mut SLOTS[index];
+        assert!(slot.poll.is_none(), "reused live syscall job");
+        slot.bytes.as_mut_ptr().cast::<F>().write(future);
+        slot.poll = Some(|p, cx| Pin::new_unchecked(&mut *p.cast::<F>()).poll(cx));
+        slot.drop = Some(|p| p.cast::<F>().drop_in_place());
+    }
+}
+
+pub fn poll(index: usize) -> Poll<Result> {
+    unsafe {
+        let slot = &mut SLOTS[index];
+        let mut cx = Context::from_waker(Waker::noop());
+        let result =
+            slot.poll.expect("missing syscall job")(slot.bytes.as_mut_ptr().cast(), &mut cx);
+        if result.is_ready() {
+            slot.drop.take().expect("missing syscall destructor")(slot.bytes.as_mut_ptr().cast());
+            slot.poll = None;
+        }
+        result
+    }
+}
+
+pub async fn cooperate() {
+    struct Yield(bool);
+    impl Future for Yield {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                Poll::Pending
+            }
+        }
+    }
+    Yield(false).await
+}
+
+/// Bootstrap only, before APs/tasks start. Runtime uses the scheduler instead.
+pub fn boot<F: Future>(future: F) -> F::Output {
+    let mut future = core::pin::pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Reentrant ownership is by stable task ID, never by CPU or task-slot index.
+pub struct Mutex {
+    owner: u64,
+    depth: usize,
+    next: u64,
+    serving: u64,
+}
+
+impl Mutex {
+    pub const NEW: Self = Self {
+        owner: 0,
+        depth: 0,
+        next: 0,
+        serving: 0,
+    };
+}
+
+pub struct Guard(*mut Mutex);
+
+impl Guard {
+    pub fn outermost(&self) -> bool {
+        unsafe { (*self.0).depth == 1 }
+    }
+}
+
+/// The mutex and its domain are accessed only while holding the kernel gate.
+pub async unsafe fn acquire(mutex: *mut Mutex) -> Guard {
+    let owner = crate::process::job_identity();
+    if (*mutex).owner != owner {
+        let ticket = (*mutex).next;
+        (*mutex).next = ticket.checked_add(1).expect("I/O ticket overflow");
+        loop {
+            if (*mutex).serving == ticket {
+                break;
+            }
+            cooperate().await;
+        }
+        assert_eq!((*mutex).depth, 0);
+        (*mutex).owner = owner;
+    }
+    (*mutex).depth += 1;
+    Guard(mutex)
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe {
+            let mutex = &mut *self.0;
+            assert_eq!(mutex.owner, crate::process::job_identity());
+            mutex.depth -= 1;
+            if mutex.depth == 0 {
+                mutex.owner = 0;
+                mutex.serving += 1;
+            }
+        }
+    }
+}

@@ -21,6 +21,7 @@ const HEAP_END: u64 = 0x1100_0000;
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     Free,
+    Reserved,
     Ready,
     Running,
     Waiting,
@@ -29,6 +30,8 @@ enum State {
     Sleeping,
     Joining,
     Futex,
+    Kernel,
+    Stopping,
 }
 
 struct Process {
@@ -46,6 +49,8 @@ struct Process {
     space: AddressSpace,
     fds: descriptor::Table,
     identity: Identity,
+    job: u64,
+    pending_exit: Option<i64>,
 }
 
 impl Process {
@@ -64,6 +69,8 @@ impl Process {
         space: AddressSpace::EMPTY,
         fds: descriptor::EMPTY,
         identity: crate::access::ROOT,
+        job: 0,
+        pending_exit: None,
     };
 }
 
@@ -83,6 +90,8 @@ struct Task {
     futex: u64,
     io_fd: u64,
     io_write: bool,
+    job_started: bool,
+    poll_at: u64,
 }
 
 impl Task {
@@ -102,6 +111,8 @@ impl Task {
         futex: 0,
         io_fd: 0,
         io_write: false,
+        job_started: false,
+        poll_at: 0,
     };
 }
 
@@ -135,6 +146,14 @@ pub fn identity() -> Identity {
     }
 }
 
+pub fn job_identity() -> u64 {
+    if current_task() == NO_TASK_INDEX {
+        u64::MAX
+    } else {
+        unsafe { TASKS[current_task()].tid }
+    }
+}
+
 fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
     data.get(offset..offset.checked_add(N).ok_or(INVALID)?)
         .ok_or(INVALID)?
@@ -142,9 +161,9 @@ fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
         .map_err(|_| INVALID)
 }
 
-fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64, i64> {
+async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64, i64> {
     let mut data = [0; 64];
-    executable.read(0, &mut data)?;
+    executable.read(0, &mut data).await?;
     let data = &data[..];
     if data.get(..7) != Some(b"\x7fELF\x02\x01\x01")
         || u16::from_le_bytes(field(data, 16)?) != 2
@@ -161,14 +180,14 @@ fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64
     if count == 0 || count > 16 {
         return Err(INVALID);
     }
-    if offset.checked_add(count * 56).ok_or(INVALID)? > executable.len()? {
+    if offset.checked_add(count * 56).ok_or(INVALID)? > executable.len().await? {
         return Err(INVALID);
     }
     let mut valid_entry = false;
     for index in 0..count {
         let header = offset.checked_add(index * 56).ok_or(INVALID)?;
         let mut bytes = [0; 56];
-        executable.read(header, &mut bytes)?;
+        executable.read(header, &mut bytes).await?;
         let header = &bytes[..];
         let kind = u32::from_le_bytes(field(header, 0)?);
         if kind == 2 || kind == 3 {
@@ -193,7 +212,7 @@ fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64
         {
             return Err(INVALID);
         }
-        if file_offset.checked_add(file_size).ok_or(INVALID)? > executable.len()? as u64 {
+        if file_offset.checked_add(file_size).ok_or(INVALID)? > executable.len().await? as u64 {
             return Err(INVALID);
         }
         if mem_size == 0 {
@@ -210,7 +229,9 @@ fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64
             let destination = address + copied as u64;
             let chunk =
                 (PAGE_SIZE - destination as usize % PAGE_SIZE).min(file_size as usize - copied);
-            executable.read(file_offset as usize + copied, &mut contents[..chunk])?;
+            executable
+                .read(file_offset as usize + copied, &mut contents[..chunk])
+                .await?;
             unsafe {
                 ptr::copy_nonoverlapping(
                     contents.as_ptr(),
@@ -231,11 +252,11 @@ fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64
     Ok(entry)
 }
 
-pub fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
-    spawn_io(command, parent, None)
+pub async fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
+    spawn_io(command, parent, None).await
 }
 
-fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, i64> {
+async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, i64> {
     if command.is_empty() || command.len() > MAX_ARGS || command.as_bytes().contains(&0) {
         return Err(INVALID);
     }
@@ -256,7 +277,7 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
         program.len() + 5
     };
     let path = str::from_utf8(&path[..path_len]).map_err(|_| INVALID)?;
-    let executable = fs::executable(path)?;
+    let executable = fs::executable(path).await?;
     let name = path.rsplit('/').next().ok_or(INVALID)?;
     if name.len() >= 32 {
         return Err(TOO_LARGE);
@@ -292,19 +313,24 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
             descriptor::release(&mut fds);
             return Err(error);
         }
-        let process = &mut PROCESSES[index];
+        PROCESSES[index].state = State::Reserved;
+        TASKS[task_index].state = State::Reserved;
+        TASKS[task_index].owner = index;
+        let mut process = Process::EMPTY;
         process.identity = identity;
         process.space.group = group;
-        let loaded = process
-            .space
-            .create()
-            .and_then(|()| elf_load(&mut process.space, &executable));
+        let loaded = match process.space.create() {
+            Ok(()) => elf_load(&mut process.space, &executable).await,
+            Err(error) => Err(error),
+        };
         let entry = match loaded {
             Ok(entry) => entry,
             Err(error) => {
                 process.space.destroy();
                 groups::transfer(group, 0, 0, 1, 1).expect("rollback spawn quota");
                 descriptor::release(&mut fds);
+                PROCESSES[index] = Process::EMPTY;
+                TASKS[task_index] = Task::EMPTY;
                 return Err(error);
             }
         };
@@ -316,6 +342,8 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
         process.args_len = command.len();
         process.fds = fds;
         process.state = State::Ready;
+        let pid = process.pid;
+        PROCESSES[index] = process;
         TASKS[task_index] = Task {
             tid: NEXT_TID,
             owner: index,
@@ -329,7 +357,7 @@ fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, 
             ..Task::EMPTY
         };
         NEXT_TID += 1;
-        Ok(process.pid)
+        Ok(pid)
     }
 }
 
@@ -337,7 +365,9 @@ fn live_count() -> u64 {
     unsafe {
         PROCESSES
             .iter()
-            .filter(|process| process.state != State::Free && process.state != State::Zombie)
+            .filter(|process| {
+                !matches!(process.state, State::Free | State::Reserved | State::Zombie)
+            })
             .count() as u64
     }
 }
@@ -419,6 +449,31 @@ fn finish(code: i64) {
             }
         }
         PROCESSES[current()].reap = reap;
+    }
+}
+
+fn begin_exit(code: i64) {
+    unsafe {
+        if PROCESSES[current()].job == 0 {
+            finish(code);
+            return;
+        }
+        account_all();
+        let owner = current();
+        PROCESSES[owner].pending_exit = Some(code);
+        let active = PROCESSES[owner].job;
+        for task in TASKS.iter_mut() {
+            if task.owner == owner && task.state != State::Free && task.tid != active {
+                task.state = State::Stopping;
+            }
+        }
+        for cpu in 0..crate::smp::count() {
+            if cpu != crate::smp::cpu() && CURRENTS[cpu] == owner {
+                CURRENT_TASKS[cpu] = NO_TASK_INDEX;
+                CURRENTS[cpu] = MAX_PROCESSES;
+                RUN_STARTS[cpu] = None;
+            }
+        }
     }
 }
 
@@ -558,7 +613,7 @@ fn futex_address(address: u64) -> Result<u32, i64> {
     }
 }
 
-fn syscall(frame: &Frame) -> Result<i64, i64> {
+async fn syscall(frame: Frame) -> Result<i64, i64> {
     let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
     let mut path_buffer = [0; MAX_PATH];
     match frame.rax {
@@ -575,13 +630,15 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             let bytes = &mut buffer[..len];
             unsafe {
                 PROCESSES[current()].space.read(address, bytes)?;
-                Ok(descriptor::write(&PROCESSES[current()].fds, fd, bytes)? as i64)
+                let fds = PROCESSES[current()].fds;
+                Ok(descriptor::write(fds, fd, bytes).await? as i64)
             }
         }
         READ_KEY => {
             let mut byte = [0];
             unsafe {
-                match descriptor::read(&PROCESSES[current()].fds, 0, &mut byte)? {
+                let fds = PROCESSES[current()].fds;
+                match descriptor::read(fds, 0, &mut byte).await? {
                     0 => Err(INVALID),
                     _ => Ok(byte[0] as i64),
                 }
@@ -591,16 +648,19 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             let mut buffer = [0; FILE_CAPACITY];
             let len = usize::try_from(c).map_err(|_| TOO_LARGE)?.min(buffer.len());
             unsafe {
-                let process = &PROCESSES[current()];
-                process.space.check_write(b, len)?;
-                let len = descriptor::read(&process.fds, a, &mut buffer[..len])?;
-                process.space.write(b, &buffer[..len])?;
+                PROCESSES[current()].space.check_write(b, len)?;
+                let fds = PROCESSES[current()].fds;
+                let len = descriptor::read(fds, a, &mut buffer[..len]).await?;
+                PROCESSES[current()].space.write(b, &buffer[..len])?;
                 Ok(len as i64)
             }
         }
         FD_OPEN => {
             let path = read_text(a, b, &mut path_buffer)?;
-            unsafe { descriptor::open(&mut PROCESSES[current()].fds, path, c) }
+            let mut fds = unsafe { PROCESSES[current()].fds };
+            let result = descriptor::open(&mut fds, path, c).await;
+            unsafe { PROCESSES[current()].fds = fds };
+            result
         }
         FD_CLOSE => unsafe {
             descriptor::close(&mut PROCESSES[current()].fds, a)?;
@@ -615,7 +675,10 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             write_value(a, &pair)?;
             Ok(0)
         },
-        FD_SEEK => unsafe { descriptor::seek(&PROCESSES[current()].fds, a, b as i64, c) },
+        FD_SEEK => {
+            let fds = unsafe { PROCESSES[current()].fds };
+            descriptor::seek(fds, a, b as i64, c).await
+        }
         FD_CONSOLE => unsafe {
             Ok(i64::from(descriptor::console(
                 &PROCESSES[current()].fds,
@@ -645,22 +708,26 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             let path = read_text(a, b, &mut path_buffer)?;
             match frame.rax {
                 STAT => {
-                    let stat = fs::stat(path)?;
+                    let stat = fs::stat(path).await?;
                     write_value(c, &stat)?;
                 }
-                CHMOD => fs::chmod(path, c)?,
-                _ => fs::chown(
-                    path,
-                    Identity {
-                        uid: u32::try_from(c).map_err(|_| INVALID)?,
-                        gid: u32::try_from(d).map_err(|_| INVALID)?,
-                    },
-                )?,
+                CHMOD => fs::chmod(path, c).await?,
+                _ => {
+                    fs::chown(
+                        path,
+                        Identity {
+                            uid: u32::try_from(c).map_err(|_| INVALID)?,
+                            gid: u32::try_from(d).map_err(|_| INVALID)?,
+                        },
+                    )
+                    .await?
+                }
             }
             Ok(0)
         }
         FSTAT => {
-            let stat = unsafe { descriptor::stat(&PROCESSES[current()].fds, a)? };
+            let fds = unsafe { PROCESSES[current()].fds };
+            let stat = descriptor::stat(fds, a).await?;
             write_value(b, &stat)?;
             Ok(0)
         }
@@ -711,7 +778,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             } else {
                 None
             };
-            Ok(spawn_io(command, parent, stdio)? as i64)
+            Ok(spawn_io(command, parent, stdio).await? as i64)
         }
         WAIT => unsafe {
             let parent = PROCESSES[current()].pid;
@@ -820,7 +887,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
         }
         READ_DIR => {
             let path = read_text(a, b, &mut path_buffer)?;
-            if let Some(entry) = fs::read_dir(path, c as usize)? {
+            if let Some(entry) = fs::read_dir(path, c as usize).await? {
                 write_value(d, &entry)?;
                 Ok(1)
             } else {
@@ -831,7 +898,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             let path = read_text(a, b, &mut path_buffer)?;
             let mut data = [0; FILE_CAPACITY];
             let capacity = data.len().min(d as usize);
-            let length = fs::read(path, &mut data[..capacity])?;
+            let length = fs::read(path, &mut data[..capacity]).await?;
             unsafe {
                 PROCESSES[current()].space.write(c, &data[..length])?;
             }
@@ -883,20 +950,20 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
         },
         CREATE_FILE | MAKE_DIR => {
             let path = read_text(a, b, &mut path_buffer)?;
-            fs::create(path, frame.rax == MAKE_DIR)?;
+            fs::create(path, frame.rax == MAKE_DIR).await?;
             Ok(0)
         }
         HALT => {
             crate::access::admin()?;
             if crate::storage::info().mounted != 0 {
-                crate::storage::flush()?;
+                crate::storage::flush().await?;
             }
             log!("minik: halted\n");
             arch::poweroff()
         }
         FILE_LIMIT => {
             let path = read_text(a, b, &mut path_buffer)?;
-            Ok(fs::path_capacity(path)? as i64)
+            Ok(fs::path_capacity(path).await? as i64)
         }
         STORAGE_INFO => {
             write_value(a, &crate::storage::info())?;
@@ -904,7 +971,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
         }
         STORAGE_FLUSH => {
             crate::access::admin()?;
-            crate::storage::flush()?;
+            crate::storage::flush().await?;
             Ok(0)
         }
         WRITE_FILE => {
@@ -915,34 +982,35 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             unsafe {
                 PROCESSES[current()].space.read(c, data)?;
             }
-            fs::write(path, data)?;
+            fs::write(path, data).await?;
             Ok(length as i64)
         }
         PROCESS_INFO => unsafe {
             let process = PROCESSES
                 .iter()
-                .filter(|process| process.state != State::Free)
+                .filter(|process| !matches!(process.state, State::Free | State::Reserved))
                 .nth(a as usize);
             if let Some(process) = process {
-                let info =
-                    ProcessInfo {
-                        pid: process.pid,
-                        parent: process.parent,
-                        state: if process.state == State::Zombie {
-                            4
-                        } else if TASKS.iter().any(|t| {
-                            t.state == State::Running && PROCESSES[t.owner].pid == process.pid
-                        }) {
-                            2
-                        } else if TASKS.iter().any(|t| {
-                            t.state == State::Ready && PROCESSES[t.owner].pid == process.pid
-                        }) {
-                            1
-                        } else {
-                            3
-                        },
-                        name: process.name,
-                    };
+                let info = ProcessInfo {
+                    pid: process.pid,
+                    parent: process.parent,
+                    state: if process.state == State::Zombie {
+                        4
+                    } else if TASKS.iter().any(|t| {
+                        (t.state == State::Running || t.tid == job_identity())
+                            && PROCESSES[t.owner].pid == process.pid
+                    }) {
+                        2
+                    } else if TASKS
+                        .iter()
+                        .any(|t| t.state == State::Ready && PROCESSES[t.owner].pid == process.pid)
+                    {
+                        1
+                    } else {
+                        3
+                    },
+                    name: process.name,
+                };
                 write_value(b, &info)?;
                 Ok(1)
             } else {
@@ -964,7 +1032,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
         PING => {
             let destination = u32::try_from(a).map_err(|_| INVALID)?.to_be_bytes();
             let pid = unsafe { PROCESSES[current()].pid };
-            let reply = net::ping(destination, b, pid, d)?;
+            let reply = net::ping(destination, b, pid, d).await?;
             write_value(c, &reply)?;
             Ok(0)
         }
@@ -978,7 +1046,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             if frame.rax == SOCKET_BIND {
                 socket::bind(pid, a, peer)?;
             } else {
-                socket::connect(pid, a, peer, c)?;
+                socket::connect(pid, a, peer, c).await?;
             }
             Ok(0)
         }
@@ -992,14 +1060,14 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
                 unsafe {
                     PROCESSES[current()].space.read(request.buffer, data)?;
                 }
-                Ok(socket::send(pid, a, request.peer, data, request.timeout_ms)? as i64)
+                Ok(socket::send(pid, a, request.peer, data, request.timeout_ms).await? as i64)
             } else {
                 unsafe {
                     let space = &PROCESSES[current()].space;
                     space.check_write(b, size_of::<SocketIo>())?;
                     space.check_write(request.buffer, length)?;
                 }
-                let (length, peer) = socket::recv(pid, a, data, request.timeout_ms)?;
+                let (length, peer) = socket::recv(pid, a, data, request.timeout_ms).await?;
                 unsafe {
                     PROCESSES[current()]
                         .space
@@ -1013,7 +1081,7 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
         }
         SOCKET_CLOSE => {
             let pid = unsafe { PROCESSES[current()].pid };
-            socket::close(pid, a, b)?;
+            socket::close(pid, a, b).await?;
             Ok(0)
         }
         SOCKET_LISTEN => {
@@ -1064,19 +1132,35 @@ fn schedule() -> *const Frame {
                     task.deadline = 0;
                 }
             }
-            if let Some(next) = (1..=MAX_TASKS)
-                .map(|offset| (CURSORS[cpu] + offset) % MAX_TASKS)
-                .find(|&index| {
-                    TASKS[index].state == State::Ready
-                        && groups::ready(
-                            PROCESSES[TASKS[index].owner].space.group,
-                            crate::clock::micros(),
-                        )
-                })
-            {
+            net::poll();
+            let cursor = CURSORS[cpu];
+            let mut selected = None;
+            for offset in 1..=MAX_TASKS {
+                let index = (cursor + offset) % MAX_TASKS;
+                let owner = TASKS[index].owner;
+                if !matches!(TASKS[index].state, State::Ready | State::Kernel)
+                    || !groups::ready(PROCESSES[owner].space.group, crate::clock::micros())
+                {
+                    continue;
+                }
+                if TASKS[index].state == State::Kernel {
+                    if now < TASKS[index].poll_at
+                        || PROCESSES[owner].job != 0 && PROCESSES[owner].job != TASKS[index].tid
+                    {
+                        continue;
+                    }
+                    poll_job(index);
+                    CURSORS[cpu] = index;
+                    reap();
+                }
+                if TASKS[index].state == State::Ready && PROCESSES[owner].pending_exit.is_none() {
+                    selected = Some(index);
+                    break;
+                }
+            }
+            if let Some(next) = selected {
                 break next;
             }
-            net::poll();
             // No subsystem references or active user CR3 survive gate release.
             crate::smp::idle();
             reap();
@@ -1094,6 +1178,45 @@ fn schedule() -> *const Frame {
         }
         ptr::addr_of!(TASKS[next].frame)
     }
+}
+
+unsafe fn poll_job(index: usize) {
+    let cpu = crate::smp::cpu();
+    assert!(!CURRENT_TASKS.contains(&index), "leased syscall job");
+    CURRENT_TASKS[cpu] = index;
+    CURRENTS[cpu] = TASKS[index].owner;
+    RUN_STARTS[cpu] = Some(crate::clock::micros());
+    if !TASKS[index].job_started {
+        assert_eq!(PROCESSES[current()].job, 0);
+        PROCESSES[current()].job = TASKS[index].tid;
+        TASKS[index].job_started = true;
+        crate::jobs::install(index, syscall(TASKS[index].frame));
+    }
+    if let core::task::Poll::Ready(result) = crate::jobs::poll(index) {
+        PROCESSES[current()].job = 0;
+        TASKS[index].job_started = false;
+        let result = result.unwrap_or_else(|error| error);
+        let frame = TASKS[index].frame;
+        if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
+            TASKS[index].state = State::Blocked;
+            TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
+            TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE);
+            TASKS[index].frame.rip -= 2;
+        } else {
+            TASKS[index].frame.rax = result as u64;
+            if TASKS[index].state == State::Kernel {
+                TASKS[index].state = State::Ready;
+            }
+        }
+        if let Some(code) = PROCESSES[current()].pending_exit.take() {
+            finish(code);
+        }
+    } else {
+        TASKS[index].poll_at = crate::clock::millis() + 1;
+    }
+    charge_cpu(cpu, crate::clock::micros());
+    CURRENT_TASKS[cpu] = NO_TASK_INDEX;
+    CURRENTS[cpu] = MAX_PROCESSES;
 }
 
 unsafe fn reap() {
@@ -1176,19 +1299,12 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
         RUN_STARTS[crate::smp::cpu()] = Some(crate::clock::micros());
     }
     net::poll();
-    if frame.vector == 128 {
-        let result = syscall(frame).unwrap_or_else(|error| error);
+    if frame.vector == 128 && frame.rax == EXIT {
+        begin_exit(frame.rdi as u8 as i64);
+    } else if frame.vector == 128 {
         unsafe {
-            let task = &mut TASKS[current_task()];
-            if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
-                task.state = State::Blocked;
-                task.io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
-                task.io_write = matches!(frame.rax, WRITE | FD_WRITE);
-                // Retry the two-byte int 0x80 instruction with its original registers.
-                task.frame.rip -= 2;
-            } else {
-                task.frame.rax = result as u64;
-            }
+            TASKS[current_task()].state = State::Kernel;
+            TASKS[current_task()].poll_at = 0;
         }
     } else if !matches!(frame.vector, 32 | 33 | 255) {
         unsafe {
@@ -1200,7 +1316,7 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
                 arch::fault_address()
             );
         }
-        finish(128 + frame.vector as i64);
+        begin_exit(128 + frame.vector as i64);
     }
     unsafe {
         if TASKS[current_task()].state == State::Running {
@@ -1214,7 +1330,7 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
 }
 
 pub fn start() -> ! {
-    let pid = spawn("/bin/init", 0).expect("load /bin/init");
+    let pid = crate::jobs::boot(spawn("/bin/init", 0)).expect("load /bin/init");
     log!("minik: starting init pid={} in ring 3\n", pid);
     crate::smp::timer_init();
     crate::smp::start_aps();

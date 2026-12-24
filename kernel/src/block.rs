@@ -1,4 +1,4 @@
-//! One outstanding legacy virtio-blk request, polled with interrupts masked.
+//! One ordered legacy virtio-blk request, cooperatively polled under the gate.
 use crate::{
     clock,
     io::{inb, inl, inw, outb, outl, outw},
@@ -136,8 +136,8 @@ unsafe fn descriptor(
     (p.add(14) as *mut u16).write_volatile(next);
 }
 
-fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
-    unsafe {
+async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
+    let (used_address, expected, started) = unsafe {
         let device = DEVICE.as_mut().ok_or(DISK_MISSING)?;
         if device.failed {
             return Err(DISK_IO);
@@ -195,17 +195,36 @@ fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         (available.add(2) as *mut u16).write_volatile(device.available);
         fence(Ordering::SeqCst);
         outw(device.port + 16, 0);
-        let used = memory::direct(device.dma + device.used_offset);
-        let started = clock::millis();
-        while (used.add(2) as *const u16).read_volatile() == device.used {
-            if clock::millis() - started > 2000 {
+        (
+            device.dma + device.used_offset,
+            device.used,
+            clock::millis(),
+        )
+    };
+    // Even an immediately completed stream yields between bounded DMA requests.
+    crate::jobs::cooperate().await;
+    loop {
+        let pending = unsafe {
+            (memory::direct(used_address).add(2) as *const u16).read_volatile() == expected
+        };
+        if !pending {
+            break;
+        }
+        if clock::millis() - started > 2000 {
+            unsafe {
+                let device = DEVICE.as_mut().expect("submitted disk request");
                 // Never reuse DMA after an ambiguous completion.
                 device.failed = true;
                 outb(device.port + 18, 0x87);
-                return Err(TIMED_OUT);
             }
-            core::hint::spin_loop();
+            return Err(TIMED_OUT);
         }
+        crate::jobs::cooperate().await;
+    }
+    unsafe {
+        let device = DEVICE.as_mut().expect("submitted disk request");
+        let used = memory::direct(used_address);
+        let status = memory::direct(device.dma + STATUS);
         fence(Ordering::SeqCst);
         let id = (used.add(4 + 8 * (device.used as usize % device.queue_size)) as *const u32)
             .read_volatile();
@@ -229,12 +248,12 @@ fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
     }
 }
 
-pub fn read(sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
-    request(0, sector, bytes)
+pub async fn read(sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
+    request(0, sector, bytes).await
 }
-pub fn write(sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
-    request(1, sector, bytes)
+pub async fn write(sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
+    request(1, sector, bytes).await
 }
-pub fn flush() -> Result<(), i64> {
-    request(4, 0, &mut [])
+pub async fn flush() -> Result<(), i64> {
+    request(4, 0, &mut []).await
 }

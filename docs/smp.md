@@ -1,8 +1,10 @@
 # SMP foundation
 
 Minik runs parallel native user tasks on 1, 2 or 4 QEMU x86_64 CPUs with
-128 MiB. This milestone deliberately keeps a global kernel gate. It is not
-the later I/O concurrency milestone, a preemptible kernel, NUMA-aware
+128 MiB. The SMP foundation deliberately keeps a global kernel gate;
+the dependent [cooperative I/O implementation](io-concurrency.md) retains
+that gate for bounded job polls rather than whole waiting syscalls.
+Neither milestone is a preemptible kernel, NUMA-aware
 scheduling/allocation, CPU affinity, hotplug or physical-hardware support.
 
 ## Configuration and compatibility
@@ -182,11 +184,11 @@ re-sign or replace the published repository or production trust pin.
 
 ## Contract for the dependent I/O milestone
 
-The gate still covers **all** descriptor, filesystem, socket, network and
-virtio calls. Drivers remain synchronous/polled. During a long operation,
-other CPUs can execute user instructions only until the next trap; they
-then park behind the gate. CPU count and AP boot messages do not remove
-that stall, and this milestone does not claim otherwise.
+At the original SMP foundation checkpoint, the gate covered **whole**
+descriptor, filesystem, socket, network and virtio calls, including long
+polling waits. CPU count alone did not remove the resulting syscall stall.
+The dependent implementation uses owned pinned jobs and explicit domain
+leases; see [ownership, retirement and scheduling contracts](io-concurrency.md).
 
 Do not release the gate around an existing call that holds Rust references
 to a process, descriptor table, socket, filesystem node, DMA buffer or

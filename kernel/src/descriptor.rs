@@ -31,6 +31,12 @@ const FREE: Description = Description {
     locked: false,
 };
 static mut DESCRIPTIONS: [Description; MAX_DESCRIPTIONS] = [FREE; MAX_DESCRIPTIONS];
+static mut LOCKS: [crate::jobs::Mutex; MAX_DESCRIPTIONS] =
+    [const { crate::jobs::Mutex::NEW }; MAX_DESCRIPTIONS];
+
+async fn lease(id: usize) -> crate::jobs::Guard {
+    unsafe { crate::jobs::acquire(core::ptr::addr_of_mut!(LOCKS[id])).await }
+}
 
 struct Pipe {
     used: bool,
@@ -164,10 +170,10 @@ pub fn dup2(table: &mut Table, from: u64, to: u64) -> Result<i64, i64> {
     Ok(to as i64)
 }
 
-pub fn open(table: &mut Table, path: &str, flags: u64) -> Result<i64, i64> {
+pub async fn open(table: &mut Table, path: &str, flags: u64) -> Result<i64, i64> {
     let fd = slot(table)?;
     let description = allocate(Kind::Console, flags)?;
-    match fs::open(path, flags) {
+    match fs::open(path, flags).await {
         Ok(node) => unsafe {
             DESCRIPTIONS[description].kind = Kind::File(node);
             table[fd] = description;
@@ -213,9 +219,9 @@ pub fn console(table: &Table, fd: u64) -> Result<bool, i64> {
     Ok(unsafe { matches!(DESCRIPTIONS[id(table, fd)?].kind, Kind::Console) })
 }
 
-pub fn stat(table: &Table, fd: u64) -> Result<FileStat, i64> {
-    match unsafe { DESCRIPTIONS[id(table, fd)?].kind } {
-        Kind::File(node) => fs::stat_node(node),
+pub async fn stat(table: Table, fd: u64) -> Result<FileStat, i64> {
+    match unsafe { DESCRIPTIONS[id(&table, fd)?].kind } {
+        Kind::File(node) => fs::stat_node(node).await,
         _ => Err(INVALID),
     }
 }
@@ -275,10 +281,11 @@ pub fn ready(table: &Table, fd: u64, writing: bool) -> bool {
     }
 }
 
-pub fn read(table: &Table, fd: u64, output: &mut [u8]) -> Result<usize, i64> {
-    let id = id(table, fd)?;
+pub async fn read(table: Table, fd: u64, output: &mut [u8]) -> Result<usize, i64> {
+    let id = id(&table, fd)?;
+    let _lease = lease(id).await;
     unsafe {
-        let d = &mut DESCRIPTIONS[id];
+        let d = DESCRIPTIONS[id];
         if d.flags & OPEN_READ == 0 {
             return Err(BAD_FD);
         }
@@ -292,8 +299,8 @@ pub fn read(table: &Table, fd: u64, output: &mut [u8]) -> Result<usize, i64> {
                 Ok(1)
             }
             Kind::File(node) => {
-                let len = fs::read_at(node, d.offset, output)?;
-                d.offset += len;
+                let len = fs::read_at(node, d.offset, output).await?;
+                DESCRIPTIONS[id].offset += len;
                 Ok(len)
             }
             Kind::Pipe(index, _) => {
@@ -313,10 +320,11 @@ pub fn read(table: &Table, fd: u64, output: &mut [u8]) -> Result<usize, i64> {
     }
 }
 
-pub fn write(table: &Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
-    let id = id(table, fd)?;
+pub async fn write(table: Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
+    let id = id(&table, fd)?;
+    let _lease = lease(id).await;
     unsafe {
-        let d = &mut DESCRIPTIONS[id];
+        let d = DESCRIPTIONS[id];
         if d.flags & OPEN_WRITE == 0 {
             return Err(BAD_FD);
         }
@@ -329,13 +337,14 @@ pub fn write(table: &Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
                 Ok(bytes.len())
             }
             Kind::File(node) => {
+                let _storage = fs::file_lease(node).await;
                 let offset = if d.flags & OPEN_APPEND != 0 {
-                    fs::size(node)?
+                    fs::size(node).await?
                 } else {
                     d.offset
                 };
-                let len = fs::write_at(node, offset, bytes)?;
-                d.offset = offset + len;
+                let len = fs::write_at(node, offset, bytes).await?;
+                DESCRIPTIONS[id].offset = offset + len;
                 Ok(len)
             }
             Kind::Pipe(index, _) => {
@@ -357,16 +366,18 @@ pub fn write(table: &Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
     }
 }
 
-pub fn seek(table: &Table, fd: u64, offset: i64, whence: u64) -> Result<i64, i64> {
+pub async fn seek(table: Table, fd: u64, offset: i64, whence: u64) -> Result<i64, i64> {
+    let id = id(&table, fd)?;
+    let _lease = lease(id).await;
     unsafe {
-        let d = &mut DESCRIPTIONS[id(table, fd)?];
+        let d = DESCRIPTIONS[id];
         let Kind::File(node) = d.kind else {
             return Err(INVALID);
         };
         let base = match whence {
             0 => 0,
             1 => d.offset,
-            2 => fs::size(node)?,
+            2 => fs::size(node).await?,
             _ => return Err(INVALID),
         };
         let position = (base as i64).checked_add(offset).ok_or(INVALID)?;
@@ -374,10 +385,10 @@ pub fn seek(table: &Table, fd: u64, offset: i64, whence: u64) -> Result<i64, i64
             return Err(INVALID);
         }
         // Bound positions so offset arithmetic cannot overflow, including on embedded ELFs.
-        if position as u64 > fs::capacity(node)? as u64 {
+        if position as u64 > fs::capacity(node).await? as u64 {
             return Err(TOO_LARGE);
         }
-        d.offset = position as usize;
+        DESCRIPTIONS[id].offset = position as usize;
         Ok(position)
     }
 }

@@ -17,6 +17,31 @@ const MAGIC: &[u8; 8] = b"MINIKFS\0";
 static mut IMAGE: [u8; BYTES] = [0; BYTES];
 static mut MOUNTED: bool = false;
 static mut ERROR: i64 = FS_UNMOUNTED;
+static mut LOCK: crate::jobs::Mutex = crate::jobs::Mutex::NEW;
+static mut SNAPSHOT: StorageInfo = StorageInfo {
+    sectors: 0,
+    mounted: 0,
+    readonly: 0,
+    used_nodes: 0,
+    total_nodes: NODES as u64,
+    file_capacity: FILE_CAPACITY as u64,
+    generation: 0,
+    error: FS_UNMOUNTED,
+};
+
+pub struct Lease(crate::jobs::Guard);
+
+pub async fn lease() -> Lease {
+    Lease(unsafe { crate::jobs::acquire(core::ptr::addr_of_mut!(LOCK)).await })
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if self.0.outermost() {
+            unsafe { SNAPSHOT = snapshot() };
+        }
+    }
+}
 
 unsafe fn version() -> u32 {
     get32(&IMAGE, 8)
@@ -52,7 +77,8 @@ fn extend_checksum(sum: u64, bytes: &[u8]) -> u64 {
         (sum ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
     })
 }
-pub fn capacity() -> Result<usize, i64> {
+pub async fn capacity() -> Result<usize, i64> {
+    let _lease = lease().await;
     check()?;
     Ok(capacity_value())
 }
@@ -64,7 +90,7 @@ fn capacity_value() -> usize {
     }
 }
 
-fn extent_read(index: usize, offset: usize, output: &mut [u8]) -> Result<(), i64> {
+async fn extent_read(index: usize, offset: usize, output: &mut [u8]) -> Result<(), i64> {
     let mut sector = [0; 512];
     let mut copied = 0;
     while copied < output.len() {
@@ -72,10 +98,13 @@ fn extent_read(index: usize, offset: usize, output: &mut [u8]) -> Result<(), i64
         if address % 512 == 0 && output.len() - copied >= 512 {
             let count = ((output.len() - copied).min(4096) / 512) * 512;
             block::read((address / 512) as u64, &mut output[copied..copied + count])
+                .await
                 .map_err(fail)?;
             copied += count;
         } else {
-            block::read((address / 512) as u64, &mut sector).map_err(fail)?;
+            block::read((address / 512) as u64, &mut sector)
+                .await
+                .map_err(fail)?;
             let start = address % 512;
             let count = (512 - start).min(output.len() - copied);
             output[copied..copied + count].copy_from_slice(&sector[start..start + count]);
@@ -85,7 +114,7 @@ fn extent_read(index: usize, offset: usize, output: &mut [u8]) -> Result<(), i64
     Ok(())
 }
 
-fn extent_write(index: usize, offset: usize, bytes: &[u8]) -> Result<(), i64> {
+async fn extent_write(index: usize, offset: usize, bytes: &[u8]) -> Result<(), i64> {
     let mut sector = [0; 512];
     let mut copied = 0;
     while copied < bytes.len() {
@@ -93,21 +122,25 @@ fn extent_write(index: usize, offset: usize, bytes: &[u8]) -> Result<(), i64> {
         let start = address % 512;
         let count = (512 - start).min(bytes.len() - copied);
         if start != 0 || count != 512 {
-            block::read((address / 512) as u64, &mut sector).map_err(fail)?;
+            block::read((address / 512) as u64, &mut sector)
+                .await
+                .map_err(fail)?;
         }
         sector[start..start + count].copy_from_slice(&bytes[copied..copied + count]);
-        block::write((address / 512) as u64, &mut sector).map_err(fail)?;
+        block::write((address / 512) as u64, &mut sector)
+            .await
+            .map_err(fail)?;
         copied += count;
     }
     Ok(())
 }
 
-fn extent_checksum(index: usize, length: usize) -> Result<u64, i64> {
+async fn extent_checksum(index: usize, length: usize) -> Result<u64, i64> {
     let mut bytes = [0; 4096];
     let mut sum = checksum(&[]);
     for offset in (0..length).step_by(bytes.len()) {
         let count = bytes.len().min(length - offset);
-        extent_read(index, offset, &mut bytes[..count])?;
+        extent_read(index, offset, &mut bytes[..count]).await?;
         sum = extend_checksum(sum, &bytes[..count]);
     }
     Ok(sum)
@@ -126,7 +159,7 @@ unsafe fn name(index: usize) -> &'static [u8] {
     &node[8..8 + node[1] as usize]
 }
 
-fn validate_image() -> Result<(), i64> {
+async fn validate_image() -> Result<(), i64> {
     unsafe {
         if &IMAGE[..8] != MAGIC {
             return Err(FS_CORRUPT);
@@ -190,7 +223,7 @@ fn validate_image() -> Result<(), i64> {
             }
             if large
                 && (if node[0] == 1 {
-                    get64(node, 56) != extent_checksum(index, length)?
+                    get64(node, 56) != extent_checksum(index, length).await?
                 } else {
                     get64(node, 56) != 0
                 })
@@ -270,47 +303,49 @@ fn fail(error: i64) -> i64 {
     error
 }
 
-fn commit() -> Result<(), i64> {
+async fn commit() -> Result<(), i64> {
     let (_, readonly) = block::info()?;
     if readonly {
         return Err(READ_ONLY);
     }
-    let result = (|| {
+    let result = async {
         unsafe {
             let generation = get64(&IMAGE, 32)
                 .checked_add(1)
                 .filter(|&value| value < u64::MAX)
                 .ok_or(FS_CORRUPT)?;
             put32(&mut IMAGE, 28, 0);
-            block::write(0, &mut IMAGE[..512])?;
-            block::flush()?;
+            block::write(0, &mut IMAGE[..512]).await?;
+            block::flush().await?;
             let bytes = if version() == 3 { METADATA } else { BYTES };
             for offset in (512..bytes).step_by(4096) {
                 let end = (offset + 4096).min(bytes);
-                block::write((offset / 512) as u64, &mut IMAGE[offset..end])?;
+                block::write((offset / 512) as u64, &mut IMAGE[offset..end]).await?;
             }
-            block::flush()?;
+            block::flush().await?;
             let sum = checksum(&IMAGE[512..bytes]);
             put64(&mut IMAGE, 32, generation);
             put64(&mut IMAGE, 40, sum);
             put32(&mut IMAGE, 28, 1);
-            block::write(0, &mut IMAGE[..512])?;
-            block::flush()?;
+            block::write(0, &mut IMAGE[..512]).await?;
+            block::flush().await?;
         }
         Ok(())
-    })();
+    }
+    .await;
     result.map_err(fail)
 }
 
-pub fn init() {
-    let result = (|| {
+pub async fn init() {
+    let _lease = lease().await;
+    let result = async {
         block::init()?;
         let (sectors, readonly) = block::info()?;
         if sectors < SECTORS {
             return Err(FS_CORRUPT);
         }
         unsafe {
-            block::read(0, &mut IMAGE[..512])?;
+            block::read(0, &mut IMAGE[..512]).await?;
             let fresh = &IMAGE[..8] == b"MINIKNEW";
             let large = if fresh {
                 sectors >= LARGE_SECTORS
@@ -323,7 +358,7 @@ pub fn init() {
             let bytes = if large { METADATA } else { BYTES };
             for offset in (512..bytes).step_by(4096) {
                 let end = (offset + 4096).min(bytes);
-                block::read((offset / 512) as u64, &mut IMAGE[offset..end])?;
+                block::read((offset / 512) as u64, &mut IMAGE[offset..end]).await?;
             }
             if fresh {
                 if IMAGE[8..bytes].iter().any(|&b| b != 0) {
@@ -332,7 +367,7 @@ pub fn init() {
                 if large {
                     let mut buffer = [0; 4096];
                     for sector in (METADATA as u64 / 512..LARGE_SECTORS).step_by(8) {
-                        block::read(sector, &mut buffer)?;
+                        block::read(sector, &mut buffer).await?;
                         if buffer.iter().any(|&b| b != 0) {
                             return Err(FS_CORRUPT);
                         }
@@ -365,10 +400,10 @@ pub fn init() {
                 );
                 record_mut(0)[0] = 2;
                 set_attributes(0, crate::access::ROOT, 0o755);
-                commit()?;
+                commit().await?;
                 crate::log!("minikfs: explicitly provisioned new image\n");
             }
-            validate_image()?;
+            validate_image().await?;
             if version() == 1 {
                 crate::log!("minikfs: legacy v1 is read-only; stop guest and use tools/upgrade-image.py SOURCE NEW_OUTPUT (source retained)\n");
             }
@@ -386,13 +421,17 @@ pub fn init() {
             }
         );
         Ok(())
-    })();
+    }.await;
     if let Err(error) = result {
         fail(error);
     }
 }
 
 pub fn info() -> StorageInfo {
+    unsafe { SNAPSHOT }
+}
+
+fn snapshot() -> StorageInfo {
     let (sectors, readonly) = block::info().unwrap_or((0, false));
     unsafe {
         StorageInfo {
@@ -412,12 +451,14 @@ pub fn info() -> StorageInfo {
     }
 }
 
-pub fn flush() -> Result<(), i64> {
+pub async fn flush() -> Result<(), i64> {
+    let _lease = lease().await;
     check()?;
-    block::flush().map_err(fail)
+    block::flush().await.map_err(fail)
 }
 
-pub fn lookup(path: &str) -> Result<usize, i64> {
+pub async fn lookup(path: &str) -> Result<usize, i64> {
+    let _lease = lease().await;
     check()?;
     let relative = path.strip_prefix("/data").ok_or(INVALID)?;
     if !relative.is_empty() && !relative.starts_with('/') {
@@ -429,7 +470,7 @@ pub fn lookup(path: &str) -> Result<usize, i64> {
             if record(current)[0] != 2 {
                 return Err(NOT_DIR);
             }
-            crate::access::check(&stat(current)?, 1)?;
+            crate::access::check(&stat(current).await?, 1)?;
             current = (1..NODES)
                 .find(|&index| {
                     record(index)[0] != 0
@@ -442,20 +483,21 @@ pub fn lookup(path: &str) -> Result<usize, i64> {
     Ok(current)
 }
 
-pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
-    match lookup(path) {
+pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
+    let _lease = lease().await;
+    match lookup(path).await {
         Ok(_) => return Err(EXISTS),
         Err(NOT_FOUND) => {}
         Err(error) => return Err(error),
     }
-    writable()?;
+    writable().await?;
     let (path, filename) = path.rsplit_once('/').ok_or(INVALID)?;
-    let parent_index = lookup(path)?;
+    let parent_index = lookup(path).await?;
     unsafe {
         if record(parent_index)[0] != 2 {
             return Err(NOT_DIR);
         }
-        crate::access::check(&stat(parent_index)?, 3)?;
+        crate::access::check(&stat(parent_index).await?, 3)?;
         let index = (1..NODES).find(|&i| record(i)[0] == 0).ok_or(DISK_FULL)?;
         let node = record_mut(index);
         node[0] = if directory { 2 } else { 1 };
@@ -470,18 +512,19 @@ pub fn create(path: &str, directory: bool) -> Result<usize, i64> {
             crate::process::identity(),
             if directory { 0o755 } else { 0o644 },
         );
-        commit()?;
+        commit().await?;
         Ok(index)
     }
 }
 
-pub fn read_dir(path: &str, ordinal: usize) -> Result<Option<DirectoryEntry>, i64> {
-    let index = lookup(path)?;
+pub async fn read_dir(path: &str, ordinal: usize) -> Result<Option<DirectoryEntry>, i64> {
+    let _lease = lease().await;
+    let index = lookup(path).await?;
     unsafe {
         if record(index)[0] != 2 {
             return Err(NOT_DIR);
         }
-        crate::access::check(&stat(index)?, 5)?;
+        crate::access::check(&stat(index).await?, 5)?;
         Ok((1..NODES)
             .filter(|&i| record(i)[0] != 0 && parent(i) == index)
             .nth(ordinal)
@@ -495,7 +538,8 @@ pub fn read_dir(path: &str, ordinal: usize) -> Result<Option<DirectoryEntry>, i6
     }
 }
 
-pub fn size(index: usize) -> Result<usize, i64> {
+pub async fn size(index: usize) -> Result<usize, i64> {
+    let _lease = lease().await;
     check()?;
     unsafe {
         if index >= NODES || record(index)[0] == 0 {
@@ -508,12 +552,13 @@ pub fn size(index: usize) -> Result<usize, i64> {
     }
 }
 
-pub fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, i64> {
-    let len = size(index)?;
+pub async fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, i64> {
+    let _lease = lease().await;
+    let len = size(index).await?;
     let count = output.len().min(len.saturating_sub(offset));
     if count != 0 {
         if unsafe { version() } == 3 {
-            extent_read(index, offset, &mut output[..count])?;
+            extent_read(index, offset, &mut output[..count]).await?;
             return Ok(count);
         }
         unsafe {
@@ -524,49 +569,51 @@ pub fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, 
     Ok(count)
 }
 
-pub fn write_at(index: usize, offset: usize, bytes: &[u8]) -> Result<usize, i64> {
-    let old_len = size(index)?;
-    writable()?;
+pub async fn write_at(index: usize, offset: usize, bytes: &[u8]) -> Result<usize, i64> {
+    let _lease = lease().await;
+    let old_len = size(index).await?;
+    writable().await?;
     if bytes.is_empty() {
         return Ok(0);
     }
-    let capacity = capacity()?;
+    let capacity = capacity().await?;
     if offset >= capacity {
         return Err(TOO_LARGE);
     }
     let length = bytes.len().min(capacity - offset);
     let end = offset + length;
     if unsafe { version() } == 3 {
-        begin_data()?;
+        begin_data().await?;
         let mut sum = unsafe { get64(record(index), 56) };
         let zeros = [0; 4096];
         for gap in (old_len..offset).step_by(zeros.len()) {
             let count = zeros.len().min(offset - gap);
-            extent_write(index, gap, &zeros[..count])?;
+            extent_write(index, gap, &zeros[..count]).await?;
             sum = extend_checksum(sum, &zeros[..count]);
         }
-        extent_write(index, offset, &bytes[..length])?;
+        extent_write(index, offset, &bytes[..length]).await?;
         sum = if offset >= old_len {
             extend_checksum(sum, &bytes[..length])
         } else {
-            extent_checksum(index, old_len.max(end))?
+            extent_checksum(index, old_len.max(end)).await?
         };
         unsafe {
             put32(record_mut(index), 4, old_len.max(end) as u32);
             put64(record_mut(index), 56, sum);
         }
-        commit()?;
+        commit().await?;
         return Ok(length);
     }
     unsafe {
         IMAGE[DATA + index * FILE_CAPACITY + offset..][..length].copy_from_slice(&bytes[..length]);
         put32(record_mut(index), 4, old_len.max(end) as u32);
     }
-    commit()?;
+    commit().await?;
     Ok(length)
 }
 
-pub fn writable() -> Result<(), i64> {
+pub async fn writable() -> Result<(), i64> {
+    let _lease = lease().await;
     check()?;
     if block::info()?.1 || unsafe { version() } == 1 {
         Err(READ_ONLY)
@@ -575,7 +622,8 @@ pub fn writable() -> Result<(), i64> {
     }
 }
 
-pub fn stat(index: usize) -> Result<FileStat, i64> {
+pub async fn stat(index: usize) -> Result<FileStat, i64> {
+    let _lease = lease().await;
     check()?;
     unsafe {
         if index >= NODES || record(index)[0] == 0 {
@@ -599,27 +647,29 @@ pub fn stat(index: usize) -> Result<FileStat, i64> {
     }
 }
 
-pub fn metadata(index: usize, identity: Identity, mode: u64) -> Result<(), i64> {
-    stat(index)?;
+pub async fn metadata(index: usize, identity: Identity, mode: u64) -> Result<(), i64> {
+    let _lease = lease().await;
+    stat(index).await?;
     crate::access::mode(mode)?;
-    writable()?;
+    writable().await?;
     unsafe { set_attributes(index, identity, mode) };
-    commit()
+    commit().await
 }
-pub fn write(index: usize, bytes: &[u8]) -> Result<(), i64> {
-    size(index)?;
-    if bytes.len() > capacity()? {
+pub async fn write(index: usize, bytes: &[u8]) -> Result<(), i64> {
+    let _lease = lease().await;
+    size(index).await?;
+    if bytes.len() > capacity().await? {
         return Err(TOO_LARGE);
     }
-    writable()?;
+    writable().await?;
     if unsafe { version() } == 3 {
-        begin_data()?;
-        extent_write(index, 0, bytes)?;
+        begin_data().await?;
+        extent_write(index, 0, bytes).await?;
         unsafe {
             put32(record_mut(index), 4, bytes.len() as u32);
             put64(record_mut(index), 56, checksum(bytes));
         }
-        return commit();
+        return commit().await;
     }
     unsafe {
         let data = &mut IMAGE[DATA + index * FILE_CAPACITY..DATA + (index + 1) * FILE_CAPACITY];
@@ -628,16 +678,16 @@ pub fn write(index: usize, bytes: &[u8]) -> Result<(), i64> {
         put32(record_mut(index), 4, bytes.len() as u32);
     }
 
-    commit()
+    commit().await
 }
 
-fn begin_data() -> Result<(), i64> {
+async fn begin_data() -> Result<(), i64> {
     unsafe {
         if get64(&IMAGE, 32) >= u64::MAX - 1 {
             return Err(fail(FS_CORRUPT));
         }
         put32(&mut IMAGE, 28, 0);
-        block::write(0, &mut IMAGE[..512]).map_err(fail)?;
+        block::write(0, &mut IMAGE[..512]).await.map_err(fail)?;
     }
-    block::flush().map_err(fail)
+    block::flush().await.map_err(fail)
 }

@@ -340,7 +340,7 @@ pub fn tick() {
     }
 }
 
-fn wait_ack(i: usize) -> Result<(), i64> {
+async fn wait_ack(i: usize) -> Result<(), i64> {
     loop {
         net::poll();
         unsafe {
@@ -352,11 +352,16 @@ fn wait_ack(i: usize) -> Result<(), i64> {
                 return Ok(());
             }
         }
-        core::hint::spin_loop();
+        crate::jobs::cooperate().await;
     }
 }
 
-pub fn connect(owner: u64, handle: u64, peer: SocketAddress, timeout_ms: u64) -> Result<(), i64> {
+pub async fn connect(
+    owner: u64,
+    handle: u64,
+    peer: SocketAddress,
+    timeout_ms: u64,
+) -> Result<(), i64> {
     let i = index(owner, handle)?;
     valid_peer(peer)?;
     timeout(timeout_ms)?;
@@ -372,7 +377,7 @@ pub fn connect(owner: u64, handle: u64, peer: SocketAddress, timeout_ms: u64) ->
             return Err(INVALID);
         }
     }
-    let hardware = net::resolve(peer.address, timeout_ms)?;
+    let hardware = net::resolve(peer.address, timeout_ms).await?;
     unsafe {
         let s = &mut SOCKETS[i];
         s.peer = peer;
@@ -389,10 +394,10 @@ pub fn connect(owner: u64, handle: u64, peer: SocketAddress, timeout_ms: u64) ->
         s.send_unacked = s.send_next;
     }
     queue(i, SYN, &[], clock::millis() + timeout_ms)?;
-    wait_ack(i)
+    wait_ack(i).await
 }
 
-pub fn send(
+pub async fn send(
     owner: u64,
     handle: u64,
     peer: SocketAddress,
@@ -412,7 +417,7 @@ pub fn send(
             peer
         };
         valid_peer(peer)?;
-        let hardware = net::resolve(peer.address, timeout_ms.max(1))?;
+        let hardware = net::resolve(peer.address, timeout_ms.max(1)).await?;
         let mut packet = [0; 8 + MAX_DATAGRAM];
         put_word(&mut packet, 0, unsafe { SOCKETS[i].port });
         put_word(&mut packet, 2, peer.port);
@@ -455,11 +460,11 @@ pub fn send(
             return if sent == 0 { Err(TIMED_OUT) } else { Ok(sent) };
         }
         if size == 0 {
-            core::hint::spin_loop();
+            crate::jobs::cooperate().await;
             continue;
         }
         queue(i, PSH | ACK, &bytes[sent..sent + size], deadline)?;
-        match wait_ack(i) {
+        match wait_ack(i).await {
             Ok(()) => sent += size,
             Err(error) => return if sent == 0 { Err(error) } else { Ok(sent) },
         }
@@ -467,7 +472,7 @@ pub fn send(
     Ok(sent)
 }
 
-pub fn recv(
+pub async fn recv(
     owner: u64,
     handle: u64,
     output: &mut [u8],
@@ -525,7 +530,7 @@ pub fn recv(
             return Err(TIMED_OUT);
         }
         net::poll();
-        core::hint::spin_loop();
+        crate::jobs::cooperate().await;
     }
 }
 
@@ -553,7 +558,7 @@ fn abort(i: usize) {
     }
 }
 
-pub fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> {
+pub async fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> {
     let i = index(owner, handle)?;
     timeout(timeout_ms)?;
     if timeout_ms == 0 || unsafe { SOCKETS[i].backlog != 0 } {
@@ -567,10 +572,10 @@ pub fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> {
         s.kind == TCP && s.connected && s.error.is_none()
     };
     let result = if orderly {
-        (|| {
+        async {
             let deadline = clock::millis() + timeout_ms;
             queue(i, FIN | ACK, &[], deadline)?;
-            wait_ack(i)?;
+            wait_ack(i).await?;
             loop {
                 net::poll();
                 unsafe {
@@ -584,8 +589,10 @@ pub fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> {
                 if clock::millis() >= deadline {
                     return Err(TIMED_OUT);
                 }
+                crate::jobs::cooperate().await;
             }
-        })()
+        }
+        .await
     } else {
         Ok(())
     };
