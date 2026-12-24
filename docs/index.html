@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Minik is a small x86_64 operating system written in Rust. Explore native threads, persistent files, permissions and quotas, Python, HTTPS browsing, and native Snake and Minesweeper.">
+  <meta name="description" content="Minik is a small x86_64 OS written in Rust. Explore native threads, persistent executables, signed app packages, Python, HTTPS browsing, and native terminal games.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08090a">
   <title>Minik — Small kernel. Real foundations.</title>
@@ -27,7 +27,7 @@
       <h1 id="hero-title">Small kernel.<br><span>Real foundations.</span></h1>
       <p class="hero-copy">An operating system, built to be understood.<br>A Rust kernel, isolated processes, your own shell.<br>From a bootable image to a real packet on the wire.</p>
       <div class="hero-actions"><a class="button primary" href="#start">Boot Minik <span aria-hidden="true">→</span></a><a class="text-link" href="guide.html">Explore the architecture <span aria-hidden="true">↗</span></a></div>
-      <div class="hero-meta"><span>Rust / no_std</span><span>x86_64</span><span>60 system calls</span><span>Zero external Rust crates</span></div>
+      <div class="hero-meta"><span>Rust / no_std</span><span>x86_64</span><span>62 system calls</span><span>Zero external Rust crates</span></div>
       <figure class="console">
         <div class="console-bar"><div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div><span>minik / serial console</span><span class="console-tag">QEMU</span></div>
         <div class="console-tabs" role="tablist" aria-label="Recorded terminal output">
@@ -49,11 +49,11 @@
 
 <span class="output-bright">MINIK 0.1 | Rust x86_64</span>
 network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2
-memory: 6433 usable pages, 6428 free (4 KiB/page)
+memory: 29814 usable pages, 29809 free (4 KiB/page)
 ramfs: /bin /etc /tmp mounted
-disk: virtio-blk 261 sectors, read/write, flush
+disk: virtio-blk 131078 sectors, read/write, flush
 minikfs: explicitly provisioned new image
-minikfs: /data mounted (v2, 32 nodes, 4096 bytes/file, synchronous)
+minikfs: /data mounted (v3, 32 nodes, 2097152 bytes/file, synchronous)
 minik: starting init pid=1 in ring 3
 init: pid 1 ready; launching /bin/sh
 
@@ -93,19 +93,19 @@ red
 <span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
           </div>
           <div id="panel-disk" role="tabpanel" aria-labelledby="tab-disk" tabindex="0" hidden>
-            <p class="console-note">Our MinikFS and virtio-blk driver keep /data on a named virtual disk; /tmp remains ephemeral. <a href="guide.html#filesystem">Understand persistence →</a></p>
-            <pre><code><span class="prompt">minik&gt;</span> write /data/hello.txt hello-from-disk
-<span class="prompt">minik&gt;</span> write /data/demo.py print('persistent-script', 6 * 7)
-<span class="prompt">minik&gt;</span> python /data/demo.py
-persistent-script 42
-<span class="prompt">minik&gt;</span> disk flush
-disk: flush complete
+            <p class="console-note">MinikFS v3 streams files up to 2 MiB. Copy a real native ELF to disk, then execute that exact file, not a built-in fallback. <a href="guide.html#filesystem">Understand persistence →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> python -c s=open('/bin/cat','rb'); d=open('/data/cat','wb'); print('copied',d.write(s.read())); d.close(); s.close()
+copied 21328
+<span class="prompt">minik&gt;</span> control chmod 755 /data/cat
+<span class="prompt">minik&gt;</span> echo loaded-from-disk &gt; /data/message
+<span class="prompt">minik&gt;</span> /data/cat /data/message
+<span class="output-bright">loaded-from-disk</span>
+<span class="prompt">minik&gt;</span> control stat /data/cat
+node=65 kind=0 size=21328 uid=0 gid=0 mode=755
 <span class="prompt">minik&gt;</span> halt</code></pre>
             <p class="console-note">After a separate QEMU boot using the same disk image:</p>
-            <pre><code><span class="prompt">minik&gt;</span> cat /data/hello.txt
-<span class="output-bright">hello-from-disk</span>
-<span class="prompt">minik&gt;</span> python /data/demo.py
-persistent-script 42
+            <pre><code><span class="prompt">minik&gt;</span> /data/cat /data/message
+<span class="output-bright">loaded-from-disk</span>
 <span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
           </div>
           <div id="panel-control" role="tabpanel" aria-labelledby="tab-control" tabindex="0" hidden>
@@ -188,17 +188,17 @@ DIR          0 mathdemo
 Read-only explorer | 80x24 minimum | no automatic refresh or resize</code></pre>
           </div>
           <div id="panel-games" role="tabpanel" aria-labelledby="tab-games" tabindex="0" hidden>
-            <p class="console-note">Native Rust games using the same terminal as our browser and explorer. Arrows/WASD move, r restarts, and q/Ctrl-C quits. Minesweeper's first reveal is safe. <a href="guide.html#games">Game controls and limits →</a></p>
+            <p class="console-note">Three separate native executables: snake, mines, and local two-player connect4. They share terminal support, not a multiplexed games binary. r restarts and q/Ctrl-C quits. <a href="guide.html#games">Game controls and limits →</a></p>
             <div class="console-games">
               <div>
                 <p class="console-note">Snake, paused with p after starting.</p>
-                <pre><code><span class="prompt">minik&gt;</span> games snake
+                <pre><code><span class="prompt">minik&gt;</span> snake
 <span class="output-bright">MINIK SNAKE | Score: 0 | Paused</span>
 Arrows/WASD: turn | p/Space: pause | r: restart | q/Ctrl-C: quit
 +------------------------+
 |                        |
 |                        |
-|             *          |
+|                        |
 |                        |
 |                        |
 |                        |
@@ -209,19 +209,19 @@ Arrows/WASD: turn | p/Space: pause | r: restart | q/Ctrl-C: quit
 |                        |
 |                        |
 |                        |
-|                        |
+|                       *|
 +------------------------+
 180 ms per step | walls are fatal | 80x24 minimum</code></pre>
               </div>
               <div>
                 <p class="console-note">Minesweeper, after flagging a cell and revealing the first tile.</p>
-                <pre><code><span class="prompt">minik&gt;</span> games mines
-<span class="output-bright">MINIK MINESWEEPER | Playing | Safe: 3/71 | Flags: 1/10</span>
+                <pre><code><span class="prompt">minik&gt;</span> mines
+<span class="output-bright">MINIK MINESWEEPER | Playing | Safe: 1/71 | Flags: 1/10</span>
 Arrows/WASD: move | Enter/Space: reveal | f: flag | r: restart
 q/Ctrl-C: quit | first reveal is safe | 80x24 minimum
 +---------------------------+
-|<span class="output-selected">[.]</span> F  #  #  #  #  #  #  # |
-| 1  1  #  #  #  #  #  #  # |
+|<span class="output-selected">[2]</span> F  #  #  #  #  #  #  # |
+| #  #  #  #  #  #  #  #  # |
 | #  #  #  #  #  #  #  #  # |
 | #  #  #  #  #  #  #  #  # |
 | #  #  #  #  #  #  #  #  # |
@@ -232,6 +232,26 @@ q/Ctrl-C: quit | first reveal is safe | 80x24 minimum
 +---------------------------+
 Cursor: 1,1
 Native Minesweeper | 9x9 board, 10 mines</code></pre>
+              </div>
+              <div>
+                <p class="console-note">Connect4 after two moves, with X and O controlled locally.</p>
+                <pre><code><span class="prompt">minik&gt;</span> connect4
+<span class="output-bright">MINIK CONNECT4 | Two local players: 1 = X, 2 = O</span>
+Player 1 to move | Moves: 2
+Left/Right or A/D: column | Enter/Space: drop | r: restart
+q/Ctrl-C: quit | Column: 3
+        ^
++---------------------+
+| .  .  .  .  .  .  . |
+| .  .  .  .  .  .  . |
+| .  .  .  .  .  .  . |
+| .  .  .  .  .  .  . |
+| .  .  .  .  .  .  . |
+| .  .  O  X  .  .  . |
++---------------------+
+  1  2  3  4  5  6  7
+
+Native Connect4 | 7x6 board | 80x24 minimum</code></pre>
               </div>
             </div>
           </div>
@@ -248,7 +268,7 @@ Native Minesweeper | 9x9 board, 10 mines</code></pre>
         <article class="feature"><div class="feature-icon" aria-hidden="true">03</div><h3>Your shell. Your commands.</h3><p>Independent ELF programs, from our Rust commands to real MicroPython. Run a Python REPL, import guest .py modules/packages, or write your own user-space command.</p><a href="guide.html#python">Try Python inside Minik <span aria-hidden="true">→</span></a></article>
         <article class="feature"><div class="feature-icon" aria-hidden="true">04</div><h3>RAM and persistent files.</h3><p>Embedded executables and ephemeral RAMFS, plus our own MinikFS at /data through a real virtio block driver. Reboot and read the same bytes.</p><a href="guide.html#filesystem">Understand storage <span aria-hidden="true">→</span></a></article>
         <article class="feature"><div class="feature-icon" aria-hidden="true">05</div><h3>Packets, not pretend.</h3><p>Our RTL8139 driver and IPv4 stack, UDP sockets, bounded TCP client/server streams, and DNS. Resolve a hostname, send real ICMP packets, or accept a TCP connection.</p><a href="guide.html#networking">Follow a packet <span aria-hidden="true">→</span></a></article>
-        <article class="feature"><div class="feature-icon" aria-hidden="true">06</div><h3>Small enough to follow.</h3><p>No libc, BusyBox, or external Rust crates. A shared syscall ABI connects a compact kernel to a small no_std user-space runtime.</p><a href="guide.html#syscalls">Read the syscall ABI <span aria-hidden="true">→</span></a></article>
+        <article class="feature"><div class="feature-icon" aria-hidden="true">06</div><h3>Small enough to follow.</h3><p>Verified stripped copies keep debug symbols out of the boot image while retaining debug originals. Optional native apps stay on disk, not embedded in the kernel.</p><a href="guide.html#packages">Install signed applications <span aria-hidden="true">→</span></a></article>
       </div>
     </section>
 
@@ -279,15 +299,15 @@ ping 10.0.2.2 3</code></pre></div>
 
     <section id="status" class="section wrap" aria-labelledby="status-title">
       <div class="section-heading"><div><p class="eyebrow">04 / A work in progress, on purpose</p><h2 id="status-title">Know what's here.<br>And what isn't.</h2></div><p>This is an educational prototype, not a Linux replacement or a sandbox for untrusted code. The interesting part is understanding each layer as we build it.</p></div>
-      <div class="status-grid"><article class="status-card"><span class="status-label"><span class="live-dot" aria-hidden="true"></span>Working now</span><h3>A bootable, usable foundation.</h3><ul><li>x86_64 kernel and isolated user programs</li><li>Page allocation, process lifecycle, and RAMFS</li><li>100 Hz user preemption, threads, and synchronization</li><li>Numeric identities and enforced filesystem permissions</li><li>Hierarchical physical-memory, task and CPU quotas</li><li>Persistent /data ownership/modes through MinikFS v2</li><li>Init, shell, Rust commands, and MicroPython source packages</li><li>Descriptors, blocking pipes, and redirections</li><li>ARP, IPv4/ICMP, UDP, TCP clients/servers, and DNS</li><li>Interactive verified HTTPS browsing and an ANSI explorer</li><li>Native terminal Snake and Minesweeper</li><li>Streaming wc, head, tail, literal grep, and free</li></ul></article>
-        <article class="status-card"><span class="status-label planned">Planned / not implemented</span><h3>The next layers.</h3><ul><li>Minik jails and namespace isolation</li><li>Native executable loading from disk</li><li>Python package expansion and a bounded static-C POSIX subset</li><li>DHCP and IPv6</li><li>Longer-term fork/exec, SMP, and a preemptible kernel</li></ul></article></div>
+      <div class="status-grid"><article class="status-card"><span class="status-label"><span class="live-dot" aria-hidden="true"></span>Working now</span><h3>A bootable, usable foundation.</h3><ul><li>x86_64 kernel and isolated user programs</li><li>Page allocation, process lifecycle, and RAMFS</li><li>100 Hz user preemption, threads, and synchronization</li><li>Numeric identities and enforced filesystem permissions</li><li>Hierarchical physical-memory, task and CPU quotas</li><li>Persistent MinikFS v3 files up to 2 MiB, ownership and modes</li><li>Native executable loading directly from disk</li><li>Verified HTTPS packages with a pinned signed catalog</li><li>11 optional apps: editor, calculator, pager, monitor, HTTP server, JSON, notes, Markdown and games</li><li>Init, shell, Rust commands, and MicroPython source packages</li><li>Descriptors, blocking pipes, and redirections</li><li>ARP, IPv4/ICMP, UDP, TCP clients/servers, and DNS</li><li>Interactive verified HTTPS browsing and an ANSI explorer</li><li>Separate Snake, Minesweeper and two-player Connect4</li><li>Streaming wc, head, tail, literal grep, and free</li></ul></article>
+        <article class="status-card"><span class="status-label planned">Planned / not implemented</span><h3>The next layers.</h3><ul><li>Minik jails and namespace isolation</li><li>Python package expansion and a bounded static-C POSIX subset</li><li>Package upgrades, removal and dependency resolution</li><li>DHCP and IPv6</li><li>Longer-term fork/exec, SMP, and a preemptible kernel</li></ul></article></div>
       <p class="section-note"><a href="guide.html#web">Browse HTTP/verified HTTPS with arrows, Enter, Back and scrolling</a> or use <code>browse --dump URL</code> for noninteractive text (automatic for pipes/redirection). The text browser has visible 1024-line/64-link/16-history limits, not JavaScript, forms, or login. <a href="guide.html#explorer">Explore files and processes visually</a>. TLS runs inside the guest using Mbed TLS and Mozilla roots; concurrent TLS ownership is rejected explicitly.</p>
       <p class="section-note"><a href="guide.html#processes">100 Hz user timer preemption, native shared-memory threads, sleep, join, futexes and mutexes</a> are implemented. The kernel remains nonpreemptible; synchronous network and block calls can delay all tasks. Only /data persists through MinikFS; RAMFS is ephemeral. <a href="implementation.html">Read how each part is implemented →</a></p>
-      <p class="section-note"><a href="guide.html#groups">Process-owned UID/GID, DAC and hierarchical frame/task/CPU accounting</a> are implemented, not a jail or hard real-time scheduler. Legacy v1 disks mount read-only; an explicit offline upgrade writes a new v2 copy and retains the original backup. Open descriptors retain capability access after privilege drops.</p>
+      <p class="section-note"><a href="guide.html#groups">Process-owned UID/GID, DAC and hierarchical frame/task/CPU accounting</a> are implemented, not a jail or hard real-time scheduler. Legacy v1 disks remain read-only and v2 writable, both limited to 4 KiB/file. The explicit offline upgrader writes a separate v3 image without modifying the source. Open descriptors retain capability access after privilege drops.</p>
     </section>
     <section class="closing wrap"><p class="eyebrow">Build it. Boot it. Understand it.</p><h2>The next command<br>could be yours.</h2><div class="hero-actions"><a class="button primary" href="guide.html#add-command">Write your first command <span aria-hidden="true">→</span></a><a class="text-link" href="https://github.com/asancheza/minik">Read the source <span aria-hidden="true">↗</span></a></div></section>
   </main>
-  <footer class="footer wrap"><a class="brand" href="index.html"><img src="favicon.svg" width="28" height="28" alt="">minik</a><p>An educational OS by <a href="https://github.com/asancheza">asancheza</a>.<br>Built with Rust, Limine, and QEMU.</p><div><a href="guide.html">Documentation</a><a href="https://github.com/asancheza/minik">Source code</a><a href="Inter-LICENSE.txt">Font license</a></div><span class="footer-note">Small by design.</span></footer>
+  <footer class="footer wrap"><a class="brand" href="index.html"><img src="favicon.svg" width="28" height="28" alt="">minik</a><p>An educational OS by <a href="https://github.com/asancheza">asancheza</a>.<br>Built with Rust, Limine, and QEMU.</p><div><a href="guide.html">Documentation</a><a href="https://github.com/asancheza/minik">Source code</a><a href="https://github.com/asancheza/minik/blob/main/LICENSE">MIT license</a><a href="Inter-LICENSE.txt">Font license</a></div><span class="footer-note">Small by design.</span></footer>
   <div id="notification" class="notification" role="status" aria-live="polite"></div>
 </body>
 </html>

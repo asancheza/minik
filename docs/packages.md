@@ -20,6 +20,13 @@ absolute `/data/apps/NAME` path. `pkg run` checks the receipt, size, digest, ELF
 and executable permissions again before spawning. Child applications receive only
 the three standard descriptors, not the package-manager lock.
 
+The public 0.1.0 catalog contains `edit`, `calc`, `less`, `sysmon`, `httpd`,
+`json`, `notes`, `mdview`, `2048`, `tetris`, and `sudoku`. All are original
+MIT-licensed applications; the repository also distributes the applicable
+third-party notices. See [application controls and limitations](../apps/README.md).
+Payloads are 34,040–46,520 bytes after stripping separate distribution copies;
+debug originals remain in the build output.
+
 ## Trust and bounds
 
 Production downloads use
@@ -31,6 +38,9 @@ the public key compiled from `packages/pkg/trust/publisher.der`. Downloaded
 `publisher.der` is informational, never a new trust source. There is no unsigned
 fallback, user-supplied repository/key override, insecure switch, or install hook.
 Rotating the production signing key requires an explicitly reviewed Minik rebuild.
+The published catalog expires after 30 days: maintainers must re-sign and deploy
+fresh metadata before expiry. `pkg update` refreshes that metadata; it does not
+upgrade installed executables. Published versioned payloads must stay immutable.
 
 The strict JSON catalog has exactly these fields:
 
