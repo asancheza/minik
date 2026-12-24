@@ -1083,6 +1083,14 @@ for exact formats, bounds, pending retry semantics, offline signing/publication,
 third-party notices and disposable test trust. Private signing keys never belong
 in Git or the public repository.
 
+## License
+
+Original Minik code and applications are available under the [MIT License](LICENSE).
+Third-party components retain their own licenses and notices, including
+[MicroPython](user/micropython/LICENSE), the dependencies listed in
+[TLS-NOTICE](user/tls/NOTICE), and [Inter](docs/Inter-LICENSE.txt).
+Redistributed images and packages must retain the applicable third-party notices.
+
 ## Next milestones
 
 Numeric credentials/DAC, memory/task/CPU resource groups, and native executable
