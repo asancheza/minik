@@ -195,7 +195,7 @@ impl Explorer {
         row(
             &mut frame,
             format_args!(
-                "Tab: switch  Arrows/j/k: move  Enter: open  Backspace: back  r: refresh  q: quit"
+                "Tab: view  Arrows/j/k: move  Enter: open  Bksp: back  r: refresh  q: quit"
             ),
         )?;
         if self.mode == Mode::Processes {

@@ -140,6 +140,7 @@ def tui(guest, base):
     output = frame(guest)
     contains(output, "\x1b[?1049h")
     contains(output, "Directory: /tmp/ui")
+    contains(output, "q: quit")
     contains(output, "file15")
     send(guest, b"\x1b[6~")
     contains(frame(guest), "file19")
