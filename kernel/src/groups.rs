@@ -154,7 +154,7 @@ pub fn task(handle: u64, add: bool) -> Result<(), i64> {
 }
 fn refresh(g: &mut Group, now: u64) {
     let period = now / (GROUP_PERIOD_MS * 1000);
-    if g.period != period {
+    if period > g.period {
         g.period = period;
         g.used_us = 0;
     }
@@ -197,5 +197,50 @@ pub fn info(handle: u64, now: u64) -> Result<GroupInfo, i64> {
         info.cpu_total_ms = GROUPS[i].total_us / 1000;
         info.cpu_period_ms = GROUPS[i].used_us.div_ceil(1000);
         Ok(info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_parallel_cpu_charges_cannot_replenish_a_newer_period() {
+        init();
+        let group = create(1).unwrap();
+        limit(
+            group,
+            GroupLimits {
+                cpu_ms: 10,
+                ..GroupLimits::default()
+            },
+        )
+        .unwrap();
+        charge(group, 100_000, 107_000);
+        charge(group, 0, 9_000);
+        let usage = info(group, 107_000).unwrap();
+        assert_eq!(usage.cpu_total_ms, 16);
+        assert_eq!(usage.cpu_period_ms, 7);
+
+        charge(group, 105_000, 109_000);
+        charge(group, 90_000, 102_000);
+        charge(group, 50_000, 99_000);
+        let usage = info(group, 109_000).unwrap();
+        assert_eq!(usage.cpu_total_ms, 81);
+        assert_eq!(usage.cpu_period_ms, 13);
+        assert!(!ready(group, 109_000));
+        assert_eq!(info(1, 109_000).unwrap().cpu_period_ms, 13);
+
+        charge(group, 200_000, 203_000);
+        charge(group, 110_000, 115_000);
+        let usage = info(group, 203_000).unwrap();
+        assert_eq!(usage.cpu_total_ms, 89);
+        assert_eq!(usage.cpu_period_ms, 3);
+        assert!(ready(group, 203_000));
+        assert_eq!(info(group, 303_000).unwrap().cpu_period_ms, 0);
+        charge(group, 202_000, 209_000);
+        let usage = info(group, 303_000).unwrap();
+        assert_eq!(usage.cpu_total_ms, 96);
+        assert_eq!(usage.cpu_period_ms, 0);
     }
 }
