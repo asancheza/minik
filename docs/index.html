@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Minik is a small x86_64 operating system written in Rust. Explore its kernel, isolated user processes, RAM filesystem, shell, and real ICMP networking.">
+  <meta name="description" content="Minik is a small x86_64 operating system written in Rust. Explore native threads, persistent files, shell pipelines, Python packages, TCP servers, and verified HTTPS browsing.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08090a">
   <title>Minik — Small kernel. Real foundations.</title>
@@ -33,47 +33,141 @@
         <div class="console-tabs" role="tablist" aria-label="Recorded terminal output">
           <button role="tab" id="tab-boot" aria-controls="panel-boot" aria-selected="true" tabindex="0">Boot</button>
           <button role="tab" id="tab-processes" aria-controls="panel-processes" aria-selected="false" tabindex="-1">Processes</button>
+          <button role="tab" id="tab-shell" aria-controls="panel-shell" aria-selected="false" tabindex="-1">Shell &amp; pipes</button>
+          <button role="tab" id="tab-disk" aria-controls="panel-disk" aria-selected="false" tabindex="-1">Persistent disk</button>
+          <button role="tab" id="tab-python" aria-controls="panel-python" aria-selected="false" tabindex="-1">Python</button>
           <button role="tab" id="tab-network" aria-controls="panel-network" aria-selected="false" tabindex="-1">Networking</button>
+          <button role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" tabindex="-1">HTTPS browser</button>
+          <button role="tab" id="tab-explorer" aria-controls="panel-explorer" aria-selected="false" tabindex="-1">Explorer</button>
         </div>
         <div class="console-content">
-          <pre id="panel-boot" role="tabpanel" aria-labelledby="tab-boot" tabindex="0"><code><span class="output-muted">limine: Loading executable `boot():/boot/minik`...</span>
+          <div id="panel-boot" role="tabpanel" aria-labelledby="tab-boot" tabindex="0">
+            <p class="console-note">A real boot with a newly provisioned virtual disk. <a href="guide.html#quickstart">Boot it yourself →</a></p>
+            <pre><code><span class="output-muted">limine: Loading executable `boot():/boot/minik`...</span>
 
 <span class="output-bright">MINIK 0.1 | Rust x86_64</span>
 network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2
-memory: 25494 usable pages, 25489 free (4 KiB/page)
+memory: 9221 usable pages, 9216 free (4 KiB/page)
 ramfs: /bin /etc /tmp mounted
+disk: virtio-blk 261 sectors, read/write, flush
+minikfs: explicitly provisioned new image
+minikfs: /data mounted (v1, 32 nodes, 4096 bytes/file, synchronous)
 minik: starting init pid=1 in ring 3
 init: pid 1 ready; launching /bin/sh
 
 <span class="output-muted">Minik shell. Type help. Paths are absolute;
 RAM files disappear on reboot.</span>
 <span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
-          <pre id="panel-processes" role="tabpanel" aria-labelledby="tab-processes" tabindex="0" hidden><code><span class="prompt">minik&gt;</span> ps
+          </div>
+          <div id="panel-processes" role="tabpanel" aria-labelledby="tab-processes" tabindex="0" hidden>
+            <p class="console-note">Isolated processes, 100 Hz user preemption, and shared-memory native threads. <a href="guide.html#processes">Meet the scheduler →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> ps
 <span class="output-muted">PID PPID STATE NAME</span>
 1 0 waiting init
 2 1 waiting sh
-5 2 running ps
+3 2 running ps
 
-<span class="prompt">minik&gt;</span> mem
-pages: total=25494 free=25410 processes=3
-allocation: zeroed page, read/write OK;
-reclaimed on process exit
+<span class="prompt">minik&gt;</span> probe threads
+<span class="output-bright">probe: syscall-free timer progress, registers and shared data/independent stacks OK</span>
+probe: blocking sleep, futex compare/wake/timeout, mutex and join/deadlock bounds OK
+probe: process-owned child waits, shared descriptors/offsets/sockets and blocking pipes OK
+<span class="output-muted">... fault and exhaustion checks omitted ...</span>
+probe: task/memory exhaustion rollback, process/thread exit/fault/guard/NX cleanup and equal page baselines OK
 
 <span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
-          <pre id="panel-network" role="tabpanel" aria-labelledby="tab-network" tabindex="0" hidden><code><span class="prompt">minik&gt;</span> ping 10.0.2.2 3
+          </div>
+          <div id="panel-shell" role="tabpanel" aria-labelledby="tab-shell" tabindex="0" hidden>
+            <p class="console-note">Real descriptors, blocking pipes, redirection, and streaming text tools. <a href="guide.html#commands">Explore the commands →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> python -c print('red\nblue\nred') &gt; /tmp/colors
+<span class="prompt">minik&gt;</span> cat /tmp/colors | grep red | wc -l
+<span class="output-bright">2 -</span>
+
+<span class="prompt">minik&gt;</span> head -n 1 /tmp/colors
+red
+<span class="prompt">minik&gt;</span> tail -n 2 /tmp/colors
+blue
+red
+
+<span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
+          </div>
+          <div id="panel-disk" role="tabpanel" aria-labelledby="tab-disk" tabindex="0" hidden>
+            <p class="console-note">Our MinikFS and virtio-blk driver keep /data on a named virtual disk; /tmp remains ephemeral. <a href="guide.html#filesystem">Understand persistence →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> write /data/hello.txt hello-from-disk
+<span class="prompt">minik&gt;</span> write /data/demo.py print('persistent-script', 6 * 7)
+<span class="prompt">minik&gt;</span> python /data/demo.py
+persistent-script 42
+<span class="prompt">minik&gt;</span> disk flush
+disk: flush complete
+<span class="prompt">minik&gt;</span> halt</code></pre>
+            <p class="console-note">After a separate QEMU boot using the same disk image:</p>
+            <pre><code><span class="prompt">minik&gt;</span> cat /data/hello.txt
+<span class="output-bright">hello-from-disk</span>
+<span class="prompt">minik&gt;</span> python /data/demo.py
+persistent-script 42
+<span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
+          </div>
+          <div id="panel-python" role="tabpanel" aria-labelledby="tab-python" tabindex="0" hidden>
+            <p class="console-note">Upstream MicroPython runs in ring 3, with real guest files, modules, packages, and relative imports. <a href="guide.html#python">Try Python →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> mkdir /tmp/mathdemo
+<span class="prompt">minik&gt;</span> write /tmp/mathdemo/__init__.py from .values import answer
+<span class="prompt">minik&gt;</span> write /tmp/mathdemo/values.py answer=6*7
+<span class="prompt">minik&gt;</span> python -c import mathdemo; print(mathdemo.answer, mathdemo.__file__)
+<span class="output-bright">42 /tmp/mathdemo/__init__.py</span>
+
+<span class="prompt">minik&gt;</span> python -c print([x*x for x in range(6)])
+[0, 1, 4, 9, 16, 25]
+
+<span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
+          </div>
+          <div id="panel-network" role="tabpanel" aria-labelledby="tab-network" tabindex="0" hidden>
+            <p class="console-note">Real packets through RTL8139, plus native TCP listen/accept. The server recording uses loopback-only QEMU forwarding. <a href="guide.html#networking">Follow a packet →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> ping 10.0.2.2 3
 <span class="output-muted">PING 10.0.2.2: 32 data bytes</span>
-32 bytes from 10.0.2.2: seq=1 ttl=255 time=0 ms
+32 bytes from 10.0.2.2: seq=1 ttl=255 time=1 ms
 32 bytes from 10.0.2.2: seq=2 ttl=255 time=0 ms
 32 bytes from 10.0.2.2: seq=3 ttl=255 time=0 ms
 <span class="output-bright">3 transmitted, 3 received, 0 lost</span>
 
-<span class="prompt">minik&gt;</span> arp
-<span class="output-muted">ADDRESS          MAC</span>
-10.0.2.2  52:55:0a:00:02:02
+<span class="prompt">minik&gt;</span> tcp --listen 42000 1
+TCP listening on 10.0.2.15:42000 (1 connections)
+TCP accepted 10.0.2.2:45040
+TCP server closed
 
 <span class="prompt">minik&gt;</span> <span class="cursor" aria-hidden="true">▌</span></code></pre>
+          </div>
+          <div id="panel-web" role="tabpanel" aria-labelledby="tab-web" tabindex="0" hidden>
+            <p class="console-note">An interactive text browser with verified TLS, selected links, history, and scrolling. Recorded screen rows below; no JavaScript or forms. <a href="guide.html#web">Browse the web →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> browse https://google.com/
+<span class="output-bright">MINIK BROWSER | HTTP 200 | https://www.google.com/</span>
+Arrows/j/k: links  Enter: follow  Left/Bksp/b: back  r: reload  q: quit
+PgUp/PgDn/K/J: scroll  u/d: line scroll | 80x24 minimum
+Lines 1-16/21 | Link 1/10 | History 0/16
+
+Gmail
+<span class="output-selected">[1: https://mail.google.com/mail/]</span>
+Images
+[2: https://www.google.com/imghp?hl=en]
+<span class="output-muted">... remaining rendered links omitted ...</span>
+
+Limits: 1024 lines/64 links/256KiB body | no JS/forms/login</code></pre>
+          </div>
+          <div id="panel-explorer" role="tabpanel" aria-labelledby="tab-explorer" tabindex="0" hidden>
+            <p class="console-note">A native ANSI file/process explorer. Switch views with Tab, move with arrows, open files with Enter, and quit with q. <a href="guide.html#explorer">Explore visually →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> explore /tmp
+<span class="output-bright">MINIK EXPLORER | [Files] Processes</span>
+Tab: view  Arrows/j/k: move  Enter: open  Bksp: back  r: refresh  q: quit
+Directory: /tmp
+<span class="output-muted">KIND     BYTES NAME</span>
+<span class="output-selected">FILE         4 thread-file</span>
+FILE        13 colors
+DIR          0 mathdemo
+
+3 files | 3 processes | free pages: 9119 / 9221
+
+Read-only explorer | 80x24 minimum | no automatic refresh or resize</code></pre>
+          </div>
         </div>
-        <figcaption>Recorded serial output from the running kernel. A readable excerpt, not an interactive browser emulator. Memory counts vary by build.</figcaption>
+        <figcaption>Edited excerpts recorded from Minik running in QEMU, not an interactive browser emulator. Counts, addresses, and timings vary by run. <a href="guide.html">Run the commands yourself →</a></figcaption>
       </figure>
     </section>
 

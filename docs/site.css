@@ -51,14 +51,18 @@ h1 > span { color: var(--muted); }
 .window-dots { display: flex; gap: 6px; }
 .window-dots i { width: 7px; height: 7px; border: 1px solid var(--muted); opacity: .45; border-radius: 50%; }
 .console-tag { margin-left: auto; letter-spacing: .1em; }
-.console-tabs { display: flex; gap: 24px; padding: 0 25px; border-bottom: 1px solid var(--line); }
-.console-tabs button { padding: 13px 0 11px; color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; font-size: 11px; }
+.console-tabs { display: flex; flex-wrap: wrap; gap: 0 24px; padding: 0 25px; border-bottom: 1px solid var(--line); }
+.console-tabs button { padding: 13px 0 11px; color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; font-size: 11px; white-space: nowrap; }
 .console-tabs button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
 .console-content { min-height: 321px; padding: 25px; }
 .console pre { margin: 0; overflow-x: auto; font: 12px/1.9 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: 0; }
 .console pre code { color: var(--muted); background: transparent; font: inherit; padding: 0; }
+.console-note { margin: 0 0 16px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.console-note:not(:first-child) { margin-top: 20px; }
+.console-note a, .console figcaption a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .output-muted { opacity: .75; }
 .output-bright { color: var(--text); }
+.output-selected { color: var(--text); background: var(--accent-soft); }
 .prompt { color: var(--green); }
 .cursor { color: var(--accent); }
 .console figcaption { margin: 0; border-top: 1px solid var(--line); padding: 11px 20px; color: var(--muted); font-size: 10px; }
