@@ -32,9 +32,13 @@ path; fatal panic/poweroff stops online peers before continuing.
 
 There are still 16 processes, 32 tasks, 512 address-space-owned frames per
 process, 64 KiB user stacks, and reserved 32 KiB task kernel entry stacks.
-Four additional fixed 32 KiB CPU dispatch stacks isolate in-flight kernel
-contexts from task-slot reuse. These, like the existing task stacks and
-other fixed kernel storage, are not charged to process frame quotas.
+Four additional fixed 64 KiB CPU dispatch stacks isolate in-flight kernel
+contexts from task-slot reuse. The dependent I/O implementation enlarged
+the original 32 KiB stacks for nested loopback/future polling, with bottom
+canaries checked before idle/return and quiescent high-water/margin checks
+at halt. Canaries detect overwrite; they are not memory-isolating guard
+pages. These, like the existing task stacks and other fixed kernel storage,
+are not charged to process frame quotas.
 Only general registers are switched: the no-FPU/no-SIMD/native ABI constraints
 remain. Optional applications are not embedded; public signed package
 payloads, their public pin, ABI 1 and existing layouts are unchanged.
@@ -75,6 +79,8 @@ the check-to-halt window. Ring-0 idle timers/IPIs only acknowledge and
 return. The CPU reacquires the gate before inspecting readiness or polling
 devices. A dispatcher with additional ready work sends wakeup IPIs to
 idle peers; local timers also cover sleep deadlines and quota replenishment.
+Pending cooperative jobs temporarily shorten only idle's timer reload to
+1 ms; leaving idle restores the normal 10 ms user-preemption reload.
 
 ## Mapping changes, teardown and reuse
 

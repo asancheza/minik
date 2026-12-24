@@ -111,13 +111,13 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Physical memory | 4 KiB page bitmap initialized from the boot memory map; 512 MiB ceiling |
 | Virtual memory | Per-process page tables; supervisor-only kernel; NX user data and read-only code |
 | Processes | Up to 16 slots; static ELF64, ring 3, private stacks, `spawn`, `wait`, `exit`, reparenting, and page reclamation |
-| Scheduling | 1/2/4 CPUs, per-CPU 100 Hz local APIC preemption and exclusive task ownership; parallel user mode, globally serialized nonpreemptible kernel |
+| Scheduling | 1/2/4 CPUs, per-CPU 100 Hz local APIC preemption and exclusive task ownership; parallel user mode and bounded gate-protected kernel steps |
 | Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
 | Filesystem | Ephemeral RAMFS (64 nodes, 4 KiB mutable files) and streamed MinikFS v3 at `/data` (32 nodes, 2 MiB/file); numeric ownership/modes, 47-byte names, 128-byte absolute paths; legacy v1/v2 supported |
 | Identities and quotas | Process-owned UID/GID, inherited on spawn/shared by threads; 16 hierarchical groups with aggregate physical frame, task and CPU limits |
-| Block device | Guest legacy virtio-blk PCI driver, bounded DMA requests, polled completion and device flush |
-| I/O | Per-process descriptors for console/files/pipes; shared offsets, inheritance, blocking pipes |
+| Block device | Guest legacy virtio-blk PCI driver, ordered bounded DMA requests, deferred completion, device flush and fail-closed timeout |
+| I/O | Owned cooperative syscall jobs; independent processes progress during network/disk waits; shared descriptor offsets, inheritance and blocking pipes |
 | Console | Polled UART 16550 serial port; standard descriptors 0/1/2 |
 | Network device | PCI RTL8139 with contiguous DMA buffers and polled RX/TX |
 | Network protocols | Ethernet, ARP, IPv4, ICMP, UDP, bounded TCP client/server streams, and user-space DNS |
@@ -142,12 +142,16 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   There is no `cd`, expansion, shell unquoting, or job control.
 - `exit` closes the shell; `init` starts a new one. `Ctrl-C` cancels input,
   not a running process.
-- Timer preemption applies to user mode, not kernel calls. A global kernel
-  gate still serializes syscalls, scheduling and drivers. Synchronous network/
-  disk waits block other CPUs' kernel entries; user execution on other CPUs
-  can continue only until it next traps. Local APIC timers/IPIs are enabled;
+- Timer preemption applies to user mode, not individual kernel steps. The
+  fair kernel gate protects bounded syscall-job polls, scheduling and drivers;
+  network/disk waits yield to independent user and kernel work, even on one
+  CPU. One syscall per process is active at a time; sibling syscalls queue.
+  Disk transactions and shared descriptor offsets retain explicit FIFO
+  ownership. Exit/fault inhibits sibling returns immediately, then drains
+  pending owned I/O before teardown. Local APIC timers/IPIs are enabled;
   devices remain polled. There is no SIMD/FPU context switching, preemptible
-  kernel, NUMA awareness or CPU hotplug.
+  kernel, NUMA awareness or CPU hotplug. See [the ownership and validation
+  contracts](docs/io-concurrency.md).
 - User pages are allocated on request and reclaimed on process exit. There
   is no general-purpose Rust user allocator, `fork`, `exec`, or kernel heap yet.
   MicroPython has its own bounded 256 KiB garbage-collected heap.

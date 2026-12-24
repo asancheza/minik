@@ -27,31 +27,49 @@ impl Slot {
 }
 
 static mut SLOTS: [Slot; CAPACITY] = [const { Slot::EMPTY }; CAPACITY];
+static mut STEPS: [u8; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
 
 pub fn install<F: Future<Output = Result> + 'static>(index: usize, future: F) {
     assert!(size_of::<F>() <= BYTES, "syscall job exceeds fixed storage");
     assert!(align_of::<F>() <= align_of::<Slot>());
     unsafe {
-        let slot = &mut SLOTS[index];
-        assert!(slot.poll.is_none(), "reused live syscall job");
-        slot.bytes.as_mut_ptr().cast::<F>().write(future);
-        slot.poll = Some(|p, cx| Pin::new_unchecked(&mut *p.cast::<F>()).poll(cx));
-        slot.drop = Some(|p| p.cast::<F>().drop_in_place());
+        let slot = core::ptr::addr_of_mut!(SLOTS[index]);
+        assert!((*slot).poll.is_none(), "reused live syscall job");
+        core::ptr::addr_of_mut!((*slot).bytes)
+            .cast::<F>()
+            .write(future);
+        (*slot).poll = Some(|p, cx| Pin::new_unchecked(&mut *p.cast::<F>()).poll(cx));
+        (*slot).drop = Some(|p| p.cast::<F>().drop_in_place());
     }
 }
 
 pub fn poll(index: usize) -> Poll<Result> {
     unsafe {
-        let slot = &mut SLOTS[index];
+        STEPS[crate::smp::cpu()] = 8;
+        let slot = core::ptr::addr_of_mut!(SLOTS[index]);
+        let storage = core::ptr::addr_of_mut!((*slot).bytes).cast::<u8>();
         let mut cx = Context::from_waker(Waker::noop());
-        let result =
-            slot.poll.expect("missing syscall job")(slot.bytes.as_mut_ptr().cast(), &mut cx);
+        let result = (*slot).poll.expect("missing syscall job")(storage, &mut cx);
         if result.is_ready() {
-            slot.drop.take().expect("missing syscall destructor")(slot.bytes.as_mut_ptr().cast());
-            slot.poll = None;
+            (*slot).drop.expect("missing syscall destructor")(storage);
+            (*slot).drop = None;
+            (*slot).poll = None;
         }
         result
     }
+}
+
+pub async fn bounded_step() {
+    core::future::poll_fn(|_| unsafe {
+        let remaining = &mut STEPS[crate::smp::cpu()];
+        if *remaining == 0 {
+            Poll::Pending
+        } else {
+            *remaining -= 1;
+            Poll::Ready(())
+        }
+    })
+    .await
 }
 
 pub async fn cooperate() {
@@ -75,6 +93,7 @@ pub fn boot<F: Future>(future: F) -> F::Output {
     let mut future = core::pin::pin!(future);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
+        unsafe { STEPS[crate::smp::cpu()] = 8 };
         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
             return value;
         }

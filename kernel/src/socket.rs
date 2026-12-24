@@ -281,13 +281,32 @@ fn emit(i: usize, pending: bool) -> Result<(), i64> {
     let result = transmit(&packet);
     unsafe {
         if let Err(error) = result {
-            SOCKETS[i].error = Some(error);
+            if error != WOULD_BLOCK {
+                SOCKETS[i].error = Some(error);
+            }
         }
         if pending {
-            SOCKETS[i].retry_at = clock::millis() + 400;
+            SOCKETS[i].retry_at =
+                clock::millis() + if result == Err(WOULD_BLOCK) { 1 } else { 400 };
         }
     }
     result
+}
+
+async fn emit_wait(i: usize, pending: bool) -> Result<(), i64> {
+    let start = clock::millis();
+    loop {
+        match emit(i, pending) {
+            Err(WOULD_BLOCK) => {
+                if clock::millis() - start > 100 {
+                    unsafe { SOCKETS[i].error = Some(TIMED_OUT) };
+                    return Err(TIMED_OUT);
+                }
+                crate::jobs::cooperate().await;
+            }
+            result => return result,
+        }
+    }
 }
 
 fn queue(i: usize, flags: u8, bytes: &[u8], deadline: u64) -> Result<(), i64> {
@@ -304,6 +323,13 @@ fn queue(i: usize, flags: u8, bytes: &[u8], deadline: u64) -> Result<(), i64> {
         s.deadline = deadline;
     }
     emit(i, true)
+}
+
+async fn queue_wait(i: usize, flags: u8, bytes: &[u8], deadline: u64) -> Result<(), i64> {
+    match queue(i, flags, bytes, deadline) {
+        Err(WOULD_BLOCK) => emit_wait(i, true).await,
+        result => result,
+    }
 }
 
 pub fn tick() {
@@ -393,7 +419,7 @@ pub async fn connect(
             .wrapping_add(s.handle as u32);
         s.send_unacked = s.send_next;
     }
-    queue(i, SYN, &[], clock::millis() + timeout_ms)?;
+    queue_wait(i, SYN, &[], clock::millis() + timeout_ms).await?;
     wait_ack(i).await
 }
 
@@ -425,7 +451,7 @@ pub async fn send(
         packet[8..8 + bytes.len()].copy_from_slice(bytes);
         let sum = net::transport_checksum(LOCAL, peer.address, 17, &packet[..8 + bytes.len()]);
         put_word(&mut packet, 6, if sum == 0 { 0xffff } else { sum });
-        net::send_ipv4(peer.address, hardware, 17, &packet[..8 + bytes.len()])?;
+        net::send_ipv4_wait(peer.address, hardware, 17, &packet[..8 + bytes.len()]).await?;
         return Ok(bytes.len());
     }
     if peer != SocketAddress::default() {
@@ -463,7 +489,7 @@ pub async fn send(
             crate::jobs::cooperate().await;
             continue;
         }
-        queue(i, PSH | ACK, &bytes[sent..sent + size], deadline)?;
+        queue_wait(i, PSH | ACK, &bytes[sent..sent + size], deadline).await?;
         match wait_ack(i).await {
             Ok(()) => sent += size,
             Err(error) => return if sent == 0 { Err(error) } else { Ok(sent) },
@@ -520,7 +546,7 @@ pub async fn recv(
             }
         };
         if let Some(result) = result {
-            emit(i, false)?;
+            emit_wait(i, false).await?;
             return Ok(result);
         }
         if timeout_ms == 0 {
@@ -574,7 +600,7 @@ pub async fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> 
     let result = if orderly {
         async {
             let deadline = clock::millis() + timeout_ms;
-            queue(i, FIN | ACK, &[], deadline)?;
+            queue_wait(i, FIN | ACK, &[], deadline).await?;
             wait_ack(i).await?;
             loop {
                 net::poll();

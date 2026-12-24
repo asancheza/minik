@@ -263,6 +263,26 @@ pub(crate) fn send_ipv4(
     }
 }
 
+pub(crate) async fn send_ipv4_wait(
+    destination: [u8; 4],
+    hardware: [u8; 6],
+    protocol: u8,
+    body: &[u8],
+) -> Result<(), i64> {
+    let start = clock::millis();
+    loop {
+        match send_ipv4(destination, hardware, protocol, body) {
+            Err(minik_abi::WOULD_BLOCK) => {
+                if clock::millis() - start > 100 {
+                    return Err(TIMED_OUT);
+                }
+                crate::jobs::cooperate().await;
+            }
+            result => return result,
+        }
+    }
+}
+
 fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
     if packet.len() < 20 || packet[0] >> 4 != 4 {
         return Err(INVALID);
@@ -387,7 +407,21 @@ pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8
     if let Some(hardware) = neighbor(target) {
         return Ok(hardware);
     }
-    send_arp(1, target, [0; 6])?;
+    let tx_start = clock::millis();
+    loop {
+        match send_arp(1, target, [0; 6]) {
+            Err(minik_abi::WOULD_BLOCK) => {
+                if clock::millis() - tx_start > 100 {
+                    return Err(TIMED_OUT);
+                }
+                crate::jobs::cooperate().await;
+            }
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
     let start = clock::millis();
     while clock::millis() - start < timeout_ms {
         poll();
@@ -434,7 +468,7 @@ pub async fn ping(
         };
     }
     let result = async {
-        send_ipv4(destination, hardware, 1, &echo)?;
+        send_ipv4_wait(destination, hardware, 1, &echo).await?;
         loop {
             poll();
             unsafe {

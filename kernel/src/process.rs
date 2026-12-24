@@ -283,6 +283,9 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
         return Err(TOO_LARGE);
     }
     unsafe {
+        if NEXT_PID > i64::MAX as u64 || NEXT_TID > i64::MAX as u64 {
+            return Err(NO_PROCESS);
+        }
         let index = PROCESSES
             .iter()
             .position(|process| process.state == State::Free)
@@ -474,6 +477,10 @@ fn begin_exit(code: i64) {
                 RUN_STARTS[cpu] = None;
             }
         }
+        log!(
+            "minik: pid {} retiring; draining pending I/O\n",
+            PROCESSES[owner].pid
+        );
     }
 }
 
@@ -482,6 +489,9 @@ fn thread_create(entry: u64, argument: u64, trampoline: u64, reserved: u64) -> R
         return Err(INVALID);
     }
     unsafe {
+        if NEXT_TID > i64::MAX as u64 {
+            return Err(NO_TASK);
+        }
         let process = &mut PROCESSES[current()];
         process.space.check_execute(entry)?;
         process.space.check_execute(trampoline)?;
@@ -958,6 +968,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             if crate::storage::info().mounted != 0 {
                 crate::storage::flush().await?;
             }
+            crate::smp::report_stacks();
             log!("minik: halted\n");
             arch::poweroff()
         }
@@ -1162,7 +1173,7 @@ fn schedule() -> *const Frame {
                 break next;
             }
             // No subsystem references or active user CR3 survive gate release.
-            crate::smp::idle();
+            crate::smp::idle(TASKS.iter().any(|task| task.state == State::Kernel));
             reap();
         };
         assert!(!CURRENT_TASKS.contains(&next), "double task dispatch");

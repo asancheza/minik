@@ -108,8 +108,43 @@ def run(cpus):
         guest.close()
 
 
+def retirement(cpus):
+    port = unused_port()
+    guest = Minik(cpus=cpus, capture=f"io-retire-{cpus}.pcap",
+                  netdev=f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:43000")
+    try:
+        guest.until("minik> ")
+        baseline = free_pages(guest.command("mem"))
+        for mode, status in (("exit", 37), ("fault", 134)) * 3:
+            peer = None
+            try:
+                guest.process.stdin.write(f"probe io-retire {mode} 43000\r".encode())
+                guest.process.stdin.flush()
+                guest.until("probe: retirement listening")
+                peer = socket.create_connection(("127.0.0.1", port), timeout=5)
+                guest.until("probe: retirement receive armed")
+                guest.until("retiring; draining pending I/O", timeout=2)
+                # The sibling has already exited/faulted, but the DMA-independent
+                # receive job must still own its buffers/socket until it drains.
+                peer.sendall(b"late-completion")
+                result = guest.until("minik> ", timeout=3)
+                assert f"sh: exit status {status}" in result, result
+                assert "retired receive returned" not in result, result
+                assert free_pages(guest.command("mem")) == baseline
+                assert "slot-reuse" in guest.command("echo slot-reuse")
+            finally:
+                if peer:
+                    peer.close()
+        guest.halt()
+        print(f"PASS: CPUs={cpus} repeated sibling exit/fault during held receive; exact resources and slot/socket reuse")
+    finally:
+        (ROOT / f"build/io-retire-{cpus}.log").write_bytes(guest.transcript)
+        guest.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpus", type=int, choices=(1, 2, 4), nargs="+", default=[1, 2, 4])
     for count in parser.parse_args().cpus:
         run(count)
+        retirement(count)

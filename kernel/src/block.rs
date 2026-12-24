@@ -137,6 +137,7 @@ unsafe fn descriptor(
 }
 
 async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
+    crate::jobs::bounded_step().await;
     let (used_address, expected, started) = unsafe {
         let device = DEVICE.as_mut().ok_or(DISK_MISSING)?;
         if device.failed {
@@ -201,8 +202,6 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
             clock::millis(),
         )
     };
-    // Even an immediately completed stream yields between bounded DMA requests.
-    crate::jobs::cooperate().await;
     loop {
         let pending = unsafe {
             (memory::direct(used_address).add(2) as *const u16).read_volatile() == expected

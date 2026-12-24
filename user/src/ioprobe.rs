@@ -13,9 +13,148 @@ fn pattern(bytes: &mut [u8], offset: usize) {
     }
 }
 
+fn independent_progress() {
+    let before = get(os::monotonic_ms());
+    check(
+        get(os::memory_info()).free_pages > 0,
+        "I/O-independent memory diagnostics",
+    );
+    let mut cpus = 0;
+    while get(os::cpu_info(cpus)).is_some() {
+        cpus += 1;
+    }
+    check((1..=4).contains(&cpus), "I/O-independent CPU diagnostics");
+    let mut value = 17u64;
+    for i in 0..200_000u64 {
+        value = core::hint::black_box(value.wrapping_mul(3).wrapping_add(i));
+    }
+    check(
+        value != 17 && get(os::monotonic_ms()) >= before,
+        "I/O-independent user execution and clock",
+    );
+    os::println!("probe: independent user/clock/cpu/memory/console progress");
+}
+
+extern "C" fn retire(fault: usize) -> i64 {
+    get(os::thread::sleep_ms(200));
+    if fault != 0 {
+        unsafe {
+            core::arch::asm!("ud2", options(noreturn));
+        }
+    }
+    os::exit(37)
+}
+
+fn pending_retirement(args: &str) -> i32 {
+    let fault = args.split_whitespace().nth(2) == Some("fault");
+    let port = args
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let listener = get(os::Socket::new(os::TCP));
+    get(listener.bind(os::SocketAddress::new([0; 4], port)));
+    get(listener.listen(1));
+    os::println!("probe: retirement listening");
+    let (stream, _) = get(listener.accept(5000));
+    let _retiring = get(os::thread::Thread::spawn(retire, usize::from(fault)));
+    os::println!("probe: retirement receive armed");
+    let _ = stream.recv(&mut [0; 64], 5000);
+    os::println!("probe: ERROR retired receive returned to user");
+    1
+}
+
+fn pending_disk(args: &str) -> i32 {
+    let count = args
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    check((1..=4).contains(&count), "bounded disk concurrency");
+    let timeout = args.split_whitespace().nth(3) == Some("timeout");
+    let fd = get(os::open("/data/io-pending", os::OPEN_READ | os::OPEN_WRITE));
+    let mut children = [0; 4];
+    for (index, child) in children[..count].iter_mut().enumerate() {
+        let mut command = os::buffer::Buffer::<96>::default();
+        use core::fmt::Write;
+        write!(
+            command,
+            "probe io-disk-write {} {} {}",
+            fd,
+            index,
+            if timeout { "timeout" } else { "success" }
+        )
+        .unwrap();
+        *child = get(os::spawn(core::str::from_utf8(command.bytes()).unwrap()));
+    }
+    os::println!("probe: disk jobs ready");
+    let mut go = [0];
+    check(
+        get(os::read(0, &mut go)) == 1 && go == [b'G'],
+        "host confirms real suspended I/O",
+    );
+    independent_progress();
+    for child in &children[..count] {
+        check(
+            get(os::wait(*child)) == if timeout { 37 } else { 0 },
+            "pending disk child result",
+        );
+    }
+    if !timeout {
+        get(os::seek(fd, 0, 0));
+        let mut bytes = [0; 4096];
+        check(
+            get(os::read(fd, &mut bytes)) == count * 1024,
+            "shared OFD complete offset",
+        );
+        let mut seen = 0;
+        for chunk in bytes[..count * 1024].chunks(1024) {
+            let value = chunk[0] as usize;
+            check(
+                value > 0 && value <= count && chunk.iter().all(|&b| b as usize == value),
+                "ordered noninterleaved writes",
+            );
+            check(seen & (1 << value) == 0, "each writer exactly once");
+            seen |= 1 << value;
+        }
+    }
+    get(os::close(fd));
+    os::println!("probe: pending disk jobs drained");
+    0
+}
+
 pub fn run(args: &str) -> i32 {
     let mode = args.split_whitespace().nth(1).unwrap_or("");
     match mode {
+        "io-retire" => return pending_retirement(args),
+        "io-disk" => return pending_disk(args),
+        "io-disk-write" => {
+            let fd = args
+                .split_whitespace()
+                .nth(2)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+            let index = args
+                .split_whitespace()
+                .nth(3)
+                .unwrap()
+                .parse::<u8>()
+                .unwrap();
+            let timeout = args.split_whitespace().nth(4) == Some("timeout");
+            let result = os::write_fd(fd, &[index + 1; 1024]);
+            if timeout {
+                check(
+                    result == Err(os::TIMED_OUT),
+                    "ambiguous disk timeout reaches every queued caller",
+                );
+                return 37;
+            }
+            check(get(result) == 1024, "disk write acknowledged exactly once");
+            return 0;
+        }
         "io-inherit" => {
             let fd = args
                 .split_whitespace()
