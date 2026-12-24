@@ -7,6 +7,10 @@ name = "minik-abi"
 version = "0.1.0"
 
 [[package]]
+name = "minik-json"
+version = "0.1.0"
+
+[[package]]
 name = "minik-kernel"
 version = "0.1.0"
 dependencies = [
