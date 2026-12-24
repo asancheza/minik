@@ -66,16 +66,19 @@ fn validate_image() -> Result<(), i64> {
         {
             return Err(FS_CORRUPT);
         }
+        let mut unused_seen = false;
         for index in 0..NODES {
             let node = record(index);
             let data = &IMAGE[DATA + index * FILE_CAPACITY..DATA + (index + 1) * FILE_CAPACITY];
             if node[0] == 0 {
+                unused_seen = true;
                 if index == 0 || node.iter().chain(data).any(|&b| b != 0) {
                     return Err(FS_CORRUPT);
                 }
                 continue;
             }
-            if node[0] != 1 && node[0] != 2
+            if unused_seen
+                || node[0] != 1 && node[0] != 2
                 || node[1] >= 48
                 || get32(node, 4) as usize > FILE_CAPACITY
                 || node[8 + node[1] as usize..].iter().any(|&b| b != 0)

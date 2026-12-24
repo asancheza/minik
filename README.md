@@ -183,7 +183,7 @@ Do not attach one writable image to concurrent guests.
 file capacity, commit generation, and the last mount/I/O error.
 ABI 80 (`STORAGE_INFO`) returns the integer-only `StorageInfo` record;
 81 (`STORAGE_FLUSH`) reports completion or an error. Storage-specific errors
-are -80 through -85; ABI 1–25 is unchanged. The versioned on-disk contract
+are -80 through -85; ABI 1–34 and 64–66 are unchanged. The versioned on-disk contract
 and descriptor integration hooks are documented in
 [implementation notes](docs/implementation.html#storage).
 

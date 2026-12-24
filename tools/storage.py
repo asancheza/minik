@@ -101,7 +101,7 @@ def main():
             longest = long_parent + "/" + "c" * 26
             assert len(longest) == 128
             okay(guest, f"write {longest} exact-path-boundary")
-            contains(guest.command(f"touch {longest}c"), "invalid argument")
+            contains(guest.command(f"touch {longest}c"), "input too large")
             contains(guest.command("touch /data/" + "d" * 48), "invalid argument")
             okay(guest, "write /tmp/ephemeral gone-next-boot")
             contains(guest.command("cat /tmp/ephemeral"), "gone-next-bootminik> ")
@@ -180,6 +180,9 @@ def main():
             ("parent-cycle", lambda b: struct.pack_into("<H", b, 512 + 64 + 2, 1)),
             ("bad-kind", lambda b: b.__setitem__(512 + 64, 3)),
             ("future-metadata", lambda b: b.__setitem__(512 + 64 + 56, 1)),
+            ("allocation-hole", lambda b: b.__setitem__(
+                slice(512 + 31 * 64, 512 + 32 * 64),
+                bytes([1, 1, 0, 0, 0, 0, 0, 0]) + b"z" + bytes(55))),
         ):
             damaged = bytearray(committed)
             change(damaged)
