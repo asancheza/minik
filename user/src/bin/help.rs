@@ -12,6 +12,8 @@ fn main() -> i32 {
     os::println!("  touch PATH          create an empty file");
     os::println!("  write PATH TEXT     create/replace a text file");
     os::println!("  disk [flush]        show /data status or flush the disk");
+    os::println!("  control             identities, stat/chmod/chown, groups and quotas (help)");
+    os::println!("  control run UID GID GROUP COMMAND  drop identity; group 0 keeps membership");
     os::println!("  ps                  show processes and parents");
     os::println!("  mem                 show pages and test a user allocation");
     os::println!("  ip                  show IPv4, MAC and packet counters");
@@ -39,8 +41,10 @@ fn main() -> i32 {
     os::println!("  probe               test syscall pointer validation");
     os::println!("  probe io            test descriptors, pipes and cleanup");
     os::println!("  probe threads       timer preemption, shared memory, join and mutex demo");
+    os::println!("  probe groups        hierarchical frame/task quotas and cleanup checks");
+    os::println!("  probe groups-cpu    real CPU throttling and scheduler wake checks");
     os::println!("  fault [kernel|nx]   test process isolation");
-    os::println!("  halt                stop the virtual machine");
+    os::println!("  halt                stop the virtual machine (UID 0 only)");
     os::println!("  exit                shell builtin; init restarts the shell");
     os::println!("Shell: spaced | pipelines; suffix < > >> 2> 2>> 2>&1 1>&2");
     os::println!("Quotes protect operators but remain literal; no shell unquoting.");

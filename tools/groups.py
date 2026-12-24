@@ -5,11 +5,16 @@ from smoke import Minik, ROOT, contains, free_pages
 
 
 def main():
-    guest = Minik(network=False)
+    guest = Minik(capture="groups-test.pcap")
     try:
         guest.until("minik> ")
         baseline = free_pages(guest.command("mem"))
         contains(guest.command("control id"), "uid=0 gid=0 group=1")
+        contains(guest.command("control create 1"), "group=2")
+        assert guest.command("control limit 2 400 4 20") == "minik> "
+        contains(guest.command("control run 1001 77 2 python -c print(6 * 7)"), "42\n")
+        contains(guest.command("control group 2"), "pages=0/400 tasks=0/4 processes=0")
+        assert guest.command("control remove 2") == "minik> "
         # A file with no execute bits is not executable, even for root.
         assert guest.command("control chmod 644 /bin/echo") == "minik> "
         contains(guest.command("echo forbidden"), "permission denied")

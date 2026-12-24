@@ -92,7 +92,8 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Scheduling | User-mode timer preemption at 100 Hz and round-robin at syscalls; single CPU, nonpreemptible kernel |
 | Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
-| Filesystem | Ephemeral RAMFS (64 nodes) and persistent MinikFS v1 at `/data` (32 independent nodes); 47-byte names, 128-byte absolute paths, 4 KiB mutable files |
+| Filesystem | Ephemeral RAMFS (64 nodes) and persistent MinikFS v2 at `/data` (32 independent nodes); numeric ownership and enforced modes, 47-byte names, 128-byte absolute paths, 4 KiB mutable files |
+| Identities and quotas | Process-owned UID/GID, inherited on spawn/shared by threads; 16 hierarchical groups with aggregate physical frame, task and CPU limits |
 | Block device | Guest legacy virtio-blk PCI driver, bounded DMA requests, polled completion and device flush |
 | I/O | Per-process descriptors for console/files/pipes; shared offsets, inheritance, blocking pipes |
 | Console | Polled UART 16550 serial port; standard descriptors 0/1/2 |
@@ -109,7 +110,7 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 - This is not Linux and does not implement its binary format conventions or
   syscall ABI.
-- No USB, graphics, file permissions, quotas, jails, or multiple users.
+- No USB, graphics, login/password database, supplementary groups, or jails.
   `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.
 - The filesystem has no links or deletion yet. Initial executables are embedded
   and read-only; mutable files remain limited to 4096 bytes.
@@ -157,9 +158,9 @@ MinikFS is our own deliberately small filesystem, not FAT/ext or a host
 directory proxy. It has 32 nodes including its root (31 usable files/directories),
 47-byte UTF-8 component names, 128-byte absolute paths including `/data`, and
 4,096 bytes per file. Every node has a fixed extent; directories consume a
-node too. There is no deletion, resize, journal, recovery tool, permissions,
-ownership, timestamps, quotas, or jails. More image space does not raise these
-fixed v1 limits. Full directories/filesystems return errors without modifying
+node too. There is no deletion, resize, journal, recovery tool, timestamps,
+disk-space quotas, or jails. Numeric ownership and modes persist in v2.
+More image space does not raise these fixed limits. Full directories/filesystems return errors without modifying
 existing files; existing files can still be replaced when all nodes are used.
 
 Successful create/write calls are synchronous: write and flush a dirty
@@ -196,6 +197,132 @@ and injected real block write/flush failures. Tests use private named disposable
 images under `build/storage-test-*/`, never the default disk, and no external
 network. The other test guests attach no disk. Storage transcripts are saved
 to `build/storage-test.log`.
+
+### Legacy image safety
+
+New provisioned images use **MinikFS v2**. Valid v1 images mount **read-only**,
+with root:root ownership, directories 0755 and files 0644. The kernel announces
+legacy mode; mutations (including chmod/chown and write-mode opens) return
+`READ_ONLY`. No automatic migration or formatting takes place.
+
+With the guest **stopped**, create a separate upgraded copy:
+
+```sh
+python3 tools/upgrade-image.py build/minik-data.img build/minik-data-v2.img
+```
+
+The tool strictly validates the clean v1 checksum/tree/extents, exclusively
+creates a new output, flushes it, and retains the original byte-for-byte as
+the backup. It never replaces an existing output or repairs malformed images.
+Boot and verify the copy before choosing it as your normal disk. To use it
+with the existing run target: `make run DISK=build/minik-data-v2.img`.
+The 261-sector region, 64-byte node records, names, node IDs and 4 KiB file
+contents remain unchanged; v2 uses the root directory's previously unused
+extent for 32 ownership/mode records. Separate actual-QEMU boots test v1
+read-only safety, upgraded contents and durable permission enforcement.
+
+## Numeric identities, permissions and resource groups
+
+Boot starts UID/GID 0 in unlimited root group **1**. Credentials belong to the
+process, are inherited by spawn, and are shared immediately by every native
+thread. IDs are unsigned 32-bit integers, not names or login accounts. UID 0
+can set either ID; after dropping to a nonzero UID, only an unchanged pair is
+accepted. Overflow IDs and modes outside 0000–0777 are rejected, not truncated.
+There are no saved IDs, set-ID bits, ACLs, umask, or supplementary groups.
+
+DAC selects owner, primary group, then other bits, without fallback between
+classes. Search (execute) is checked on every ancestor directory. Listing
+requires read+search, creating requires parent write+search, path reads/writes
+require the respective file bit, and spawn requires execute on its embedded
+executable. Open checks all requested access before truncate/append; compatibility
+file APIs use the same policy. New files/directories belong to their creator
+with modes 0644/0755. `/tmp` is 0777 without sticky-bit semantics; `/data` starts
+0755. UID 0 explicitly bypasses DAC, except file execution still requires some
+execute bit. Built-in executable bytes remain immutable even to root.
+Owners or root may chmod; only root may chown, change resource membership/limits,
+create/remove groups, halt, or globally flush storage.
+
+An already-open descriptor is a capability: chmod/chown or credential drops
+do not revoke its checked read/write flags, shared offset, or inheritance.
+`fstat` reports current metadata through that capability. Pipes/consoles are
+not filesystem nodes and return `INVALID` from fstat. Future jail entry must
+sanitize inherited capabilities; permissions alone are **not a jail**.
+
+```text
+minik> control id
+minik> mkdir /data/private
+minik> write /data/private/note owner-only
+minik> control chown 1001 77 /data/private
+minik> control chown 1001 77 /data/private/note
+minik> control chmod 700 /data/private
+minik> control chmod 600 /data/private/note
+minik> control stat /data/private/note
+minik> control run 1001 77 0 cat /data/private/note
+minik> control run 1002 77 0 cat /data/private/note
+minik> control create 1
+```
+
+Use the returned group handle (for example **2** on a fresh boot):
+
+```text
+minik> control limit 2 400 4 20
+minik> control run 1001 77 2 python -c print(6 * 7)
+minik> control group 2
+minik> control create 2
+minik> control remove 3
+minik> control remove 2
+minik> probe groups
+minik> probe groups-cpu
+```
+
+`control` alone lists all subcommands, including `attach PID GROUP` (PID 0
+means self). `run UID GID GROUP COMMAND` attaches before dropping credentials
+and spawning; its waiting wrapper also consumes a process/task allocation.
+Group 0 in `run` means keep membership; `group 0` queries the caller's group.
+Group IDs are monotonically allocated handles, never recycled, even when a
+slot is reused. There are 16 slots including root. Empty leaf groups are
+explicitly removed; live processes or children prevent removal. Creation,
+reassignment and limit changes cannot bypass ancestor caps, and failures
+leave membership/counters unchanged. Lowering page/task limits below current
+usage returns `QUOTA`. Only an administrator can rearrange this policy.
+
+Limits are **physical 4 KiB pages, tasks, CPU milliseconds per fixed 100 ms
+period**. Zero means unlimited for that dimension, including root defaults.
+CPU values above 100 are invalid. Every ancestor receives aggregate charges.
+Memory counts address-space-owned frames once: ELF/data/heap/main and worker
+user stacks and page tables, not a second full process per thread. Allocation
+charges before taking frames and rolls back partial mappings/task reservations
+on failure. Worker stacks/empty tables release after switching; unjoined worker
+zombies retain task quota. Process leader slots, pages and membership remain
+charged until wait/orphan reaping. Exits/faults release shared resources once.
+Fixed kernel/global storage, per-task static kernel stacks, network/block DMA,
+RAMFS contents and device buffers are **not quota-accounted process memory**;
+their existing fixed bounds remain. Disk usage is not a group page quota.
+The existing 128 MiB VM, 512 owned frames/process, 1–64 pages/allocation and
+64 KiB user stacks are unchanged.
+
+CPU uses calibrated TSC dispatch intervals with microsecond accumulation, so
+many short syscalls do not discard sub-millisecond usage. User execution and
+nonpreemptible syscall time are charged; scheduler/idle time is excluded.
+All ancestors must have budget before a ready task runs. Periods replenish
+against the monotonic clock even when idle. **This is not hard real-time**:
+user loops may overrun by a roughly 10 ms timer tick; synchronous kernel
+network/block calls can overrun longer and delay every group. Budgets have
+1 ms configuration units, not 1 ms preemption. Total CPU is reported rounded
+down to milliseconds and current-period use rounded up; CPU time remains
+historical in a group after migration, rather than migrating/resetting budgets.
+
+ABI **128–138** adds identity/set-identity, stat/fstat/chmod/chown and group
+create/remove/limit/attach/info. All existing layouts stay unchanged.
+`user/src/control.rs` exposes small typed native wrappers; `Identity`,
+`FileStat`, `GroupLimits`, `GroupInfo` live in the shared ABI crate.
+Errors -140/-141/-142/-143 are permission/quota/stale-or-missing-group/group-table-full.
+`tools/groups.py` exercises actual guest privilege/path/FD enforcement, exact
+shared page deltas, ancestor and sibling aggregate caps, failed move/allocation
+rollback, zombie/fault/wait reclamation, stale handles and no-syscall CPU throttling
+with a progressing sibling and bounded idle wake. Repeated free-page baselines
+and separate-boot storage permissions are tested, not inferred from constants.
+Jails, disk executable loading and static-C POSIX remain separate future work.
 
 ## Native threads and timer scheduling
 
@@ -278,7 +405,7 @@ allocations remain independent, bounded and process-lifetime allocations.
 `tools/threads.py` exercises these cases in the actual 128 MiB QEMU guest,
 including invalid entries/pointers, stack guards/NX, task/memory exhaustion
 rollback and repeated equal free-page baselines. `make check` runs it alongside
-the seven existing smoke/network/Python/commands/I/O/TLS/storage suites,
+the existing smoke/network/Python/commands/I/O/TLS/storage/server/group suites,
 disconnected from external networks. Synchronous block commits, like network
 calls, run with IRQs disabled and can delay task scheduling.
 
@@ -338,7 +465,7 @@ in `build/network-test.pcap`.
 
 The original six socket syscalls use IDs 20-25; listen/accept/local-address
 use 96-98. TLS platform services use 64-66 and storage uses 80-81
-(49 implemented syscalls, including descriptor calls 26-34 and scheduler/thread
+(60 implemented syscalls, including identity/group calls 128-138, descriptor calls 26-34 and scheduler/thread
 calls 48-54). Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on

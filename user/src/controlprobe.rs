@@ -56,6 +56,10 @@ extern "C" fn identity_worker(_: usize) -> i64 {
     92
 }
 fn permissions() {
+    check(
+        unsafe { os::raw_syscall(os::IDENTITY, 0xffff_ffff_8000_0000, 0, 0, 0) } == os::INVALID,
+        "identity output bounds",
+    );
     get(os::create("/tmp/permissions", true));
     get(os::create("/tmp/permissions/hidden", true));
     get(os::create("/tmp/permissions/drop", true));
@@ -217,6 +221,27 @@ fn permissions() {
 fn resources() {
     let parent = get(ctl::group_create(1));
     let leaf = get(ctl::group_create(parent));
+    check(
+        ctl::group_limit(leaf, limits(0, 0, 101)) == Err(os::INVALID),
+        "CPU limit rejects overflow rather than clamping",
+    );
+    check(
+        unsafe { os::raw_syscall(os::GROUP_LIMIT, leaf, 0xffff_ffff_8000_0000, 0, 0) }
+            == os::INVALID,
+        "limit record bounds",
+    );
+    check(
+        get(ctl::group_info(leaf)).limits.cpu_ms == 0,
+        "invalid limit leaves policy unchanged",
+    );
+    check(
+        ctl::group_create(u64::MAX) == Err(os::NO_GROUP),
+        "invalid parent handle",
+    );
+    check(
+        ctl::group_remove(1) == Err(os::BUSY),
+        "root group cannot be removed",
+    );
     get(ctl::group_attach(0, leaf));
     let baseline = info();
     check(
@@ -245,6 +270,10 @@ fn resources() {
     check(
         os::allocate_pages(64) == Err(os::QUOTA),
         "partial allocation quota rollback",
+    );
+    check(
+        os::spawn("probe child") == Err(os::QUOTA),
+        "partial process load quota rollback",
     );
     check(
         free() == physical && info().pages == baseline.pages && info().tasks == 1,
@@ -317,6 +346,20 @@ fn resources() {
         info().tasks == 2 && info().processes == 2,
         "unreaped child charged",
     );
+    get(ctl::group_attach(child, leaf));
+    let child_usage = get(ctl::group_info(leaf));
+    check(
+        child_usage.tasks == 1 && info().tasks == 1 && get(ctl::group_info(parent)).tasks == 2,
+        "sibling branches aggregate",
+    );
+    get(ctl::group_limit(
+        parent,
+        limits(baseline.pages + child_usage.pages, 2, 0),
+    ));
+    check(
+        os::allocate_pages(1) == Err(os::QUOTA),
+        "sibling memory aggregate cap",
+    );
     check(
         os::spawn("probe child") == Err(os::QUOTA),
         "process zombie cannot evade task cap",
@@ -330,13 +373,13 @@ fn resources() {
         "exit/wait page quota and physical baseline",
     );
     get(ctl::group_limit(parent, limits(0, 0, 0)));
-    for mode in [
-        "probe threads-fault",
-        "probe threads-exit",
-        "probe threads-guard",
+    for (mode, expected) in [
+        ("probe threads-fault", 134),
+        ("probe threads-exit", 29),
+        ("probe threads-guard", 142),
     ] {
         let status = get(os::wait(get(os::spawn(mode))));
-        check(status != 0, "fault or exit status propagated");
+        check(status == expected, "exact fault or exit status propagated");
         check(
             free() == physical && info().pages == baseline.pages && info().tasks == 1,
             "process-wide fault/exit returns every quota",
@@ -377,6 +420,16 @@ fn resources() {
     for h in &handles[..count] {
         get(ctl::group_remove(*h));
     }
+    let page = get(os::allocate_pages(1));
+    check(
+        page as usize == 0x1000_0000 && unsafe { page.read_volatile() } == 0,
+        "failed allocation preserves heap cursor and zeroing",
+    );
+    unsafe { page.write_volatile(91) };
+    check(
+        unsafe { page.read_volatile() } == 91,
+        "successful allocation after rollback",
+    );
     os::println!("probe: exact shared frames/tasks, hierarchical caps, rollback/reassignment, zombie/fault/wait release and group handles OK");
 }
 
