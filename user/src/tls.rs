@@ -9,10 +9,45 @@ extern "C" {
     fn minik_tls_close() -> c_int;
     fn minik_tls_free();
     fn minik_tls_test_trust() -> c_int;
+    fn minik_crypto_sha256(data: *const u8, length: usize, output: *mut u8) -> c_int;
+    fn minik_crypto_verify(
+        key: *const u8,
+        key_length: usize,
+        digest: *const u8,
+        signature: *const u8,
+        signature_length: usize,
+    ) -> c_int;
 }
 
 static IO_ERROR: AtomicI64 = AtomicI64::new(0);
 static OWNED: AtomicBool = AtomicBool::new(false);
+
+pub fn sha256(data: &[u8]) -> Result<[u8; 32], Error> {
+    let mut digest = [0; 32];
+    let code = unsafe { minik_crypto_sha256(data.as_ptr(), data.len(), digest.as_mut_ptr()) };
+    if code != 0 {
+        return Err(Error::Tls(code, 0));
+    }
+    Ok(digest)
+}
+
+pub fn verify_p256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Error> {
+    let _lease = Lease::acquire()?;
+    let digest = sha256(data)?;
+    let code = unsafe {
+        minik_crypto_verify(
+            key.as_ptr(),
+            key.len(),
+            digest.as_ptr(),
+            signature.as_ptr(),
+            signature.len(),
+        )
+    };
+    if code != 0 {
+        return Err(Error::Tls(code, 0));
+    }
+    Ok(())
+}
 
 struct Lease;
 

@@ -1,0 +1,16 @@
+[package]
+name = "minik-pkg"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+native = ["dep:minik-user"]
+
+[dependencies]
+minik-json = { path = "../json" }
+minik-user = { path = "../../user", optional = true }
+
+[[bin]]
+name = "pkg"
+path = "src/main.rs"
+required-features = ["native"]

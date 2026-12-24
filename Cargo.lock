@@ -18,6 +18,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "minik-pkg"
+version = "0.1.0"
+dependencies = [
+ "minik-json",
+ "minik-user",
+]
+
+[[package]]
 name = "minik-user"
 version = "0.1.0"
 dependencies = [

@@ -3,6 +3,7 @@
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/x509_crt.h"
+#include "mbedtls/sha256.h"
 #include "roots.h"
 #include <string.h>
 
@@ -21,6 +22,33 @@ static unsigned io_calls;
 static size_t io_bytes;
 static int active;
 static long started;
+
+int minik_crypto_sha256(const unsigned char *data, size_t length,
+                        unsigned char output[32]) {
+    return mbedtls_sha256(data, length, output, 0);
+}
+
+int minik_crypto_verify(const unsigned char *key, size_t key_length,
+                        const unsigned char digest[32],
+                        const unsigned char *signature, size_t signature_length) {
+    if (active || key_length != 91 || signature_length < 8 || signature_length > 72)
+        return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
+    mbedtls_memory_buffer_alloc_init(arena, sizeof(arena));
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int result = mbedtls_pk_parse_public_key(&pk, key, key_length);
+    if (result == 0 &&
+        (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA) ||
+         mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(grp).id != MBEDTLS_ECP_DP_SECP256R1))
+        result = MBEDTLS_ERR_PK_BAD_INPUT_DATA;
+    if (result == 0)
+        result = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, digest, 32,
+                                   signature, signature_length);
+    mbedtls_pk_free(&pk);
+    mbedtls_memory_buffer_alloc_free();
+    mbedtls_platform_zeroize(arena, sizeof(arena));
+    return result;
+}
 
 void mbedtls_platform_zeroize(void *data, size_t length) {
     volatile unsigned char *bytes = data;
