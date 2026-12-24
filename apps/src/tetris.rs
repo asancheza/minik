@@ -95,7 +95,7 @@ impl Board {
                 .iter()
                 .all(|v| *v)
             {
-                self.lines += 1;
+                self.lines = self.lines.saturating_add(1);
                 self.score = self.score.saturating_add(100);
             } else {
                 dst -= 1;

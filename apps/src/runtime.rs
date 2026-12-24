@@ -152,6 +152,9 @@ pub fn load(path: &str, document: &mut Document, create: bool) -> Result {
 pub fn save(path: &str, document: &mut Document) -> Result {
     // Permission/capacity checks precede destructive truncate, but the filesystem
     // has no rename or transactions: an I/O failure can still leave partial data.
+    if document.len > os::file_limit(path)? {
+        return Err("buffer exceeds backend capacity; original file unchanged".into());
+    }
     let check = File(os::open(path, os::OPEN_WRITE | os::OPEN_CREATE)?);
     check.close()?;
     let fd = File(os::open(path, os::OPEN_WRITE | os::OPEN_TRUNCATE)?);
