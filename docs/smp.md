@@ -120,6 +120,9 @@ synchronization protocol. A global atomic maximum prevents observable
 monotonic time from moving backwards across cores; it cannot correct a
 badly skewed or drifting host clock. There is no suspend/frequency-change
 or heterogeneous-clock support.
+Charges measure guest dispatch residency, not host CPU utilization; there
+is no hypervisor stolen-time correction. Small entry/iret bookkeeping can
+fall inside the charged intervals, so these are not retired-cycle measurements.
 
 Each CPU has its own dispatch start. Charges include user execution and
 that task's nonpreemptible syscall work, excluding gate wait, scheduler
