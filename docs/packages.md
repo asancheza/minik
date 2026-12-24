@@ -143,6 +143,11 @@ python3 tools/pkg-repository.py build \
   --output /staging/release-new --serial 42 --days 30
 ```
 
+Repeat `--notice PATH` to preserve shared third-party notices under `notices/`,
+including `user/tls/NOTICE`, the MbedTLS license, and Mozilla roots license when
+distributing HTTP-linked programs. Select the app's actual owner-approved license;
+the example does not assign a license to Minik.
+
 The key must match the pinned public key. Output must be a **new** directory,
 separate from private publisher storage. All ELF/license/manifest inputs are
 prechecked to exclude the publisher directory and signing-key aliases before

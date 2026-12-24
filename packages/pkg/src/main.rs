@@ -110,6 +110,19 @@ fn setup(mutate: bool) -> Result<File> {
     if mutate && os::control::identity()?.uid != 0 {
         return Err(Error::Policy("update/install requires uid 0"));
     }
+    let storage = os::storage_info()?;
+    if storage.error != 0 {
+        return Err(Error::System(storage.error));
+    }
+    if storage.mounted == 0 {
+        return Err(Error::System(os::FS_UNMOUNTED));
+    }
+    if mutate && storage.readonly != 0 {
+        return Err(Error::System(os::READ_ONLY));
+    }
+    if storage.file_capacity != 2 * 1024 * 1024 {
+        return Err(Error::Policy("pkg requires an explicitly upgraded MinikFSv3 disk"));
+    }
     // The persistent mount itself must not permit untrusted replacement of apps.
     safe("/data", true, false)?;
     if mutate && !exists(DIRECTORY)? {

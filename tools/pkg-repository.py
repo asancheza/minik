@@ -102,6 +102,14 @@ def build(args):
     if not isinstance(spec, list) or not 1 <= len(spec) <= 16:
         raise ValueError("manifest must be an array of 1..16 packages")
     inputs = []
+    notices = [Path(path).resolve(strict=True) for path in getattr(args, "notice", [])]
+    if len(notices) > 16 or len({p.name for p in notices}) != len(notices):
+        raise ValueError("too many or duplicate notice filenames")
+    for path in notices:
+        if (not path.is_file() or path.stat().st_size > 65536
+                or key.parent in path.parents or path.samefile(key)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", path.name)):
+            raise ValueError("invalid or private publisher notice input")
     names = set()
     for package in spec:
         if not isinstance(package, dict) or set(package) != {"name", "version", "elf", "license"}:
@@ -134,6 +142,10 @@ def build(args):
             pinned = Path(args.public_key).resolve(strict=True).read_bytes()
             if pinned != der:
                 raise ValueError("signing key does not match pinned public key")
+            if notices:
+                (output / "notices").mkdir()
+                for path in notices:
+                    shutil.copyfile(path, output / "notices" / path.name)
             for package, source, license_path in inputs:
                 name, version = package["name"], package["version"]
                 artifact = f"{name}-{version}.elf"
@@ -196,6 +208,8 @@ def main():
     command.add_argument("--strip", default="x86_64-linux-gnu-strip")
     command.add_argument("--serial", type=int)
     command.add_argument("--days", type=int, default=30)
+    command.add_argument("--notice", action="append", default=[],
+                         help="additional existing license/notice copied under notices/ (repeatable)")
     command.set_defaults(function=build)
     args = parser.parse_args()
     try:
