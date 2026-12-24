@@ -14,11 +14,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class Minik:
-    def __init__(self, network=True):
+    def __init__(self, network=True, capture="network-test.pcap", filters=()):
         networking = [
             "-netdev", "user,id=net0",
             "-device", "rtl8139,netdev=net0",
-            "-object", f"filter-dump,id=capture,netdev=net0,file={ROOT / 'build/network-test.pcap'}",
+            "-object", f"filter-dump,id=capture,netdev=net0,file={ROOT / 'build' / capture}",
+            *filters,
         ] if network else ["-nic", "none"]
         self.process = subprocess.Popen(
             [
@@ -143,6 +144,8 @@ def verify_no_nic():
         contains(guest.command("ip"), "network interface unavailable")
         contains(guest.command("arp"), "network interface unavailable")
         contains(guest.command("ping 10.0.2.2 1"), "network interface unavailable")
+        for command in ("nslookup minik.test", "udp 10.0.2.2 9000 hello", "tcp 10.0.2.2 9001 hello"):
+            contains(guest.command(command), "network interface unavailable")
         contains(guest.command("echo still-running"), "still-running\n")
         guest.halt()
     except Exception:
@@ -229,7 +232,7 @@ def main():
         assert counters and int(counters[1]) >= 105 and int(counters[2]) >= 105, counters
         contains(guest.command("ping 10.0.2.254 1"), "1 transmitted, 0 received, 1 lost")
         contains(guest.command("ping 10.0.2.2 1"), "1 transmitted, 1 received, 0 lost")
-        contains(guest.command("ping 999.0.2.2"), "numeric IPv4 required")
+        contains(guest.command("ping 999.0.2.2"), "invalid argument")
         contains(guest.command("ping 10.0.2.2 0"), "usage:")
         contains(guest.command("ping 10.0.2.255 1"), "invalid argument")
         contains(guest.command("ping 127.0.0.1 1"), "invalid argument")

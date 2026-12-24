@@ -201,6 +201,17 @@ impl AddressSpace {
         Ok(())
     }
 
+    pub fn check_write(&self, address: u64, length: usize) -> Result<(), i64> {
+        self.check_range(address, length)?;
+        if length != 0 {
+            let end = address + length as u64;
+            for page in ((address & !(PAGE_SIZE as u64 - 1))..end).step_by(PAGE_SIZE) {
+                self.translate(page, true)?;
+            }
+        }
+        Ok(())
+    }
+
     fn check_range(&self, address: u64, length: usize) -> Result<(), i64> {
         if length == 0 {
             return Ok(());

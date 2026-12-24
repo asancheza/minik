@@ -72,6 +72,10 @@ pub fn init() {
     executable!("ip");
     executable!("arp");
     executable!("ping");
+    executable!("nslookup");
+    executable!("udp");
+    executable!("tcp");
+    executable!("netprobe");
 }
 
 fn validate(path: &str) -> Result<(), i64> {

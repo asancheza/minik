@@ -1,4 +1,4 @@
-use crate::{clock, rtl8139};
+use crate::{clock, rtl8139, socket};
 use minik_abi::{
     ArpEntry, NetworkInfo, PingReply, HOST_UNREACHABLE, INVALID, TIMED_OUT, TTL_EXPIRED,
 };
@@ -53,11 +53,11 @@ static mut PENDING: Pending = Pending {
     error: None,
 };
 
-fn word(data: &[u8], offset: usize) -> u16 {
+pub(crate) fn word(data: &[u8], offset: usize) -> u16 {
     u16::from_be_bytes([data[offset], data[offset + 1]])
 }
 
-fn put_word(data: &mut [u8], offset: usize, value: u16) {
+pub(crate) fn put_word(data: &mut [u8], offset: usize, value: u16) {
     data[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
 }
 
@@ -69,7 +69,7 @@ fn mac(data: &[u8]) -> [u8; 6] {
     [data[0], data[1], data[2], data[3], data[4], data[5]]
 }
 
-fn unicast(ip: [u8; 4]) -> bool {
+pub(crate) fn unicast(ip: [u8; 4]) -> bool {
     ip[0] != 0
         && ip[0] != 127
         && ip[0] < 224
@@ -91,6 +91,21 @@ fn checksum(data: &[u8]) -> u16 {
     !(sum as u16)
 }
 
+pub(crate) fn transport_checksum(
+    source: [u8; 4],
+    destination: [u8; 4],
+    protocol: u8,
+    data: &[u8],
+) -> u16 {
+    let mut packet = [0; 1512];
+    packet[..4].copy_from_slice(&source);
+    packet[4..8].copy_from_slice(&destination);
+    packet[9] = protocol;
+    put_word(&mut packet, 10, data.len() as u16);
+    packet[12..12 + data.len()].copy_from_slice(data);
+    checksum(&packet[..12 + data.len()])
+}
+
 pub fn init() -> Result<(), i64> {
     rtl8139::init()
 }
@@ -103,7 +118,7 @@ pub fn info() -> Result<NetworkInfo, i64> {
         address: ADDRESS,
         gateway: GATEWAY,
         netmask: NETMASK,
-        reserved2: [0; 4],
+        dns: [10, 0, 2, 3],
         received,
         transmitted,
         dropped: unsafe { DROPPED },
@@ -215,7 +230,12 @@ fn receive_arp(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
     Ok(())
 }
 
-fn send_ipv4(destination: [u8; 4], hardware: [u8; 6], body: &[u8]) -> Result<(), i64> {
+pub(crate) fn send_ipv4(
+    destination: [u8; 4],
+    hardware: [u8; 6],
+    protocol: u8,
+    body: &[u8],
+) -> Result<(), i64> {
     if body.len() > 1480 {
         return Err(INVALID);
     }
@@ -229,7 +249,7 @@ fn send_ipv4(destination: [u8; 4], hardware: [u8; 6], body: &[u8]) -> Result<(),
     }
     put_word(&mut packet, 6, 0x4000);
     packet[8] = 64;
-    packet[9] = 1;
+    packet[9] = protocol;
     packet[12..16].copy_from_slice(&ADDRESS);
     packet[16..20].copy_from_slice(&destination);
     let sum = checksum(&packet[..20]);
@@ -258,10 +278,19 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
     {
         return Err(INVALID);
     }
-    if address(&packet[16..20]) != ADDRESS || packet[9] != 1 {
+    if address(&packet[16..20]) != ADDRESS {
         return Ok(());
     }
     let source = address(&packet[12..16]);
+    if !unicast(source) {
+        return Err(INVALID);
+    }
+    if packet[9] == 6 || packet[9] == 17 {
+        return socket::receive(source, source_mac, packet[9], &packet[header..length]);
+    }
+    if packet[9] != 1 {
+        return Ok(());
+    }
     let icmp = &packet[header..length];
     if !unicast(source) || icmp.len() < 8 || checksum(icmp) != 0 {
         return Err(INVALID);
@@ -277,7 +306,7 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
             put_word(&mut reply, 2, 0);
             let sum = checksum(&reply[..icmp.len()]);
             put_word(&mut reply, 2, sum);
-            send_ipv4(source, source_mac, &reply[..icmp.len()])?;
+            send_ipv4(source, source_mac, 1, &reply[..icmp.len()])?;
         }
         (0, 0) => unsafe {
             if PENDING.active
@@ -344,9 +373,10 @@ pub fn poll() {
             }
         }
     }
+    socket::tick();
 }
 
-fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8; 6], i64> {
+pub(crate) fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8; 6], i64> {
     if destination == ADDRESS {
         return rtl8139::mac();
     }
@@ -402,7 +432,7 @@ pub fn ping(
         };
     }
     let result = (|| {
-        send_ipv4(destination, hardware, &echo)?;
+        send_ipv4(destination, hardware, 1, &echo)?;
         loop {
             poll();
             unsafe {

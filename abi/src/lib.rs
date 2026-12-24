@@ -19,6 +19,17 @@ pub const PROCESS_INFO: u64 = 16;
 pub const NETWORK_INFO: u64 = 17;
 pub const ARP_INFO: u64 = 18;
 pub const PING: u64 = 19;
+pub const SOCKET: u64 = 20;
+pub const SOCKET_BIND: u64 = 21;
+pub const SOCKET_CONNECT: u64 = 22;
+pub const SOCKET_SEND: u64 = 23;
+pub const SOCKET_RECV: u64 = 24;
+pub const SOCKET_CLOSE: u64 = 25;
+
+pub const UDP: u64 = 1;
+pub const TCP: u64 = 2;
+pub const SOCKET_BUFFER: usize = 4096;
+pub const MAX_DATAGRAM: usize = 1472;
 
 pub const INVALID: i64 = -1;
 pub const NOT_FOUND: i64 = -2;
@@ -34,6 +45,13 @@ pub const NETWORK_DOWN: i64 = -12;
 pub const TIMED_OUT: i64 = -13;
 pub const HOST_UNREACHABLE: i64 = -14;
 pub const TTL_EXPIRED: i64 = -15;
+pub const BAD_SOCKET: i64 = -16;
+pub const ADDRESS_IN_USE: i64 = -17;
+pub const NOT_CONNECTED: i64 = -18;
+pub const CONNECTION_REFUSED: i64 = -19;
+pub const CONNECTION_RESET: i64 = -20;
+pub const DNS_ERROR: i64 = -21;
+pub const DNS_NOT_FOUND: i64 = -22;
 
 pub const MAX_PATH: usize = 128;
 pub const MAX_ARGS: usize = 256;
@@ -90,7 +108,7 @@ pub struct NetworkInfo {
     pub address: [u8; 4],
     pub gateway: [u8; 4],
     pub netmask: [u8; 4],
-    pub reserved2: [u8; 4],
+    pub dns: [u8; 4],
     pub received: u64,
     pub transmitted: u64,
     pub dropped: u64,
@@ -113,4 +131,31 @@ pub struct PingReply {
     pub sequence: u64,
     pub bytes: u64,
     pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct SocketAddress {
+    pub address: [u8; 4],
+    pub port: u16,
+    pub reserved: [u8; 2],
+}
+
+impl SocketAddress {
+    pub const fn new(address: [u8; 4], port: u16) -> Self {
+        Self {
+            address,
+            port,
+            reserved: [0; 2],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct SocketIo {
+    pub peer: SocketAddress,
+    pub buffer: u64,
+    pub length: u64,
+    pub timeout_ms: u64,
 }

@@ -13,6 +13,7 @@ fn main() -> i32 {
         os::Ipv4(info.netmask)
     );
     os::println!("  gateway {}", os::Ipv4(info.gateway));
+    os::println!("  dns {}", os::Ipv4(info.dns));
     os::println!(
         "  RX packets={} TX packets={} dropped={}",
         info.received,

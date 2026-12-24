@@ -13,6 +13,7 @@ mod net;
 mod process;
 mod rtl8139;
 mod serial;
+mod socket;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

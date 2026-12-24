@@ -15,7 +15,11 @@ fn main() -> i32 {
     os::println!("  mem                 show pages and test a user allocation");
     os::println!("  ip                  show IPv4, MAC and packet counters");
     os::println!("  arp                 show the ARP neighbor cache");
-    os::println!("  ping [IPv4] [COUNT]  send ICMP echoes (default: gateway, 4)");
+    os::println!("  ping [HOST] [COUNT]  resolve a name and send ICMP echoes");
+    os::println!("  nslookup NAME [DNS_IPV4 [PORT]]  resolve an IPv4 DNS record");
+    os::println!("  udp HOST PORT TEXT  send a datagram and print one reply");
+    os::println!("  tcp HOST PORT TEXT  connect, send text, read until peer EOF");
+    os::println!("  netprobe [PORT]     exercise socket ownership and transport");
     os::println!("  probe               test syscall pointer validation");
     os::println!("  fault [kernel|nx]   test process isolation");
     os::println!("  halt                stop the virtual machine");

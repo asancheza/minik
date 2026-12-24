@@ -49,3 +49,4 @@ boot: image
 
 check: image
 	python3 tools/smoke.py
+	python3 tools/network.py

@@ -8,21 +8,21 @@ fn main() -> i32 {
     let args = os::require(os::args(&mut buffer), "ping: args");
     let mut parts = args.split_whitespace().skip(1);
     let destination = match parts.next() {
-        Some(text) => os::require(os::Ipv4::parse(text), "ping: numeric IPv4 required"),
+        Some(text) => os::require(os::dns::resolve(text), "ping: resolve"),
         None => os::Ipv4(os::require(os::network_info(), "ping").gateway),
     };
     let count = match parts.next() {
         Some(text) => match text.parse::<u16>() {
             Ok(value) if (1..=100).contains(&value) => value,
             _ => {
-                os::println!("usage: ping [IPv4] [COUNT: 1..100]");
+                os::println!("usage: ping [HOST] [COUNT: 1..100]");
                 return 1;
             }
         },
         None => 4,
     };
     if parts.next().is_some() {
-        os::println!("usage: ping [IPv4] [COUNT: 1..100]");
+        os::println!("usage: ping [HOST] [COUNT: 1..100]");
         return 1;
     }
     os::println!("PING {}: 32 data bytes", destination);

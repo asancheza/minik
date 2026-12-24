@@ -5,7 +5,7 @@ use crate::{
     arch::{self, Frame},
     fs, log,
     memory::{self, AddressSpace},
-    net, serial,
+    net, serial, socket,
 };
 
 const MAX_PROCESSES: usize = 16;
@@ -223,12 +223,24 @@ fn write_value<T: Copy>(address: u64, value: &T) -> Result<(), i64> {
     unsafe { PROCESSES[CURRENT].space.write(address, bytes) }
 }
 
+fn read_value<T: Copy + Default>(address: u64) -> Result<T, i64> {
+    let mut value = T::default();
+    // Used only with ABI records whose integer fields accept every bit pattern.
+    let bytes =
+        unsafe { slice::from_raw_parts_mut(&mut value as *mut T as *mut u8, size_of::<T>()) };
+    unsafe {
+        PROCESSES[CURRENT].space.read(address, bytes)?;
+    }
+    Ok(value)
+}
+
 fn finish(code: i64) {
     unsafe {
         let pid = PROCESSES[CURRENT].pid;
         if pid == 1 {
             panic!("init exited with status {}", code);
         }
+        socket::release(pid);
         PROCESSES[CURRENT].code = code;
         PROCESSES[CURRENT].state = State::Zombie;
         let mut reap = PROCESSES[CURRENT].orphan;
@@ -416,6 +428,54 @@ fn syscall(frame: &Frame) -> Result<i64, i64> {
             let pid = unsafe { PROCESSES[CURRENT].pid };
             let reply = net::ping(destination, b, pid, d)?;
             write_value(c, &reply)?;
+            Ok(0)
+        }
+        SOCKET => {
+            let pid = unsafe { PROCESSES[CURRENT].pid };
+            Ok(socket::create(pid, a)? as i64)
+        }
+        SOCKET_BIND | SOCKET_CONNECT => {
+            let peer = read_value::<SocketAddress>(b)?;
+            let pid = unsafe { PROCESSES[CURRENT].pid };
+            if frame.rax == SOCKET_BIND {
+                socket::bind(pid, a, peer)?;
+            } else {
+                socket::connect(pid, a, peer, c)?;
+            }
+            Ok(0)
+        }
+        SOCKET_SEND | SOCKET_RECV => {
+            let mut request = read_value::<SocketIo>(b)?;
+            let length = usize::try_from(request.length).map_err(|_| TOO_LARGE)?;
+            let mut data = [0; SOCKET_BUFFER];
+            let data = data.get_mut(..length).ok_or(TOO_LARGE)?;
+            let pid = unsafe { PROCESSES[CURRENT].pid };
+            if frame.rax == SOCKET_SEND {
+                unsafe {
+                    PROCESSES[CURRENT].space.read(request.buffer, data)?;
+                }
+                Ok(socket::send(pid, a, request.peer, data, request.timeout_ms)? as i64)
+            } else {
+                unsafe {
+                    let space = &PROCESSES[CURRENT].space;
+                    space.check_write(b, size_of::<SocketIo>())?;
+                    space.check_write(request.buffer, length)?;
+                }
+                let (length, peer) = socket::recv(pid, a, data, request.timeout_ms)?;
+                unsafe {
+                    PROCESSES[CURRENT]
+                        .space
+                        .write(request.buffer, &data[..length])?;
+                }
+                request.peer = peer;
+                request.length = length as u64;
+                write_value(b, &request)?;
+                Ok(length as i64)
+            }
+        }
+        SOCKET_CLOSE => {
+            let pid = unsafe { PROCESSES[CURRENT].pid };
+            socket::close(pid, a, b)?;
             Ok(0)
         }
         _ => Err(INVALID),

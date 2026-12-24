@@ -6,6 +6,7 @@ use core::{
     str,
 };
 pub use minik_abi::*;
+pub mod dns;
 
 pub type Result<T> = core::result::Result<T, i64>;
 
@@ -159,6 +160,120 @@ pub fn ping(destination: [u8; 4], sequence: u16, timeout_ms: u64) -> Result<Ping
     Ok(reply)
 }
 
+pub struct Socket {
+    handle: u64,
+}
+
+impl Socket {
+    pub fn new(kind: u64) -> Result<Self> {
+        result(unsafe { raw_syscall(SOCKET, kind, 0, 0, 0) }).map(|handle| Self {
+            handle: handle as u64,
+        })
+    }
+
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+
+    pub fn bind(&self, address: SocketAddress) -> Result<()> {
+        result(unsafe { raw_syscall(SOCKET_BIND, self.handle, &address as *const _ as u64, 0, 0) })
+            .map(|_| ())
+    }
+
+    pub fn connect(&self, peer: SocketAddress, timeout_ms: u64) -> Result<()> {
+        result(unsafe {
+            raw_syscall(
+                SOCKET_CONNECT,
+                self.handle,
+                &peer as *const _ as u64,
+                timeout_ms,
+                0,
+            )
+        })
+        .map(|_| ())
+    }
+
+    pub fn send_to(&self, peer: SocketAddress, bytes: &[u8], timeout_ms: u64) -> Result<usize> {
+        let request = SocketIo {
+            peer,
+            buffer: bytes.as_ptr() as u64,
+            length: bytes.len() as u64,
+            timeout_ms,
+        };
+        result(unsafe { raw_syscall(SOCKET_SEND, self.handle, &request as *const _ as u64, 0, 0) })
+    }
+
+    pub fn send(&self, bytes: &[u8], timeout_ms: u64) -> Result<usize> {
+        self.send_to(SocketAddress::default(), bytes, timeout_ms)
+    }
+
+    pub fn send_all(&self, mut bytes: &[u8], timeout_ms: u64) -> Result<()> {
+        while !bytes.is_empty() {
+            let sent = self.send(bytes, timeout_ms)?;
+            if sent == 0 {
+                return Err(CONNECTION_RESET);
+            }
+            bytes = &bytes[sent..];
+        }
+        Ok(())
+    }
+
+    pub fn recv_from(&self, buffer: &mut [u8], timeout_ms: u64) -> Result<(usize, SocketAddress)> {
+        let mut request = SocketIo {
+            peer: SocketAddress::default(),
+            buffer: buffer.as_mut_ptr() as u64,
+            length: buffer.len() as u64,
+            timeout_ms,
+        };
+        let length = result(unsafe {
+            raw_syscall(
+                SOCKET_RECV,
+                self.handle,
+                &mut request as *mut _ as u64,
+                0,
+                0,
+            )
+        })?;
+        Ok((length, request.peer))
+    }
+
+    pub fn recv(&self, buffer: &mut [u8], timeout_ms: u64) -> Result<usize> {
+        self.recv_from(buffer, timeout_ms).map(|(length, _)| length)
+    }
+
+    pub fn recv_exact(&self, mut buffer: &mut [u8], timeout_ms: u64) -> Result<()> {
+        while !buffer.is_empty() {
+            let length = self.recv(buffer, timeout_ms)?;
+            if length == 0 {
+                return Err(CONNECTION_RESET);
+            }
+            buffer = &mut buffer[length..];
+        }
+        Ok(())
+    }
+
+    pub fn close(mut self) -> Result<()> {
+        let handle = self.handle;
+        self.handle = 0;
+        result(unsafe { raw_syscall(SOCKET_CLOSE, handle, 1000, 0, 0) }).map(|_| ())
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            let value = unsafe { raw_syscall(SOCKET_CLOSE, self.handle, 0, 0, 0) };
+            if value < 0 {
+                println!(
+                    "socket: cleanup failed: {} ({})",
+                    error_message(value),
+                    value
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Ipv4(pub [u8; 4]);
 
@@ -271,6 +386,13 @@ pub fn error_message(error: i64) -> &'static str {
         TIMED_OUT => "network request timed out",
         HOST_UNREACHABLE => "destination unreachable",
         TTL_EXPIRED => "TTL expired",
+        BAD_SOCKET => "invalid or foreign socket handle",
+        ADDRESS_IN_USE => "local port already in use",
+        NOT_CONNECTED => "socket is not connected",
+        CONNECTION_REFUSED => "connection refused",
+        CONNECTION_RESET => "connection reset or premature EOF",
+        DNS_ERROR => "invalid DNS response or DNS server failure",
+        DNS_NOT_FOUND => "DNS name or IPv4 record not found",
         _ => "unknown error",
     }
 }

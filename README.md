@@ -10,6 +10,8 @@ The project website is published from `docs/` using GitHub Pages:
 <https://asancheza.github.io/minik/>.
 It includes a getting-started guide, architecture overview, command reference,
 the complete syscall list, and an explicit current-feature/roadmap distinction.
+Detailed implementation notes explain each subsystem and its source files:
+<https://asancheza.github.io/minik/implementation.html>.
 The static site has no JavaScript dependencies or external runtime requests;
 Inter is bundled under the SIL Open Font License in `docs/Inter-LICENSE.txt`.
 
@@ -43,6 +45,8 @@ minik> ps
 minik> mem
 minik> ip
 minik> ping
+minik> nslookup google.com
+minik> ping google.com 1
 minik> arp
 minik> mkdir /tmp/demo
 minik> write /tmp/demo/note hello from minik
@@ -86,7 +90,7 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Filesystem | Hierarchical RAMFS, 64 nodes, 47-byte names, absolute paths up to 128 bytes, mutable files up to 4 KiB |
 | Console | Polled UART 16550 serial port |
 | Network device | PCI RTL8139 with contiguous DMA buffers and polled RX/TX |
-| Network protocols | Ethernet, ARP, IPv4, ICMP echo requests/replies and basic ICMP error reporting |
+| Network protocols | Ethernet, ARP, IPv4, ICMP, UDP, bounded TCP client streams, and user-space DNS |
 | User space | Custom `no_std` runtime; init, shell, and commands are separate ELF executables |
 
 There are no external Rust crate dependencies. Reused components are Rust/LLVM
@@ -125,10 +129,12 @@ minik> ping
 minik> ping 10.0.2.2 4
 minik> arp
 minik> ping 10.0.2.15 1
+minik> nslookup google.com
+minik> ping google.com 1
 ```
 
 `ip` shows the MAC address, IPv4 settings, and RX/TX/drop counters. `arp` lists
-resolved neighbors. `ping [IPv4] [COUNT]` defaults to four requests to the QEMU
+resolved neighbors. `ping [HOST] [COUNT]` defaults to four requests to the QEMU
 gateway; the count must be between 1 and 100.
 
 The static configuration matches QEMU user-mode networking:
@@ -139,6 +145,7 @@ The static configuration matches QEMU user-mode networking:
 | Guest IPv4 | `10.0.2.15/24` |
 | Netmask | `255.255.255.0` |
 | Default gateway | `10.0.2.2` |
+| Default DNS server | `10.0.2.3`, QEMU's DNS proxy |
 | ARP cache | Eight entries, 60-second lifetime |
 | Echo payload | 32 bytes |
 
@@ -162,13 +169,61 @@ gateway and the guest itself, exercise TX-slot/RX-ring wraparound, and
 independently verify captured ARP and IPv4/ICMP packets and their checksums
 in `build/network-test.pcap`.
 
-Current network limits: numeric IPv4 only; no DHCP, DNS, IPv6, TCP, UDP,
-IP fragmentation/reassembly, multicast, or `127.0.0.1` interface. Invalid
-destinations and buffers are rejected, and timeouts are reported explicitly.
-ARP resolution and each echo reply have separate one-second timeouts in the
-`ping` command. Network I/O is polled at syscalls; a ping syscall can block the
-cooperative scheduler while waiting. A missing NIC is reported at boot and
-by network commands without preventing the shell from running.
+### DNS and sockets
+
+The six socket syscalls bring the ABI to **25 syscalls**. Socket handles are
+owned by a process, are not file descriptors, and are released on process exit
+or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
+drop; explicit `close()` performs the TCP FIN exchange with a one-second limit.
+
+- UDP: bind, optional connect/peer filtering, send/receive, four queued
+  datagrams per socket, maximum 1472-byte datagrams. A too-small or invalid
+  receive buffer does not consume the datagram.
+- TCP: client connections, three-way handshake, checksummed streams, 536-byte
+  transmit segments (or the peer's smaller MSS), a 4096-byte receive window,
+  stop-and-wait acknowledgements, retransmission every 400 ms, EOF, reset,
+  and FIN handling. There is no listen/accept server API yet.
+- DNS: user-space IPv4 A lookups, compressed names, CNAME chains up to eight
+  hops, three UDP attempts, and TCP fallback for truncated responses.
+  Responses are checked against the server, transaction ID, and question.
+  The response limit is 4096 bytes; there is no cache, EDNS, AAAA or IDNA yet.
+
+```text
+minik> nslookup google.com
+minik> nslookup example.com 10.0.2.3 53
+minik> ping google.com 1
+minik> udp 10.0.2.2 9000 hello-from-minik
+minik> tcp 10.0.2.2 9001 hello-from-minik
+minik> netprobe
+```
+
+The UDP/TCP examples require your own host server listening on those ports.
+`udp` prints one response; `tcp` sends text and reads until the peer closes its
+send side. A server that keeps the stream open without sending more data will
+produce a receive timeout. These are plain sockets, not TLS/HTTPS.
+
+Current network limits: no DHCP, IPv6, fragmentation/reassembly, multicast,
+or `127.0.0.1` interface. TCP deliberately has no congestion-control algorithm,
+out-of-order receive queue, TIME-WAIT table, SACK, or window scaling; it is an
+educational client stack, not a production TCP implementation. Zero-window
+peers are waited for up to the operation's timeout, without persist probing.
+Invalid destinations and buffers are rejected. Receive timeout zero is
+nonblocking; timeouts above 5000 ms are rejected. ARP resolution has a separate
+timeout from the following transport operation. DNS stream reads have
+per-read timeouts rather than a single end-to-end resolution deadline.
+Network I/O and retransmission timers are polled at syscalls; blocking network
+calls temporarily block the cooperative scheduler. A missing NIC is reported
+without preventing the shell from running.
+
+`make test` also runs deterministic UDP, TCP, and DNS fixture servers inside
+the disposable, externally disconnected Docker container. It tests maximum
+datagrams, queue bounds, invalid buffers, ownership/stale handles, socket
+cleanup on exit, TCP segmentation/EOF/refusal, DNS aliases/truncation/malformed
+replies, and default-resolver hostname ping. A delayed QEMU link forces actual
+SYN retransmission. Captures in `build/transport-test.pcap` and
+`build/retry-test.pcap` are independently checked for IPv4/UDP/TCP checksums.
+The DNS test temporarily redirects only that test container's resolver to
+its own local DNS fixture and restores the original file afterward.
 
 ## Layout
 
@@ -182,10 +237,13 @@ by network commands without preventing the shell from running.
 - `kernel/src/clock.rs`: PIT-calibrated TSC clock for polled deadlines.
 - `kernel/src/rtl8139.rs`: PCI discovery, DMA, and Ethernet packet I/O.
 - `kernel/src/net.rs`: ARP cache, IPv4, and ICMP.
+- `kernel/src/socket.rs`: owned UDP sockets and bounded TCP client state.
 - `user/src/lib.rs`: runtime, console, and syscall wrappers.
+- `user/src/dns.rs`: user-space DNS queries, parsing, and TCP fallback.
 - `user/src/bin/`: `init`, `sh`, and standalone commands.
 - `tools/smoke.py`: guest integration tests, including user faults and memory
   reclamation after repeated process execution.
+- `tools/network.py`: deterministic transport/DNS fixtures and packet checks.
 
 ## Add a command
 
@@ -212,5 +270,5 @@ exercise syscall validation, invalid instructions, kernel-memory access, and
 execution from NX pages. The shell should survive all of them.
 
 Natural next extensions: a timer and preemption, file and console descriptors,
-a persistent filesystem on a virtual disk, DHCP/DNS and TCP/UDP, and loading
+a persistent filesystem on a virtual disk, DHCP and TCP server sockets, and loading
 programs without recompiling the kernel.
