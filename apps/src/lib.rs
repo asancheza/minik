@@ -1,0 +1,12 @@
+#![no_std]
+
+pub mod calculator;
+pub mod document;
+pub mod game2048;
+pub mod markdown;
+pub mod sudoku;
+pub mod tetris;
+pub mod web;
+
+#[cfg(target_os = "none")]
+pub mod runtime;
