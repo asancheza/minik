@@ -3,6 +3,7 @@
 An educational x86_64 operating system written in Rust: its own kernel,
 user-mode processes, RAM filesystem, `init`, shell, and standalone commands.
 It does not use the Linux kernel, libc, BusyBox, or an existing shell.
+It also runs the real upstream MicroPython interpreter as a separate user process.
 
 ## Website
 
@@ -47,6 +48,7 @@ minik> ip
 minik> ping
 minik> nslookup google.com
 minik> ping google.com 1
+minik> python -c print(6 * 7)
 minik> arp
 minik> mkdir /tmp/demo
 minik> write /tmp/demo/note hello from minik
@@ -91,10 +93,11 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Console | Polled UART 16550 serial port |
 | Network device | PCI RTL8139 with contiguous DMA buffers and polled RX/TX |
 | Network protocols | Ethernet, ARP, IPv4, ICMP, UDP, bounded TCP client streams, and user-space DNS |
-| User space | Custom `no_std` runtime; init, shell, and commands are separate ELF executables |
+| User space | Custom `no_std` Rust runtime and commands, plus a freestanding upstream C MicroPython port; separate ELF executables |
 
 There are no external Rust crate dependencies. Reused components are Rust/LLVM
-and `core`, Limine, QEMU, and image-building tools. The kernel, memory manager,
+and `core`, Limine, QEMU, image-building tools, and MicroPython v1.24.1 for Python.
+The kernel, memory manager,
 scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 ### Intentional limitations
@@ -113,7 +116,8 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   monopolize the CPU. There is no timer/preemption, device IRQ handling,
   SIMD/FPU support, or multiprocessing; external interrupts are masked.
 - User pages are allocated on request and reclaimed on process exit. There
-  is no `malloc`, `fork`, `exec`, or general-purpose kernel heap yet.
+  is no general-purpose Rust user allocator, `fork`, `exec`, or kernel heap yet.
+  MicroPython has its own bounded 256 KiB garbage-collected heap.
 - This is an educational prototype, not a sandbox for untrusted code or an
   operating system ready to boot on physical hardware.
 
@@ -240,10 +244,13 @@ its own local DNS fixture and restores the original file afterward.
 - `kernel/src/socket.rs`: owned UDP sockets and bounded TCP client state.
 - `user/src/lib.rs`: runtime, console, and syscall wrappers.
 - `user/src/dns.rs`: user-space DNS queries, parsing, and TCP fallback.
+- `user/micropython/`: upstream MicroPython port configuration, entry point,
+  syscall adapter, and license.
 - `user/src/bin/`: `init`, `sh`, and standalone commands.
 - `tools/smoke.py`: guest integration tests, including user faults and memory
   reclamation after repeated process execution.
 - `tools/network.py`: deterministic transport/DNS fixtures and packet checks.
+- `tools/python-smoke.py`: real guest MicroPython, REPL, GC, and script checks.
 
 ## Add a command
 
@@ -268,6 +275,42 @@ The command runs in ring 3, not as a function inside the kernel.
 `probe`, `fault`, `fault kernel`, and `fault nx` are diagnostic commands that
 exercise syscall validation, invalid instructions, kernel-memory access, and
 execution from NX pages. The shell should survive all of them.
+
+## Python inside Minik
+
+`python` runs **upstream MicroPython v1.24.1**, not a host Python subprocess or
+a custom imitation. It is a static x86_64 ELF running in ring 3. The kernel
+and existing commands remain Rust; the interpreter is explicitly reused C.
+
+```text
+minik> python -c print(6 * 7)
+42
+minik> python -c print([x*x for x in range(5)])
+[0, 1, 4, 9, 16]
+minik> write /tmp/demo.py import sys; print('RAMFS', sum(range(10)), sys.argv)
+minik> python /tmp/demo.py hello world
+minik> python
+>>> 2 ** 100
+1267650600228229401496703205376
+```
+
+In the REPL, Ctrl-D returns to the shell. Ctrl-C cancels input but does not
+interrupt executing bytecode; an infinite loop requires restarting the VM.
+There is no shell quoting: pass Python source directly after `-c`, without
+wrapping the entire expression in outer quotes. Python string quotes inside
+that source work normally.
+
+The port supports core Python features, arbitrary-size integers, `sys`, and
+`gc`. It has a fixed 256 KiB GC heap. Floating point/complex arithmetic,
+native emitters, file streams/open, filesystem imports/packages, and Python
+socket/network modules are not enabled. RAMFS scripts must be absolute paths
+and at most 4096 bytes; shell command lines remain limited to 256 ASCII bytes.
+
+See the [port implementation document](docs/micropython.md) for the exact
+upstream commit, build/link process, syscall bridge, garbage-collection roots,
+REPL/compiler flow, supported features, tests, and licensing.
+The upstream MIT notice is retained in `user/micropython/LICENSE` and included
+in the ISO as `/MICROPYTHON-LICENSE.txt`; retain it when distributing the ELF.
 
 Natural next extensions: a timer and preemption, file and console descriptors,
 a persistent filesystem on a virtual disk, DHCP and TCP server sockets, and loading

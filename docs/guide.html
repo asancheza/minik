@@ -15,7 +15,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="header"><nav class="nav wrap" aria-label="Main navigation"><a class="brand" href="index.html"><img src="favicon.svg" width="30" height="30" alt="">minik<span class="version">docs</span></a><div class="nav-links"><a href="index.html">Overview</a><a href="#commands">Commands</a><a href="#syscalls">Syscalls</a></div><div class="nav-actions"><button class="theme-toggle" type="button" aria-label="Switch color theme" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button><a class="button small" href="https://github.com/asancheza/minik">GitHub ↗</a></div></nav></header>
   <div class="guide-layout wrap">
-    <aside class="guide-sidebar" aria-label="Documentation sections"><p>The field guide</p><a href="#quickstart">Getting started</a><a href="#architecture">Architecture</a><a href="#memory">Memory</a><a href="#processes">Processes &amp; init</a><a href="#filesystem">RAM filesystem</a><a href="#commands">Command reference</a><a href="#networking">Networking</a><a href="#syscalls">System calls</a><a href="#add-command">Write a command</a><a href="#limits">Limits &amp; roadmap</a></aside>
+    <aside class="guide-sidebar" aria-label="Documentation sections"><p>The field guide</p><a href="#quickstart">Getting started</a><a href="#architecture">Architecture</a><a href="#memory">Memory</a><a href="#processes">Processes &amp; init</a><a href="#filesystem">RAM filesystem</a><a href="#commands">Command reference</a><a href="#python">MicroPython</a><a href="#networking">Networking</a><a href="#syscalls">System calls</a><a href="#add-command">Write a command</a><a href="implementation.html">Implementation notes ↗</a><a href="#limits">Limits &amp; roadmap</a></aside>
     <main id="main" class="guide-main">
       <p class="eyebrow">Minik / Documentation</p><h1>A small OS.<br>A readable field guide.</h1><p>Understand what runs, how the pieces connect, and where to add your next idea. For a source-level walkthrough of every subsystem, read the <a href="implementation.html">implementation notes →</a>.</p>
       <section id="quickstart" class="guide-section"><h2>Getting started</h2><p>You need Git, Make, and a running Docker installation. On macOS, Docker Desktop works on both Apple Silicon and Intel. The container compiles Rust for x86_64 and runs QEMU; the guest never receives a host disk.</p><div class="code-block"><div class="code-bar"><span>Host terminal</span><button type="button" data-copy="quickstart-code" hidden>Copy</button></div><pre><code id="quickstart-code">git clone https://github.com/asancheza/minik.git
@@ -53,11 +53,25 @@ cat /tmp/demo/note</code></pre></div><p>Files survive a shell restart but not a 
       <tr data-command><td><code>udp HOST PORT TEXT</code></td><td>Send a UDP datagram and print one reply.</td></tr>
       <tr data-command><td><code>tcp HOST PORT TEXT</code></td><td>Connect, send text, and print stream data until peer EOF.</td></tr>
       <tr data-command><td><code>netprobe [PORT]</code></td><td>Exercise UDP boundaries, socket ownership/cleanup, or TCP bulk transfer against the test fixture.</td></tr>
+      <tr data-command><td><code>python [-c SOURCE | /PATH.py [ARGS]]</code></td><td>Run upstream MicroPython interactively, execute source, or run a RAMFS script.</td></tr>
       <tr data-command><td><code>probe</code></td><td>Exercise syscall pointers, process capacity, waiting, and page exhaustion.</td></tr>
       <tr data-command><td><code>fault [kernel|nx]</code></td><td>Deliberately fault the current user process.</td></tr>
       <tr data-command><td><code>halt</code></td><td>Shut down the virtual machine.</td></tr>
       <tr data-command><td><code>exit</code></td><td>Exit the shell; init starts a new one.</td></tr>
       </tbody></table></div><p><code>grep</code>, <code>top</code>, <code>df</code>, <code>du</code>, and <code>free</code> are not implemented. Use <code>ps</code> and <code>mem</code> for the current process and memory views. A useful next command set would add search, file metadata, filesystem accounting, and process CPU-time accounting before claiming their Unix-style equivalents.</p></section>
+      <section id="python" class="guide-section">
+        <h2>Python inside Minik</h2>
+        <p><code>/bin/python</code> is the real upstream MicroPython v1.24.1 interpreter, compiled as a static C ELF and running in ring 3. The kernel and existing commands remain Rust. This is not a host Python process and not CPython.</p>
+        <div class="code-block"><div class="code-bar"><span>At the Minik prompt</span><button type="button" data-copy="python-example" hidden>Copy</button></div><pre><code id="python-example">python -c print(6 * 7)
+python -c print([x*x for x in range(5)])
+write /tmp/demo.py import sys; print('RAMFS', sum(range(10)), sys.argv)
+python /tmp/demo.py hello world
+python</code></pre></div>
+        <p>The last command opens a REPL. Try <code>2 ** 100</code> or define a function over multiple lines, ending the definition with a blank line. Ctrl-D returns to the shell. Python exceptions print tracebacks; the REPL remains usable.</p>
+        <div class="notice">There is no shell quoting: everything after <code>-c</code> is Python source, so do not wrap the entire expression in outer quotes. The 256-byte ASCII shell limit still applies. Ctrl-C cancels input only; it cannot interrupt a running infinite Python loop.</div>
+        <p>The port has a 256 KiB GC heap, arbitrary-size integers, and built-in <code>sys</code>/<code>gc</code>. No floats/complex numbers, native emitters, open/streams, filesystem imports/packages, threads, or Python socket/network modules. Scripts must be absolute RAMFS paths and at most 4 KiB.</p>
+        <p><a href="implementation.html#python">How the port works →</a> · <a href="https://github.com/asancheza/minik/blob/main/docs/micropython.md">Full port implementation document ↗</a> · <a href="https://github.com/asancheza/minik/blob/main/user/micropython/LICENSE">Upstream MIT license ↗</a></p>
+      </section>
       <section id="networking" class="guide-section"><h2>Networking</h2><p>The kernel drives the emulated RTL8139 and implements Ethernet, ARP, IPv4, ICMP, UDP, and bounded TCP client streams. User-space DNS uses UDP with TCP fallback. The guest uses <code>10.0.2.15/24</code>, gateway <code>10.0.2.2</code>, and DNS proxy <code>10.0.2.3</code>.</p><div class="code-block"><pre><code>ip
 ping 10.0.2.2 3
 arp
