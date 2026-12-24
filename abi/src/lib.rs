@@ -48,6 +48,8 @@ pub const MAX_SLEEP_MS: u64 = 60_000;
 pub const UNIX_TIME: u64 = 64;
 pub const RANDOM_BYTES: u64 = 65;
 pub const MONOTONIC_MS: u64 = 66;
+pub const CPU_INFO: u64 = 67;
+pub const CPU_CURRENT: u64 = 68;
 pub const SOCKET_LISTEN: u64 = 96;
 pub const SOCKET_ACCEPT: u64 = 97;
 pub const SOCKET_LOCAL: u64 = 98;
@@ -88,6 +90,18 @@ pub const QUOTA: i64 = -141;
 pub const NO_GROUP: i64 = -142;
 pub const GROUP_FULL: i64 = -143;
 pub const GROUP_PERIOD_MS: u64 = 100;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct CpuInfo {
+    pub logical_id: u64,
+    pub lapic_id: u64,
+    pub online: u64,
+    pub entries: u64,
+    pub timers: u64,
+    pub ipis: u64,
+    pub dispatches: u64,
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]

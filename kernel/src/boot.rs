@@ -8,7 +8,7 @@ struct Request<T> {
     response: UnsafeCell<*const T>,
 }
 
-// Limine writes responses before entering the single-core kernel.
+// Limine publishes responses before entering the BSP.
 unsafe impl<T> Sync for Request<T> {}
 
 const MAGIC: [u64; 2] = [0xc7b1dd30df4c8b88, 0x0a82e883a194f07b];
@@ -61,6 +61,48 @@ static DIRECT: Request<DirectMap> = Request {
     revision: 0,
     response: UnsafeCell::new(ptr::null()),
 };
+
+#[repr(C)]
+pub struct Cpu {
+    pub processor_id: u32,
+    pub lapic_id: u32,
+    reserved: u64,
+    pub goto_address: core::sync::atomic::AtomicU64,
+    pub extra_argument: u64,
+}
+
+#[repr(C)]
+pub struct Multiprocessors {
+    pub revision: u64,
+    pub flags: u32,
+    pub bsp_lapic_id: u32,
+    pub count: u64,
+    pub cpus: *const *mut Cpu,
+}
+
+#[repr(C)]
+struct SmpRequest {
+    header: Request<Multiprocessors>,
+    flags: u64,
+}
+
+#[used]
+#[link_section = ".limine_requests"]
+static SMP: SmpRequest = SmpRequest {
+    header: Request {
+        id: [MAGIC[0], MAGIC[1], 0x95a67b819a1b857e, 0xa0b61b723b6a73e0],
+        revision: 0,
+        response: UnsafeCell::new(ptr::null()),
+    },
+    // Use xAPIC; do not silently truncate x2APIC IDs.
+    flags: 0,
+};
+
+pub fn multiprocessors() -> &'static Multiprocessors {
+    let response = unsafe { ptr::read_volatile(SMP.header.response.get()) };
+    assert!(!response.is_null(), "missing Limine SMP response");
+    unsafe { &*response }
+}
 
 #[used]
 #[link_section = ".limine_requests_end"]

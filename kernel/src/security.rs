@@ -27,7 +27,7 @@ pub fn random(output: &mut [u8]) -> Result<(), i64> {
 }
 
 unsafe fn cmos(register: u8) -> u8 {
-    // Keep NMI enabled; the guest has one CPU and masked hardware IRQs.
+    // Keep NMI enabled for the SMP fatal-stop path; the gate serializes CMOS I/O.
     outb(0x70, register);
     inb(0x71)
 }

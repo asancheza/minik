@@ -29,6 +29,7 @@ pub fn init(map: &MemoryMap, direct: u64) {
             if entry.kind != 0 {
                 continue;
             }
+
             let first = entry.base.div_ceil(PAGE_SIZE as u64) as usize;
             let end = ((entry.base + entry.length) / PAGE_SIZE as u64) as usize;
             for frame in first.max(1)..end.min(MAX_FRAMES) {
@@ -66,6 +67,30 @@ pub fn allocate_dma_pages(count: usize) -> Result<u64, i64> {
 
 pub fn direct(physical: u64) -> *mut u8 {
     unsafe { (DIRECT + physical) as *mut u8 }
+}
+
+pub fn activate_kernel() {
+    unsafe { asm!("mov cr3, {}", in(reg) KERNEL_ROOT, options(nostack)) };
+}
+
+// Bootstrap only, before publishing any address spaces or starting APs.
+pub fn map_device(physical: u64) -> *mut u8 {
+    unsafe {
+        let address = DIRECT + physical;
+        let mut table = KERNEL_ROOT;
+        for shift in [39, 30, 21] {
+            let entry = (direct(table) as *mut u64).add(((address >> shift) & 511) as usize);
+            if *entry & PRESENT == 0 {
+                *entry = allocate_frame().expect("map APIC tables") | PRESENT | WRITABLE;
+            }
+            assert_eq!(*entry & (1 << 7), 0, "APIC overlaps huge direct mapping");
+            table = *entry & ADDRESS_MASK;
+        }
+        let entry = (direct(table) as *mut u64).add(((address >> 12) & 511) as usize);
+        *entry = physical | PRESENT | WRITABLE | NX | 0x18;
+        activate_kernel();
+        direct(physical)
+    }
 }
 
 fn allocate_frame() -> Result<u64, i64> {
@@ -206,6 +231,7 @@ impl AddressSpace {
     }
 
     pub fn unmap(&mut self, address: u64) {
+        crate::smp::quiesce();
         let mut entries = [ptr::null_mut::<u64>(); 4];
         let mut table = self.root;
         for (level, shift) in [39, 30, 21, 12].into_iter().enumerate() {
@@ -262,6 +288,7 @@ impl AddressSpace {
             {
                 return Err(INVALID);
             }
+            crate::smp::quiesce();
             table = entry & ADDRESS_MASK;
         }
         Ok(table + address % PAGE_SIZE as u64)
@@ -311,6 +338,7 @@ impl AddressSpace {
     }
 
     pub fn destroy(&mut self) {
+        crate::smp::quiesce();
         for &frame in &self.frames[..self.count] {
             unsafe { free_frame(frame) };
             crate::groups::pages(self.group, false).expect("release address space quota");

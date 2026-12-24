@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
-// One CPU; interrupt gates keep all kernel code nonpreemptible. No references
-// survive a task switch. Idle IRQs only acknowledge the timer and return.
+// Shared kernel state is protected by the SMP gate; ring 0 remains IF=0.
 #![allow(static_mut_refs)]
 
 mod access;
@@ -19,6 +18,7 @@ mod process;
 mod rtl8139;
 mod security;
 mod serial;
+mod smp;
 mod socket;
 mod storage;
 
@@ -27,9 +27,10 @@ pub extern "C" fn _start() -> ! {
     serial::init();
     log!("\nMINIK 0.1 | Rust x86_64\n");
     let (map, direct) = boot::responses();
-    arch::init();
     memory::init(map, direct);
     clock::init().expect("calibrate the polled clock");
+    smp::init();
+    arch::init();
     groups::init();
     match net::init() {
         Ok(()) => log!("network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2\n"),
@@ -49,6 +50,7 @@ pub extern "C" fn _start() -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    smp::stop_others();
     log!("\nMINIK PANIC: {}\n", info);
     arch::stop()
 }

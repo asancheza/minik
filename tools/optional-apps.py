@@ -95,7 +95,7 @@ def fixtures(directory):
     return result
 
 
-def provision(directory, source=None):
+def provision(directory, source=None, published=False):
     additions = fixtures(directory)
     if source is None:
         # Format only a new explicitly provisioned disk in a real guest.
@@ -110,7 +110,10 @@ def provision(directory, source=None):
             if line.startswith("#") or not line:
                 continue
             name, binary = line.split()
-            original = ROOT / "target/x86_64-unknown-none/release" / binary
+            original = (
+                ROOT / "docs/pkg" / f"{name}-0.1.0.elf" if published
+                else ROOT / "target/x86_64-unknown-none/release" / binary
+            )
             before = hashlib.sha256(original.read_bytes()).digest()
             staged = directory / f"{binary}.elf"
             subprocess.run([objcopy, "--strip-all", original, staged], check=True)
@@ -337,13 +340,15 @@ def main():
                         help="read-only SOURCE image with all eleven packages installed; tests use a new copy")
     parser.add_argument("--install-packages", action="store_true",
                         help="first install all eleven packages over signed test HTTPS into a new private image")
+    parser.add_argument("--published-apps", action="store_true",
+                        help="copy unchanged published 0.1.0 ELFs into a private image to test old installed apps")
     parser.add_argument("--apps-dir", type=Path,
                         default=ROOT / "target/x86_64-unknown-none/release",
                         help="original debug ELF directory for --install-packages")
     parser.add_argument("--iso", type=Path, help="override guest ISO (pkg mode defaults to build/pkg-test.iso)")
     args = parser.parse_args()
-    if args.pkg_image and args.install_packages:
-        parser.error("--pkg-image and --install-packages are mutually exclusive")
+    if sum(bool(mode) for mode in (args.pkg_image, args.install_packages, args.published_apps)) > 1:
+        parser.error("--pkg-image, --install-packages and --published-apps are mutually exclusive")
     TEST_ISO = args.iso or (ROOT / "build/pkg-test.iso" if args.pkg_image or args.install_packages else None)
     (ROOT / "build/optional-apps-test.log").write_bytes(b"")
     with tempfile.TemporaryDirectory(prefix="optional-apps-", dir=ROOT / "build") as temp:
@@ -354,7 +359,7 @@ def main():
             subprocess.run([sys.executable, ROOT / "tools/packages.py",
                             "--apps-dir", args.apps_dir, "--installed-image", installed], check=True)
         original = hashlib.sha256(installed.read_bytes()).digest() if installed else None
-        image = provision(directory, installed)
+        image = provision(directory, installed, args.published_apps)
         run = lambda name, arguments="": (
             (f"pkg run {name}" if installed else f"/data/apps/{name}")
             + (f" {arguments}" if arguments else "")

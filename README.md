@@ -35,6 +35,10 @@ environment. From this directory:
 make run
 ```
 
+The default is **2 CPUs and 128 MiB**. `make run CPUS=1` is the fallback;
+`make run CPUS=4` enables four CPUs without increasing memory.
+`CPUS` also propagates through Docker and the test drivers.
+
 The first run builds the toolchain image. Compilation happens in Docker;
 QEMU emulates an x86_64 PC **inside the container**, including on ARM Macs.
 Docker alone cannot boot a custom kernel.
@@ -107,7 +111,7 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Physical memory | 4 KiB page bitmap initialized from the boot memory map; 512 MiB ceiling |
 | Virtual memory | Per-process page tables; supervisor-only kernel; NX user data and read-only code |
 | Processes | Up to 16 slots; static ELF64, ring 3, private stacks, `spawn`, `wait`, `exit`, reparenting, and page reclamation |
-| Scheduling | User-mode timer preemption at 100 Hz and round-robin at syscalls; single CPU, nonpreemptible kernel |
+| Scheduling | 1/2/4 CPUs, per-CPU 100 Hz local APIC preemption and exclusive task ownership; parallel user mode, globally serialized nonpreemptible kernel |
 | Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
 | Filesystem | Ephemeral RAMFS (64 nodes, 4 KiB mutable files) and streamed MinikFS v3 at `/data` (32 nodes, 2 MiB/file); numeric ownership/modes, 47-byte names, 128-byte absolute paths; legacy v1/v2 supported |
@@ -138,10 +142,12 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   There is no `cd`, expansion, shell unquoting, or job control.
 - `exit` closes the shell; `init` starts a new one. `Ctrl-C` cancels input,
   not a running process.
-- Timer preemption applies to user mode, not kernel calls. Network syscalls
-  still poll synchronously with bounded per-operation waits, delaying every
-  task. Only the PIT IRQ is enabled; other devices remain polled.
-  There is no SIMD/FPU context switching, SMP, or preemptible kernel.
+- Timer preemption applies to user mode, not kernel calls. A global kernel
+  gate still serializes syscalls, scheduling and drivers. Synchronous network/
+  disk waits block other CPUs' kernel entries; user execution on other CPUs
+  can continue only until it next traps. Local APIC timers/IPIs are enabled;
+  devices remain polled. There is no SIMD/FPU context switching, preemptible
+  kernel, NUMA awareness or CPU hotplug.
 - User pages are allocated on request and reclaimed on process exit. There
   is no general-purpose Rust user allocator, `fork`, `exec`, or kernel heap yet.
   MicroPython has its own bounded 256 KiB garbage-collected heap.
@@ -386,11 +392,13 @@ The existing 128 MiB VM, 512 owned frames/process, 1–64 pages/allocation and
 
 CPU uses calibrated TSC dispatch intervals with microsecond accumulation, so
 many short syscalls do not discard sub-millisecond usage. User execution and
-nonpreemptible syscall time are charged; scheduler/idle time is excluded.
+nonpreemptible syscall time are charged per CPU; gate-wait/scheduler/idle time
+is excluded. Parallel siblings' CPU milliseconds add, rather than sharing a
+single timestamp. Reassignment snapshots all CPUs before changing membership.
 All ancestors must have budget before a ready task runs. Periods replenish
 against the monotonic clock even when idle. **This is not hard real-time**:
-user loops may overrun by a roughly 10 ms timer tick; synchronous kernel
-network/block calls can overrun longer and delay every group. Budgets have
+user loops may overrun by roughly one 10 ms timer tick per active CPU;
+synchronous kernel network/block calls can overrun longer and delay every group. Budgets have
 1 ms configuration units, not 1 ms preemption. Total CPU is reported rounded
 down to milliseconds and current-period use rounded up; CPU time remains
 historical in a group after migration, rather than migrating/resetting budgets.
@@ -406,6 +414,21 @@ rollback, zombie/fault/wait reclamation, stale handles and no-syscall CPU thrott
 with a progressing sibling and bounded idle wake. Repeated free-page baselines
 and separate-boot storage permissions are tested, not inferred from constants.
 Jails and a static-C POSIX runtime remain separate future work.
+
+## SMP foundation
+
+`probe smp` checks actual hardware CPU IDs from user mode, not merely AP boot
+messages. `python3 tools/smp.py` in the toolchain runs 1/2/4 CPUs at 128 MiB,
+including sparse LAPIC IDs, local preemption, IPIs, concurrent teardown/reuse,
+mapping revocation and exact resource baselines. It also runs the existing
+thread/mutex/futex/join exercise and checks unsupported-topology diagnostics.
+
+The existing 62 syscall numbers/layouts and native ABI 1 are unchanged;
+**67 CPU_INFO** and **68 CPU_CURRENT** are additive diagnostics. `FileStat`
+remains 40 bytes and IDs 160-191 remain reserved for future jails.
+[SMP contracts and limitations](docs/smp.md) document CPU ownership, entry/
+iret windows, rendezvous, reclamation, accounting and the still-global I/O gate.
+NUMA-aware placement/allocation is not implemented.
 
 ## Native threads and timer scheduling
 
@@ -423,12 +446,13 @@ starting at `0x60000000`, separated by unmapped 64 KiB gaps; callers cannot supp
 arbitrary stacks/register contexts. Entries and return trampolines must be mapped,
 user-accessible executable addresses. Stack pages are writable and NX.
 
-The remapped PIC unmasks only IRQ0; PIT channel 0 interrupts at approximately
-100 Hz. PIT channel 2 still calibrates the TSC clock. User RFLAGS enables IF;
-interrupt gates disable it throughout kernel execution, protecting the existing
-allocator, descriptors and network globals from reentry. A timer received in
-kernel idle is acknowledged without saving over a user's context. Idle uses
-`sti; hlt; cli`, then checks wakeups and polls devices. Sleep deadlines use
+Each CPU has its own GDT/TSS and a local APIC timer at approximately 100 Hz.
+The legacy PIC stays masked; PIT channel 2 calibrates the shared TSC clock.
+User RFLAGS enables IF; interrupt gates disable it throughout kernel execution.
+A fair global ticket gate protects allocator, descriptor and driver globals
+across CPUs. Timers/IPIs received in kernel idle are acknowledged without
+overwriting user contexts. Idle releases the gate and uses `sti; hlt; cli`;
+wakeup IPIs and local timers restart scheduling. Sleep deadlines use
 monotonic milliseconds; wakeups can be late by a timer tick, runnable-task load,
 or synchronous kernel calls, and are not real-time guarantees.
 
@@ -479,7 +503,7 @@ synchronization and unsafe-pointer discipline. Raw shared-fd close/reuse affects
 blocked retries too; coordinate descriptor lifetime in user space.
 
 Only general registers are supported: no FPU/SIMD, per-thread FS/GS/TLS,
-POSIX/pthreads ABI, SMP or Linux binary compatibility. Native threads do not
+POSIX/pthreads ABI or Linux binary compatibility. Native threads do not
 enable MicroPython `_thread`. The native HTTPS bridge has one C arena/context
 per process: concurrent session ownership is explicitly rejected with `BUSY`
 before accessing C state; sequential reuse remains supported. HTTP response
@@ -548,7 +572,7 @@ in `build/network-test.pcap`.
 
 The original six socket syscalls use IDs 20-25; listen/accept/local-address
 use 96-98. TLS platform services use 64-66 and storage uses 80-81
-(62 implemented syscalls, including capacity query 112, advisory descriptor lock 113, identity/group calls 128-138, descriptor calls 26-34 and scheduler/thread
+(64 implemented syscalls, including CPU diagnostics 67-68, capacity query 112, advisory descriptor lock 113, identity/group calls 128-138, descriptor calls 26-34 and scheduler/thread
 calls 48-54). Socket handles are
 owned by a process, are not file descriptors, and are released on process exit
 or fault. The Rust `Socket` wrapper abortively releases an unclosed socket on
@@ -623,7 +647,7 @@ already built ISO and QEMU on your host, add a loopback-only forward:
 
 ```sh
 qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc \
-  -m 128M -smp 1 -display none -serial stdio -monitor none -no-reboot \
+  -m 128M -smp 2 -display none -serial stdio -monitor none -no-reboot \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080 \
   -device rtl8139,netdev=net0 -cdrom build/minik.iso
 ```

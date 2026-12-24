@@ -2,6 +2,14 @@
 IMAGE ?= minik-dev
 DISK := build/minik-data.img
 DOCKER_NETWORK ?= bridge
+CPUS ?= 2
+export CPUS
+ifneq ($(words $(CPUS)),1)
+$(error CPUS must be 1, 2 or 4)
+endif
+ifneq ($(filter $(CPUS),1 2 4),$(CPUS))
+$(error CPUS must be 1, 2 or 4)
+endif
 TARGET := x86_64-unknown-none
 OUT := target/$(TARGET)/release
 EMBEDDED_USER_DIR ?= $(OUT)/embedded
@@ -10,8 +18,8 @@ ISO_ROOT ?= build/iso
 ISO ?= build/minik.iso
 USER_FLAGS := -C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes
 KERNEL_FLAGS := -C link-arg=-Tkernel/linker.ld -C relocation-model=static -C code-model=kernel -C no-redzone=yes
-DOCKER := docker run --rm --network none -v "$(CURDIR):/work" $(IMAGE)
-QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 128M -smp 1 \
+DOCKER := docker run --rm --network none -e CPUS=$(CPUS) -v "$(CURDIR):/work" $(IMAGE)
+QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 128M -smp $(CPUS) \
 	-display none -chardev stdio,id=console,signal=off,mux=on \
 	-serial chardev:console -monitor none -no-reboot \
 	-netdev user,id=net0 -device rtl8139,netdev=net0 \
@@ -19,7 +27,7 @@ QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 
 
 .PHONY: help docker-image build run test fmt image boot check python check-python disk-image optional-apps check-app-rules
 help:
-	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\n'
+	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\nCPUS=1|2|4  Select CPUs for run/test (default 2; 128 MiB)\n'
 
 docker-image:
 	docker build -t $(IMAGE) .
@@ -28,7 +36,7 @@ build: docker-image
 	$(DOCKER) make image
 
 run: docker-image
-	docker run --rm --network $(DOCKER_NETWORK) -it -v "$(CURDIR):/work" $(IMAGE) make boot
+	docker run --rm --network $(DOCKER_NETWORK) -e CPUS=$(CPUS) -it -v "$(CURDIR):/work" $(IMAGE) make boot
 
 test: docker-image
 	$(DOCKER) make check
@@ -86,6 +94,7 @@ check: image optional-apps
 	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/games.py
 	python3 tools/io.py
 	python3 tools/threads.py
+	python3 tools/smp.py
 	python3 tools/tls.py
 	python3 tools/storage.py
 	python3 tools/groups.py
@@ -94,6 +103,7 @@ check: image optional-apps
 	cargo test --offline -p minik-apps --lib
 	python3 tools/pkg-publisher-test.py
 	python3 tools/optional-apps.py --install-packages --apps-dir "$(OUT)"
+	python3 tools/optional-apps.py --published-apps
 
 .PHONY: disk-examples
 disk-examples:

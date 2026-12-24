@@ -17,7 +17,12 @@ USER_ELFS = ROOT / os.environ.get("EMBEDDED_USER_DIR", "target/x86_64-unknown-no
 class Minik:
     def __init__(self, network=True, capture="network-test.pcap", filters=(),
                  cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None,
-                 disk=None, disk_options="", netdev="user,id=net0"):
+                 disk=None, disk_options="", netdev="user,id=net0", cpus=None,
+                 cpu_topology=None):
+        cpus = int(os.environ.get("CPUS", "2")) if cpus is None else cpus
+        if not isinstance(cpus, int) or not 1 <= cpus <= 255:
+            raise ValueError("cpus must be an integer in 1..255")
+        self.cpus = cpus
         networking = [
             "-netdev", netdev,
             "-device", "rtl8139,netdev=net0",
@@ -35,7 +40,7 @@ class Minik:
                 "-cpu", cpu,
                 "-rtc", rtc,
                 "-m", "128M",
-                "-smp", "1",
+                "-smp", f"{cpus},{cpu_topology}" if cpu_topology else str(cpus),
                 "-display", "none",
                 "-chardev", "stdio,id=console,signal=off,mux=on",
                 "-serial", "chardev:console",
@@ -72,10 +77,10 @@ class Minik:
         del self.pending[:end]
         return output.decode(errors="replace").replace("\r", "")
 
-    def command(self, command):
+    def command(self, command, timeout=30):
         self.process.stdin.write(command.encode() + b"\r")
         self.process.stdin.flush()
-        output = self.until("minik> ")
+        output = self.until("minik> ", timeout=timeout)
         if "MINIK PANIC" in output or "user panic:" in output:
             raise AssertionError(output)
         # Discard serial input echo so it cannot satisfy an output assertion.

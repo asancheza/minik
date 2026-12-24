@@ -137,6 +137,16 @@ pub fn monotonic_ms() -> Result<u64> {
     result(unsafe { raw_syscall(MONOTONIC_MS, 0, 0, 0, 0) }).map(|value| value as u64)
 }
 
+pub fn cpu_current() -> Result<usize> {
+    result(unsafe { raw_syscall(CPU_CURRENT, 0, 0, 0, 0) })
+}
+
+pub fn cpu_info(index: usize) -> Result<Option<CpuInfo>> {
+    let mut info = CpuInfo::default();
+    result(unsafe { raw_syscall(CPU_INFO, index as u64, &mut info as *mut _ as u64, 0, 0) })
+        .map(|found| (found != 0).then_some(info))
+}
+
 pub fn read_key() -> Result<u8> {
     loop {
         if let Some(byte) = poll_key()? {

@@ -103,27 +103,33 @@ struct Descriptor {
 #[repr(align(16))]
 struct TaskState([u8; 104]);
 
-static mut TSS: TaskState = TaskState([0; 104]);
-static mut GDT: [u64; 7] = [0; 7];
+static mut TSS: [TaskState; crate::smp::MAX_CPUS] =
+    [const { TaskState([0; 104]) }; crate::smp::MAX_CPUS];
+static mut GDT: [[u64; 7]; crate::smp::MAX_CPUS] = [[0; 7]; crate::smp::MAX_CPUS];
 static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
 
 extern "C" {
     static trap_table: [u64; 32];
     fn syscall_entry();
     fn trap32();
+    fn trap33();
+    fn trap255();
     pub fn enter_user(frame: *const Frame) -> !;
 }
 
 pub fn init() {
     unsafe {
         asm!("cli", options(nomem, nostack));
-        crate::io::outb(0x21, 0xff);
-        crate::io::outb(0xa1, 0xff);
+        let cpu = crate::smp::cpu();
+        if cpu == 0 {
+            crate::io::outb(0x21, 0xff);
+            crate::io::outb(0xa1, 0xff);
+        }
 
-        let tss = ptr::addr_of_mut!(TSS.0) as *mut u8;
+        let tss = ptr::addr_of_mut!(TSS[cpu].0) as *mut u8;
         ptr::write_unaligned(tss.add(102) as *mut u16, size_of::<TaskState>() as u16);
         let base = tss as u64;
-        GDT = [
+        GDT[cpu] = [
             0,
             0x00af9a000000ffff,
             0x00cf92000000ffff,
@@ -134,7 +140,7 @@ pub fn init() {
         ];
         let gdtr = Descriptor {
             limit: (size_of::<[u64; 7]>() - 1) as u16,
-            base: ptr::addr_of!(GDT) as u64,
+            base: ptr::addr_of!(GDT[cpu]) as u64,
         };
         asm!(
             "lgdt [{}]",
@@ -155,11 +161,15 @@ pub fn init() {
             in(reg) &gdtr,
             out("rax") _,
         );
-        for index in 0..32 {
-            IDT[index] = Gate::new(trap_table[index], false);
+        if cpu == 0 {
+            for index in 0..32 {
+                IDT[index] = Gate::new(trap_table[index], false);
+            }
+            IDT[128] = Gate::new(syscall_entry as usize as u64, true);
+            IDT[32] = Gate::new(trap32 as usize as u64, false);
+            IDT[33] = Gate::new(trap33 as usize as u64, false);
+            IDT[255] = Gate::new(trap255 as usize as u64, false);
         }
-        IDT[128] = Gate::new(syscall_entry as usize as u64, true);
-        IDT[32] = Gate::new(trap32 as usize as u64, false);
         let idtr = Descriptor {
             limit: (size_of::<[Gate; 256]>() - 1) as u16,
             base: ptr::addr_of!(IDT) as u64,
@@ -180,36 +190,6 @@ pub fn init() {
     }
 }
 
-pub fn timer_init() {
-    use crate::io::outb;
-    // Remap the PIC; only PIT channel 0 (100 Hz) is unmasked. Channel 2
-    // remains reserved for TSC calibration. IF stays clear throughout ring 0.
-    unsafe {
-        for (port, value) in [
-            (0x20, 0x11),
-            (0xa0, 0x11),
-            (0x21, 0x20),
-            (0xa1, 0x28),
-            (0x21, 4),
-            (0xa1, 2),
-            (0x21, 1),
-            (0xa1, 1),
-            (0x21, 0xfe),
-            (0xa1, 0xff),
-            (0x43, 0x36),
-            (0x40, 0x9c),
-            (0x40, 0x2e),
-        ] {
-            outb(port, value);
-            outb(0x80, 0);
-        }
-    }
-}
-
-pub fn timer_ack() {
-    unsafe { crate::io::outb(0x20, 0x20) };
-}
-
 pub fn idle() {
     // STI's interrupt shadow makes the check-to-halt transition atomic.
     unsafe { asm!("sti; hlt; cli", options(nomem, nostack)) };
@@ -218,7 +198,7 @@ pub fn idle() {
 pub fn kernel_stack(top: u64) {
     unsafe {
         ptr::write_unaligned(
-            (ptr::addr_of_mut!(TSS.0) as *mut u8).add(4) as *mut u64,
+            (ptr::addr_of_mut!(TSS[crate::smp::cpu()].0) as *mut u8).add(4) as *mut u64,
             top,
         );
     }
@@ -231,12 +211,18 @@ pub fn fault_address() -> u64 {
 }
 
 pub fn stop() -> ! {
+    crate::smp::stop_others();
+    stop_local()
+}
+
+pub fn stop_local() -> ! {
     loop {
         unsafe { asm!("cli; hlt", options(nomem, nostack)) };
     }
 }
 
 pub fn poweroff() -> ! {
+    crate::smp::stop_others();
     unsafe {
         asm!("out dx, eax", in("dx") 0xf4u16, in("eax") 0x10u32, options(nomem, nostack));
         asm!("out dx, ax", in("dx") 0x604u16, in("ax") 0x2000u16, options(nomem, nostack));
@@ -262,7 +248,11 @@ trap\number:
 .endm
 noerr 0
 noerr 1
-noerr 2
+.global trap2
+trap2:
+    cli
+    and rsp, -16
+    call nmi_stop
 noerr 3
 noerr 4
 noerr 5
@@ -293,6 +283,8 @@ err 29
 err 30
 noerr 31
 noerr 32
+noerr 33
+noerr 255
 
 .global syscall_entry
 syscall_entry:
@@ -316,13 +308,28 @@ trap_common:
     push r14
     push r15
     mov rdi, rsp
+    test byte ptr [rsp + 144], 3
+    jz 3f
+    and rsp, -16
+    call trap_stack
+    mov rsp, rax
+    mov rdi, rax
+3:
     and rsp, -16
     call handle_trap
+    test byte ptr [rax + 144], 3
+    jz 4f
+    mov rdi, rax
+    call leave_kernel
+4:
     mov rsp, rax
     jmp restore_frame
 
 .global enter_user
 enter_user:
+    and rsp, -16
+    call leave_kernel
+    mov rdi, rax
     mov rsp, rdi
 restore_frame:
     pop r15

@@ -1,9 +1,11 @@
 use crate::io::{inb, outb};
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use minik_abi::TIMED_OUT;
 
 static mut TICKS_PER_MS: u64 = 0;
 static mut START: u64 = 0;
+static LAST_US: AtomicU64 = AtomicU64::new(0);
 
 fn timestamp() -> u64 {
     let low: u32;
@@ -45,12 +47,13 @@ pub fn init() -> Result<(), i64> {
 }
 
 pub fn millis() -> u64 {
-    unsafe { timestamp().wrapping_sub(START) / TICKS_PER_MS }
+    micros() / 1000
 }
 
 pub fn micros() -> u64 {
     unsafe {
-        let ticks = timestamp().wrapping_sub(START);
-        ticks / TICKS_PER_MS * 1000 + ticks % TICKS_PER_MS * 1000 / TICKS_PER_MS
+        let ticks = timestamp().saturating_sub(START);
+        let now = ticks / TICKS_PER_MS * 1000 + ticks % TICKS_PER_MS * 1000 / TICKS_PER_MS;
+        LAST_US.fetch_max(now, Relaxed).max(now)
     }
 }
