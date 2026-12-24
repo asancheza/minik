@@ -55,6 +55,7 @@ h1 > span { color: var(--muted); }
 .console-tabs button { padding: 13px 0 11px; color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; font-size: 11px; white-space: nowrap; }
 .console-tabs button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
 .console-content { min-height: 321px; padding: 25px; }
+.console-games { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .console pre { margin: 0; overflow-x: auto; font: 12px/1.9 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: 0; }
 .console pre code { color: var(--muted); background: transparent; font: inherit; padding: 0; }
 .console-note { margin: 0 0 16px; color: var(--muted); font-size: 11px; line-height: 1.7; }
@@ -138,6 +139,7 @@ td:first-child { color: var(--text); }
 .command-search input { display: block; width: 100%; margin-top: 8px; padding: 11px 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; font-size: 13px; }
 #command-status { min-height: 20px; font-size: 11px; color: var(--muted); }
 @media (max-width: 950px) {
+  .console-games { grid-template-columns: minmax(0, 1fr); }
   .nav { gap: 24px; }
   .nav-links { gap: 18px; }
   .section-heading, .start-grid { gap: 40px; }
