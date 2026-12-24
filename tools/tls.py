@@ -70,6 +70,7 @@ def build_test_iso():
                CARGO_TARGET_DIR="target/tls-test")
     with (ROOT / "build/tls-test-build.log").open("w") as log:
         subprocess.run(["make", "image", "OUT=target/tls-test/x86_64-unknown-none/release",
+                        "EMBEDDED_USER_DIR=target/tls-test/x86_64-unknown-none/release/embedded",
                         "ISO_ROOT=build/tls-test-iso", "ISO=build/tls-test.iso"],
                        cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     assert hashlib.sha256(production.read_bytes()).digest() == original, "production ISO changed"

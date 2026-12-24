@@ -8,7 +8,7 @@ import sys
 import threading
 
 from network import Fixtures, default_dns_fixture
-from smoke import Minik, contains, free_pages, ROOT
+from smoke import Minik, contains, free_pages, ROOT, USER_ELFS
 
 
 LINES = b"Alpha one\nbeta TWO\nGamma three\nlast"
@@ -347,7 +347,7 @@ def text_commands(guest, base):
     contains(guest.command(f"curl -o /tmp/full {base}/exact-file"), "saved 4096 bytes")
     contains(guest.command("wc /tmp/full"), "0 1 4096")
     contains(guest.command("wc -c /bin/python"),
-             f"{(ROOT / 'target/x86_64-unknown-none/release/python').stat().st_size} /bin/python")
+             f"{(USER_ELFS / 'python').stat().st_size} /bin/python")
     contains(guest.command(f"curl -o /tmp/notes {base}/large-file"), "RAMFS 4096-byte file limit")
     contains(guest.command("wc /tmp/notes"), f"3 7 {len(LINES)}")
     contains(guest.command(f"curl -o /tmp/full {base}/trailing"), "saved")

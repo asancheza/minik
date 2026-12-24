@@ -69,6 +69,18 @@ make test   # exercise the operating system actually running in QEMU
 make fmt    # format Rust sources inside Docker
 ```
 
+Original debug-capable ELFs remain under
+`target/x86_64-unknown-none/release/`. Before building the kernel, `make image`
+uses the existing cross-toolchain `objcopy --strip-all` to stage production
+copies, including MicroPython, in `$(OUT)/embedded/`. The kernel's
+`MINIK_USER_DIR` points there. `EMBEDDED_USER_DIR` can override that staging
+directory; alternate `OUT` builds get separate copies by default.
+Every copy is checked for unchanged entry, loadable segment addresses,
+file/memory sizes, permissions/alignment and complete loadable bytes. This keeps
+host debug sections out of the guest's embedded executables without changing
+program code, the ABI, the original debug artifacts, or the default 128 MiB RAM.
+Guest `/bin` file lengths refer to these stripped copies.
+
 ## Initial architecture
 
 ```text
@@ -851,6 +863,8 @@ Games add no syscalls, assets or libraries. The three executable nodes replace
 one, using 41 of the unchanged 64 RAMFS nodes at boot. The 20-file explorer test
 uses an independently initialized private guest to avoid retaining unrelated
 HTTP fixture files; its complete fixture uses 63 nodes.
+The complete Python import fixture likewise uses its own private guest,
+reaching 64/64 nodes without retaining unrelated earlier scripts.
 
 ## Layout
 

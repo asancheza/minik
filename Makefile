@@ -4,6 +4,8 @@ DISK := build/minik-data.img
 DOCKER_NETWORK ?= bridge
 TARGET := x86_64-unknown-none
 OUT := target/$(TARGET)/release
+EMBEDDED_USER_DIR ?= $(OUT)/embedded
+OBJCOPY ?= x86_64-linux-gnu-objcopy
 ISO_ROOT ?= build/iso
 ISO ?= build/minik.iso
 USER_FLAGS := -C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes
@@ -41,7 +43,8 @@ image:
 	mkdir -p $(ISO_ROOT)/boot/limine
 	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-user --bins
 	$(MAKE) python
-	MINIK_USER_DIR="$(CURDIR)/$(OUT)" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel
+	python3 tools/stage_user.py "$(OUT)" "$(EMBEDDED_USER_DIR)" --objcopy "$(OBJCOPY)"
+	MINIK_USER_DIR="$(abspath $(EMBEDDED_USER_DIR))" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel
 	cp $(OUT)/minik-kernel $(ISO_ROOT)/boot/minik
 	cp boot/limine.conf $(ISO_ROOT)/boot/limine/limine.conf
 	cp user/micropython/LICENSE $(ISO_ROOT)/MICROPYTHON-LICENSE.txt
@@ -65,12 +68,13 @@ boot: image disk-image
 		-device virtio-blk-pci,drive=data,disable-modern=on; result=$$?; test $$result -eq 0 -o $$result -eq 33
 
 check: image
+	python3 tools/test-stage-user.py
 	python3 tools/smoke.py
 	python3 tools/network.py
 	python3 tools/servers.py
 	python3 tools/python-smoke.py
-	python3 tools/commands.py
-	python3 tools/games.py
+	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/commands.py
+	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/games.py
 	python3 tools/io.py
 	python3 tools/threads.py
 	python3 tools/tls.py

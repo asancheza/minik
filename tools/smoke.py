@@ -11,6 +11,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+USER_ELFS = ROOT / os.environ.get("EMBEDDED_USER_DIR", "target/x86_64-unknown-none/release/embedded")
 
 
 class Minik:

@@ -5,7 +5,7 @@ import struct
 import sys
 import time
 
-from smoke import Minik, ROOT, contains, free_pages
+from smoke import Minik, ROOT, USER_ELFS, contains, free_pages
 
 FOOTER = {
     "snake": "180 ms per step | walls are fatal | 80x24 minimum",
@@ -186,7 +186,7 @@ def executables(guest):
     binaries = []
     nodes = set()
     for name in FOOTER:
-        image = (ROOT / f"target/x86_64-unknown-none/release/{name}").read_bytes()
+        image = (USER_ELFS / name).read_bytes()
         assert image[:7] == b"\x7fELF\x02\x01\x01" and struct.unpack_from("<H", image, 16)[0] == 2
         offset = struct.unpack_from("<Q", image, 32)[0]
         size, count = struct.unpack_from("<HH", image, 54)
