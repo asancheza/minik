@@ -9,6 +9,8 @@ mod block;
 mod boot;
 mod clock;
 mod descriptor;
+mod dhcp;
+mod dhcp_packet;
 mod fs;
 mod groups;
 mod io;

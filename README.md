@@ -542,6 +542,39 @@ gateway; the count must be between 1 and 100.
 
 The static configuration matches QEMU user-mode networking:
 
+Boot remains deliberately static for compatibility. `ip dhcp [MS]` explicitly
+opts in to a real DHCP DISCOVER/OFFER/REQUEST/ACK exchange (default 5000 ms,
+maximum 5000 ms total, retries every 500 ms). `ip renew [MS]` explicitly renews
+a bound lease: unicast to the selected server before T2, broadcast rebinding
+after T2. Renewal is manual; the displayed T1/T2/expiry values are absolute
+monotonic milliseconds, not a background renewal service. `ip static` restores
+the defaults below. Configuration requires UID 0 and no allocated sockets or
+pending pings; competing jobs get `BUSY`, not rewritten endpoints. A committed
+configuration clears ARP. No socket can be created during a transaction.
+
+DHCP validates transaction/MAC/server, UDP length/checksum, option bounds and
+duplicates, subnet/router/DNS, and lease/timer ordering. Unsupported overload,
+relays, and incomplete offers are rejected. Failure reports an error and retains
+the previous usable configuration, never silently switches to static. A renewal
+NAK or expiry disables the address, clears ARP, and marks existing sockets
+`NETWORK_DOWN` while retaining handles/endpoints for diagnostics and cleanup.
+Close all sockets before reconfiguration. Missing NIC is an explicit error.
+
+`ip sockets` enumerates only the calling process's real sockets; `ip sockets
+--all` requires UID 0. Output includes owner/handle/protocol/endpoints,
+connecting/connected/listening/closing/error state, queued receive bytes and
+datagrams, unacknowledged bytes and socket error. Snapshots are per-call, not an
+atomic multi-process listing. ABI 208 configures via `NetworkConfig`, 209 reads
+`NetworkLease`, and 210 enumerates `SocketDiagnostic` (index, output, all=0/1).
+Existing network ABI and record layouts are unchanged.
+
+`tools/dhcp.py` runs the actual 128 MiB guest against QEMU user networking and
+private localhost Ethernet fixtures: malformed/duplicate/truncated packets,
+bad UDP checksums/lengths, no server/retries, NAK, manual renewal/T2 rebinding,
+expiry with UDP/TCP sockets, configuration competition and independent-job
+progress, ownership/pointer checks, and exact text/binary HTTP file output.
+It saves `build/dhcp-*.pcap` and `build/dhcp-*.txt`; `make test` includes it.
+
 | Setting | Value |
 |---|---|
 | Guest interface | `eth0`, RTL8139, MTU 1500 |
@@ -686,7 +719,7 @@ The UDP/TCP examples require your own host server listening on those ports.
 send side. A server that keeps the stream open without sending more data will
 produce a receive timeout. These are plain sockets, not TLS/HTTPS.
 
-Current network limits: no DHCP, IPv6, fragmentation/reassembly, multicast,
+Current network limits: no automatic DHCP renewal, IPv6, fragmentation/reassembly, multicast,
 or `127.0.0.1` interface. TCP deliberately has no congestion-control algorithm,
 out-of-order receive queue, TIME-WAIT table, SACK, or window scaling; it is an
 educational client/server stack, not a production TCP implementation. Zero-window
@@ -722,7 +755,7 @@ minik> browse https://google.com/
 minik> grep -ni example /tmp/page.html
 ```
 
-`curl [-i] [-o /PATH] URL` sends an HTTP/1.1 GET with the correct Host header,
+`curl [-i] [-f] [-o /PATH] URL` sends an HTTP/1.1 GET with the correct Host header,
 requests identity encoding, and supports Content-Length, chunked bodies with
 trailers, or connection-close framing. It follows up to five HTTP redirects,
 including relative locations. `-i` includes final response headers. `-o`
@@ -730,6 +763,12 @@ stores exact bytes in RAMFS or `/data` (including headers with `-i`), preflighti
 the destination's backend capacity before opening/truncating it: 4096 bytes for
 RAMFS/v1/v2, 2 MiB for v3. An oversized download does not overwrite the destination;
 HTTP's smaller response budget still applies.
+
+`--help`, `--include`, `--output` and `--fail` are also accepted, before or
+after the URL. `-f`/`--fail` returns 22 on HTTP 4xx/5xx without touching the output
+file; legacy behavior without `-f` still saves the error body and returns 22.
+Output paths must be absolute and are checked before sending a request. Downloads
+use the same verified HTTP/HTTPS path as browsing, without a second TLS engine.
 
 Responses have a 4 KiB per-header-block limit and a 256 KiB decoded body limit,
 with additional 512 KiB plaintext and 4096 receive-call budgets per connection.
@@ -1131,5 +1170,5 @@ Numeric credentials/DAC, memory/task/CPU resource groups, and native executable
 loading from persistent disk are implemented. Minik jails remain future work.
 
 The initial compatibility target is a bounded POSIX subset for cross-compiled
-static C programs, not a Linux binary ABI or full POSIX implementation. DHCP,
-IPv6, and fork/exec remain longer-term extensions.
+static C programs, not a Linux binary ABI or full POSIX implementation.
+IPv6 and fork/exec remain longer-term extensions.

@@ -1032,6 +1032,36 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             write_value(a, &net::info()?)?;
             Ok(0)
         }
+        NETWORK_CONFIG => {
+            if identity().uid != 0 {
+                return Err(PERMISSION);
+            }
+            let request = read_value::<NetworkConfig>(a)?;
+            net::poll();
+            crate::dhcp::configure(request).await?;
+            Ok(0)
+        }
+        NETWORK_LEASE => {
+            crate::rtl8139::mac()?;
+            write_value(a, &crate::dhcp::lease())?;
+            Ok(0)
+        }
+        SOCKET_DIAGNOSTICS => {
+            if c > 1 {
+                return Err(INVALID);
+            }
+            if c == 1 && identity().uid != 0 {
+                return Err(PERMISSION);
+            }
+            net::poll();
+            let pid = unsafe { PROCESSES[current()].pid };
+            if let Some(info) = socket::diagnostic(pid, c == 1, a as usize) {
+                write_value(b, &info)?;
+                Ok(1)
+            } else {
+                Ok(0)
+            }
+        }
         ARP_INFO => {
             if let Some(entry) = net::arp_entry(a as usize)? {
                 write_value(b, &entry)?;

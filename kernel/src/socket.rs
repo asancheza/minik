@@ -2,7 +2,6 @@ use crate::{clock, log, net, rtl8139};
 use minik_abi::*;
 use net::{put_word, word};
 
-const LOCAL: [u8; 4] = [10, 0, 2, 15];
 const CAPACITY: usize = 16;
 const MSS: usize = 536;
 const FIN: u8 = 1;
@@ -31,6 +30,7 @@ struct Socket {
     handle: u64,
     kind: u64,
     port: u16,
+    address: [u8; 4],
     peer: SocketAddress,
     hardware: [u8; 6],
     datagrams: [Datagram; 4],
@@ -66,6 +66,7 @@ impl Socket {
         handle: 0,
         kind: 0,
         port: 0,
+        address: [0; 4],
         peer: SocketAddress::new([0; 4], 0),
         hardware: [0; 6],
         datagrams: [Datagram::EMPTY; 4],
@@ -99,6 +100,62 @@ impl Socket {
 static mut SOCKETS: [Socket; CAPACITY] = [const { Socket::EMPTY }; CAPACITY];
 static mut NEXT_HANDLE: u64 = 1;
 static mut NEXT_PORT: u16 = 49152;
+
+pub fn active() -> bool {
+    unsafe { SOCKETS.iter().any(|s| s.owner != 0) }
+}
+
+pub fn network_down() {
+    for s in unsafe { SOCKETS.iter_mut() }.filter(|s| s.owner != 0) {
+        s.error = Some(NETWORK_DOWN);
+        s.tx_active = false;
+        s.connected = false;
+        s.connecting = false;
+        s.length = 0;
+        s.queued = 0;
+    }
+}
+
+pub fn diagnostic(owner: u64, all: bool, index: usize) -> Option<SocketDiagnostic> {
+    unsafe {
+        SOCKETS
+            .iter()
+            .filter(|s| s.owner != 0 && (all || s.owner == owner))
+            .nth(index)
+            .map(|s| SocketDiagnostic {
+                owner: s.owner,
+                handle: s.handle,
+                kind: s.kind,
+                local: SocketAddress::new(s.address, s.port),
+                peer: s.peer,
+                state: if s.error.is_some() {
+                    5
+                } else if s.closing {
+                    4
+                } else if s.backlog != 0 {
+                    3
+                } else if s.connecting {
+                    1
+                } else if s.connected {
+                    2
+                } else {
+                    0
+                },
+                received_bytes: if s.kind == UDP {
+                    (0..s.queued)
+                        .map(|offset| {
+                            s.datagrams[(s.head + offset) % s.datagrams.len()].length as u64
+                        })
+                        .sum()
+                } else {
+                    s.length as u64
+                },
+                queued_datagrams: s.queued as u64,
+                unacknowledged_bytes: s.send_next.wrapping_sub(s.send_unacked) as u64,
+                error: s.error.unwrap_or(0),
+            })
+    }
+}
 
 fn index(owner: u64, handle: u64) -> Result<usize, i64> {
     unsafe {
@@ -150,6 +207,7 @@ fn ephemeral(kind: u64) -> Result<u16, i64> {
 
 pub fn create(owner: u64, kind: u64) -> Result<u64, i64> {
     rtl8139::mac()?;
+    crate::dhcp::ready()?;
     if kind != UDP && kind != TCP {
         return Err(INVALID);
     }
@@ -164,6 +222,7 @@ pub fn create(owner: u64, kind: u64) -> Result<u64, i64> {
         SOCKETS[i].handle = NEXT_HANDLE;
         SOCKETS[i].kind = kind;
         SOCKETS[i].port = port;
+        SOCKETS[i].address = net::local_address();
         NEXT_HANDLE += 1;
         Ok(SOCKETS[i].handle)
     }
@@ -171,9 +230,11 @@ pub fn create(owner: u64, kind: u64) -> Result<u64, i64> {
 
 pub fn bind(owner: u64, handle: u64, local: SocketAddress) -> Result<(), i64> {
     let i = index(owner, handle)?;
+    crate::dhcp::ready()?;
     if local.port == 0
         || local.reserved != [0; 2]
-        || local.address != [0; 4] && local.address != LOCAL
+        || local.address != [0; 4] && local.address != net::local_address()
+        || local.port == 68 && unsafe { SOCKETS[i].kind == UDP }
     {
         return Err(INVALID);
     }
@@ -192,6 +253,7 @@ pub fn bind(owner: u64, handle: u64, local: SocketAddress) -> Result<(), i64> {
 
 pub fn listen(owner: u64, handle: u64, backlog: u64) -> Result<(), i64> {
     let i = index(owner, handle)?;
+    crate::dhcp::ready()?;
     if backlog == 0 || backlog > MAX_BACKLOG as u64 {
         return Err(INVALID);
     }
@@ -207,12 +269,17 @@ pub fn listen(owner: u64, handle: u64, backlog: u64) -> Result<(), i64> {
 
 pub fn local(owner: u64, handle: u64) -> Result<SocketAddress, i64> {
     let i = index(owner, handle)?;
-    Ok(SocketAddress::new(LOCAL, unsafe { SOCKETS[i].port }))
+    Ok(SocketAddress::new(unsafe { SOCKETS[i].address }, unsafe {
+        SOCKETS[i].port
+    }))
 }
 
 pub fn accept(owner: u64, handle: u64) -> Result<(u64, SocketAddress), i64> {
     let i = index(owner, handle)?;
     unsafe {
+        if let Some(error) = SOCKETS[i].error {
+            return Err(error);
+        }
         if SOCKETS[i].backlog == 0 {
             return Err(NOT_LISTENING);
         }
@@ -271,7 +338,7 @@ fn transmit(s: &Segment) -> Result<(), i64> {
     }
     packet[header..header + s.length].copy_from_slice(&s.data[..s.length]);
     let length = header + s.length;
-    let sum = net::transport_checksum(LOCAL, s.peer.address, 6, &packet[..length]);
+    let sum = net::transport_checksum(net::local_address(), s.peer.address, 6, &packet[..length]);
     put_word(&mut packet, 16, sum);
     net::send_ipv4(s.peer.address, s.hardware, 6, &packet[..length])
 }
@@ -432,6 +499,9 @@ pub async fn send(
 ) -> Result<usize, i64> {
     let i = index(owner, handle)?;
     timeout(timeout_ms)?;
+    if let Some(error) = unsafe { SOCKETS[i].error } {
+        return Err(error);
+    }
     let kind = unsafe { SOCKETS[i].kind };
     if kind == UDP {
         if bytes.len() > MAX_DATAGRAM {
@@ -449,7 +519,12 @@ pub async fn send(
         put_word(&mut packet, 2, peer.port);
         put_word(&mut packet, 4, (8 + bytes.len()) as u16);
         packet[8..8 + bytes.len()].copy_from_slice(bytes);
-        let sum = net::transport_checksum(LOCAL, peer.address, 17, &packet[..8 + bytes.len()]);
+        let sum = net::transport_checksum(
+            net::local_address(),
+            peer.address,
+            17,
+            &packet[..8 + bytes.len()],
+        );
         put_word(&mut packet, 6, if sum == 0 { 0xffff } else { sum });
         net::send_ipv4_wait(peer.address, hardware, 17, &packet[..8 + bytes.len()]).await?;
         return Ok(bytes.len());
@@ -570,8 +645,11 @@ fn abort(i: usize) {
             }
         }
     }
-    let active =
-        unsafe { SOCKETS[i].kind == TCP && (SOCKETS[i].connected || SOCKETS[i].connecting) };
+    let active = unsafe {
+        SOCKETS[i].kind == TCP
+            && SOCKETS[i].error != Some(NETWORK_DOWN)
+            && (SOCKETS[i].connected || SOCKETS[i].connecting)
+    };
     if active {
         let mut packet = segment(i, false);
         packet.flags = RST | ACK;
@@ -655,7 +733,8 @@ fn receive_udp(source: [u8; 4], packet: &[u8]) -> Result<(), i64> {
     let length = word(packet, 4) as usize;
     if length < 8
         || length != packet.len()
-        || word(packet, 6) != 0 && net::transport_checksum(source, LOCAL, 17, packet) != 0
+        || word(packet, 6) != 0
+            && net::transport_checksum(source, net::local_address(), 17, packet) != 0
     {
         return Err(INVALID);
     }
@@ -684,7 +763,7 @@ fn receive_udp(source: [u8; 4], packet: &[u8]) -> Result<(), i64> {
 }
 
 fn receive_tcp(source: [u8; 4], hardware: [u8; 6], packet: &[u8]) -> Result<(), i64> {
-    if packet.len() < 20 || net::transport_checksum(source, LOCAL, 6, packet) != 0 {
+    if packet.len() < 20 || net::transport_checksum(source, net::local_address(), 6, packet) != 0 {
         return Err(INVALID);
     }
     let header = (packet[12] >> 4) as usize * 4;
@@ -907,6 +986,7 @@ fn passive_open(
         NEXT_HANDLE += 1;
         s.kind = TCP;
         s.port = port;
+        s.address = net::local_address();
         s.peer = peer;
         s.hardware = hardware;
         s.connecting = true;
