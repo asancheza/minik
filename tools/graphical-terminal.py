@@ -37,15 +37,31 @@ def command(guest, qmp, line, marker="minik> "):
     text(qmp, line + "\r")
     return guest.until(marker, timeout=90)
 
-def framebuffer_rows(image, needle, glyphs, left=74, top=214):
+def native_font(size=16):
+    sizes = (8, 12, 16, 24, 32)
+    size = sizes[0 if size <= 9 else 1 if size <= 13 else 2 if size <= 19 else 3 if size <= 27 else 4]
+    width, height = (size * 3 + 4) // 5, size + (size + 3) // 4
+    data = (ROOT / "apps/assets/mono-gray.bin").read_bytes()
+    data = bytes(value for byte in data for value in ((byte>>4)*17,(byte&15)*17))
+    offset = sum(95 * ((previous * 3 + 4) // 5) * (previous + (previous + 3) // 4)
+                 for previous in sizes if previous < size)
+    area = width * height
+    return {chr(code): [data[offset + (code-32)*area+y*width:offset+(code-32)*area+(y+1)*width]
+                       for y in range(height)] for code in range(32,127)}
+
+
+def framebuffer_rows(image, needle, glyphs, left=160, top=172, cursor=None):
     matches = []
     for row in range(24):
         matched = True
         for col, char in enumerate(needle):
-            for y, bits in enumerate(glyphs[char]):
-                for x in range(5):
-                    actual = pixel(image, left + col * 6 + x, top + row * 9 + y)
-                    expected = (0xdc, 0xe6, 0xeb) if bits & (16 >> x) else (9, 27, 41)
+            for y, coverage in enumerate(glyphs[char]):
+                for x, alpha in enumerate(coverage):
+                    actual = pixel(image, left + col * 10 + x, top + row * 20 + y)
+                    expected = tuple((bg*(255-alpha)+fg*alpha+127)//255
+                                     for bg,fg in zip((9,27,41),(0xdc,0xe6,0xeb)))
+                    if cursor == (col,row) and y >= 18:
+                        expected = (0xdc,0xe6,0xeb)
                     matched &= actual == expected
         if matched:
             matches.append(row)
@@ -122,14 +138,18 @@ def main():
         before = screenshot(qmp, root / "01-shell.ppm")
         # Pixel evidence of actual native glyphs, not the mirrored serial trace.
         # Find a complete 'native-graphical-child' row in the real terminal client.
-        # Compare every 5x7 cell to the repository's authored glyph table.
-        source = (ROOT / "apps/src/wm.rs").read_text()
-        glyphs = {}
-        for char, numbers in re.findall(r"b'(.)'\s*=>\s*\[([0-9, ]+)\]", source):
-            glyphs[char] = [int(number) for number in numbers.split(",")]
+        # Compare all 10x20 pixels, including fractional grayscale coverage, to the real atlas.
+        glyphs = native_font()
+        assert any(0 < alpha < 255 for row in glyphs["A"] for alpha in row)
         needle = "native-graphical-child"
         matches = framebuffer_rows(before, needle, glyphs)
         assert matches, "native child output is not present in framebuffer glyphs"
+        keys(qmp,"f11")
+        guest.until("fullscreen=true frame complete",timeout=90)
+        full=screenshot(qmp,root/"01-fullscreen-shell.ppm")
+        assert framebuffer_rows(full,needle,glyphs,left=16,top=48)==matches, "fullscreen changed actual80x24 contents"
+        keys(qmp,"f11")
+        guest.until("fullscreen=false frame complete",timeout=90)
         # Focus another window; text must not reach the terminal.
         keys(qmp, "f6")
         guest.until("errors=0")
@@ -163,7 +183,7 @@ def main():
             text(qmp, "X")
             time.sleep(1)
             nano_image = screenshot(qmp, root / "02-nano-edit.ppm")
-            assert framebuffer_rows(nano_image, "Xalpha", glyphs) == [1], "nano edit missing from real pixels"
+            assert framebuffer_rows(nano_image, "Xalpha", glyphs, cursor=(1,1)) == [1], "nano edit missing from real pixels"
             keys(qmp, "ctrl", "o")
             guest.until("Write to File:", timeout=90)
             keys(qmp, "ret")
@@ -181,7 +201,7 @@ def main():
             keys(qmp, "esc")
             time.sleep(1)
             vim_image = screenshot(qmp, root / "02-vim-edit.ppm")
-            assert framebuffer_rows(vim_image, "Xalpha", glyphs) == [0], "Vim edit missing from real pixels"
+            assert framebuffer_rows(vim_image, "Xalpha", glyphs, cursor=(0,0)) == [0], "Vim edit missing from real pixels"
             text(qmp, ":wq\r")
             guest.until("minik> ", timeout=90)
             contains(command(guest, qmp, "cat /data/vim-note.txt"), "Xalpha\nbeta\n")
@@ -194,16 +214,16 @@ def main():
         assert framebuffer_rows(scrolled, "scroll-39", glyphs), "last line not rendered after scrolling"
         assert not framebuffer_rows(scrolled, "scroll-00", glyphs), "old line retained outside bounded grid"
         # Keep terminal usable after title-bar movement.
-        move(qmp, 100 - before[0] // 2, 190 - before[1] // 2)
+        move(qmp, 240 - before[0] // 2, 134 - before[1] // 2)
         mouse(qmp, button=True)
         mouse(qmp, dx=30, dy=-20)
         mouse(qmp, button=False)
-        contains(guest.until("errors=0", timeout=90), "window=94,160")
+        contains(guest.until("errors=0", timeout=90), "window=174,104")
         contains(command(guest, qmp, "echo moved-window"), "\nmoved-window\n")
         time.sleep(0.8)
         moved = screenshot(qmp, root / "04-moved-terminal.ppm")
-        assert pixel(moved, 99, 163) == (0x16, 0x7b, 0x80)
-        assert framebuffer_rows(moved, "moved-window", glyphs, left=104, top=194)
+        assert pixel(moved, 270, 110) == (0x36, 0x37, 0x40)
+        assert framebuffer_rows(moved, "moved-window", glyphs, left=190, top=152)
         command(guest, qmp, "exit", marker="terminal: shell exited status=0")
         time.sleep(1)
         screenshot(qmp, root / "05-shell-exit.ppm")
@@ -226,8 +246,13 @@ def main():
         results = dict(cpus=args.cpus, baseline_free_pages=baseline, final_free_pages=baseline,
                        framebuffer_child_rows=matches, nano_edit_save=bool(args.nano), bounded_scroll=True,
                        vim_edit_save=bool(args.vim),
+                       font="DejaVu Sans Mono 16px grayscale; exact 10x20 coverage comparisons",
+                       fullscreen="F11 preserves actual80x24 contents and restores original geometry",
                        contract="255 open shell / 256 input / 257 output / 258 drain-close",
                        keyboard="QMP send-key -> genuine i8042 PS2 -> focused native terminal")
+        owned=[int(n) for n in re.findall(rb"owned=(\d+) name=minikwm ",guest.transcript)]
+        assert len(owned)>=2 and max(owned)<=512, "need exact native WM owned-page samples"
+        results.update(owned_samples=owned,peak_sampled_owned=max(owned),minimum_headroom=512-max(owned))
         (root / "evidence.json").write_text(json.dumps(results, indent=2) + "\n")
         guest.halt()
         print(f"PASS graphical terminal {results}\nEvidence: {root}")

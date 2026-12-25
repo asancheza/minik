@@ -3,7 +3,7 @@ use core::fmt::Write;
 use minik_apps::{
     browser::{HISTORY, LINKS, URL},
     engine::{self, Engine, Metrics, NONE},
-    wm::glyph,
+    ui,
 };
 use minik_user::{self as os, buffer::Buffer};
 
@@ -42,14 +42,11 @@ fn arena<T: Copy>(count: usize, empty: T) -> Result<&'static mut [T], os::http::
     }
     Ok(unsafe { core::slice::from_raw_parts_mut(pointer, count) })
 }
-fn advance(font: u16) -> i32 {
-    6 * i32::from((font / 7).clamp(1, 4))
-}
-fn height(font: u16) -> i32 {
-    9 * i32::from((font / 7).clamp(1, 4))
-}
 pub fn metrics() -> Metrics {
-    Metrics { advance, height }
+    Metrics {
+        advance: ui::text_advance,
+        height: ui::text_height,
+    }
 }
 
 pub struct Browser {
@@ -144,8 +141,9 @@ impl Browser {
         os::eprintln!("browser: process memory diagnostic missing current PID");
     }
     pub fn viewport(&mut self, r: Rect) {
-        self.width = (r.w - 24).max(16);
-        self.viewport_height = (r.h - 140).max(16);
+        let page = Self::page_rect(r);
+        self.width = page.w;
+        self.viewport_height = page.h;
         if self.engine.count > 0 {
             self.relayout();
         }
@@ -492,16 +490,17 @@ impl Browser {
             .expect("bounded");
     }
     fn page_rect(r: Rect) -> Rect {
+        let top = ui::TITLE + 36;
         Rect {
             x: r.x + 12,
-            y: r.y + 62,
-            w: r.w - 24,
-            h: (r.h - 140).max(16),
+            y: r.y + top,
+            w: (r.w - 24).max(16),
+            h: (r.h - top - 78).max(16),
         }
     }
     pub fn draw(&self, row: &mut Row<'_>, r: Rect, active: bool) {
         let x = r.x + 12;
-        let y = r.y + 34;
+        let y = r.y + ui::TITLE + 8;
         let columns = ((r.w - 60) / 6).max(1) as usize;
         let offset = self.address.bytes().len().saturating_sub(columns);
         row.small_text(x, y, if self.editing { "URL> " } else { "URL: " }, 0x153448);
@@ -540,30 +539,13 @@ impl Browser {
                             clipped.rect(rect, if active { 0x167b80 } else { 0x435d70 });
                         }
                         let color = if selected { 0xffffff } else { p.color };
-                        let scale = (p.font / 7).clamp(1, 4);
-                        if scale == 1 {
-                            clipped.small_text(rect.x, rect.y, self.engine.text(p.text), color);
-                        } else if clipped.y >= rect.y && clipped.y < rect.y + 7 * scale {
-                            let dy = ((clipped.y - rect.y) / scale) as usize;
-                            for (i, b) in self.engine.text(p.text).bytes().enumerate() {
-                                let bits = glyph(b)[dy];
-                                for bit in 0..5 {
-                                    if bits & (16 >> bit) != 0 {
-                                        clipped.rect(
-                                            Rect {
-                                                x: rect.x
-                                                    + i as i32 * advance(p.font as u16)
-                                                    + bit * scale,
-                                                y: clipped.y,
-                                                w: scale,
-                                                h: 1,
-                                            },
-                                            color,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        clipped.sized_text(
+                            rect.x,
+                            rect.y,
+                            self.engine.text(p.text),
+                            color,
+                            u16::try_from(p.font).expect("bounded engine font"),
+                        );
                     }
                 }
             }

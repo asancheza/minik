@@ -13,6 +13,7 @@ from minikwm import Monitor, provision, upgrade, screenshot, send, pixel, move, 
 def proof(args, root, iso, binary, server, tls=False, invalid=None):
     helpers = runpy.run_path(str(ROOT / "tools/graphical-browser.py"))
     key, text, drain, glyphs = (helpers[name] for name in ("key", "text", "drain", "glyphs"))
+    native_font = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))["native_font"]
     blank, disk = root / "blank.img", root / "browser.img"
     provision(blank)
     guest = Minik(iso=iso, disk=blank, network=False, cpus=args.cpus)
@@ -29,6 +30,8 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
                   capture=str(root.relative_to(ROOT / "build") / "network.pcap"))
     qmp = None
     font = glyphs()
+    fonts = {}
+    page_x, page_y, page_width, page_height = 112, 172, 1056, 446
     base = f"{'https' if tls else 'http'}://10.0.2.2:{server.port}"
     checks = []
     try:
@@ -63,41 +66,42 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
             time.sleep(0.25)
             return output
 
-        def find(image, value, color, scale=2):
-            # Exact existing glyph bits, measured directly from QEMU RGB pixels.
+        def find(image, value, color, size=16):
+            if size not in fonts:
+                fonts[size] = native_font(size)
+            atlas = fonts[size]
+            cell_height, cell_width = len(atlas[value[0]]), len(atlas[value[0]][0])
+            marked = next((dx, dy) for dy, row in enumerate(atlas[value[0]])
+                          for dx, alpha in enumerate(row) if alpha == 255)
             width, height, _ = image
-            glyph = font[value[0]]
-            marked = next((dx, dy) for dy, bits in enumerate(glyph) for dx in range(5) if bits & (16 >> dx))
-            for y in range(190, min(350 - 7 * scale, height)):
-                for x in range(76, min(556 - len(value) * 6 * scale, width)):
+            for y in range(page_y, min(page_y + page_height - cell_height + 1, height)):
+                for x in range(page_x, min(page_x + page_width - len(value)*cell_width + 1, width)):
                     dx, dy = marked
-                    if pixel(image, x + dx * scale, y + dy * scale) != color:
+                    if pixel(image, x + dx, y + dy) != color:
                         continue
+                    background = pixel(image, x + cell_width - 1, y + cell_height - 1)
                     valid = True
                     for col, char in enumerate(value):
-                        for row, bits in enumerate(font[char]):
-                            for bit in range(5):
-                                if bits & (16 >> bit):
-                                    for sy in range(scale):
-                                        for sx in range(scale):
-                                            if pixel(image, x + col*6*scale + bit*scale+sx,
-                                                     y+row*scale+sy) != color:
-                                                valid = False
-                                                break
-                                    if not valid:
-                                        break
+                        for dy, row in enumerate(atlas[char]):
+                            for dx, alpha in enumerate(row):
+                                expected = tuple((bg*(255-alpha)+fg*alpha+127)//255
+                                                 for bg, fg in zip(background, color))
+                                if pixel(image, x + col*cell_width + dx, y + dy) != expected:
+                                    valid = False
+                                    break
                             if not valid:
                                 break
                         if not valid:
                             break
                     if valid:
                         return x, y
-            raise AssertionError(f"{value!r} not in actual native glyph pixels ({color}, scale {scale})")
+            raise AssertionError(f"{value!r} not in actual native grayscale glyph pixels ({color}, size {size})")
 
         def label(image, value):
             matches = helpers["matches"]
             return any(matches(image, value, 76 + col*6, y, font, (176, 0, 0))
-                       for y in range(356, 390, 9) for col in range(74-len(value)))
+                       for y in range(page_y + page_height + 6, page_y + page_height + 42, 9)
+                       for col in range(170-len(value)))
 
         def stop():
             action(["f10"], "minikwm: stopped")
@@ -113,17 +117,17 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
         # Cascade inline precedence, nested box color/geometry and script arithmetic.
         find(image, "Computed", (128, 64, 32))
         find(image, "10", (128, 64, 32))
-        assert pixel(image, 80, 194) == (51, 68, 102), "native CSS border geometry"
-        assert pixel(image, 84, 198) == (232, 238, 248), "native nested CSS background"
-        assert pixel(image, 77, 191) == (244, 247, 251), "actual body background"
+        assert pixel(image, page_x+4, page_y+4) == (51, 68, 102), "native CSS border geometry"
+        assert pixel(image, page_x+8, page_y+8) == (232, 238, 248), "native nested CSS background"
+        assert pixel(image, page_x+1, page_y+1) == (244, 247, 251), "actual body background"
         assert server.requests[-1] == "/engine"
         checks.append("nested DOM / CSS per-property cascade / geometry / real script arithmetic")
         # Initial keyboard selection is the actual script-bearing button.
         action(["ret"], "status=PAGE LOADED")
         clicked = capture("02-js-key-event")
-        find(clicked, "Clicked", (128, 64, 32))
+        result = find(clicked, "Clicked", (128, 64, 32))
         find(clicked, "11", (128, 64, 32))
-        assert pixel(clicked, 100, 257) == (36, 160, 96), "JS style mutation not painted"
+        assert pixel(clicked, result[0]-1, result[1]-1) == (36, 160, 96), "JS style mutation not painted"
         checks.append("PS/2 Enter invokes parsed callback / text and style pixels")
         # Real mouse activation, not a simulated fixture action.
         button = find(clicked, "Run DOM event", (255, 255, 255))
@@ -137,7 +141,7 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
         checks.append("native PS/2 mouse hit-test invokes actual DOM listener")
         action(["down"], "selected=1")
         action(["ret"], "status=PAGE LOADED")
-        find(capture("04-relative-link"), "Relative", (21, 52, 72), scale=4)
+        find(capture("04-relative-link"), "Relative", (21, 52, 72), size=32)
         assert server.requests[-1] == "/dir/next?x=1&y=2"
         count = len(server.requests)
         action(["ret"], "status=PAGE LOADED")
@@ -148,15 +152,15 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
         action(["r"], "status=PAGE LOADED")
         assert server.requests.count("/engine") == count + 1
         action(["down"], "selected=1")
-        action(["pgdn"], "scroll=160")
+        action(["pgdn"], f"scroll={page_height}")
         scrolled = capture("06-scroll")
-        find(scrolled, "Native scroll 00", (21, 52, 72))
+        find(scrolled, "Native scroll", (21, 52, 72))
         action(["ret"], "status=PAGE LOADED")
-        action(["b"], "scroll=160")
+        action(["b"], f"scroll={page_height}")
         restored = capture("07-restored-scroll")
         # Cursor moved over page: compare outside actual cursor rectangle.
-        for y in range(190, 350):
-            for x in range(76, 556):
+        for y in range(page_y, page_y + page_height):
+            for x in range(page_x, page_x + page_width):
                 if not (button[0] <= x <= button[0]+30 and button[1] <= y <= button[1]+30):
                     assert pixel(scrolled,x,y)==pixel(restored,x,y)
         action(["pgup"], "scroll=0")
@@ -169,7 +173,7 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
         assert label(malformed, "JS ERROR: syntax error")
         url("/engine-loop")
         loop = capture("09-js-budget")
-        find(loop, "Budget preserved", (21, 52, 72), scale=3)
+        find(loop, "Budget preserved", (21, 52, 72), size=24)
         assert label(loop, "operation budget exceeded")
         url("/engine-recursion")
         recursion = capture("09-js-recursion")
@@ -207,7 +211,7 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
             assert not invalid.requests
         url("/missing","status=HTTP ERROR 404")
         missing = capture("12-http404")
-        find(missing,"Missing native page",(21,52,72),scale=4)
+        find(missing,"Missing native page",(21,52,72),size=32)
         assert label(missing,"HTTP ERROR 404")
         url("/plain")
         plain = capture("13-plain")
@@ -223,7 +227,7 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
         key(qmp, "ret")
         assert label(capture("15-loading"), "LOADING: SYNCHRONOUS HTTP/TLS")
         guest.until("status=PAGE LOADED", timeout=90)
-        find(capture("15-loaded"), "Slow native", (21,52,72), scale=4)
+        find(capture("15-loaded"), "Slow native", (21,52,72), size=32)
         stop()
         launch()
         url("/cycle")

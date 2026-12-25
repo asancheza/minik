@@ -93,7 +93,9 @@ automatically embedded in the ISO/kernel.
 
 [MinikWM](docs/minikwm.md) adds an opt-in native framebuffer desktop as a
 separate disk-only Rust ELF: real PS/2 pointer/keyboard, focus and movable
-windows. `/data/minikwm term` adds a bounded native graphical console running
+windows, photographic wallpaper, dark rounded chrome, Inter labels, an original
+dock, working minimize/maximize controls and an independent F11 fullscreen toggle.
+`/data/minikwm term` adds a bounded native graphical console running
 the actual shell and children, with PS/2 input and ANSI/DSR rendering, including
 native nano editing. `/data/minikwm browser` provides an own native graphical
 HTTP(S) text browser with focused PS/2 URL entry, real links, back/reload and

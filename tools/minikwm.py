@@ -68,6 +68,11 @@ def pixel(image, x, y):
     index = (y * width + x) * 3
     return tuple(pixels[index:index + 3])
 
+def wallpaper_pixel(x, y, width=1280, height=800):
+    data = (ROOT / "apps/assets/earthrise.mwp").read_bytes()
+    w,h = struct.unpack_from("<HH",data,4)
+    value = struct.unpack_from("<H", data, 8 + ((y*h//height)*w+x*w//width)*2)[0]
+    return ((value>>11)*255//31, ((value>>5)&63)*255//63,(value&31)*255//31)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -98,6 +103,12 @@ def main():
     note = root / "welcome.txt"
     note.write_text("MinikWM is a native user-space window manager.\n")
     additions.append(f"/data/welcome.txt={note}")
+    additions.append(f"/data/earthrise.mwp={ROOT / 'apps/assets/earthrise.mwp'}")
+    photo = (ROOT / "apps/assets/earthrise.mwp").read_bytes()
+    for name, data in [("oversized.mwp", photo+b"\0"),("truncated.mwp",photo[:-1])]:
+        fixture=root/name
+        fixture.write_bytes(data)
+        additions.append(f"/data/{name}={fixture}")
     upgrade(source, disk, additions=additions)
     qmp = None
     guest = Minik(iso=args.iso, disk=disk, network=False, qmp=root / "qmp.sock", cpus=args.cpus)
@@ -138,31 +149,85 @@ def main():
         width, height, x, y = map(int, dimensions.groups())
         before = screenshot(qmp, root / "01-before.ppm")
         assert before[:2] == (width, height)
-        assert pixel(before, 35, 67) == (0x43, 0x5d, 0x70), "inactive system title bar"
+        assert pixel(before, 120, 67) == (0x29, 0x2a, 0x32), "inactive rounded system title"
+        assert pixel(before, 30, 64) == wallpaper_pixel(30,64,width,height), "real photo visible at round corner"
         assert pixel(before, x, y) == (4, 18, 27), "software cursor at real initial coordinates"
-        move(qmp, 50 - x, 76 - y)
+        move(qmp, 130 - x, 76 - y)
         mouse(qmp, button=True)
         focused = guest.until("errors=0", timeout=30)
-        contains(focused, "focus=0 window=30,64 pointer=50,76 buttons=1")
+        contains(focused, "focus=0 window=30,64 pointer=130,76 buttons=1")
         focus = screenshot(qmp, root / "02-focus.ppm")
-        assert pixel(focus, 35, 67) == (0x16, 0x7b, 0x80)
+        assert pixel(focus, 120, 67) == (0x36, 0x37, 0x40)
         mouse(qmp, dx=70, dy=40)
         mouse(qmp, dx=30, dy=20)
         mouse(qmp, button=False)
         moved = guest.until("errors=0", timeout=30)
-        contains(moved, "focus=0 window=130,124 pointer=150,136 buttons=0")
+        contains(moved, "focus=0 window=130,124 pointer=230,136 buttons=0")
         after = screenshot(qmp, root / "03-drag.ppm")
-        assert pixel(after, 135, 127) == (0x16, 0x7b, 0x80)
-        assert pixel(after, 35, 67) == (0x10, 0x2d, 0x3c)
-        assert pixel(after, 150, 136) == (4, 18, 27)
+        assert pixel(after, 220, 127) == (0x36, 0x37, 0x40)
+        assert pixel(after, 35, 67) == wallpaper_pixel(35,67,width,height)
+        assert pixel(after, 230, 136) == (4, 18, 27)
+        # Compare the photographic lunar foreground itself, not merely black sky.
+        photo_samples = [(i,700) for i in range(800,1200,19)]
+        assert all(pixel(after,i,j)==wallpaper_pixel(i,j,width,height) for i,j in photo_samples)
         changed = sum(a != b for a, b in zip(before[2], after[2]))
         assert changed > 10000, changed
+        # Colored controls and original geometric dock perform real window operations.
+        move(qmp, -36, 8)
+        mouse(qmp, button=True)
+        mouse(qmp, button=False)
+        guest.until("buttons=0 errors=0")
+        zoomed = screenshot(qmp, root / "04-zoom.ppm")
+        assert pixel(zoomed,110,51)==(0x36,0x37,0x40)
+        move(qmp, 80-194,68-144)
+        mouse(qmp,button=True)
+        mouse(qmp,button=False)
+        guest.until("buttons=0 errors=0")
+        move(qmp,172-80,144-68)
+        mouse(qmp,button=True)
+        mouse(qmp,button=False)
+        guest.until("buttons=0 errors=0")
+        hidden = screenshot(qmp,root/"05-minimized.ppm")
+        assert pixel(hidden,220,127)==wallpaper_pixel(220,127,width,height)
+        move(qmp,width//2-78-172,height-70-144)
+        mouse(qmp,button=True)
+        mouse(qmp,button=False)
+        contains(guest.until("buttons=0 errors=0"),"focus=0")
+        restored=screenshot(qmp,root/"06-dock-restored.ppm")
+        assert pixel(restored,220,127)==(0x36,0x37,0x40)
+        key(qmp,"f11")
+        guest.until("fullscreen=true frame complete")
+        key(qmp,"right")
+        fullscreen=screenshot(qmp,root/"07-fullscreen.ppm")
+        assert pixel(fullscreen,110,3)==(0x36,0x37,0x40)
+        assert pixel(fullscreen,800,700)==(0x20,0x21,0x27), "full screen must hide desktop and dock"
+        key(qmp,"f11")
+        contains(guest.until("fullscreen=false frame complete"),"window=130,124")
+        assert pixel(screenshot(qmp,root/"08-fullscreen-restore.ppm"),220,127)==(0x36,0x37,0x40)
         key(qmp, "tab")
         contains(guest.until("errors=0"), "focus=1")
         key(qmp, "right")
         contains(guest.until("errors=0"), f"window={width - 368},128")
         key(qmp, "esc")
         contains(guest.until("minik> "), "minikwm: stopped")
+        assert free_pages(guest.command("mem")) == baseline
+        contains(guest.command("/data/minikwm --wallpaper"),"requires a native MWP1 file path")
+        assert free_pages(guest.command("mem")) == baseline
+        contains(guest.command("/data/minikwm --wallpaper /data/welcome.txt"),
+                 "need exact MWP1 RGB565")
+        assert free_pages(guest.command("mem")) == baseline
+        contains(guest.command("/data/minikwm --wallpaper /data/oversized.mwp"),"input too large")
+        assert free_pages(guest.command("mem")) == baseline
+        contains(guest.command("/data/minikwm --wallpaper /data/truncated.mwp"),"need exact MWP1 RGB565")
+        assert free_pages(guest.command("mem")) == baseline
+        send(guest,"/data/minikwm --wallpaper /data/earthrise.mwp")
+        guest.until("(ESC exits)",timeout=90)
+        loaded=screenshot(qmp,root/"09-disk-wallpaper.ppm")
+        assert all(pixel(loaded,i,j)==wallpaper_pixel(i,j,width,height) for i,j in photo_samples)
+        # Actual red control closes the third window/desktop, including process-owned wallpaper.
+        move(qmp,100-width//2,(height-320)-height//2)
+        mouse(qmp,button=True)
+        contains(guest.until("minik> ",timeout=90),"minikwm: stopped")
         assert free_pages(guest.command("mem")) == baseline
         # Reacquisition and keyboard after complete release/reinit.
         send(guest, "/data/minikwm")
@@ -177,7 +242,11 @@ def main():
         assert free_pages(guest.command("mem")) == baseline
         results.update(cpus=args.cpus, width=width, height=height, focused_window=0,
                        before_window=[30, 64], after_window=[130, 124],
-                       before_cursor=[x, y], after_cursor=[150, 136],
+                       before_cursor=[x, y], after_cursor=[230, 136],
+                       controls="real minimize/dock restore/zoom restore",
+                       fullscreen="F11 full-display and exact prior Rect restore; dock/menu hidden",
+                       disk_wallpaper="valid + invalid format/missing argument/truncation/oversize + exact recovery",
+                       wallpaper_samples=len(photo_samples), wallpaper="NASA Apollo8 MWP1 RGB565",
                        changed_rgb_bytes=changed, final_free_pages=baseline,
                        protocol="245 acquire / 246 span / 247 input / 248 release",
                        input="QMP input-send-event + send-key -> real i8042 PS/2 backend")

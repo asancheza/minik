@@ -30,6 +30,10 @@ pub struct Desktop {
     pub y: i32,
     pub buttons: u64,
     pub drag: Option<usize>,
+    pub hidden: [bool; 3],
+    pub fullscreen: Option<usize>,
+    fullscreen_restore: Option<Rect>,
+    restored: [Option<Rect>; 3],
     width: i32,
     height: i32,
 }
@@ -51,10 +55,10 @@ impl Desktop {
                     h: 240,
                 },
                 Rect {
-                    x: 90,
-                    y: height - 220,
-                    w: 380,
-                    h: 180,
+                    x: 80,
+                    y: height - 340,
+                    w: 480,
+                    h: 240,
                 },
             ],
             order: [0, 1, 2],
@@ -62,18 +66,74 @@ impl Desktop {
             y: height / 2,
             buttons: 0,
             drag: None,
+            hidden: [false; 3],
+            fullscreen: None,
+            fullscreen_restore: None,
+            restored: [None; 3],
             width,
             height,
         }
     }
     pub fn focus(&mut self, id: usize) {
+        if self.fullscreen.is_some_and(|current| current != id) {
+            self.leave_fullscreen();
+        }
+        self.hidden[id] = false;
         let position = self.order.iter().position(|v| *v == id).unwrap();
         self.order[position..].rotate_left(1);
     }
     pub fn move_window(&mut self, id: usize, dx: i32, dy: i32) {
+        if self.fullscreen == Some(id) {
+            return;
+        }
         let r = &mut self.windows[id];
         r.x = (r.x + dx).clamp(0, self.width - r.w);
-        r.y = (r.y + dy).clamp(36, self.height - r.h - 28);
+        r.y = (r.y + dy).clamp(40, (self.height - r.h - 88).max(40));
+    }
+    pub fn minimize(&mut self, id: usize) {
+        self.leave_fullscreen();
+        self.hidden[id] = true;
+        self.drag = None;
+        if let Some(next) = self.order.iter().rev().copied().find(|i| !self.hidden[*i]) {
+            self.focus(next);
+        }
+    }
+    pub fn zoom(&mut self, id: usize) {
+        self.leave_fullscreen();
+        self.windows[id] = if let Some(r) = self.restored[id].take() {
+            r
+        } else {
+            self.restored[id] = Some(self.windows[id]);
+            Rect {
+                x: 16,
+                y: 48,
+                w: self.width - 32,
+                h: self.height - 144,
+            }
+        };
+        self.drag = None;
+    }
+    fn leave_fullscreen(&mut self) {
+        if let Some(id) = self.fullscreen.take() {
+            self.windows[id] = self.fullscreen_restore.take().expect("fullscreen restore");
+        }
+    }
+    pub fn toggle_fullscreen(&mut self) {
+        if self.fullscreen.is_some() {
+            self.leave_fullscreen();
+        } else {
+            let id = self.order[2];
+            self.hidden[id] = false;
+            self.fullscreen_restore = Some(self.windows[id]);
+            self.windows[id] = Rect {
+                x: 0,
+                y: 0,
+                w: self.width,
+                h: self.height,
+            };
+            self.fullscreen = Some(id);
+        }
+        self.drag = None;
     }
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u64) {
         let old_x = self.x;
@@ -81,7 +141,7 @@ impl Desktop {
         self.x =
             (i64::from(self.x) + dx.clamp(-256, 256)).clamp(0, i64::from(self.width - 1)) as i32;
         self.y =
-            (i64::from(self.y) + dy.clamp(-256, 256)).clamp(36, i64::from(self.height - 29)) as i32;
+            (i64::from(self.y) + dy.clamp(-256, 256)).clamp(0, i64::from(self.height - 1)) as i32;
         if buttons & 1 != 0 && self.buttons & 1 == 0 {
             self.drag = None;
             if let Some(id) = self
@@ -89,10 +149,13 @@ impl Desktop {
                 .iter()
                 .rev()
                 .copied()
-                .find(|id| self.windows[*id].contains(self.x, self.y))
+                .find(|id| !self.hidden[*id] && self.windows[*id].contains(self.x, self.y))
             {
                 self.focus(id);
-                if self.y < self.windows[id].y + 28 {
+                if self.fullscreen.is_none()
+                    && self.y < self.windows[id].y + 40
+                    && self.x >= self.windows[id].x + 84
+                {
                     self.drag = Some(id);
                 }
             }
@@ -224,7 +287,7 @@ mod tests {
     #[test]
     fn hit_focus_and_drag() {
         let mut d = Desktop::new(800, 600);
-        d.x = 50;
+        d.x = 130;
         d.y = 75;
         d.pointer(0, 0, 1);
         assert_eq!(d.order, [1, 2, 0]);
@@ -245,8 +308,38 @@ mod tests {
         assert_eq!(d.order[2], 0);
         assert_eq!(d.drag, None);
         d.move_window(0, -10000, 10000);
-        assert_eq!((d.windows[0].x, d.windows[0].y), (0, 236));
+        assert_eq!((d.windows[0].x, d.windows[0].y), (0, 176));
         d.pointer(i64::MAX, i64::MIN, 0);
-        assert!(d.x < 640 && d.y >= 36);
+        assert!(d.x < 640 && d.y >= 0 && d.y < 480);
+    }
+    #[test]
+    fn controls_minimize_restore_zoom_and_do_not_drag() {
+        let mut d = Desktop::new(1280, 800);
+        d.x = 48;
+        d.y = 82;
+        d.pointer(0, 0, 1);
+        assert_eq!(d.drag, None);
+        d.minimize(0);
+        assert!(d.hidden[0]);
+        d.focus(0);
+        assert!(!d.hidden[0]);
+        let old = d.windows[0];
+        d.zoom(0);
+        assert_eq!(d.windows[0].w, 1248);
+        d.zoom(0);
+        assert_eq!(d.windows[0], old);
+        d.toggle_fullscreen();
+        d.move_window(0, 12, 12);
+        assert_eq!(
+            d.windows[0],
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 800
+            }
+        );
+        d.toggle_fullscreen();
+        assert_eq!(d.windows[0], old);
     }
 }

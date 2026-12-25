@@ -6,26 +6,111 @@ actual framebuffer from Limine. User space paints CPU-rendered RGB scanline
 spans, three distinct windows, title bars, shadows and a software pointer.
 Click focuses/raises a window; hold the left mouse button on its title bar
 to drag it. Tab cycles focus, physical arrow keys move the focused window
-by 12 pixels, and physical Escape exits to the **serial** shell.
+by 12 pixels outside fullscreen, and physical Escape exits to the **serial** shell.
 
 The system and `/data` windows are **startup snapshots**, not live monitors
 or an interactive file manager. Six filenames are shown, with a seventh
 `(MORE ENTRIES)` line when applicable. Directory labels have a leading slash.
 Case is preserved, long labels end in `...`, and unsupported/control characters
-appear as `?` in the original ASCII bitmap font. Errors reading the directory
+appear as `?` in the grayscale ASCII font. Errors reading the directory
 or system information abort visibly; there is no invented file listing.
 The third window documents the actual controls.
 
 The optional `term` mode below adds a genuine graphical shell and native nano.
 There is **no POSIX PTY, GUI application protocol,
 GPU acceleration, USB input, Unicode font, clipboard,
-window resizing or display-mode switching**. No signed package artifacts or
+arbitrary live terminal resizing or display-mode switching**. No signed package artifacts or
 publisher keys are modified, and this executable is not in the existing signed
 package catalog. File snapshots require mounted `/data`; the initial desktop
-requires an actual mode of at least 640x480 and at most 16384 in either dimension.
+requires an actual mode of at least 1024x768 and at most 16384 in either dimension.
 An unsupported mode reports its real dimensions and fails, rather than inventing
 or silently clipping the physical display. The last framebuffer remains visible
 after exit/fault: the original console is serial, not a framebuffer console.
+
+## Native visual redesign
+
+The desktop now uses an actual NASA Apollo 8 photographic wallpaper, rounded
+charcoal windows, layered software shadows, a restrained read-only top bar,
+original geometric dock icons and real grayscale fonts. UI labels use
+proportional Inter 16px; terminal cells use DejaVu Sans Mono 16px at 10x20
+pitch. Coverage is packed to 4 bits (16 grayscale levels) to bound resident
+memory. These are independently rasterized font outlines, not scaled 5x7
+diagnostic glyphs. Assets, copyright, licenses, source hashes and the offline
+converter are documented in [the native asset notice](../apps/assets/NOTICE.md).
+
+The red control closes the whole desktop for the third window (including
+native shell cleanup); on snapshot windows it hides the snapshot. Yellow
+minimizes a window; its dock icon restores and focuses it. Green maximizes to
+the desktop work area and restores the previous rectangle. F11 independently
+toggles the focused window to the **full display**, hiding the menu/dock,
+then restores the prior rectangle. This is not a display-mode change.
+Title dragging remains real PS/2 input. The terminal stays an actual 80x24
+grid in larger/maximized windows: there is no claimed dynamic terminal resize.
+The dock never launches fake apps. The menu bar is informational, not fake menus.
+
+At 1280x800 the terminal starts at (144,124), size 832x548; its first cell is at
+(160,172). Browser chrome starts at (100,96), size 1080x600. Titles are 40px.
+This layer preserves the legacy ASCII HTTP browser; its client is light and
+its small text remains 6px advance/7px ink. It does not implement CSS/JS.
+
+`Row::rect` and `Row::small_text` retain their callable contracts.
+`Row::sized_text(x,y,text,color,size)` uses shared
+`minik_apps::ui::text_advance(size)` and `text_height(size)` metrics.
+Requested sizes quantize to 8/12/16/24/32px through `font_size`; default 16px
+is 10px advance/20px height. `Row::ui_text` draws proportional Inter 16px,
+with `ui_advance(byte)` reporting the actual advance. Printable ASCII only;
+other bytes become `?`. Browser layout must use the same measured size as paint.
+
+Optional `/data/minikwm --wallpaper /data/photo.mwp` loads a real bounded
+320x200-or-smaller RGB565 file from the native filesystem; `term` or `browser`
+may accompany it. Missing paths, wrong formats, oversized or truncated files
+fail visibly. The default photograph is embedded; there is no disk dependency
+or silent placeholder fallback. Font/photo assets are deliberately bounded to
+preserve the existing 512-owned-page budget **including TLS BSS and browser
+allocations**. No kernel/ABI/quota change is needed. Software composition is
+not GPU acceleration, true blur, or a guaranteed 60FPS compositor.
+
+Final UI-layer proof uses cached Docker `--pull=never --network none`,
+`CARGO_BUILD_JOBS=2`, private `build/polish.iso` and exclusively private disks.
+Run each command with `--cpus 2` and `--cpus 4` inside that image:
+
+```sh
+make -j2 optional-apps
+CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="-C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes" \
+  cargo build --offline --release --target x86_64-unknown-none -p minik-apps --examples
+python3 tools/minikwm.py --iso build/polish.iso --out target/x86_64-unknown-none/release --evidence build/polish-evidence --cpus 2
+python3 tools/graphical-terminal.py --iso build/polish.iso --out target/x86_64-unknown-none/release --evidence build/polish-evidence --cpus 2
+python3 tools/native-browser-polish.py --iso build/polish.iso --out target/x86_64-unknown-none/release --evidence build/polish-evidence --cpus 2
+```
+
+Supply the terminal harness's `--nano` and `--vim` options with existing genuine
+native artifacts to verify edit/save and exact 10x20 coverage, including the
+cursor underline. The test also compares the same real 80x24 output in F11
+fullscreen and restored windows. There is no editor-download dependency.
+Desktop proof checks 22 actual photographic pixels, round corners, focus/drag,
+working controls/dock, F11 completed repaint and exact geometry restoration,
+valid disk wallpaper and explicit invalid-format/missing-argument/truncation/
+oversize errors, with full recovery after each.
+
+`--trace` reports aggregate owned frames through syscall 195 **and per-process
+owned frames through syscall 193**; only the latter measures the WM's quota.
+`tools/wm-budget.py` launches the WM on a private background job and queries
+its exact PID through native `top`, comparing ready/home/link stages with the
+same actual HTTP or TLS workload. At base `2b1947b` the browser owns 351 pages;
+the visual redesign owns 409, a **58-page increment**, leaving 103/512.
+The terminal owns 301 pages. Atlas storage totals 96,045 bytes; embedded photo
+storage is 128,008 bytes. A maximal disk override adds 32 owned pages.
+
+TLS budget/proof uses a separate `target/polish-tls` test-only binary with the
+**complete production root store plus** a disposable fixture CA, not a smaller
+replacement trust store. The original ISO and production binary stay unchanged.
+Build with `MINIK_TLS_TEST_CA` pointing at that concatenated PEM and the original
+freestanding linker flags; run `native-browser-polish.py --tls` against that
+output. The TLS arena is fixed, already resident in ELF BSS; sampled own frames
+remain 409 at ready and after both actual TLS fetches (same 351-to-409 base delta).
+This evidence is not a claim about transient socket/kernel memory or an unlimited
+future browser-engine budget. Combining another engine must remeasure its own
+quota, especially before enabling the additional disk override.
 
 ## Isolated build and native proof
 
@@ -61,7 +146,7 @@ and losslessly converted PNG. No browser or generated illustration is used.
 The test verifies actual title-bar/cursor pixel colors, focus, exact drag
 geometry and real QMP `input-send-event`/`send-key` delivery through QEMU's
 i8042 PS/2 devices. In the default QEMU mode, the system window moves from
-(30,64) to (130,124), the cursor moves from (640,400) to (150,136), and title
+(30,64) to (130,124), the cursor moves from (640,400) to (230,136), and title
 colors change from inactive to active.
 
 It also tests invalid/overflowing spans, user/kernel/read-only copy addresses,
@@ -204,7 +289,7 @@ in the baseline kernel. This is intentionally separate from serial/PTY input.
 ## Native graphical browser
 
 Run `/data/minikwm browser` as root. The third desktop window is a native
-504x300 browser client rendered directly through the existing display lease:
+1080x600 window at 1280x800, rendered directly through the existing display lease:
 it does **not** launch `browse` in a terminal or paint a simulated screenshot.
 The other two desktop windows and their pointer/title dragging remain available.
 `browser` and `term` are mutually exclusive; ordinary `/data/minikwm` and
@@ -403,6 +488,11 @@ complete-roots+test-CA TLS proof recovered 28327 -> 28327 free pages.
 These are this isolated layer's measurements, not proof that a later combined
 UI/font/wallpaper layer fits; measure that executable separately.
 
+The legacy `tools/graphical-browser.py` assertions describe the pre-redesign
+geometry. For this UI layer, `tools/native-browser-polish.py` supplements it
+with exact legacy glyph pixels at the new client origin, real HTTP redirects,
+link following, title dragging, red-control exit and exact resource recovery.
+It does not replace the full HTTP/TLS transport test suite or claim CSS/JS proof.
 Existing `tools/minikwm.py`, `tools/graphical-terminal.py`, `tools/network.py`
 and `tools/commands.py` remain applicable regressions; set
 `MINIK_TEST_ISO=build/browser.iso` for the last two and pass the private ISO
@@ -412,7 +502,7 @@ Vim. It never opens the original data disk or a running user's VM.
 ## Native graphical terminal
 
 Run `/data/minikwm term` as root on the private disk. The third window becomes
-an **80-column, 24-row** ASCII terminal using the original bitmap font at 6x9
+an **80-column, 24-row** ASCII terminal using a grayscale monospace font at 10x20
 cell pitch. It launches the real `/bin/sh`; builtins, pipelines, child programs,
 stdin/stdout/stderr and filesystem operations execute in the guest. Click or
 F6 changes focus; only the focused terminal receives text, Tab, Escape, arrows,
