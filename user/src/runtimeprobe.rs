@@ -22,6 +22,13 @@ pub fn run(args: &str) -> i32 {
         "runtime-spin" => loop {
             core::hint::spin_loop();
         },
+        "runtime-cwd-child" => {
+            get(os::chdir("/tmp/runtime-cwd"));
+            get(os::create("ready", false));
+            loop {
+                core::hint::spin_loop();
+            }
+        }
         "runtime-thread" => {
             let thread = get(os::thread::Thread::spawn(spin_thread, 0));
             get(thread.join());
@@ -130,6 +137,31 @@ pub fn run(args: &str) -> i32 {
         _ => {}
     }
     let baseline = get(runtime::memory_info()).free_frames;
+    get(os::create("/tmp/runtime-cwd", true));
+    let cwd_child = get(os::spawn("probe runtime-cwd-child"));
+    let deadline = get(os::monotonic_ms()) + 1000;
+    loop {
+        match os::control::stat("/tmp/runtime-cwd/ready") {
+            Ok(_) => break,
+            Err(os::NOT_FOUND) => {
+                check(get(os::monotonic_ms()) < deadline, "child cwd ready");
+                get(os::thread::sleep_ms(1));
+            }
+            Err(error) => get::<()>(Err(error)),
+        }
+    }
+    get(os::unlink("/tmp/runtime-cwd/ready"));
+    check(
+        os::unlink("/tmp/runtime-cwd") == Err(os::BUSY),
+        "live child retains its cwd",
+    );
+    get(runtime::kill(cwd_child));
+    check(get(os::wait(cwd_child)) == 137, "cwd child cancellation");
+    get(os::unlink("/tmp/runtime-cwd"));
+    check(
+        get(runtime::memory_info()).free_frames == baseline,
+        "cancelled child cwd resources",
+    );
     check(
         unsafe { os::raw_syscall(os::RUNTIME_PROCESS_INFO, 0, 0x400000, 0, 0) } == os::INVALID,
         "diagnostic read-only destination",
