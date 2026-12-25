@@ -1,0 +1,85 @@
+diff --git a/src/jv.c b/src/jv.c
+--- a/src/jv.c
++++ b/src/jv.c
+@@ -44,3 +44,5 @@
+ #include <fcntl.h>
++#ifndef MINIK
+ #include <pthread.h>
++#endif
+ 
+@@ -214,2 +214,4 @@
++#ifndef MINIK
+ #include "jv_thread.h"
++#endif
+ #ifdef WIN32
+@@ -484,1 +484,24 @@
++#ifdef MINIK
++/* The Minik jq executable has one thread per address space, not POSIX TLS. */
++static decContext dec_ctx;
++static int dec_ctx_ready;
++
++static decContext *minik_dec_context(void) {
++  if (!dec_ctx_ready) {
++    decContextDefault(&dec_ctx, DEC_INIT_BASE);
++    dec_ctx.digits = MIN(DEC_MAX_DIGITS,
++        INT32_MAX - (DECDPUN - 1) - (dec_ctx.emax - dec_ctx.emin - 1));
++    dec_ctx.traps = 0;
++    dec_ctx_ready = 1;
++  }
++  return &dec_ctx;
++}
++
++#define DEC_CONTEXT() minik_dec_context()
++#else
+ static pthread_key_t dec_ctx_key;
+@@ -526,3 +549,4 @@
+   return ctx;
+ }
++#endif
+ 
+@@ -1210,6 +1210,19 @@
+ static uint32_t hash_seed;
++#ifdef MINIK
++static int hash_seed_ready;
++#else
+ static pthread_once_t hash_seed_once = PTHREAD_ONCE_INIT;
++#endif
+ 
+ static void jvp_hash_seed_init(void) {
+   uint32_t seed;
++#ifdef MINIK
++  if (getentropy(&seed, sizeof(seed)) != 0) {
++    perror("jq: cannot obtain native hash entropy");
++    abort();
++  }
++#else
+ #if defined(HAVE_ARC4RANDOM)
+@@ -1230,6 +1243,14 @@
+ #endif
++#endif
+   hash_seed = seed;
+ }
+ 
+ static uint32_t jvp_hash_seed(void) {
++#ifdef MINIK
++  if (!hash_seed_ready) {
++    jvp_hash_seed_init();
++    hash_seed_ready = 1;
++  }
++#else
+   pthread_once(&hash_seed_once, jvp_hash_seed_init);
++#endif
+   return hash_seed;
+diff --git a/src/builtin.c b/src/builtin.c
+--- a/src/builtin.c
++++ b/src/builtin.c
+@@ -1927,5 +1927,9 @@
+ static jv f_now(jq_state *jq, jv a) {
+   jv_free(a);
++#ifdef MINIK
++  return jv_invalid_with_msg(jv_string("now not implemented on Minik: no wall clock"));
++#else
+   return jv_number(time(NULL));
++#endif
+ }
+ #endif
