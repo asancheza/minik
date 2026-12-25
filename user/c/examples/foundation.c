@@ -12,6 +12,8 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "foundation:%d: %s: %s\n", \
     __LINE__, #x, strerror(errno)); return 1; } } while (0)
 static int near(double x, double y) { return fabs(x - y) < 0.000000001; }
+static void exit_first(void) { puts("C exit: first"); }
+static void exit_second(void) { puts("C exit: second"); }
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && !argv[argc]);
     if (!strcmp(argv[1], "args")) {
@@ -26,6 +28,9 @@ int main(int argc, char **argv) {
         puts("C foundation: readonly OK"); return 0;
     }
     CHECK(!strcmp(argv[1], "test"));
+    CHECK(atexit(exit_first) == 0 && atexit(exit_second) == 0);
+    pid_t pid = getpid(); CHECK(pid > 0 && getpid() == pid);
+    unsigned char entropy[16]; CHECK(getentropy(entropy, sizeof(entropy)) == 0);
     char *p = malloc(48), *next = malloc(96);
     CHECK(p && next && !((uintptr_t)p & 15));
     memset(p, 0x5a, 48); free(next);

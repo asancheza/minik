@@ -151,7 +151,7 @@ Read at two times and subtract counters to obtain interval deltas.
   blocked descriptor retries, including outstanding waits at sample time.
   `io_completed`, `io_latency_us`, `io_max_us` count terminal syscall results
   (including errors), cumulative latency and maximum latency from first poll
-  to terminal result. Selected calls are WRITE/READ_KEY, FD_READ/WRITE/OPEN/SEEK,
+  to terminal result. Selected calls are WRITE/READ_KEY, FD_READ/WRITE/OPEN/SEEK/TRUNCATE/SYNC,
   READ_FILE/WRITE_FILE, STORAGE_FLUSH, TERMINAL_READ, SOCKET_CONNECT/SEND/RECV/CLOSE. These
   include scheduling delay; they are **not hardware device latency**, DMA busy
   time, transferred bytes or invented I/O throughput. Cancelled waiters without

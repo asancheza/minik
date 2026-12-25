@@ -38,8 +38,9 @@ def run(cpus):
             contains(guest.until("minik> "), "/data mounted (v4")
             baseline = free_pages(guest.command("mem"))
             for _ in range(2):
-                contains(guest.command("/data/c-foundation test", timeout=180),
-                         "C foundation: native allocation/stdio/math/env/resize OK")
+                result = guest.command("/data/c-foundation test", timeout=180)
+                contains(result, "C foundation: native allocation/stdio/math/env/resize OK")
+                contains(result, "C exit: second\nC exit: first\n")
                 assert free_pages(guest.command("mem")) == baseline
             contains(guest.command("/data/c-wc -m /data/utf"), "4 /data/utf\n")
             contains(guest.command("/data/c-wc -c /data/utf"), "7 /data/utf\n")
