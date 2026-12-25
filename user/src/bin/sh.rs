@@ -64,6 +64,7 @@ struct Shell {
     jobs: [Option<Job>; 4],
     next_job: u64,
     console: bool,
+    cooked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -120,6 +121,9 @@ impl Shell {
             .map_or((command, ""), |(name, rest)| (name, rest.trim_start()));
         if background && BUILTINS.contains(&name) {
             return Err(os::INVALID);
+        }
+        if BUILTINS.contains(&name) {
+            os::shell::builtin_command(command)?;
         }
         match name {
             "jobs" if rest.is_empty() => {
@@ -195,7 +199,44 @@ impl Shell {
                 return Ok(0);
             }
             "unset" => {
-                self.variables.unset(rest).map_err(error)?;
+                match self.variables.unset(rest) {
+                    Ok(()) => {}
+                    Err(Error::Undefined) if os::environment()?.get(rest).is_some() => {}
+                    Err(failure) => return Err(error(failure)),
+                }
+                os::env_unset(rest)?;
+                return Ok(0);
+            }
+            "export" => {
+                if rest.is_empty() {
+                    for entry in os::environment()?.iter() {
+                        os::println!("{}", entry);
+                    }
+                } else if let Some((name, value)) = rest.split_once('=') {
+                    os::env_set(name, value)?;
+                } else {
+                    let mut value = None;
+                    self.variables.each(|name, text| {
+                        if name == rest {
+                            value = Some(Line::EMPTY);
+                            value
+                                .as_mut()
+                                .expect("set")
+                                .append(text.as_bytes())
+                                .expect("bounded variable");
+                        }
+                    });
+                    os::env_set(rest, value.as_ref().ok_or(os::NOT_FOUND)?.text())?;
+                }
+                return Ok(0);
+            }
+            "terminal" => {
+                match rest {
+                    "raw" => self.cooked = false,
+                    "cooked" => self.cooked = true,
+                    "" => os::println!("terminal {}", if self.cooked { "cooked" } else { "raw" }),
+                    _ => return Err(os::INVALID),
+                }
                 return Ok(0);
             }
             "source" => {
@@ -206,20 +247,40 @@ impl Shell {
             _ => {}
         }
         let expanded = self.variables.expand(command).map_err(error)?;
-        if background {
+        let job_slot = if background {
             self.poll_jobs()?;
             let index = self
                 .jobs
                 .iter()
                 .position(|job| job.as_ref().is_none_or(|job| job.pipeline.done()))
                 .ok_or(os::TOO_LARGE)?;
-            let id = self.next_job;
-            let next = id.checked_add(1).ok_or(os::TOO_LARGE)?;
-            if !self.console {
-                os::runtime::console_owner(0)?;
-                self.console = true;
-            }
-            let pipeline = os::shell::spawn(expanded.text())?;
+            Some((
+                index,
+                self.next_job,
+                self.next_job.checked_add(1).ok_or(os::TOO_LARGE)?,
+            ))
+        } else {
+            None
+        };
+        if !self.console && (background || self.cooked) {
+            os::runtime::console_owner(0)?;
+            self.console = true;
+        }
+        // Opt-in children inherit cooked input; the shell editor remains raw.
+        os::terminal::mode(if self.cooked {
+            os::TERMINAL_COOKED
+        } else {
+            os::TERMINAL_RAW
+        })?;
+        let spawned = os::shell::spawn(expanded.text());
+        let restored = os::terminal::mode(os::TERMINAL_RAW);
+        let mut pipeline = spawned?;
+        if let Err(error) = restored {
+            pipeline.cancel()?;
+            pipeline.wait()?;
+            return Err(error);
+        }
+        if let Some((index, id, next)) = job_slot {
             let mut notice = os::buffer::Buffer::<256>::default();
             write!(notice, "[{}]", id).expect("bounded job notice");
             for pid in pipeline.pids.into_iter().filter(|&pid| pid != 0) {
@@ -236,7 +297,6 @@ impl Shell {
             os::write(notice.bytes())?;
             Ok(0)
         } else if self.console {
-            let mut pipeline = os::shell::spawn(expanded.text())?;
             match pipeline.foreground() {
                 Ok(status) => i32::try_from(status).map_err(|_| os::INVALID),
                 Err(error) => {
@@ -248,7 +308,7 @@ impl Shell {
                 }
             }
         } else {
-            os::shell::run(expanded.text())
+            i32::try_from(pipeline.wait()?).map_err(|_| os::INVALID)
         }
     }
 
@@ -310,6 +370,7 @@ fn main() -> i32 {
         jobs: [None; 4],
         next_job: 1,
         console: false,
+        cooked: false,
     };
     loop {
         shell.history.reset_navigation();
@@ -366,6 +427,20 @@ fn main() -> i32 {
                     input.len = 0;
                     overflow = false;
                     os::println!("^C");
+                    break;
+                }
+                Some(Key::Byte(4)) if input.len == 0 && !overflow => {
+                    os::println!("^D");
+                    match shell.shutdown() {
+                        Ok(()) => return 0,
+                        Err(error) => {
+                            os::println!("sh: EOF cleanup: {}", os::error_message(error));
+                            break;
+                        }
+                    }
+                }
+                Some(Key::Byte(4)) if input.len != 0 && !overflow => {
+                    os::println!();
                     break;
                 }
                 Some(Key::Byte(byte @ 0x20..=0x7e)) if input.len < os::MAX_ARGS => {

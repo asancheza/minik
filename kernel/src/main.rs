@@ -8,6 +8,7 @@ mod arch;
 mod block;
 mod boot;
 mod clock;
+mod console;
 mod descriptor;
 mod dhcp;
 mod dhcp_packet;

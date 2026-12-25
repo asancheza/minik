@@ -6,6 +6,8 @@ use core::{
     str,
 };
 pub use minik_abi::*;
+pub mod arguments;
+pub use arguments::{argv, env_set, env_unset, environment, spawn_vector};
 pub mod buffer;
 pub mod control;
 pub mod dns;

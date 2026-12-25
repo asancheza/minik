@@ -1,4 +1,5 @@
 use crate::{self as os, Result, INVALID};
+use core::fmt::Write;
 
 const STAGES: usize = 8;
 const ACTIONS: usize = 4;
@@ -99,6 +100,14 @@ pub fn command(text: &str) -> Result<(&str, bool)> {
         from = end;
     }
     Ok((text, false))
+}
+
+pub fn builtin_command(text: &str) -> Result<()> {
+    if operator(text, 0)?.is_some() {
+        Err(INVALID)
+    } else {
+        Ok(())
+    }
 }
 
 fn parse(text: &str) -> Result<([Stage<'_>; STAGES], usize)> {
@@ -286,7 +295,19 @@ impl Pipeline {
                 Err(error) => return Err(error),
             }
         }
-        let result = self.wait();
+        let result: Result<i64> = (|| {
+            while !self.done() {
+                if os::terminal::poll_cancel()? {
+                    self.cancel()?;
+                }
+                self.poll()?;
+                if !self.done() {
+                    os::yield_now();
+                }
+            }
+            self.report();
+            Ok(self.status())
+        })();
         let restored = os::runtime::console_owner(0);
         let status = result?;
         restored?;
@@ -296,6 +317,11 @@ impl Pipeline {
 
 pub fn spawn(text: &str) -> Result<Pipeline> {
     let (stages, count) = parse(text)?;
+    let environment = os::environment()?;
+    let path = environment.get("PATH").unwrap_or("/bin");
+    if path.split(':').count() > 8 {
+        return Err(os::TOO_LARGE);
+    }
     let mut pipeline = Pipeline {
         pids: [0; STAGES],
         statuses: [0; STAGES],
@@ -327,7 +353,28 @@ pub fn spawn(text: &str) -> Result<Pipeline> {
                     Action::Dup(to, from) => stdio[to as usize] = stdio[from as usize],
                 }
             }
-            os::spawn_io(stage.command, stdio)
+            let argv = stage_arguments(stage.command)?;
+            let program = argv.iter().next().ok_or(INVALID)?;
+            if program.contains('/') {
+                os::spawn_vector(program, stage.command, &argv, Some(stdio))
+            } else {
+                let mut result = Err(os::NOT_FOUND);
+                for directory in path.split(':') {
+                    let mut candidate = os::buffer::Buffer::<{ os::MAX_PATH }>::default();
+                    write!(
+                        candidate,
+                        "{}/{}",
+                        if directory.is_empty() { "." } else { directory },
+                        program
+                    )
+                    .map_err(|_| os::TOO_LARGE)?;
+                    result = os::spawn_vector(candidate.text(), stage.command, &argv, Some(stdio));
+                    if result != Err(os::NOT_FOUND) {
+                        break;
+                    }
+                }
+                result
+            }
         })();
         if let Some(fd) = previous.take() {
             close(fd);
@@ -361,6 +408,26 @@ pub fn spawn(text: &str) -> Result<Pipeline> {
         return Err(error);
     }
     Ok(pipeline)
+}
+
+fn stage_arguments(text: &str) -> Result<os::ArgVector> {
+    let mut words = text.splitn(2, char::is_whitespace);
+    let program = words.next().ok_or(INVALID)?;
+    let rest = words.next().unwrap_or("").trim_start();
+    if matches!(program, "python" | "/bin/python")
+        && (rest == "-c"
+            || rest
+                .strip_prefix("-c")
+                .is_some_and(|s| s.starts_with(char::is_whitespace)))
+    {
+        let mut argv = os::ArgVector::EMPTY;
+        argv.push(program, os::MAX_ARGC)?;
+        argv.push("-c", os::MAX_ARGC)?;
+        argv.push(rest[2..].trim_start(), os::MAX_ARGC)?;
+        Ok(argv)
+    } else {
+        os::arguments::parse(text)
+    }
 }
 
 pub fn run(text: &str) -> Result<i32> {

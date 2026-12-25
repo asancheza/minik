@@ -59,6 +59,52 @@ impl Pipe {
 }
 static mut PIPES: [Pipe; MAX_PIPES] = [const { Pipe::EMPTY }; MAX_PIPES];
 static mut KEY: Option<u8> = None;
+static mut INPUT: crate::console::Input = crate::console::Input::EMPTY;
+
+pub fn reset_console() {
+    unsafe {
+        KEY = None;
+        INPUT = crate::console::Input::EMPTY;
+    }
+}
+
+pub fn switch_raw() -> Result<(), i64> {
+    unsafe {
+        if INPUT.can_switch_raw() {
+            Ok(())
+        } else {
+            Err(BUSY)
+        }
+    }
+}
+
+pub fn poll_console() -> bool {
+    unsafe {
+        if crate::process::terminal_cooked() {
+            INPUT.poll(|| KEY.take().or_else(serial::read));
+            INPUT.take_cancelled()
+        } else {
+            false
+        }
+    }
+}
+
+fn console_ready() -> bool {
+    unsafe {
+        if crate::process::terminal_cooked() {
+            INPUT.poll(|| KEY.take().or_else(serial::read));
+            INPUT.ready()
+        } else {
+            if INPUT.has_bytes() {
+                return true;
+            }
+            if KEY.is_none() {
+                KEY = serial::read();
+            }
+            KEY.is_some()
+        }
+    }
+}
 
 fn slot(table: &Table) -> Result<usize, i64> {
     table.iter().position(|&id| id == NONE).ok_or(NO_FDS)
@@ -266,12 +312,7 @@ pub fn ready(table: &Table, fd: u64, writing: bool) -> bool {
     };
     unsafe {
         match DESCRIPTIONS[id].kind {
-            Kind::Console if !writing => {
-                if KEY.is_none() {
-                    KEY = serial::read();
-                }
-                KEY.is_some()
-            }
+            Kind::Console if !writing => console_ready(),
             Kind::Pipe(index, _) => {
                 let p = &PIPES[index];
                 if writing {
@@ -301,7 +342,15 @@ pub async fn read(table: Table, fd: u64, output: &mut [u8]) -> Result<usize, i64
                 if !crate::process::console_input() {
                     return Err(WOULD_BLOCK);
                 }
-                let byte = KEY.take().or_else(serial::read).ok_or(WOULD_BLOCK)?;
+                if crate::process::terminal_cooked() {
+                    INPUT.poll(|| KEY.take().or_else(serial::read));
+                    return INPUT.read(output);
+                }
+                let byte = INPUT
+                    .raw_byte()
+                    .or_else(|| KEY.take())
+                    .or_else(serial::read)
+                    .ok_or(WOULD_BLOCK)?;
                 output[0] = byte;
                 Ok(1)
             }

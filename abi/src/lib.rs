@@ -1,5 +1,10 @@
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+mod vector;
+pub use vector::*;
+
 pub const WRITE: u64 = 1;
 pub const READ_KEY: u64 = 2;
 pub const EXIT: u64 = 3;
@@ -138,6 +143,11 @@ pub const UNLINK: u64 = 144;
 pub const RENAME: u64 = 145;
 pub const CHDIR: u64 = 146;
 pub const GETCWD: u64 = 147;
+pub const GET_ARGV: u64 = 148;
+pub const GET_ENV: u64 = 149;
+pub const ENV_SET: u64 = 150;
+pub const ENV_UNSET: u64 = 151;
+pub const SPAWN_VECTOR: u64 = 152;
 pub const JAIL_ENTER: u64 = 160;
 pub const JAIL_INFO: u64 = 161;
 
@@ -161,6 +171,18 @@ pub const RUNTIME_CPU_INFO: u64 = 194;
 pub const RUNTIME_MEMORY_INFO: u64 = 195;
 pub const WAIT_POLL: u64 = 196;
 pub const CONSOLE_OWNER: u64 = 197;
+pub const TERMINAL_MODE: u64 = 198;
+pub const TERMINAL_POLL: u64 = 199;
+pub const TERMINAL_INFO: u64 = 200;
+pub const TERMINAL_READ: u64 = 201;
+pub const TERMINAL_RAW: u64 = 0;
+pub const TERMINAL_COOKED: u64 = 1;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct TerminalInfo {
+    pub mode: u64,
+}
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]

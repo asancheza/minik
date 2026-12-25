@@ -53,7 +53,11 @@ reads, stat, chmod/chown, create, open, write, unlink, both rename operands,
 chdir, capacity queries, and executable loading. Removing or renaming the
 jail root from inside returns `BUSY`.
 
-Bare executable names still search `/bin/NAME`, now **inside** the root.
+Original SPAWN bare executable names still search `/bin/NAME`, now **inside** the root.
+The shell's additive argv launch searches its bounded exported PATH instead,
+with every candidate passed to this same kernel resolver inside the jail.
+PATH never grants access to an outside executable. Environment/argv snapshots
+are inherited without changing jail identity, root, descriptors or quotas.
 Explicit executable names use the same resolver. A root of `/bin`, as in the
 example, exposes `echo` as `/echo`, not `/bin/echo`. For a useful shell root,
 install its programs in ROOT/bin on a private persistent image and launch

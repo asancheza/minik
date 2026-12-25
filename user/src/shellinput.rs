@@ -4,7 +4,8 @@ pub const INPUT: usize = 256;
 pub const HISTORY: usize = 8;
 pub const VARIABLES: usize = 8;
 pub const BUILTINS: &[&str] = &[
-    "exit", "history", "set", "unset", "source", "cd", "pwd", "jobs", "fg", "kill",
+    "exit", "history", "set", "unset", "export", "terminal", "source", "cd", "pwd", "jobs", "fg",
+    "kill",
 ];
 
 pub fn job_id(text: &str) -> Result<u64, Error> {

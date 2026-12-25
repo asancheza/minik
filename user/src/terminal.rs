@@ -3,8 +3,38 @@ use core::fmt::Write;
 
 pub struct Screen;
 
+pub fn mode(mode: u64) -> crate::Result<()> {
+    crate::result(unsafe { crate::raw_syscall(crate::TERMINAL_MODE, mode, 0, 0, 0) }).map(|_| ())
+}
+
+pub fn poll_cancel() -> crate::Result<bool> {
+    crate::result(unsafe { crate::raw_syscall(crate::TERMINAL_POLL, 0, 0, 0, 0) })
+        .map(|value| value != 0)
+}
+
+pub fn info() -> crate::Result<crate::TerminalInfo> {
+    let mut info = crate::TerminalInfo::default();
+    crate::result(unsafe {
+        crate::raw_syscall(crate::TERMINAL_INFO, &mut info as *mut _ as u64, 0, 0, 0)
+    })?;
+    Ok(info)
+}
+
+pub fn read_timeout(fd: u64, bytes: &mut [u8], timeout_ms: u64) -> crate::Result<usize> {
+    crate::result(unsafe {
+        crate::raw_syscall(
+            crate::TERMINAL_READ,
+            fd,
+            bytes.as_mut_ptr() as u64,
+            bytes.len() as u64,
+            timeout_ms,
+        )
+    })
+}
+
 impl Screen {
     pub fn enter() -> Self {
+        crate::require(mode(crate::TERMINAL_RAW), "terminal: raw mode");
         crate::print!("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H");
         Self
     }

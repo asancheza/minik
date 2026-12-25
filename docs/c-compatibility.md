@@ -43,6 +43,13 @@ tokenization, shell quoting, argument escaping or constructor/destructor run.
 Startup failure reports an error and exits 126; returning from main exits
 with the low eight bits of its result.
 
+The additive Rust argv/environment API does not change this original C startup
+contract. C native spawns inherit the kernel's bounded environment snapshot, but
+this C library still provides no `environ`/`getenv` or structured-spawn wrapper.
+Console FD reads remain raw by default; explicitly selecting `terminal cooked`
+in the launching shell adds bounded line input/EOF and native foreground
+cancellation without inventing POSIX termios, PTYs or signal delivery.
+
 The existing static ELF loader's three page-separated RX/R/RW load segments,
 entry/address bounds, NX/W^X checks and file-size limits apply unchanged.
 C binaries are **not embedded** or added to the RAMFS manifest: the baseline

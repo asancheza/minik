@@ -2,7 +2,8 @@
 
 The original ABI is unchanged. [Bounded jails](jails.md) use IDs 160-161;
 IDs 162-191 remain reserved.
-Runtime adds IDs 192–197; 198–207 remain unused. All calls use `int 0x80`.
+Runtime adds IDs 192–201; 202–207 remain unused. Argument/environment calls
+use 148–152; 153–159 remain unused. All calls use `int 0x80`.
 `user::runtime` provides typed wrappers; the embedded `top` prints cumulative counters,
 and `kill PID` requests native cancellation, not POSIX signals.
 
@@ -14,6 +15,10 @@ and `kill PID` requests native cancellation, not POSIX signals.
 | 195 `RUNTIME_MEMORY_INFO` | record pointer | 0 success |
 | 196 `WAIT_POLL` | direct-child PID, status pointer, 0, 0 | 0 live, 1 completed and reaped |
 | 197 `CONSOLE_OWNER` | selected child PID (0: caller), 0, 0, 0 | 0 success |
+| 198 `TERMINAL_MODE` | 0 raw / 1 cooked, 0, 0, 0 | 0 success: caller's mode/inherited default |
+| 199 `TERMINAL_POLL` | 0, 0, 0, 0 | controller-only: 1 cooked Ctrl-C, 0 none |
+| 200 `TERMINAL_INFO` | TerminalInfo pointer, 0, 0, 0 | 0: actual `mode: u64` |
+| 201 `TERMINAL_READ` | console fd, buffer pointer, byte capacity, timeout ms | byte count or error |
 
 Negative results are existing ABI errors. Kill requires root or the target's
 UID; PID 0, init and self are forbidden. Missing/reaped PIDs return
@@ -49,6 +54,71 @@ restores the controller; controller retirement clears the policy. This affects
 console reads only, not output or reads from pipes/files. It is not a POSIX
 terminal/session or a multi-shell terminal multiplexer.
 
+## Arguments and inherited environment
+
+| ID | Arguments | Result |
+| --- | --- | --- |
+| 148 `GET_ARGV` | ArgVector pointer, 0, 0, 0 | 0: complete owned record |
+| 149 `GET_ENV` | EnvVector pointer, 0, 0, 0 | 0: complete owned record |
+| 150 `ENV_SET` | name pointer, name bytes, value pointer, value bytes | 0: atomic replacement/add |
+| 151 `ENV_UNSET` | name pointer, name bytes, 0, 0 | 0: removed (absent is harmless) |
+| 152 `SPAWN_VECTOR` | SpawnVector pointer, 0, 0, 0 | positive child PID |
+
+`ArgVector`/`EnvVector` are repr(C) records with `count: u64`, `used: u64`,
+then respectively 512/1280 bytes of counted NUL-terminated UTF-8 strings.
+Argv has at most 128 entries and a nonempty argv[0]. Environments contain at
+most eight `NAME=VALUE` strings; names match `[A-Za-z_][A-Za-z0-9_]*` within
+16 bytes, values have at most 128 UTF-8 bytes without NUL. `used` includes
+terminators; unused trailing record bytes have no meaning. User wrappers
+validate returned records before exposing `.iter()` or environment `.get()`.
+
+`SpawnVector` has six u64 fields: explicit executable pointer/length,
+unchanged raw command pointer/length, ArgVector pointer, and stdio pointer
+(0 inherits the complete table; otherwise points to three existing descriptors).
+Raw text retains its original 256-byte limit independently of argv. Checked
+user pointers/counts/UTF-8/NULs/reserved syscall arguments fail before publishing
+a child. Existing loader rollback, cwd/root/jail/identity/DAC, task/frame quotas
+and descriptor inheritance apply unchanged. Environment is inherited, not
+supplied by pointer or shared with the parent. Original spawn calls still use
+their original executable/raw-text parsing, while exposing an ASCII-whitespace
+argv snapshot to new consumers. No original public record or ID changed.
+
+## Opt-in cooked console
+
+Default input remains raw for old binaries, including direct/`pkg run` immutable
+ABI-1 payloads. The shell's `terminal cooked` selects an inherited default for
+new launches; its prompt editor always stays raw. See [shell rules](../user/SHELL.md)
+for quoting, PATH, EOF and all-stage cancellation. Mode is caller-owned, requires
+a console stdin, and cooked selection requires an existing controller.
+Ineligible background callers can change only their own inherited default,
+not the selected owner's mode/input. Eligible descendants share their selected
+ancestor's console mode; selecting raw preserves old READ_KEY/TUI behavior.
+Controller polling never consumes raw keys. Ordinary cooked bytes are buffered
+for the eligible console reader, and foreground Ctrl-C is an event only for
+the existing controller, not a new kill authority or signal.
+
+Cooked lines are bounded to 256 bytes including newline, support echo/backspace,
+short reads and Ctrl-D short-line/empty EOF. Switching to raw retains buffered
+bytes; pending empty EOF/cancellation returns BUSY instead of dropping an event.
+Transfer/retirement resets the old owner's buffer, and all cancellation still
+uses the original pinned syscall drain/quarantine contract above. No async
+disk job or borrowed memory is dropped to deliver a terminal event.
+
+`terminal::info()` reads the effective selected console mode for an eligible
+caller, or its own inherited mode when ineligible; it requires console stdin.
+Save/query/restore uses this actual mode, not a termios emulation. There is no
+kernel screen-dimension or resize API: UART does not know host window size.
+ANSI is passed through, not parsed by the kernel.
+
+`terminal::read_timeout(fd, bytes, milliseconds)` is console-only and honors
+the current mode. Limits are 4096 bytes and 60000 ms; timeout 0 is nonblocking.
+No input by the deadline returns `WOULD_BLOCK`, **not** fake EOF. Cooked empty
+EOF is zero bytes; raw Ctrl-D/Ctrl-C remain bytes 4/3. Checked buffers and
+descriptor/mode/ownership restrictions are unchanged. Waiting cooperatively
+polls the existing pinned job/scheduler, with no userspace busy-spin; retiring
+waiters finish through the same cancellation/drain path. It is not a generic
+fd poll, PTY, signal mechanism or POSIX timed termios read.
+
 ## Counter definitions
 
 `RuntimeProcessInfo.state` is 0 live, 1 retiring, 2 zombie. Names are NUL-padded.
@@ -77,7 +147,7 @@ Read at two times and subtract counters to obtain interval deltas.
   `io_completed`, `io_latency_us`, `io_max_us` count terminal syscall results
   (including errors), cumulative latency and maximum latency from first poll
   to terminal result. Selected calls are WRITE/READ_KEY, FD_READ/WRITE/OPEN/SEEK,
-  READ_FILE/WRITE_FILE, STORAGE_FLUSH, SOCKET_CONNECT/SEND/RECV/CLOSE. These
+  READ_FILE/WRITE_FILE, STORAGE_FLUSH, TERMINAL_READ, SOCKET_CONNECT/SEND/RECV/CLOSE. These
   include scheduling delay; they are **not hardware device latency**, DMA busy
   time, transferred bytes or invented I/O throughput. Cancelled waiters without
   a terminal syscall result do not increment completed count.
@@ -101,6 +171,9 @@ Inside the existing ARM-native `minik-storage-dev` image (`--pull=never`):
 make image
 python3 tools/runtime.py --cpus 1 2 4
 python3 tools/runtime.py --disk --cpus 1 2 4
+python3 tools/test-shell-terminal.py
+python3 tools/shell-terminal.py
+python3 tools/shell-terminal-published.py
 make image KERNEL_FEATURES=guard-fault ISO_ROOT=build/guard-iso ISO=build/guard.iso
 python3 tools/runtime.py --guard-iso build/guard.iso --cpus 1 2 4
 ```

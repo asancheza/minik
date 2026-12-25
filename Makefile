@@ -115,6 +115,9 @@ check: image optional-apps
 	python3 tools/shell.py
 	python3 tools/shell-cwd.py
 	python3 tools/shell-jobs.py
+	python3 tools/test-shell-terminal.py
+	python3 tools/shell-terminal.py
+	python3 tools/shell-terminal-published.py
 	python3 tools/runtime.py --cpus $(CPUS)
 	python3 tools/runtime.py --disk --cpus $(CPUS)
 	python3 tools/filetools.py

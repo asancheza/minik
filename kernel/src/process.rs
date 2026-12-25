@@ -45,6 +45,9 @@ struct Process {
     name: [u8; 32],
     args: [u8; MAX_ARGS],
     args_len: usize,
+    argv: ArgVector,
+    environment: EnvVector,
+    terminal_mode: u64,
     heap: u64,
     space: AddressSpace,
     fds: descriptor::Table,
@@ -69,6 +72,9 @@ impl Process {
         name: [0; 32],
         args: [0; MAX_ARGS],
         args_len: 0,
+        argv: ArgVector::EMPTY,
+        environment: EnvVector::EMPTY,
+        terminal_mode: TERMINAL_RAW,
         heap: HEAP_START,
         space: AddressSpace::EMPTY,
         fds: descriptor::EMPTY,
@@ -165,6 +171,46 @@ static mut CONSOLE_CONTROLLER: u64 = 0;
 
 pub fn console_input() -> bool {
     console_for(current())
+}
+
+pub fn terminal_cooked() -> bool {
+    unsafe {
+        let index = if CONSOLE_PID == 0 {
+            current()
+        } else {
+            PROCESSES
+                .iter()
+                .position(|p| p.pid == CONSOLE_PID && p.state != State::Free)
+                .unwrap_or(MAX_PROCESSES)
+        };
+        index != MAX_PROCESSES && PROCESSES[index].terminal_mode == TERMINAL_COOKED
+    }
+}
+
+fn terminal_mode(mode: u64) -> Result<i64, i64> {
+    if mode > TERMINAL_COOKED {
+        return Err(INVALID);
+    }
+    unsafe {
+        if !descriptor::console(&PROCESSES[current()].fds, 0)? {
+            return Err(BAD_FD);
+        }
+        if mode == TERMINAL_COOKED && CONSOLE_CONTROLLER == 0 {
+            return Err(PERMISSION);
+        }
+        if console_input() {
+            if mode == TERMINAL_RAW && terminal_cooked() {
+                descriptor::switch_raw()?;
+            }
+            PROCESSES[current()].terminal_mode = mode;
+            if let Some(selected) = PROCESSES.iter_mut().find(|p| p.pid == CONSOLE_PID) {
+                selected.terminal_mode = mode;
+            }
+        } else {
+            PROCESSES[current()].terminal_mode = mode;
+        }
+    }
+    Ok(0)
 }
 
 fn console_for(mut index: usize) -> bool {
@@ -430,10 +476,32 @@ pub async fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
 }
 
 async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, i64> {
+    let mut argv = ArgVector::EMPTY;
+    for arg in command.split_ascii_whitespace() {
+        argv.push(arg, MAX_ARGC)?;
+    }
+    let program = command.split_whitespace().next().ok_or(INVALID)?;
+    spawn_with(program, command, &argv, parent, stdio).await
+}
+
+async fn spawn_with(
+    program: &str,
+    command: &str,
+    argv: &ArgVector,
+    parent: u64,
+    stdio: Option<[u64; 3]>,
+) -> Result<u64, i64> {
     if command.is_empty() || command.len() > MAX_ARGS || command.as_bytes().contains(&0) {
         return Err(INVALID);
     }
-    let program = command.split_whitespace().next().ok_or(INVALID)?;
+    argv.validate(MAX_ARGC)?;
+    if program.is_empty()
+        || program.as_bytes().contains(&0)
+        || argv.count == 0
+        || argv.iter().next() == Some("")
+    {
+        return Err(INVALID);
+    }
     let mut path = [0u8; MAX_PATH];
     let _namespace = if program.contains('/') || jailed() {
         path_namespace(program).await?
@@ -530,6 +598,12 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
         process.name[..name.len()].copy_from_slice(name.as_bytes());
         process.args[..command.len()].copy_from_slice(command.as_bytes());
         process.args_len = command.len();
+        process.argv = *argv;
+        if parent != 0 {
+            let source = &PROCESSES[current()];
+            process.environment = source.environment;
+            process.terminal_mode = source.terminal_mode;
+        }
         process.fds = fds;
         process.cwd = if parent == 0 { 0 } else { cwd() };
         process.root = if parent == 0 { 0 } else { root() };
@@ -621,8 +695,10 @@ fn finish_process(owner: usize, code: i64) {
         if CONSOLE_CONTROLLER == pid {
             CONSOLE_CONTROLLER = 0;
             CONSOLE_PID = 0;
+            descriptor::reset_console();
         } else if CONSOLE_PID == pid {
             CONSOLE_PID = CONSOLE_CONTROLLER;
+            descriptor::reset_console();
         }
         descriptor::release(&mut PROCESSES[owner].fds);
         fs::release(PROCESSES[owner].cwd);
@@ -959,9 +1035,77 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 return Err(NO_PROCESS);
             }
             CONSOLE_CONTROLLER = caller;
+            if CONSOLE_PID != pid {
+                descriptor::reset_console();
+            }
             CONSOLE_PID = pid;
             Ok(0)
         },
+        TERMINAL_MODE => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            terminal_mode(a)
+        }
+        TERMINAL_POLL => unsafe {
+            if a != 0 || b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            if PROCESSES[current()].pid != CONSOLE_CONTROLLER {
+                return Err(PERMISSION);
+            }
+            Ok(i64::from(descriptor::poll_console()))
+        },
+        TERMINAL_INFO => unsafe {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            if !descriptor::console(&PROCESSES[current()].fds, 0)? {
+                return Err(BAD_FD);
+            }
+            let mode = if console_input() {
+                u64::from(terminal_cooked())
+            } else {
+                PROCESSES[current()].terminal_mode
+            };
+            write_value(a, &TerminalInfo { mode })?;
+            Ok(0)
+        },
+        TERMINAL_READ => {
+            if d > MAX_SLEEP_MS {
+                return Err(INVALID);
+            }
+            let len = usize::try_from(c).map_err(|_| TOO_LARGE)?;
+            if len > FILE_CAPACITY {
+                return Err(TOO_LARGE);
+            }
+            let mut buffer = [0; FILE_CAPACITY];
+            let fds = unsafe {
+                PROCESSES[current()].space.check_write(b, len)?;
+                PROCESSES[current()].fds
+            };
+            if !descriptor::console(&fds, a)? {
+                return Err(BAD_FD);
+            }
+            let deadline = crate::clock::millis() + d;
+            loop {
+                if cancelling() {
+                    return Err(WOULD_BLOCK);
+                }
+                match descriptor::read(fds, a, &mut buffer[..len]).await {
+                    Err(WOULD_BLOCK) if crate::clock::millis() < deadline => {
+                        crate::jobs::cooperate().await;
+                    }
+                    result => {
+                        let count = result?;
+                        unsafe {
+                            PROCESSES[current()].space.write(b, &buffer[..count])?;
+                        }
+                        return Ok(count as i64);
+                    }
+                }
+            }
+        }
         PROCESS_KILL => {
             if b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
@@ -1076,6 +1220,10 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let mut byte = [0];
             unsafe {
                 let fds = PROCESSES[current()].fds;
+                // READ_KEY is the original raw API, including for ABI-1 TUIs.
+                if descriptor::console(&fds, 0)? && console_input() && terminal_cooked() {
+                    terminal_mode(TERMINAL_RAW)?;
+                }
                 match descriptor::read(fds, 0, &mut byte).await? {
                     0 => Err(INVALID),
                     _ => Ok(byte[0] as i64),
@@ -1217,6 +1365,51 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 None
             };
             Ok(spawn_io(command, parent, stdio).await? as i64)
+        }
+        SPAWN_VECTOR => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let request = read_value::<SpawnVector>(a)?;
+            let mut raw = [0; MAX_ARGS];
+            let command = read_text(request.command, request.command_len, &mut raw)?;
+            let mut path = [0; MAX_PATH];
+            let program = read_text(request.program, request.program_len, &mut path)?;
+            let argv = read_value::<ArgVector>(request.argv)?;
+            argv.validate(MAX_ARGC)?;
+            let stdio = if request.stdio == 0 {
+                None
+            } else {
+                Some(read_value::<[u64; 3]>(request.stdio)?)
+            };
+            let parent = unsafe { PROCESSES[current()].pid };
+            Ok(spawn_with(program, command, &argv, parent, stdio).await? as i64)
+        }
+        GET_ARGV | GET_ENV => unsafe {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            if frame.rax == GET_ARGV {
+                write_value(a, &PROCESSES[current()].argv)?;
+            } else {
+                write_value(a, &PROCESSES[current()].environment)?;
+            }
+            Ok(0)
+        },
+        ENV_SET | ENV_UNSET => {
+            let mut name = [0; 16];
+            let name = read_text(a, b, &mut name)?;
+            let mut value = [0; 128];
+            let value = if frame.rax == ENV_SET {
+                Some(read_text(c, d, &mut value)?)
+            } else {
+                if c != 0 || d != 0 {
+                    return Err(INVALID);
+                }
+                None
+            };
+            unsafe { PROCESSES[current()].environment.set(name, value)? };
+            Ok(0)
         }
         WAIT => unsafe {
             let parent = PROCESSES[current()].pid;
@@ -1740,6 +1933,7 @@ unsafe fn poll_job(index: usize) {
         TASKS[index].frame.rax,
         WRITE
             | READ_KEY
+            | TERMINAL_READ
             | FD_READ
             | FD_WRITE
             | FD_OPEN
