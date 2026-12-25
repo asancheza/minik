@@ -16,7 +16,7 @@ import tls
 
 
 def build_iso(server, key):
-    baseline = ROOT / "build/ports-jq/native.iso"
+    baseline = Path(os.environ.get("MINIK_TEST_ISO", ROOT / "build/ports-jq/native.iso"))
     original = hashlib.sha256(baseline.read_bytes()).digest()
     public = key.with_suffix(".der")
     pkg.command("openssl", "pkey", "-in", key, "-pubout", "-outform", "DER",
@@ -29,6 +29,8 @@ def build_iso(server, key):
     with (ROOT / "build/ports-jq/pkg-test-build.log").open("w") as log:
         subprocess.run(["make", "-j2", "image",
                         "OUT=target/pkg-jq-test/x86_64-unknown-none/release",
+                        "EMBEDDED_USER_DIR=target/pkg-jq-test/x86_64-unknown-none/release/embedded",
+                        "MICROPYTHON_BUILD=/work/build/ports-jq/pkg-test-micropython",
                         "ISO_ROOT=build/ports-jq/pkg-test-iso", f"ISO={iso}"],
                        cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     assert hashlib.sha256(baseline.read_bytes()).digest() == original
