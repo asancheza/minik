@@ -63,7 +63,9 @@ def resize_check(root, base, cpus, diagnostics_first, iso):
         if diagnostics_first:
             guest.command("disk")
             assert device_reads(guest) == reads, "storage snapshot submitted device reads"
-        contains(guest.command("cat /data/old"), "storage I/O failed")
+        output = guest.command("cat /data/old")
+        contains(output, "storage I/O failed")
+        assert "O" * 1300 not in output, "failed device returned stale cache bytes"
         assert entries(guest) == 0 and device_reads(guest) == reads
         guest.halt()
         print(f"PASS cache/IRQ: cpus={cpus}, real resize bit2, diagnostics-first={diagnostics_first}, no new reads/stale success")
@@ -71,7 +73,7 @@ def resize_check(root, base, cpus, diagnostics_first, iso):
         if monitor:
             monitor.close()
         guest.close()
-        (ROOT / f"build/cache-resize-{diagnostics_first}.log").write_bytes(guest.transcript)
+        (ROOT / f"build/cache-resize-{cpus}-{diagnostics_first}.log").write_bytes(guest.transcript)
 
 
 def main():
