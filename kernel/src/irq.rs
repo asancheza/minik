@@ -307,6 +307,11 @@ pub fn take(device: usize) -> u16 {
     STATUS[device].swap(0, AcqRel)
 }
 
+#[cfg(feature = "irq-read-test")]
+pub fn pending_disk_config() -> bool {
+    STATUS[DISK].load(Acquire) & 2 != 0
+}
+
 pub fn enabled() -> bool {
     ENABLED.load(Acquire)
 }

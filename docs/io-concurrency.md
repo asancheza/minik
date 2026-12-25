@@ -182,3 +182,25 @@ PCI routes and a software spurious vector. Pass it with
 `tools/device-irqs.py --spurious-iso build/irq-test.iso`; its synthetic vector
 is explicitly reported and never counted as a hardware IRQ or performance
 result.
+
+`make check-irq-read-health` runs one focused configuration-failure regression
+in a separate `irq-read-test` ISO. QMP positively holds a real backend read
+at QEMU's `read_aio` breakpoint, resumes that DMA and performs a real
+`block_resize` while an explicit test-only `FD_READ` continuation gate keeps
+the guest read unconsumed within its original 2000 ms bound. Stop and resize
+drain backend I/O: this is completed DMA with a suspended guest continuation,
+not a claim of resizing ahead of a still-held backend operation or stopping
+a CPU without draining it. The real config IRQ is captured normally.
+An explicit test-only ordering seam
+calls the actual `block::info()` diagnostically before the read continuation
+checks completion, consuming bit 2 and permanently failing the device.
+There is no forged IRQ, used ring, status, completion or new diagnostic ABI.
+The request must then return `DISK_IO` without copying the valid completed
+DMA into a successful read; every pending-loop iteration rechecks `info()`,
+including already-failed state after another caller consumed the IRQ bit.
+The earlier loop could incorrectly copy success when its own status swap
+returned zero. `--expect-stale-success` is only an explicit old-loop control
+for a previously built control ISO, never a correctness/performance success.
+The fixture requires exact free-page restoration. The stale-success control
+refuses shutdown persistence; the fixed read marks storage unavailable before
+the private guest halts normally.

@@ -101,6 +101,33 @@ fn validate(sector: u64, length: usize, write: bool) -> Result<(), i64> {
     Ok(())
 }
 
+#[cfg(feature = "irq-read-test")]
+fn diagnostic_first_read(kind: u32, used_address: u64, expected: u16) {
+    static mut OBSERVED: bool = false;
+    unsafe {
+        if kind != 0
+            || OBSERVED
+            || !crate::process::irq_read_test_active()
+            || !crate::irq::pending_disk_config()
+        {
+            return;
+        }
+        let used = (memory::direct(used_address).add(2) as *const u16).read_volatile();
+        assert_eq!(
+            used,
+            expected.wrapping_add(1),
+            "read-test requires completed, unconsumed real DMA"
+        );
+        assert_eq!(
+            info(),
+            Err(DISK_IO),
+            "diagnostic must consume real config failure"
+        );
+        OBSERVED = true;
+        crate::log!("irq-read-test: diagnostic info=-81; config consumed; real DMA completed but read continuation unconsumed\n");
+    }
+}
+
 unsafe fn pci(slot: u8, function: u8, register: u8) -> u32 {
     outl(
         0xcf8,
@@ -278,6 +305,17 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         )
     };
     loop {
+        #[cfg(feature = "irq-read-test")]
+        if kind == 0
+            && crate::process::irq_read_test_active()
+            && !crate::irq::pending_disk_config()
+            && clock::millis() - started <= 2000
+        {
+            crate::jobs::device_wait(crate::irq::DISK, 10).await;
+            continue;
+        }
+        #[cfg(feature = "irq-read-test")]
+        diagnostic_first_read(kind, used_address, expected);
         info()?;
         let pending = unsafe {
             (memory::direct(used_address).add(2) as *const u16).read_volatile() == expected

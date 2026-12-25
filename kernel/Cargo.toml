@@ -7,6 +7,7 @@ edition = "2021"
 guard-fault = []
 irq-test = []
 uncached = []
+irq-read-test = []
 
 [dependencies]
 minik-abi = { path = "../abi" }

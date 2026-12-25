@@ -385,6 +385,12 @@ pub fn job_identity() -> u64 {
     }
 }
 
+#[cfg(feature = "irq-read-test")]
+pub fn irq_read_test_active() -> bool {
+    let index = current_task();
+    index != NO_TASK_INDEX && unsafe { TASKS[index].frame.rax == FD_READ }
+}
+
 fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
     data.get(offset..offset.checked_add(N).ok_or(INVALID)?)
         .ok_or(INVALID)?
