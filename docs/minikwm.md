@@ -227,11 +227,12 @@ stopped. Its former files are retained as `Data/desktop-before-autoboot.iso`
 and `.img`; the older D7AA7735 experiment was not changed. Native UTM's saved
 `screenshot.png` after deployment shows the real Video desktop at 5440/8000ms
 and the new 90-byte startup file in Files. This is a recorded native frame,
-not current live-state evidence: helper 15041 subsequently exited, its ports
-disappeared, and no new crash report identified the cause. Unified app logs
-mask their QEMU messages as private, so deliberate Stop versus failure is
-unknown. No automatic relaunch, RAM increase, or security setting change was
-used to obscure that uncertainty. This package's loopback serial port is
+not current live-state evidence: helper 15041 subsequently exited and its ports
+disappeared. The user subsequently confirmed "La he detenido yo": this was
+an intentional Stop, not evidence of a host crash. The stopped state is
+preserved while playback/input improvements are prepared. No automatic
+relaunch, RAM increase, or security setting change was made.
+This package's loopback serial port is
 49312; 49313 is a standard **HMP** monitor, not QMP.
 
 UTM's native view must capture input for this PS/2-only guest. Its default
