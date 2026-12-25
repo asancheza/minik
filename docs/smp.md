@@ -29,6 +29,9 @@ The legacy PIC stays masked. Vector 32 is the local timer, 33 the reschedule/
 rendezvous IPI, and 255 the APIC spurious vector. Timer and IPI EOI paths
 do not acquire the global gate. NMI is a dedicated stop-and-acknowledge
 path; fatal panic/poweroff stops online peers before continuing.
+Device INTx uses vectors 48-63 and the discovered IOAPIC/actual BSP LAPIC ID;
+its separate port/atomic top half bypasses trap-stack capture, the gate and
+user-return restoration. See [device IRQ routing and notification](io-concurrency.md#device-interrupts).
 
 There are still 16 processes, 32 tasks, 512 address-space-owned frames per
 process, 64 KiB user stacks, and reserved 32 KiB task kernel entry stacks.
@@ -80,8 +83,11 @@ the check-to-halt window. Ring-0 idle timers/IPIs only acknowledge and
 return. The CPU reacquires the gate before inspecting readiness or polling
 devices. A dispatcher with additional ready work sends wakeup IPIs to
 idle peers; local timers also cover sleep deadlines and quota replenishment.
-Pending cooperative jobs temporarily shorten only idle's timer reload to
-1 ms; leaving idle restores the normal 10 ms user-preemption reload.
+Pending cooperative jobs set only idle's timer reload to the earliest
+owned-job retry, bounded to 1-10 ms; notified network/block waits retain a
+10 ms safety retry and can become eligible immediately on a real generation
+change. Shortened reloads restore the normal 10 ms period after wake; ordinary
+idle preserves the existing periodic phase without rearming on every IRQ/IPI.
 
 ## Mapping changes, teardown and reuse
 

@@ -236,7 +236,7 @@ async fn exchange(
                 return Ok(reply);
             }
         }
-        jobs::cooperate().await;
+        jobs::device_wait(crate::irq::NETWORK, 10).await;
     }
 }
 

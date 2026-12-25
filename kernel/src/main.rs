@@ -16,6 +16,7 @@ mod fpu;
 mod fs;
 mod groups;
 mod io;
+mod irq;
 mod jobs;
 mod memory;
 mod net;
@@ -37,6 +38,7 @@ pub extern "C" fn _start() -> ! {
     smp::init();
     process::init_stacks();
     arch::init();
+    irq::init();
     groups::init();
     match net::init() {
         Ok(()) => log!("network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2\n"),
@@ -51,6 +53,7 @@ pub extern "C" fn _start() -> ! {
     jobs::boot(fs::init());
     log!("ramfs: /bin /etc /tmp mounted\n");
     jobs::boot(storage::init());
+    irq::enable();
     process::start()
 }
 

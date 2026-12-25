@@ -188,3 +188,28 @@ and checks the isolated halted guest's IST report and NMI stop/ack completion.
 Never use that ISO as the normal boot image. Disk tests provision private
 temporary images, suspend real QEMU block requests and verify successful commit
 drain or timeout/reuse/late-DMA quarantine with exact free-frame baselines.
+
+## Device IRQ diagnostics
+
+Additive ID 211 `DEVICE_IRQ_INFO` takes RDI=`DeviceIrqInfo*`, with RSI/RDX/R10
+all zero, and returns zero or an existing negative ABI error. It is denied
+inside jails like other global hardware diagnostics. `user::runtime::device_irq_info`
+and the existing `probe irq` expose the initialized 72-byte record (nine `u64`
+fields); the original CPU/Network/Storage records and ABI version are unchanged.
+
+`network_line`/`disk_line` are validated INTx lines; zero means absent or
+unavailable, not IRQ 0. `network_irqs`/`disk_irqs` count top halves that actually
+observed nonzero hardware status, not packets, sectors or successful requests.
+`spurious` counts delivered vectors with no registered pending status.
+`halt_wakes` counts nonspurious device IRQ entries from ring 0 (the normal
+runtime ring-0 interrupt window is HLT), not every idle interval or a CPU
+percentage. `early_polls` counts jobs actually polled before their safety
+retry deadline because their device generation changed. It can remain zero
+when timers/scheduling reach the deadline first.
+
+`network_status`/`disk_status` are cumulative OR masks of real device ISR bits.
+They preserve RX/TX/error/link and virtio completion/configuration-change
+evidence independently of deferred consumption. They are not event counts,
+nor proof of successful DMA, filesystem commit, throughput or reduced CPU
+utilization. All fields are independent atomic snapshots, not a transactional
+sample across devices or CPUs.

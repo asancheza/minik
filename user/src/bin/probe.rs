@@ -108,6 +108,26 @@ fn main() -> i32 {
         return io_tests::run(args);
     }
     match args.split_whitespace().nth(1) {
+        Some("irq") => {
+            let bad = unsafe { os::raw_syscall(os::DEVICE_IRQ_INFO, 0, 0, 0, 0) };
+            let readonly = unsafe { os::raw_syscall(os::DEVICE_IRQ_INFO, 0x400000, 0, 0, 0) };
+            let mut info = os::DeviceIrqInfo::default();
+            let extra = unsafe {
+                os::raw_syscall(os::DEVICE_IRQ_INFO, &mut info as *mut _ as u64, 1, 0, 0)
+            };
+            check(
+                [bad, readonly, extra] == [os::INVALID; 3],
+                "IRQ pointer/argument bounds",
+            );
+            let info = os::require(os::runtime::device_irq_info(), "probe: IRQ diagnostics");
+            os::println!(
+                "irq: network-line={} disk-line={} network={} disk={} spurious={} halt-wakes={} early-polls={} network-status={} disk-status={}",
+                info.network_line, info.disk_line, info.network_irqs, info.disk_irqs,
+                info.spurious, info.halt_wakes, info.early_polls,
+                info.network_status, info.disk_status
+            );
+            return 0;
+        }
         Some("filetools") => return filetools_tests::run(),
         Some("games") => return os::games::probe::run(),
         Some("child") => return 37,

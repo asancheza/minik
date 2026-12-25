@@ -14,10 +14,13 @@ The fair kernel gate protects every poll and all shared subsystem state.
 idle/return paths release the gate. There is no new unlock within a driver
 or a borrowed call chain. User roots are never activated for job polls.
 Only one bounded poll per eligible task is attempted in a round-robin scan;
-pending jobs are eligible again after 1 ms, and an otherwise idle CPU halts
-until an interrupt. While jobs are pending, idle CPUs use a 1 ms local
-timer reload, restoring the normal 10 ms reload before leaving idle; user
-preemption remains 100 Hz. A poll can submit at most eight immediately
+ordinary cooperative yields are eligible again after 1 ms. Device waits use
+real [INTx notifications](#device-interrupts) with a 10 ms safety retry.
+An otherwise idle CPU halts until an interrupt; its timer reload follows the
+earliest owned-job retry, bounded to 1-10 ms. Only shorter retries reload the
+timer and restore its normal 10 ms period afterward; ordinary idle keeps the
+existing periodic phase rather than rearming on every IRQ/IPI wake.
+User preemption remains 100 Hz. A poll can submit at most eight immediately
 completed DMA requests before yielding, rather than monopolizing the gate
 through a large stream or imposing a 10 ms delay on every sector.
 Bootstrap alone drives futures synchronously before
@@ -75,6 +78,60 @@ jobs cooperatively retry with the existing 100 ms bound. Protocol callbacks
 do not wait; pending TCP transmissions retry without treating transient slot
 pressure as a permanent socket error. Cleanup failures remain logged.
 
+## Device interrupts
+
+The supported machine is QEMU's existing `pc` (i440fx/PIIX), bus-zero RTL8139
+and transitional legacy virtio-blk INTx. Bootstrap obtains the physical RSDP
+from Limine, validates RSDP/RSDT/MADT checksums and lengths, discovers a single
+IOAPIC with GSI base zero, and checks its identity/version/pin count. PCI
+interrupt pins/lines must agree with the actual PIIX PIRQ route and must not
+conflict with a remapped MADT IRQ. IOAPIC redirections are read back, level
+triggered/active low, directed to the BSP's actual LAPIC ID, and enabled only
+after IDT, driver port publication and synchronous filesystem initialization.
+Both legacy PICs remain masked. Missing devices remain unavailable; invalid
+device routing returns an explicit initialization error. Unsupported ACPI/
+IOAPIC topology is fatal, not a silent polling-only success.
+
+Vectors 48-63 branch in assembly before `trap_stack` and return directly
+through `restore_frame`. The top half never enters the kernel gate, touches
+driver/process/storage tables or live futures, allocates, waits, issues IPIs,
+or changes floating-point state. It checks both devices on a shared line,
+reads/acknowledges device status, release-publishes atomic status and a
+generation, then sends LAPIC EOI. A spurious line receives EOI without counting
+a hardware completion. No runtime poll steals read-to-clear virtio status
+or clears RTL8139 status before the ISR can publish its notification.
+
+Deferred work still runs under the fair gate. Each job records generations
+**before** polling, so a notification during submission/polling/unwind makes
+its next poll eligible without waiting for the retry deadline. The BSP wakes
+from HLT on the actual IRQ. A running user's fast IRQ return does not schedule:
+deferred work begins at its next ordinary syscall/timer boundary. Idle peers
+retain their local deadline timers; this is not IRQ-only sleep or immediate
+cross-core rescheduling.
+
+RTL8139 RX/error bits are retained atomically until deferred receive handling;
+RX errors/overflow reset the receive ring under the gate and propagate through
+the existing dropped/error path. Cumulative observed status masks remain
+available in diagnostics, including TX/system/link status. Virtio used-ring
+indices and status, DMA fences, single-request FIFO leases, mandatory FLUSH,
+2000 ms timeout and permanent late-DMA quarantine remain authoritative:
+an IRQ is notification, not proof of successful I/O. A configuration-change
+IRQ fails the disk explicitly rather than continuing with stale capacity/
+read-only assumptions. Bootstrap retains synchronous polling with suppressed
+virtqueue interrupts; runtime submissions clear that suppression.
+
+The 10 ms network/block safety retry preserves protocol timers, cancellation,
+loopback and device deadlines. FIFO lease and bounded-computation yields
+remain 1 ms. There is no measured host CPU-utilization or latency speedup
+claim, no MSI/MSI-X, PCI bridges, modern-only virtio, multiple IOAPICs,
+x2APIC, hotplug or physical-machine support. Existing stack/frame/RAMFS limits
+and 32 fixed 64 KiB future payload slots remain unchanged; generation metadata
+adds 1 KiB across those slots, not new continuation stacks or embedded binaries.
+
+`probe irq` exposes actual top-half counts, ring-0 IRQ wakes and generation-
+triggered polls before their retry deadlines; the latter can be zero in a
+given run. See [the additive diagnostic ABI](runtime.md#device-irq-diagnostics).
+
 This is not a preemptible kernel or fine-grained multicore filesystem.
 Bounded synchronous steps still hold the gate. CPU dispatch stacks are now
 64 KiB to cover nested loopback/future polling; bottom canaries detect
@@ -110,3 +167,18 @@ write only afterward. The device remains failed and the disk dirty; no
 pending operation is acknowledged as committed. Both focused runners are
 part of `make check`, alongside the existing storage/DAC/error/compatibility
 suites and unchanged published native application payloads.
+
+`python3 tools/device-irqs.py --cpus 1 2 4 --progress` adds actual IRQ
+evidence to those held-receive/pwritev/FLUSH/timeout and active-kill/late-DMA
+regressions. It also checks a held native TCP echo, real HLT wake, shared
+NIC/disk INTx, real QMP disk-capacity change rejection, absent devices, ABI
+pointer/argument errors, sparse LAPIC IDs and exact resource baselines.
+Only initial zero-media validation of fresh 64 MiB disks has a 90-second host
+boot allowance; held-I/O response/progress bounds are unchanged.
+
+An isolated test ISO (`make image KERNEL_FEATURES=irq-test
+ISO_ROOT=build/irq-test-iso ISO=build/irq-test.iso`) checks invalid/unregistered
+PCI routes and a software spurious vector. Pass it with
+`tools/device-irqs.py --spurious-iso build/irq-test.iso`; its synthetic vector
+is explicitly reported and never counted as a hardware IRQ or performance
+result.

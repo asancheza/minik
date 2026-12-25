@@ -943,6 +943,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 | CPU_INFO
                 | RUNTIME_CPU_INFO
                 | RUNTIME_MEMORY_INFO
+                | DEVICE_IRQ_INFO
                 | STORAGE_INFO
                 | GROUP_INFO
                 | NETWORK_INFO
@@ -1199,6 +1200,13 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             )?;
             Ok(1)
         },
+        DEVICE_IRQ_INFO => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            write_value(a, &crate::irq::info())?;
+            Ok(0)
+        }
         RUNTIME_MEMORY_INFO => unsafe {
             let (total, free) = memory::stats();
             write_value(
@@ -1894,10 +1902,13 @@ fn schedule() -> *const Frame {
                     continue;
                 }
                 if TASKS[index].state == State::Kernel {
-                    if now < TASKS[index].poll_at
+                    if now < TASKS[index].poll_at && !crate::jobs::changed(index)
                         || PROCESSES[owner].job != 0 && PROCESSES[owner].job != TASKS[index].tid
                     {
                         continue;
+                    }
+                    if now < TASKS[index].poll_at {
+                        crate::irq::early();
                     }
                     poll_job(index);
                     CURSORS[cpu] = index;
@@ -1912,7 +1923,16 @@ fn schedule() -> *const Frame {
                 break next;
             }
             // No subsystem references or active user CR3 survive gate release.
-            crate::smp::idle(TASKS.iter().any(|task| task.state == State::Kernel));
+            let delay = TASKS
+                .iter()
+                .filter(|task| {
+                    task.state == State::Kernel
+                        && (PROCESSES[task.owner].job == 0 || PROCESSES[task.owner].job == task.tid)
+                })
+                .map(|task| task.poll_at.saturating_sub(crate::clock::millis()).max(1))
+                .min()
+                .unwrap_or(10);
+            crate::smp::idle(delay);
             reap();
         };
         assert!(!CURRENT_TASKS.contains(&next), "double task dispatch");
@@ -2001,7 +2021,7 @@ unsafe fn poll_job(index: usize) {
         if TASKS[index].io_start.is_some() {
             TASKS[index].io_pending = Some(crate::clock::micros());
         }
-        TASKS[index].poll_at = crate::clock::millis() + 1;
+        TASKS[index].poll_at = crate::clock::millis() + crate::jobs::retry_ms();
     }
     charge_cpu(cpu, crate::clock::micros());
     CURRENT_TASKS[cpu] = NO_TASK_INDEX;

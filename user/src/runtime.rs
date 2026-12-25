@@ -1,5 +1,11 @@
 use crate::*;
 
+pub fn device_irq_info() -> Result<DeviceIrqInfo> {
+    let mut info = DeviceIrqInfo::default();
+    result(unsafe { raw_syscall(DEVICE_IRQ_INFO, &mut info as *mut _ as u64, 0, 0, 0) })?;
+    Ok(info)
+}
+
 pub fn kill(pid: u64) -> Result<()> {
     result(unsafe { raw_syscall(PROCESS_KILL, pid, 0, 0, 0) }).map(|_| ())
 }

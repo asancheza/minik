@@ -16,6 +16,8 @@ struct Slot {
     bytes: [MaybeUninit<u8>; BYTES],
     poll: Option<Poller>,
     drop: Option<unsafe fn(*mut u8)>,
+    wait: Option<usize>,
+    generations: [u64; 2],
 }
 
 impl Slot {
@@ -23,11 +25,14 @@ impl Slot {
         bytes: [MaybeUninit::uninit(); BYTES],
         poll: None,
         drop: None,
+        wait: None,
+        generations: [0; 2],
     };
 }
 
 static mut SLOTS: [Slot; CAPACITY] = [const { Slot::EMPTY }; CAPACITY];
 static mut STEPS: [u8; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
+static mut WAIT: [Option<(usize, u64)>; crate::smp::MAX_CPUS] = [None; crate::smp::MAX_CPUS];
 
 pub fn install<F: Future<Output = Result> + 'static>(index: usize, future: F) {
     assert!(size_of::<F>() <= BYTES, "syscall job exceeds fixed storage");
@@ -46,17 +51,43 @@ pub fn install<F: Future<Output = Result> + 'static>(index: usize, future: F) {
 pub fn poll(index: usize) -> Poll<Result> {
     unsafe {
         STEPS[crate::smp::cpu()] = 8;
+        WAIT[crate::smp::cpu()] = None;
         let slot = core::ptr::addr_of_mut!(SLOTS[index]);
+        (*slot).generations = core::array::from_fn(crate::irq::generation);
+        (*slot).wait = None;
         let storage = core::ptr::addr_of_mut!((*slot).bytes).cast::<u8>();
         let mut cx = Context::from_waker(Waker::noop());
         let result = (*slot).poll.expect("missing syscall job")(storage, &mut cx);
+        (*slot).wait = WAIT[crate::smp::cpu()].map(|(device, _)| device);
         if result.is_ready() {
             (*slot).drop.expect("missing syscall destructor")(storage);
             (*slot).drop = None;
             (*slot).poll = None;
         }
+
         result
     }
+}
+
+pub fn changed(index: usize) -> bool {
+    unsafe {
+        let slot = core::ptr::addr_of!(SLOTS[index]);
+        (*slot)
+            .wait
+            .is_some_and(|device| crate::irq::generation(device) != (*slot).generations[device])
+    }
+}
+
+pub fn retry_ms() -> u64 {
+    unsafe { WAIT[crate::smp::cpu()].map_or(1, |(_, delay)| delay) }
+}
+
+pub async fn device_wait(device: usize, delay_ms: u64) {
+    assert!(device < 2 && (1..=10).contains(&delay_ms));
+    if crate::irq::enabled() {
+        unsafe { WAIT[crate::smp::cpu()] = Some((device, delay_ms)) };
+    }
+    cooperate().await;
 }
 
 pub async fn bounded_step() {

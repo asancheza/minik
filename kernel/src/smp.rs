@@ -74,6 +74,14 @@ pub fn count() -> usize {
     COUNT.load(Acquire)
 }
 
+pub fn bsp_id() -> u32 {
+    IDS[0].load(Acquire)
+}
+
+pub fn device_eoi() {
+    unsafe { write(0xb0, 0) };
+}
+
 pub fn cpu() -> usize {
     let id = unsafe { __cpuid(1) }.ebx >> 24;
     (0..count())
@@ -242,18 +250,19 @@ pub fn entry_us(index: usize) -> u64 {
 }
 
 // No shared subsystem references may remain live after this operation.
-pub fn idle(poll_soon: bool) {
+pub fn idle(delay_ms: u64) {
     let index = cpu();
     check_stack(index);
-    if poll_soon {
-        unsafe { write(0x380, (TIMER_COUNT / 10).max(1)) };
+    let shorten = delay_ms < 10;
+    if shorten {
+        unsafe { write(0x380, (TIMER_COUNT / 10 * delay_ms.max(1) as u32).max(1)) };
     }
     assert_eq!(OWNER.load(Relaxed), index, "idle without kernel gate");
     IDLE[index].store(true, Release);
     OWNER.store(MAX_CPUS, Relaxed);
     SERVING.fetch_add(1, Release);
     crate::arch::idle();
-    if poll_soon {
+    if shorten {
         unsafe { write(0x380, TIMER_COUNT) };
     }
     IDLE[index].store(false, Release);

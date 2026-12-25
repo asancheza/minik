@@ -5,6 +5,7 @@ edition = "2021"
 
 [features]
 guard-fault = []
+irq-test = []
 
 [dependencies]
 minik-abi = { path = "../abi" }

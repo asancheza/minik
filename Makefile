@@ -53,6 +53,10 @@ fmt: docker-image
 	$(DOCKER) cargo fmt --all
 
 image:
+	@if [ -n "$(findstring irq-test,$(KERNEL_FEATURES))" ]; then \
+		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \
+		test "$(abspath $(ISO_ROOT))" != "$(abspath build/iso)" || \
+		{ echo "IRQ test harness requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
 	@if [ -n "$(findstring guard-fault,$(KERNEL_FEATURES))" ]; then \
 		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \
 		test "$(abspath $(ISO_ROOT))" != "$(abspath build/iso)" || \
@@ -123,6 +127,7 @@ check: image optional-apps
 	python3 tools/filetools.py
 	python3 tools/io-progress.py --cpus $(CPUS)
 	python3 tools/io-disk-progress.py --cpus $(CPUS)
+	python3 tools/device-irqs.py --cpus $(CPUS)
 	python3 tools/threads.py
 	python3 tools/smp.py
 	python3 tools/fpu.py
@@ -145,6 +150,11 @@ check: image optional-apps
 check-filesystem-crash: image
 	python3 tools/test-filesystem-build.py
 	python3 tools/filesystem-crash.py
+
+.PHONY: check-device-irqs
+check-device-irqs: image
+	$(MAKE) image KERNEL_FEATURES=irq-test ISO_ROOT=build/irq-test-iso ISO=build/irq-test.iso
+	python3 tools/device-irqs.py --cpus $(CPUS) --spurious-iso build/irq-test.iso --progress
 
 .PHONY: disk-examples
 disk-examples:

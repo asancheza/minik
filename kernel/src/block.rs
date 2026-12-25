@@ -1,4 +1,4 @@
-//! One ordered legacy virtio-blk request, cooperatively polled under the gate.
+//! One ordered legacy virtio-blk request, IRQ-notified and checked under the gate.
 use crate::{
     clock,
     io::{inb, inl, inw, outb, outl, outw},
@@ -61,7 +61,7 @@ pub fn init() -> Result<(), i64> {
         }
         let port = (bar & !3) as u16;
         let command = pci(slot, function, 4) as u16;
-        outw(0xcfc, command | 5);
+        outw(0xcfc, (command & !(1 << 10)) | 5);
         outb(port + 18, 0);
         if inb(port + 18) != 0 {
             return Err(DISK_IO);
@@ -87,6 +87,7 @@ pub fn init() -> Result<(), i64> {
         outl(port + 8, (dma / 4096) as u32);
         let sectors = u64::from(inl(port + 20)) | (u64::from(inl(port + 24)) << 32);
         outb(port + 18, 7);
+        crate::irq::register(crate::irq::DISK, port, slot, function)?;
         DEVICE = Some(Device {
             port,
             dma,
@@ -113,7 +114,11 @@ pub fn init() -> Result<(), i64> {
 
 pub fn info() -> Result<(u64, bool), i64> {
     unsafe {
-        let device = DEVICE.as_ref().ok_or(DISK_MISSING)?;
+        let device = DEVICE.as_mut().ok_or(DISK_MISSING)?;
+        if crate::irq::take(crate::irq::DISK) & 2 != 0 {
+            device.failed = true;
+            outb(device.port + 18, 0x87);
+        }
         if device.failed {
             return Err(DISK_IO);
         }
@@ -140,6 +145,10 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
     crate::jobs::bounded_step().await;
     let (used_address, expected, started) = unsafe {
         let device = DEVICE.as_mut().ok_or(DISK_MISSING)?;
+        if crate::irq::take(crate::irq::DISK) & 2 != 0 {
+            device.failed = true;
+            outb(device.port + 18, 0x87);
+        }
         if device.failed {
             return Err(DISK_IO);
         }
@@ -188,7 +197,7 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         );
         descriptor(device, 2, device.dma + STATUS, 1, 2, 0);
         let available = memory::direct(device.dma).add(device.queue_size * 16);
-        (available as *mut u16).write_volatile(1); // Suppress interrupts.
+        (available as *mut u16).write_volatile(u16::from(!crate::irq::enabled()));
         (available.add(4 + 2 * (device.available as usize % device.queue_size)) as *mut u16)
             .write_volatile(0);
         fence(Ordering::SeqCst);
@@ -203,6 +212,14 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         )
     };
     loop {
+        if crate::irq::take(crate::irq::DISK) & 2 != 0 {
+            unsafe {
+                let device = DEVICE.as_mut().expect("submitted disk request");
+                device.failed = true;
+                outb(device.port + 18, 0x87);
+            }
+            return Err(DISK_IO);
+        }
         let pending = unsafe {
             (memory::direct(used_address).add(2) as *const u16).read_volatile() == expected
         };
@@ -218,7 +235,7 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
             }
             return Err(TIMED_OUT);
         }
-        crate::jobs::cooperate().await;
+        crate::jobs::device_wait(crate::irq::DISK, 10).await;
     }
     unsafe {
         let device = DEVICE.as_mut().expect("submitted disk request");
@@ -228,7 +245,12 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         let id = (used.add(4 + 8 * (device.used as usize % device.queue_size)) as *const u32)
             .read_volatile();
         device.used = device.used.wrapping_add(1);
-        let _ = inb(device.port + 19);
+        crate::irq::boot_ack(crate::irq::DISK);
+        if crate::irq::take(crate::irq::DISK) & 2 != 0 {
+            device.failed = true;
+            outb(device.port + 18, 0x87);
+            return Err(DISK_IO);
+        }
         if id != 0
             || (used.add(2) as *const u16).read_volatile() != device.used
             || status.read_volatile() != 0

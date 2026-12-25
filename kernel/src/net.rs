@@ -299,7 +299,7 @@ pub(crate) async fn send_ipv4_wait(
                 if clock::millis() - start > 100 {
                     return Err(TIMED_OUT);
                 }
-                crate::jobs::cooperate().await;
+                crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
             }
             result => return result,
         }
@@ -449,7 +449,7 @@ pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8
                 if clock::millis() - tx_start > 100 {
                     return Err(TIMED_OUT);
                 }
-                crate::jobs::cooperate().await;
+                crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
             }
             result => {
                 result?;
@@ -467,7 +467,7 @@ pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8
         if let Some(hardware) = neighbor(target) {
             return Ok(hardware);
         }
-        crate::jobs::cooperate().await;
+        crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
     }
     Err(TIMED_OUT)
 }
@@ -526,7 +526,7 @@ pub async fn ping(
                     return Err(TIMED_OUT);
                 }
             }
-            crate::jobs::cooperate().await;
+            crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
         }
     }
     .await;

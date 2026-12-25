@@ -1,6 +1,6 @@
 use crate::{
     clock,
-    io::{inb, inl, inw, outb, outl, outw},
+    io::{inb, inl, outb, outl, outw},
     memory,
 };
 use core::sync::atomic::{fence, Ordering};
@@ -47,12 +47,12 @@ pub fn init() -> Result<(), i64> {
         }
         let (slot, function) = location.ok_or(NETWORK_DOWN)?;
         let bar = pci_read(slot, function, 0x10);
-        if bar & 1 == 0 || bar & !3 > u16::MAX as u32 || bar & !3 == 0 {
+        if bar & 1 == 0 || bar & !3 > u16::MAX as u32 - 0x52 || bar & !3 == 0 {
             return Err(INVALID);
         }
         let port = (bar & !3) as u16;
         let command = pci_read(slot, function, 4) as u16;
-        outw(0xcfc, command | 5);
+        outw(0xcfc, (command & !(1 << 10)) | 5);
         outb(port + 0x52, 0);
         outb(port + 0x37, 0x10);
         let start = clock::millis();
@@ -68,6 +68,7 @@ pub fn init() -> Result<(), i64> {
         }
         outw(port + 0x3c, 0);
         outw(port + 0x3e, 0xffff);
+        crate::irq::register(crate::irq::NETWORK, port, slot, function)?;
         outl(port + 0x30, dma as u32);
         outw(port + 0x38, 0xfff0);
         for index in 0..4 {
@@ -137,6 +138,15 @@ pub fn send(frame: &[u8]) -> Result<(), i64> {
 pub fn receive(frame: &mut [u8; FRAME_CAPACITY]) -> Result<Option<usize>, i64> {
     unsafe {
         let device = DEVICE.as_mut().ok_or(NETWORK_DOWN)?;
+        let pending = crate::irq::take(crate::irq::NETWORK);
+        if crate::irq::rx_errors(pending) {
+            outb(device.port + 0x37, 4);
+            outl(device.port + 0x30, device.dma as u32);
+            device.rx_offset = 0;
+            outw(device.port + 0x38, 0xfff0);
+            outb(device.port + 0x37, 0x0c);
+            return Err(INVALID);
+        }
         if inb(device.port + 0x37) & 1 != 0 {
             return Ok(None);
         }
@@ -150,7 +160,6 @@ pub fn receive(frame: &mut [u8; FRAME_CAPACITY]) -> Result<Option<usize>, i64> {
             device.rx_offset = 0;
             outw(device.port + 0x38, 0xfff0);
             outb(device.port + 0x37, 0x0c);
-            outw(device.port + 0x3e, inw(device.port + 0x3e));
             return Err(INVALID);
         }
         if status & 1 != 0 {
@@ -163,7 +172,6 @@ pub fn receive(frame: &mut [u8; FRAME_CAPACITY]) -> Result<Option<usize>, i64> {
             device.port + 0x38,
             (device.rx_offset as u16).wrapping_sub(16),
         );
-        outw(device.port + 0x3e, inw(device.port + 0x3e));
         if status & 1 == 0 {
             return Err(INVALID);
         }

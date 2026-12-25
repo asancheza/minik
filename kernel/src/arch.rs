@@ -114,6 +114,7 @@ extern "C" {
     fn syscall_entry();
     fn trap32();
     fn trap33();
+    static device_trap_table: [u64; 16];
     fn trap255();
     pub fn enter_user(frame: *const Frame) -> !;
 }
@@ -180,6 +181,9 @@ pub fn init() {
             IDT[128] = Gate::new(syscall_entry as usize as u64, true);
             IDT[32] = Gate::new(trap32 as usize as u64, false);
             IDT[33] = Gate::new(trap33 as usize as u64, false);
+            for index in 0..16 {
+                IDT[48 + index] = Gate::new(device_trap_table[index], false);
+            }
             IDT[255] = Gate::new(trap255 as usize as u64, false);
         }
         let idtr = Descriptor {
@@ -296,6 +300,22 @@ err 30
 noerr 31
 noerr 32
 noerr 33
+noerr 48
+noerr 49
+noerr 50
+noerr 51
+noerr 52
+noerr 53
+noerr 54
+noerr 55
+noerr 56
+noerr 57
+noerr 58
+noerr 59
+noerr 60
+noerr 61
+noerr 62
+noerr 63
 noerr 255
 
 .global syscall_entry
@@ -320,6 +340,15 @@ trap_common:
     push r14
     push r15
     mov rdi, rsp
+    cmp qword ptr [rsp + 120], 48
+    jb 5f
+    cmp qword ptr [rsp + 120], 63
+    ja 5f
+    and rsp, -16
+    call device_irq
+    mov rsp, rax
+    jmp restore_frame
+5:
     test byte ptr [rsp + 144], 3
     jz 3f
     and rsp, -16
@@ -369,5 +398,9 @@ trap_table:
 .quad trap8, trap9, trap10, trap11, trap12, trap13, trap14, trap15
 .quad trap16, trap17, trap18, trap19, trap20, trap21, trap22, trap23
 .quad trap24, trap25, trap26, trap27, trap28, trap29, trap30, trap31
+.global device_trap_table
+device_trap_table:
+.quad trap48, trap49, trap50, trap51, trap52, trap53, trap54, trap55
+.quad trap56, trap57, trap58, trap59, trap60, trap61, trap62, trap63
 "#
 );

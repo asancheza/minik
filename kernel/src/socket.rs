@@ -372,7 +372,7 @@ async fn emit_wait(i: usize, pending: bool) -> Result<(), i64> {
                     unsafe { SOCKETS[i].error = Some(TIMED_OUT) };
                     return Err(TIMED_OUT);
                 }
-                crate::jobs::cooperate().await;
+                crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
             }
             result => return result,
         }
@@ -451,7 +451,7 @@ async fn wait_ack(i: usize) -> Result<(), i64> {
                 return Ok(());
             }
         }
-        crate::jobs::cooperate().await;
+        crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
     }
 }
 
@@ -570,7 +570,7 @@ pub async fn send(
             return if sent == 0 { Err(TIMED_OUT) } else { Ok(sent) };
         }
         if size == 0 {
-            crate::jobs::cooperate().await;
+            crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
             continue;
         }
         queue_wait(i, PSH | ACK, &bytes[sent..sent + size], deadline).await?;
@@ -643,7 +643,7 @@ pub async fn recv(
             return Err(TIMED_OUT);
         }
         net::poll();
-        crate::jobs::cooperate().await;
+        crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
     }
 }
 
@@ -708,7 +708,7 @@ pub async fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> 
                 if clock::millis() >= deadline {
                     return Err(TIMED_OUT);
                 }
-                crate::jobs::cooperate().await;
+                crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
             }
         }
         .await

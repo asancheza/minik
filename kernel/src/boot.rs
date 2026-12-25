@@ -46,6 +46,29 @@ struct DirectMap {
     offset: u64,
 }
 
+#[repr(C)]
+struct Rsdp {
+    revision: u64,
+    address: u64,
+}
+
+#[used]
+#[link_section = ".limine_requests"]
+static RSDP: Request<Rsdp> = Request {
+    id: [MAGIC[0], MAGIC[1], 0xc5e77b6b397e7b43, 0x27637845accdcf3c],
+    revision: 0,
+    response: UnsafeCell::new(ptr::null()),
+};
+
+pub fn rsdp() -> Option<u64> {
+    let response = unsafe { ptr::read_volatile(RSDP.response.get()) };
+    if response.is_null() {
+        None
+    } else {
+        Some(unsafe { (*response).address })
+    }
+}
+
 #[used]
 #[link_section = ".limine_requests"]
 static MEMORY: Request<MemoryMap> = Request {

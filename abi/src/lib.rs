@@ -150,6 +150,22 @@ pub const ENV_UNSET: u64 = 151;
 pub const SPAWN_VECTOR: u64 = 152;
 pub const JAIL_ENTER: u64 = 160;
 pub const JAIL_INFO: u64 = 161;
+pub const DEVICE_IRQ_INFO: u64 = 211;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct DeviceIrqInfo {
+    // A zero line means the device is absent/unavailable, never an ISA IRQ 0 route.
+    pub network_line: u64,
+    pub disk_line: u64,
+    pub network_irqs: u64,
+    pub disk_irqs: u64,
+    pub spurious: u64,
+    pub halt_wakes: u64,
+    pub early_polls: u64,
+    pub network_status: u64,
+    pub disk_status: u64,
+}
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
