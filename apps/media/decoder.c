@@ -4,7 +4,7 @@
 typedef struct {
     uint8_t *memory;
     size_t capacity, used;
-    int failed;
+    int failed, corrupt;
 } arena;
 /* Rust holds a process-wide atomic guard during every call into this file. */
 static arena *active;
@@ -51,6 +51,8 @@ static void *media_reallocate(void *ptr, size_t size) {
 #define PLM_MALLOC media_allocate
 #define PLM_REALLOC media_reallocate
 #define PLM_FREE(p) ((void)(p))
+#define PLM_VIDEO_INVALID() ((void)(active->corrupt = 1))
+#define PLM_VIDEO_VALID() (!active->corrupt)
 #define PL_MPEG_IMPLEMENTATION
 #include "pl_mpeg.h"
 
@@ -85,6 +87,7 @@ int minik_media_next(void *handle, uint8_t *rgb, size_t capacity, double *time) 
     active = &d->allocation;
     if (capacity < (size_t)d->width * d->height * 3) return -1;
     plm_frame_t *frame = plm_video_decode(d->video);
+    if (d->allocation.corrupt) return -5;
     if (d->allocation.failed) return -2;
     if (!frame) return plm_buffer_has_ended(d->video->buffer) ? 0 : -3;
     if (frame->width != d->width || frame->height != d->height) return -4;

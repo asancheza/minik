@@ -842,6 +842,11 @@ plm_samples_t *plm_audio_decode(plm_audio_t *self);
 	#define PLM_REALLOC(p, sz) realloc(p, sz)
 #endif
 
+#ifndef PLM_VIDEO_INVALID
+	#define PLM_VIDEO_INVALID() ((void)0)
+	#define PLM_VIDEO_VALID() 1
+#endif
+
 #define PLM_UNUSED(expr) (void)(expr)
 #ifdef _MSC_VER
 	#pragma warning(disable:4996)
@@ -2911,7 +2916,8 @@ plm_frame_t *plm_video_decode(plm_video_t *self) {
 		else {
 			self->has_reference_frame = TRUE;
 		}
-	} while (!frame);
+	} while (!frame && PLM_VIDEO_VALID());
+	if (!frame || !PLM_VIDEO_VALID()) return NULL;
 	
 	frame->time = self->time;
 	self->frames_decoded++;
@@ -2948,7 +2954,8 @@ int plm_video_decode_sequence_header(plm_video_t *self) {
 	self->width = plm_buffer_read(self->buffer, 12);
 	self->height = plm_buffer_read(self->buffer, 12);
 
-	if (self->width <= 0 || self->height <= 0 || self->width > 320 || self->height > 240) {
+	if (self->width <= 0 || self->height <= 0 || self->width > 320 || self->height > 240 ||
+		(self->width & 1) || (self->height & 1)) {
 		return FALSE;
 	}
 
@@ -3048,6 +3055,7 @@ void plm_video_decode_picture(plm_video_t *self) {
 
 	// D frames or unknown coding type
 	if (self->picture_type <= 0 || self->picture_type > PLM_VIDEO_PICTURE_TYPE_B) {
+		PLM_VIDEO_INVALID();
 		return;
 	}
 
@@ -3060,6 +3068,7 @@ void plm_video_decode_picture(plm_video_t *self) {
 		int f_code = plm_buffer_read(self->buffer, 3);
 		if (f_code == 0) {
 			// Ignore picture with zero f_code
+			PLM_VIDEO_INVALID();
 			return;
 		}
 		self->motion_forward.r_size = f_code - 1;
@@ -3071,6 +3080,7 @@ void plm_video_decode_picture(plm_video_t *self) {
 		int f_code = plm_buffer_read(self->buffer, 3);
 		if (f_code == 0) {
 			// Ignore picture with zero f_code
+			PLM_VIDEO_INVALID();
 			return;
 		}
 		self->motion_backward.r_size = f_code - 1;
@@ -3094,7 +3104,7 @@ void plm_video_decode_picture(plm_video_t *self) {
 	);
 
 	// Decode all slices
-	while (PLM_START_IS_SLICE(self->start_code)) {
+	while (PLM_START_IS_SLICE(self->start_code) && PLM_VIDEO_VALID()) {
 		plm_video_decode_slice(self, self->start_code & 0x000000FF);
 		if (self->macroblock_address >= self->mb_size - 1) {
 			break;
@@ -3113,6 +3123,10 @@ void plm_video_decode_picture(plm_video_t *self) {
 }
 
 void plm_video_decode_slice(plm_video_t *self, int slice) {
+	if (slice <= 0 || slice > self->mb_height) {
+		PLM_VIDEO_INVALID();
+		return;
+	}
 	self->slice_begin = TRUE;
 	self->macroblock_address = (slice - 1) * self->mb_width - 1;
 
@@ -3134,6 +3148,7 @@ void plm_video_decode_slice(plm_video_t *self, int slice) {
 		plm_video_decode_macroblock(self);
 	} while (
 		self->macroblock_address < self->mb_size - 1 &&
+		PLM_VIDEO_VALID() &&
 		plm_buffer_peek_non_zero(self->buffer, 23)
 	);
 }
@@ -3153,6 +3168,10 @@ void plm_video_decode_macroblock(plm_video_t *self) {
 		t = plm_buffer_read_vlc(self->buffer, PLM_VIDEO_MACROBLOCK_ADDRESS_INCREMENT);
 	}
 	increment += t;
+	if (increment <= 0) {
+		PLM_VIDEO_INVALID();
+		return;
+	}
 
 	// Process any skipped macroblocks
 	if (self->slice_begin) {
@@ -3163,6 +3182,7 @@ void plm_video_decode_macroblock(plm_video_t *self) {
 	}
 	else {
 		if (self->macroblock_address + increment >= self->mb_size) {
+			PLM_VIDEO_INVALID();
 			return; // invalid
 		}
 		if (increment > 1) {
@@ -3193,7 +3213,9 @@ void plm_video_decode_macroblock(plm_video_t *self) {
 	self->mb_row = self->macroblock_address / self->mb_width;
 	self->mb_col = self->macroblock_address % self->mb_width;
 
-	if (self->mb_col >= self->mb_width || self->mb_row >= self->mb_height) {
+	if (self->mb_col < 0 || self->mb_row < 0 ||
+		self->mb_col >= self->mb_width || self->mb_row >= self->mb_height) {
+		PLM_VIDEO_INVALID();
 		return; // corrupt stream;
 	}
 
@@ -3361,7 +3383,10 @@ void plm_video_process_macroblock(
 	unsigned int di = (self->mb_row * dw + self->mb_col) * block_size;
 	
 	unsigned int max_address = (dw * (self->mb_height * block_size - block_size + 1) - block_size);
-	if (si > max_address || di > max_address) {
+	unsigned int interpolation_margin = odd_v * dw + odd_h;
+	if (interpolation_margin > max_address ||
+		si > max_address - interpolation_margin || di > max_address) {
+		PLM_VIDEO_INVALID();
 		return; // corrupt video
 	}
 
@@ -3461,6 +3486,7 @@ void plm_video_decode_block(plm_video_t *self, int block) {
 
 		n += run;
 		if (n < 0 || n >= 64) {
+			PLM_VIDEO_INVALID();
 			return; // invalid
 		}
 

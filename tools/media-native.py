@@ -38,9 +38,15 @@ def main():
     finally:
         (root/"format.log").write_bytes(guest.transcript)
         guest.close()
+    corrupt = bytearray(args.clip.read_bytes())
+    slice_at = corrupt.find(b"\x00\x00\x01\x01")
+    assert slice_at >= 0
+    corrupt[slice_at+3] = 0xaf
+    (root/"bad.mpg").write_bytes(corrupt)
     upgrade(blank, disk, additions=[f"/data/mediaprobe={binary}",
                                    f"/data/clip.mpg={args.clip}",
-                                   f"/data/PL-MPEG-NOTICE={ROOT/'apps/media/NOTICE'}"])
+                                   f"/data/PL-MPEG-NOTICE={ROOT/'apps/media/NOTICE'}",
+                                   f"/data/bad.mpg={root/'bad.mpg'}"])
     guest = Minik(iso=iso, disk=disk, network=False, cpus=args.cpus, qmp=root/"qmp.sock")
     monitor = None
     try:
@@ -92,6 +98,9 @@ def main():
         second_error,second_index = closest(second)
         assert first_error < 3 and second_error < 3, (first_error,second_error)
         assert first_index != second_index
+        rejected = guest.command("/data/mediaprobe /data/bad.mpg",timeout=30)
+        assert "media decode: Decoder(-5)" in rejected,rejected
+        assert free_pages(guest.command("mem")) == before
         # Kill a looping process and verify lease/mappings are also reclaimed.
         output = guest.command("/data/mediaprobe /data/clip.mpg --loop"+(" --scale4" if args.scale4 else "")+" &")
         pid = re.search(r"pid=(\d+)",output)
@@ -107,6 +116,7 @@ def main():
             "reference_first_error":first_error,
             "reference_second_error":second_error,
             "pause_stable":True,"seek":True,"normal_and_kill_cleanup":True,
+            "corrupt_slice_rejected_and_reclaimed":True,
             "free_before":before,"free_after":after,"audio":"unsupported"},indent=2))
         guest.halt()
     finally:

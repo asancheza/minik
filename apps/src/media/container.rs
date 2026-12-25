@@ -32,7 +32,7 @@ pub fn validate_sequence(bytes: &[u8]) -> Result<(), Error> {
         let w = (bytes[i + 4] as u16) << 4 | (bytes[i + 5] as u16) >> 4;
         let h = ((bytes[i + 5] as u16) & 15) << 8 | bytes[i + 6] as u16;
         let rate = bytes[i + 7] & 15;
-        if w == 0 || h == 0 || w > 320 || h > 240 || !(1..=8).contains(&rate) {
+        if w == 0 || h == 0 || w > 320 || h > 240 || w & 1 != 0 || h & 1 != 0 || !(1..=8).contains(&rate) {
             return Err(Error::Format);
         }
         if dimensions.is_some_and(|d| d != (w, h, rate)) {

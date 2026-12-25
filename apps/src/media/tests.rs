@@ -98,6 +98,20 @@ fn transport_profiles_and_real_decodes() {
     let mut invalid_rate = elementary[..length].to_vec();
     invalid_rate[7] &= 0xf0;
     assert!(Player::open_bytes(&invalid_rate).is_err());
+    let mut odd_width = elementary[..length].to_vec();
+    odd_width[5] |= 0x10;
+    assert!(Player::open_bytes(&odd_width).is_err());
+    let mut bad_slice = elementary[..length].to_vec();
+    let slice = bad_slice
+        .windows(4)
+        .position(|bytes| bytes == [0, 0, 1, 1])
+        .unwrap();
+    bad_slice[slice + 3] = 0xaf;
+    let mut corrupt = Player::open_bytes(&bad_slice).unwrap();
+    corrupt.play(0).unwrap();
+    assert_eq!(corrupt.tick(0), Err(Error::Decoder(-5)));
+    assert_eq!(corrupt.state(), State::Error);
+    assert!(corrupt.frame().is_none());
     // The actual FFI allocation boundary must fail without dereferencing null.
     let mut arena = [0u128; 8];
     let (mut width, mut height, mut rate) = (0, 0, 0.0);

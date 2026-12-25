@@ -1,7 +1,8 @@
 # Native video backend
 
 Minik's own software player decodes real MPEG-1 video, not MP4/H.264,
-WebM, YouTube, Netflix or DRM. Maximum dimensions are 320x240, complete
+WebM, YouTube, Netflix or DRM. Maximum dimensions are 320x240;
+width/height must be even for the decoder's 2x2 YUV conversion. Complete
 compressed inputs/segments are limited to 1 MiB, and at most 1800 pictures
 are accepted. MPEG-1 program streams and elementary streams are supported.
 MPEG audio is not presented: `audio_supported()` is false. No audio device,
@@ -61,8 +62,9 @@ complete HLS implementation:
   independent initial I pictures.
 * Renditions have identical segment sequence/count/durations, but may differ
   in resolution. HTTPS or relative references only.
-* Encryption, DRM, live/event playlists, byte ranges, discontinuities, fMP4,
-  MPEG-2 video, AAC and other codecs/features are explicitly rejected.
+* Encryption, DRM, live/event playlists, byte ranges, discontinuities, fMP4
+  and unsupported selected video codecs are rejected. Audio tracks (including
+  MP2/AAC) are ignored and explicitly unsupported, never silently claimed as decoded.
 
 `media::native::Hls` is a sequential HTTPS network owner using the shared
 `http::stream_get_resolved` helper. Relative paths resolve against the final
@@ -111,7 +113,10 @@ with distributed native executables containing the decoder. The private proof
 scripts also stage it alongside their binary. Local modifications check the three allocation sites
 used by the elementary-video wrapper, reject oversized/invalid-rate sequences,
 and preserve fixed-memory buffers instead of discarding them (necessary for
-bounded rewind and correct EOF). Custom allocation is confined to the supplied
+bounded rewind and correct EOF). Invalid picture/slice/macroblock geometry,
+motion interpolation bounds and invalid DCT runs report a decoder error
+before affected pixel accesses; the wrapper stops rather than presenting
+silently ignored corrupt pictures. Custom allocation is confined to the supplied
 fixed arena; no libc allocation, global heap or user MMIO/DMA is exposed.
 The build requires a host C compiler/archiver, or the existing native
 `x86_64-linux-gnu-gcc/ar`; no Cargo network dependency was added.
