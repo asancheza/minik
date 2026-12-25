@@ -56,6 +56,9 @@ fn main() -> i32 {
         "Shell: Up/Down history, Tab command completion; history, set NAME=VALUE, unset NAME."
     );
     os::println!("Standalone ${{NAME}} expands outside quotes/delimiters, never in python -c.");
-    os::println!("source /PATH runs bounded shell scripts; see user/SHELL.md for exact rules.");
+    os::println!(
+        "cd [PATH] changes process cwd (default /); pwd prints it; paths may be relative."
+    );
+    os::println!("source PATH runs bounded shell scripts; see user/SHELL.md for exact rules.");
     0
 }

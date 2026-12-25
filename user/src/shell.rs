@@ -124,7 +124,7 @@ fn parse(text: &str) -> Result<([Stage<'_>; STAGES], usize)> {
             } else {
                 let path_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
                 let path = &rest[..path_end];
-                if !path.starts_with('/') || path.bytes().any(|b| b"'\"|<>".contains(&b)) {
+                if path.is_empty() || path.bytes().any(|b| b"'\"|<>".contains(&b)) {
                     return Err(INVALID);
                 }
                 let fd = if op.starts_with('2') {

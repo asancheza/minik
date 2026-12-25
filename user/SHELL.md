@@ -27,9 +27,20 @@ starting with `python -c` or `/bin/python -c` is entirely exempt from expansion,
 including its redirections: Python source is never rewritten. Use literal
 paths for those redirections. `set` values are stored literally, not expanded.
 
-`source /PATH` executes a shell script in the same shell-local variable state.
-Its path can be a standalone variable reference, but must resolve to an
-absolute path without whitespace. Scripts are ASCII, at most 4096 bytes,
+`cd [PATH]` changes the shell's real process cwd; omitted PATH selects `/`.
+`pwd` prints the kernel's current path, including renames. Failed changes leave
+the cwd unchanged. `cd` accepts a standalone variable reference, not multiple
+arguments or shell-unquoted paths. These builtins cannot be piped/redirected.
+The `minik> ` prompt stays stable; use `pwd` to display the directory.
+Children inherit cwd: relative file paths, redirections and `source` resolve
+there, and relative paths normalize `.` and `..` in the filesystem. Absolute
+paths with dot components remain invalid. Bare executable names still search
+`/bin`; names containing a slash, such as `../bin/echo`, resolve from cwd.
+Neither the shell nor scripts maintain a competing pathname resolver.
+
+`source PATH` executes a shell script in the same shell-local variable state.
+Its path can be a standalone variable reference, but must resolve to a
+nonempty path without whitespace. Scripts are ASCII, at most 4096 bytes,
 with at most 256 bytes per line and four nested source files. Empty lines and
 lines whose first nonspace character is `#` are skipped; inline comments,
 loops, conditionals and `exit` inside scripts are not supported. Oversized
@@ -39,6 +50,6 @@ Interactive history does not include individual script lines.
 
 Pipelines remain limited to eight stages and four redirections per stage.
 All spawned children are reaped even after partial setup failure.
-This independent checkpoint does not implement cwd, background jobs,
+This checkpoint does not implement background jobs,
 foreground console transfer, kill, POSIX signals, sessions or job control.
-Those require the separately owned filesystem/runtime API contracts.
+The remaining process controls require the separately owned runtime API contract.

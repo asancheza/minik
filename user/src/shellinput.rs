@@ -3,7 +3,7 @@
 pub const INPUT: usize = 256;
 pub const HISTORY: usize = 8;
 pub const VARIABLES: usize = 8;
-pub const BUILTINS: &[&str] = &["exit", "history", "set", "unset", "source"];
+pub const BUILTINS: &[&str] = &["exit", "history", "set", "unset", "source", "cd", "pwd"];
 
 pub fn script(bytes: &[u8]) -> Result<&str, Error> {
     if bytes.len() > 4096 || !bytes.is_ascii() {

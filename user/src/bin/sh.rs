@@ -68,6 +68,22 @@ impl Shell {
             .split_once(char::is_whitespace)
             .map_or((command, ""), |(name, rest)| (name, rest.trim_start()));
         match name {
+            "cd" => {
+                let path = self
+                    .variables
+                    .expand(if rest.is_empty() { "/" } else { rest })
+                    .map_err(error)?;
+                if path.text().is_empty() || path.text().bytes().any(|b| b.is_ascii_whitespace()) {
+                    return Err(os::INVALID);
+                }
+                os::chdir(path.text())?;
+                return Ok(0);
+            }
+            "pwd" if rest.is_empty() => {
+                let mut buffer = [0; os::MAX_PATH];
+                os::println!("{}", os::getcwd(&mut buffer)?);
+                return Ok(0);
+            }
             "history" if rest.is_empty() => {
                 for (index, line) in self.history.lines[..self.history.count].iter().enumerate() {
                     os::println!("{} {}", index + 1, line.text());
@@ -92,7 +108,7 @@ impl Shell {
                 let path = self.variables.expand(rest).map_err(error)?;
                 return self.source(path.text(), depth);
             }
-            "history" | "exit" => return Err(os::INVALID),
+            "history" | "exit" | "pwd" => return Err(os::INVALID),
             _ => {}
         }
         let expanded = self.variables.expand(command).map_err(error)?;
@@ -103,7 +119,7 @@ impl Shell {
         if depth >= 4 {
             return Err(os::TOO_LARGE);
         }
-        if !path.starts_with('/') || path.bytes().any(|b| b.is_ascii_whitespace()) {
+        if path.is_empty() || path.bytes().any(|b| b.is_ascii_whitespace()) {
             return Err(os::INVALID);
         }
         let mut bytes = [0; 4097];
@@ -148,7 +164,9 @@ impl Shell {
 }
 
 fn main() -> i32 {
-    os::println!("Minik shell. Type help. Paths are absolute; RAM files disappear on reboot.");
+    os::println!(
+        "Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot."
+    );
     let mut shell = Shell {
         history: History::new(),
         variables: Variables::new(),
