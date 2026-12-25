@@ -49,13 +49,13 @@ class Monitor:
         self.socket.close()
 
 
-def run(cpus, timeout=False, event="pwritev", initialized_image=None, iso=None):
+def run(cpus, timeout=False, event="pwritev", initialized_image=None, iso=None, version=3):
     provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
     with tempfile.TemporaryDirectory(prefix="io-disk-", dir=ROOT / "build") as directory:
         root = Path(directory)
         image = root / "data.img"
         if initialized_image is None:
-            provision(image)
+            provision(image, version=version)
         else:
             shutil.copyfile(initialized_image, image)
         guest = Minik(cpus=cpus, network=False, disk=f"blkdebug::{image}", qmp=root / "qmp.sock", iso=iso)
@@ -78,8 +78,15 @@ def run(cpus, timeout=False, event="pwritev", initialized_image=None, iso=None):
             # wait_break confirms the observed real block coroutine is suspended.
             with image.open("rb") as source:
                 header = source.read(3072)
-            assert struct.unpack_from("<I", header, 512 + 64 + 4)[0] == 0
-            assert struct.unpack_from("<I", header, 28)[0] == (0 if event == "flush_to_disk" else 1)
+            format5 = struct.unpack_from("<I", header, 8)[0] == 5
+            if format5:
+                with image.open("rb") as source:
+                    source.seek(19 * 512 + 8)
+                    assert struct.unpack("<Q", source.read(8))[0] == 0
+            else:
+                assert struct.unpack_from("<I", header, 512 + 64 + 4)[0] == 0
+            assert struct.unpack_from("<I", header, 28)[0] == (
+                1 if format5 else 0 if event == "flush_to_disk" else 1)
             start = time.monotonic()
             guest.process.stdin.write(b"G")
             guest.process.stdin.flush()
@@ -103,7 +110,7 @@ def run(cpus, timeout=False, event="pwritev", initialized_image=None, iso=None):
                 assert "timed out" in guest.command("write /data/io-pending forbidden")
                 assert free_pages(guest.command("mem")) == baseline
                 with image.open("rb") as source:
-                    assert struct.unpack_from("<I", source.read(512), 28)[0] == 0
+                    assert struct.unpack_from("<I", source.read(512), 28)[0] == (1 if format5 else 0)
             else:
                 monitor.hmp('qemu-io data "resume held-io"')
                 finished = guest.until("minik> ", timeout=20)
@@ -121,7 +128,8 @@ def run(cpus, timeout=False, event="pwritev", initialized_image=None, iso=None):
             print(guest.transcript.decode(errors="replace"))
             raise
         finally:
-            (ROOT / f"build/io-disk-{cpus}-{event}-{'timeout' if timeout else 'success'}.log").write_bytes(guest.transcript)
+            prefix = "io-disk-v5" if version == 5 else "io-disk"
+            (ROOT / f"build/{prefix}-{cpus}-{event}-{'timeout' if timeout else 'success'}.log").write_bytes(guest.transcript)
             if monitor:
                 monitor.close()
             guest.close()
@@ -130,8 +138,9 @@ def run(cpus, timeout=False, event="pwritev", initialized_image=None, iso=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpus", type=int, choices=(1, 2, 4), nargs="+", default=[1, 2, 4])
+    parser.add_argument("--format", type=int, choices=(3, 5), default=3)
     args = parser.parse_args()
     for cpus in args.cpus:
-        run(cpus)
-    run(args.cpus[-1], event="flush_to_disk")
-    run(args.cpus[-1], timeout=True)
+        run(cpus, version=args.format)
+    run(args.cpus[-1], event="flush_to_disk", version=args.format)
+    run(args.cpus[-1], timeout=True, version=args.format)

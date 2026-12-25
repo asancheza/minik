@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate/copy clean MinikFS images to a NEW v2/v3/v4 image; retain the source."""
+"""Validate/copy clean MinikFS images to a NEW v2/v3/v4/v5 image; retain the stopped source."""
 import argparse
 import os
 from pathlib import Path
@@ -108,7 +108,10 @@ def validate_v1(image):
     return validate_image(image)
 
 
-def upgrade(source, output, version=3, additions=()):
+def upgrade(source, output, version=3, additions=(), size=64 * 1024 * 1024, nodes=128):
+    if version == 5:
+        from minikfs5 import convert
+        return convert(source, output, globals(), additions, size, nodes)
     source, output = Path(source), Path(output)
     if source.is_symlink() or not source.is_file():
         raise ValueError("source must be a regular image file, not a symlink or device")
@@ -208,10 +211,17 @@ def main():
     parser.add_argument("output", type=Path, help="new output path; must not exist")
     parser.add_argument("--add", action="append", default=[], metavar="/data/PATH=HOST_FILE",
                         help="install a new root-owned mode-755 file; may repeat, never overwrite")
-    parser.add_argument("--format", type=int, choices=(2, 3, 4), default=3)
+    parser.add_argument("--format", type=int, choices=(2, 3, 4, 5), default=3)
+    parser.add_argument("--size-mib", type=int, default=64, help="v5 output capacity in MiB")
+    parser.add_argument("--nodes", type=int, default=128, help="v5 output inode quota")
+    parser.add_argument("--source-stopped", action="store_true", help="affirm that the source guest is stopped (required for v5)")
     args = parser.parse_args()
     try:
-        upgrade(args.source, args.output, args.format, args.add)
+        if args.format == 5 and not args.source_stopped:
+            parser.error("v5 conversion requires --source-stopped; never convert a live disk")
+        if args.format != 5 and (args.size_mib != 64 or args.nodes != 128):
+            parser.error("size/quota options require --format 5")
+        upgrade(args.source, args.output, args.format, args.add, args.size_mib * 1024 * 1024, args.nodes)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Upgrade failed: {error}\n")
     print(f"Created {args.output}; original backup remains unchanged at {args.source}. "

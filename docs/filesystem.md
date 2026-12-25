@@ -121,3 +121,151 @@ atomic rollback, and neither merges or overwrites existing destinations.
 `tools/filetools.py` checks nested copies/archive roundtrips, malformed trees,
 permissions, text differences and filters on disposable 128MiB guests, including
 read-only/reboot checks and the original exact-capacity/resource tests.
+
+## Explicit v5 allocated blocks
+
+V5 is a separate opt-in backend; normal provisioning still defaults to v3.
+Mounting v1/v2/v3/v4 retains the original implementations, limits and recovery
+behavior. No mounted image is converted or formatted automatically. V5
+provisioning writes a complete new, sparse, clean volume exclusively; it is not
+a marker which could cause an existing volume to be reformatted.
+
+```
+python3 tools/disk-image.py --format 5 --size-mib 64 --nodes 128 NEW_IMAGE
+python3 tools/upgrade-image.py STOPPED_SOURCE NEW_IMAGE --format 5 --source-stopped
+python3 tools/upgrade-image.py STOPPED_SOURCE NEW_IMAGE --format 5 --source-stopped \
+    --size-mib 128 --nodes 256 --add /data/program=HOST_FILE
+```
+
+The copy tool accepts clean v1/v2/v3/v4 sources, retains the source byte-for-byte,
+preserves existing inode indices, owners and modes (v1 gets root:root and
+755/644), and streams installed file contents. A source must be a **stopped
+regular disk-image file**, not a live VM disk, device or symlink. A shared
+advisory source lock and before/after stat checks reject conflicting writers;
+they do not replace stopping the guest. Dirty, corrupt, unsupported, pending
+recovery and unexpectedly oversized legacy inputs are rejected before creating
+the output. Recover a private copy with its original kernel first if necessary.
+V5-to-legacy downgrade is not supported. Failed copies remove only their own
+new incomplete output. Existing output paths, including dangling symlinks, are
+never overwritten.
+
+The deliberate inode quota is 64..65536, chosen at provisioning, with 128 by
+default. Every inode consumes one disk sector, not a resident table entry or
+a permanently reserved 2MiB file slot. The bounded on-disk allocation bitmap
+tracks 4KiB physical blocks; each block has a checksummed header and seven
+512-byte payload sectors (3584 bytes). A linked chain of these single-block
+extents belongs to one inode, with checked owner, ordinal and next pointer.
+Files allocate blocks as they grow, and shrink/delete returns them to the
+bitmap. All seven payload sectors of newly allocated blocks are initialized,
+including the unused tail. Truncation clears retained tail bytes; regrowth
+never exposes prior contents. There are no sparse holes: seeking beyond EOF
+and then writing durably fills the intervening gap with zeros.
+
+A 64MiB, 128-inode volume has 16365 data blocks and a theoretical single-file
+capacity of 58,652,160 bytes, shared with all other files. Actual writes can
+exhaust free blocks sooner. The maximum validated block quota is 1,048,576
+(about 4GiB physical data); disk sectors fit the existing u32 superblock field.
+Metadata is scanned on disk with fixed-size buffers. A single bounded extent
+cursor accelerates sequential I/O; random seeks and shrinking long chains may
+require linear scans, and repeated tail removal can be quadratic. No dynamic
+kernel allocator, large resident inode array, new syscall, timestamp, hardlink,
+symlink, or invented stat field is required. Existing recursive file utilities
+may retain their deliberate 32-node preflight quotas independently of the
+filesystem's larger quota.
+
+V5 keeps the existing storage lease, OFD reentrant leases/shared offsets, task
+FIFO ordering, DAC, canonical path and cwd rules. An unlinked/replaced open file
+becomes a disk-resident orphan, still readable/writable through its original
+description. Its index and blocks cannot be reused while referenced. Once the
+last reference closes, the next allocation/resize or namespace mutation reclaims
+eligible orphans in bounded transactions. After a crash, orphan allocations are
+validated and remain owned until such reclamation; clean read-only mounts do
+not change the disk. Directory deletion is immediate and preserves
+`NOT_EMPTY`-before-`BUSY` behavior.
+
+### V5 sector layout and redo contract
+
+All integers are little-endian. Sector 0 is `MINIKFS\0`, version 5, sector
+size 512, total sectors, inode quota, payload capacity 3584, and clean flag 1
+at the original u32 offsets 8..28. Generation is u64 at 32; bitmap and data
+starts are u64 at 40 and 48; block count is u32 at 56. Reserved bytes are zero.
+An FNV-1a checksum of bytes 0..504 is stored at 504 in superblocks, used inode
+records, extent headers and journal controls (corruption detection, not
+authentication).
+
+Sector 1 is the journal control, and 2..17 hold up to sixteen redo sectors.
+Inodes begin at sector 18. Their fields are kind/name length/orphan flag at
+0/1/2, parent u32 at 4, size u64 at 8, head/tail block IDs u32 at 16/20,
+uid/gid/mode u32 at 24/28/32, and up to 47 UTF-8 name bytes at 40.
+Unused records must be entirely zero. The bitmap follows the inode quota;
+data starts at the next 8-sector boundary. Block IDs are one-based; zero means
+no block. Extent headers contain `MINIKB05`, next/owner/ordinal u32 at 8/12/16,
+and FNV-1a of the complete seven-sector payload at 24.
+
+Each transaction stages at most sixteen sectors in a fixed 8KiB buffer,
+including its superblock generation change, data, extent links, bitmap changes
+and inode update. It writes and FLUSHes journal data before publishing and
+FLUSHing `MINIKR05` control. Control holds count u32 at 8 and up to sixteen
+target-sector/payload-checksum u64 pairs at 16. Only then are main sectors
+written and FLUSHed; control is cleared and FLUSHed before acknowledging
+success. Every driver error invalidates the read cache and unmounts `/data`.
+The original FLUSH feature requirement, configuration failure handling and
+2000ms permanent ambiguous DMA failure/quarantine are unchanged.
+
+Recovery validates control, unique metadata/data targets (never the journal
+or alignment padding),
+every redo checksum, the immutable superblock layout and the generation
+transition **before writing**. A bounded read-through view of the staged sectors
+then validates the complete candidate inode/extent/allocation graph without
+changing the main disk. Invalid redo metadata or allocation accounting is
+therefore rejected even when its sector checksums are correct.
+Recovery replays the committed sectors, FLUSHes,
+clears control and FLUSHes again. A second interruption repeats this replay.
+Without published control, staged journal bytes are ignored and main state
+remains old. With durable control, recovery finishes the new transaction.
+Malformed/torn controls or payloads and read-only pending recovery are rejected
+without writes. Sector checksums detect torn writes; no claim of atomicity for
+arbitrary torn sectors or malicious checksum-forging hardware is made.
+Mount also streams and validates all used inodes and extent payloads:
+bounded paths/offsets/lengths, parent chains, sibling uniqueness, owner/ordinal
+chains, cycles, overlaps, tail initialization, bitmap padding and allocation
+accounting. Leaked or missing allocations are rejected, not silently repaired.
+
+**Atomicity is per bounded transaction, not per large syscall or whole file.**
+Metadata create/rename/chmod/chown commits in one transaction. Writes can
+commit multiple block-sized portions; zero-gap growth, multi-block shrink,
+orphan reclamation and replacement can also commit multiple portions.
+Successful calls require every portion to have completed real FLUSH.
+Disk-full writes return a durable short count when some requested bytes were
+written, or `DISK_FULL` otherwise; writes at the capacity boundary retain
+short-write behavior. Backend errors return the real error and unmount rather
+than report successful persistence. An error/power cut can leave an already
+committed prefix, an intermediate file size, or a committed namespace change
+with pending orphan reclamation. Full replacement first truncates, so it is
+**not** v4's whole-file rollback contract; this is explicit v5 opt-in, not a
+silent downgrade of an existing volume.
+
+`tools/test-minikfs5.py` covers exclusive provisioning/copy, quotas, >2MiB host
+installation, dirty/unsupported inputs and corrupt metadata/extent graphs.
+`tools/filesystem-v5.py --iso PRIVATE_ISO` exercises actual original ABI programs
+on a 128MiB guest: >32 linked nodes, exact >2MiB contents, zero-growth,
+1/2/4-CPU read-only reboots, shrink/delete/physical block reuse, streaming
+resource baselines, namespace/OFD/cwd/DAC, actual disk-full/short-write bounds,
+bitmap-alignment boundary packing, and v4 copy compatibility.
+`--crash` compiles private checkpoint ISOs and performs actual QEMU SIGKILL
+cuts at staging, allocation/metadata application, durable commit, clear and
+replay boundaries. Its eight single-transaction operations include first/append
+allocation, overwrite, create/rename/chmod, shrink and free. Each of fifty
+cuts compares a streamed SHA-256 of the entire main region (excluding journal
+sectors) against the exact old or acknowledged new snapshot; replay cuts must
+also match that new snapshot. Eight no-write controls include checksum-valid
+invalid redo inodes, extents and allocation graphs, not just damaged checksums.
+Private ISO/ISO_ROOT, target/embedded/MicroPython outputs
+and temporary image fixtures must remain in the owning isolated worktree.
+The original v4 crash matrix also accepts `--iso PRIVATE_ISO`, which isolates
+its target, embedded and MicroPython outputs and restores that private baseline
+instead of writing the normal ISO.
+`MINIK_TEST_ISO=PRIVATE_ISO python3 tools/io-disk-progress.py --format 5`
+also suspends actual virtio writes and FLUSH with blkdebug on 1/2/4 CPUs,
+checks ordered shared-OFD completion and independent RAM/jail progress, and
+tests permanent 2000ms timeout, slot reuse and quarantined late DMA.

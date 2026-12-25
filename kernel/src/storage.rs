@@ -96,10 +96,17 @@ fn extend_checksum(sum: u64, bytes: &[u8]) -> u64 {
 }
 pub async fn capacity() -> Result<usize, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        crate::storage5::check()?;
+        return Ok(crate::storage5::capacity());
+    }
     check()?;
     Ok(capacity_value())
 }
 fn capacity_value() -> usize {
+    if crate::storage5::active() {
+        return crate::storage5::capacity();
+    }
     if unsafe { version() } >= 3 {
         LARGE_CAPACITY
     } else {
@@ -180,6 +187,9 @@ unsafe fn linked(index: usize) -> bool {
 }
 
 pub fn retain(index: usize) {
+    if crate::storage5::active() {
+        return crate::storage5::retain(index);
+    }
     unsafe {
         assert!(index < NODES && record(index)[0] != 0);
         REFS[index] += 1;
@@ -187,6 +197,9 @@ pub fn retain(index: usize) {
 }
 
 pub fn release(index: usize) {
+    if crate::storage5::active() {
+        return crate::storage5::release(index);
+    }
     unsafe {
         assert!(REFS[index] != 0);
         REFS[index] -= 1;
@@ -358,7 +371,7 @@ fn check() -> Result<(), i64> {
     }
 }
 
-fn fail(error: i64) -> i64 {
+pub(crate) fn fail(error: i64) -> i64 {
     block::invalidate();
     unsafe {
         MOUNTED = false;
@@ -371,7 +384,7 @@ fn fail(error: i64) -> i64 {
     error
 }
 
-async fn crash_phase(phase: &str) {
+pub(crate) async fn crash_phase(phase: &str) {
     if option_env!("MINIK_FS_CRASH_PHASE") == Some(phase) {
         crate::log!("minikfs: crash checkpoint {}\n", phase);
         loop {
@@ -560,6 +573,14 @@ pub async fn init() {
         }
         unsafe {
             block::read(0, &mut IMAGE[..512]).await?;
+            if &IMAGE[..8] == MAGIC && version() == 5 {
+                crate::storage5::init(sectors, readonly)
+                    .await
+                    .map_err(crate::storage5::fail)?;
+                MOUNTED = true;
+                ERROR = 0;
+                return Ok(());
+            }
             if &IMAGE[..8] == MAGIC && !matches!(version(), 1..=4) {
                 return Err(FS_VERSION);
             }
@@ -657,6 +678,9 @@ pub fn info() -> StorageInfo {
 }
 
 fn snapshot() -> StorageInfo {
+    if crate::storage5::active() {
+        return crate::storage5::info();
+    }
     let (sectors, readonly) = block::info().unwrap_or((0, false));
     unsafe {
         StorageInfo {
@@ -678,12 +702,19 @@ fn snapshot() -> StorageInfo {
 
 pub async fn flush() -> Result<(), i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        crate::storage5::check()?;
+        return block::flush().await.map_err(crate::storage5::fail);
+    }
     check()?;
     block::flush().await.map_err(fail)
 }
 
 pub async fn lookup(path: &str) -> Result<usize, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::lookup(path).await;
+    }
     check()?;
     let relative = path.strip_prefix("/data").ok_or(INVALID)?;
     if !relative.is_empty() && !relative.starts_with('/') {
@@ -708,6 +739,9 @@ pub async fn lookup(path: &str) -> Result<usize, i64> {
 
 pub async fn node_path(index: usize, output: &mut [u8; MAX_PATH]) -> Result<usize, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::node_path(index, output).await;
+    }
     check()?;
     let mut start = MAX_PATH;
     let mut current = index;
@@ -753,6 +787,9 @@ async fn removable(index: usize) -> Result<(), i64> {
 
 pub async fn unlink(path: &str) -> Result<(), i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::unlink(path).await;
+    }
     let index = lookup(path).await?;
     writable().await?;
     if unsafe { version() } != 4 {
@@ -767,6 +804,9 @@ pub async fn unlink(path: &str) -> Result<(), i64> {
 
 pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::rename(old, new).await;
+    }
     let source = lookup(old).await?;
     writable().await?;
     if unsafe { version() } != 4 {
@@ -839,6 +879,9 @@ pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
 
 pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::create(path, directory).await;
+    }
     match lookup(path).await {
         Ok(_) => return Err(EXISTS),
         Err(NOT_FOUND) => {}
@@ -875,6 +918,9 @@ pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
 
 pub async fn read_dir(path: &str, ordinal: usize) -> Result<Option<DirectoryEntry>, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::read_dir(path, ordinal).await;
+    }
     let index = lookup(path).await?;
     unsafe {
         if record(index)[0] != 2 {
@@ -896,6 +942,9 @@ pub async fn read_dir(path: &str, ordinal: usize) -> Result<Option<DirectoryEntr
 
 pub async fn size(index: usize) -> Result<usize, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::size(index).await;
+    }
     check()?;
     unsafe {
         if index >= NODES || record(index)[0] == 0 {
@@ -910,6 +959,9 @@ pub async fn size(index: usize) -> Result<usize, i64> {
 
 pub async fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::read_at(index, offset, output).await;
+    }
     let len = size(index).await?;
     let count = output.len().min(len.saturating_sub(offset));
     if count != 0 {
@@ -927,6 +979,9 @@ pub async fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<u
 
 pub async fn write_at(index: usize, offset: usize, bytes: &[u8]) -> Result<usize, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::write_at(index, offset, bytes).await;
+    }
     let old_len = size(index).await?;
     writable().await?;
     if bytes.is_empty() {
@@ -974,6 +1029,9 @@ pub async fn write_at(index: usize, offset: usize, bytes: &[u8]) -> Result<usize
 
 pub async fn writable() -> Result<(), i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::writable().await;
+    }
     check()?;
     if block::info()?.1 || unsafe { version() } == 1 {
         Err(READ_ONLY)
@@ -984,6 +1042,9 @@ pub async fn writable() -> Result<(), i64> {
 
 pub async fn truncate(index: usize, length: usize) -> Result<(), i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::truncate(index, length).await;
+    }
     let old_length = size(index).await?;
     writable().await?;
     // The additive resize contract requires the existing durable undo journal.
@@ -1030,6 +1091,9 @@ pub async fn truncate(index: usize, length: usize) -> Result<(), i64> {
 
 pub async fn stat(index: usize) -> Result<FileStat, i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::stat(index).await;
+    }
     check()?;
     unsafe {
         if index >= NODES || record(index)[0] == 0 {
@@ -1055,6 +1119,9 @@ pub async fn stat(index: usize) -> Result<FileStat, i64> {
 
 pub async fn metadata(index: usize, identity: Identity, mode: u64) -> Result<(), i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::metadata(index, identity, mode).await;
+    }
     stat(index).await?;
     crate::access::mode(mode)?;
     writable().await?;
@@ -1063,6 +1130,9 @@ pub async fn metadata(index: usize, identity: Identity, mode: u64) -> Result<(),
 }
 pub async fn write(index: usize, bytes: &[u8]) -> Result<(), i64> {
     let _lease = lease().await;
+    if crate::storage5::active() {
+        return crate::storage5::write(index, bytes).await;
+    }
     size(index).await?;
     if bytes.len() > capacity().await? {
         return Err(TOO_LARGE);

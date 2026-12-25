@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Kill real QEMU at durable write phases, reboot and verify exact v4 rollback."""
 import os
+import argparse
 from pathlib import Path
 import runpy
 import shutil
@@ -37,13 +38,24 @@ OPERATIONS = {
 }
 
 
-def build_iso(directory, phase):
+def private_build():
+    return [
+        "OUT=build/v4-proof-target/x86_64-unknown-none/release",
+        "EMBEDDED_USER_DIR=build/v4-proof-embedded",
+        "MICROPYTHON_BUILD=/work/build/v4-proof-micropython",
+    ]
+
+
+def build_iso(directory, phase, private=False):
     iso = directory / f"{phase}.iso"
     env = dict(os.environ, MINIK_FS_CRASH_PHASE=phase)
+    if private:
+        env.update(CARGO_TARGET_DIR="/work/build/v4-proof-target", CARGO_BUILD_JOBS="2")
     log_path = directory / f"{phase}-build.log"
     try:
         with log_path.open("wb") as log:
-            subprocess.run(["make", "image", f"ISO={iso}", f"ISO_ROOT={directory / 'iso-root'}"],
+            subprocess.run(["make", "-j2", "image", f"ISO={iso}", f"ISO_ROOT={directory / 'iso-root'}",
+                            *(private_build() if private else [])],
                            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     except subprocess.CalledProcessError:
         sys.stderr.write(f"Filesystem crash ISO build failed ({phase}); {log_path}:\n")
@@ -150,11 +162,17 @@ def negative_controls(directory, recovery_seed, normal):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso", type=Path,
+                        help="private baseline ISO; also isolates target, embedded and MicroPython outputs")
+    args = parser.parse_args()
+    if args.iso and args.iso.resolve() == (ROOT / "build/minik.iso").resolve():
+        parser.error("--iso must not select the normal ISO")
     # All artifacts are disposable and exclusively beneath this worktree.
     with tempfile.TemporaryDirectory(prefix="filesystem-crash-", dir=ROOT / "build") as temporary:
         directory = Path(temporary)
         normal = directory / "normal.iso"
-        shutil.copyfile(ROOT / "build/minik.iso", normal)
+        shutil.copyfile(args.iso or ROOT / "build/minik.iso", normal)
         base, legacy = seed(directory)
         before = base.read_bytes()
         completed = {}
@@ -175,7 +193,7 @@ def main():
         cuts = 0
         recovery_seed = directory / "recover.img"
         for phase in dict.fromkeys(DATA_PHASES):
-            iso = build_iso(directory, phase)
+            iso = build_iso(directory, phase, private=bool(args.iso))
             for name, (command, phases) in OPERATIONS.items():
                 if phase not in phases:
                     continue
@@ -191,7 +209,7 @@ def main():
                 cuts += 1
             print(f"Crash phase {phase}: exact recovery verified", flush=True)
         for phase in RECOVERY_PHASES:
-            iso = build_iso(directory, phase)
+            iso = build_iso(directory, phase, private=bool(args.iso))
             shutil.copyfile(recovery_seed, disk)
             kill_at(directory, f"{phase}-cut", disk, iso, phase)
             recovered = reboot(directory, f"{phase}-retry", disk, normal)
@@ -199,7 +217,7 @@ def main():
             assert recovered[:MAIN_BYTES] == before[:MAIN_BYTES], "second-cut recovery failed"
             cuts += 1
         # Negative control: the same dirty-write cut on original v3 cannot recover.
-        iso = build_iso(directory, "main-dirty")
+        iso = build_iso(directory, "main-dirty", private=bool(args.iso))
         shutil.copyfile(legacy, disk)
         kill_at(directory, "v3-negative-cut", disk, iso, "main-dirty", "write /data/old replacement-text")
         damaged = disk.read_bytes()
@@ -215,9 +233,14 @@ def main():
                     output.write(log.name.encode() + b"\n" + log.read_bytes() + b"\n")
         print(f"Filesystem crash recovery: {cuts} v4 SIGKILL cuts plus v3 negative control, exact rollback, interrupted recovery, invalid/read-only undo OK")
     # Leave the standard build with fault hooks disabled.
-    subprocess.run(["make", "image"], cwd=ROOT, check=True,
+    env = {k: v for k, v in os.environ.items() if k != "MINIK_FS_CRASH_PHASE"}
+    options = []
+    if args.iso:
+        env.update(CARGO_TARGET_DIR="/work/build/v4-proof-target", CARGO_BUILD_JOBS="2")
+        options = [f"ISO={args.iso}", "ISO_ROOT=build/v4-proof-root", *private_build()]
+    subprocess.run(["make", "-j2", "image", *options], cwd=ROOT, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env={k: v for k, v in os.environ.items() if k != "MINIK_FS_CRASH_PHASE"})
+                   env=env)
 
 
 if __name__ == "__main__":

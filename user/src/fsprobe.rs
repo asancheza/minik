@@ -28,6 +28,194 @@ fn contents(fd: u64, expected: &[u8]) {
     );
 }
 
+const V5_LENGTH: usize = 2 * 1024 * 1024 + 8193;
+
+fn pattern(offset: usize) -> u8 {
+    ((offset.wrapping_mul(37) + offset / 251) % 256) as u8
+}
+
+fn resize(fd: u64, length: usize) {
+    let result = unsafe { os::raw_syscall(os::FD_TRUNCATE, fd, length as u64, 0, 0) };
+    check(result == 0, "v5 fd resize");
+}
+
+fn v5(mode: &str) {
+    let baseline = resources();
+    if matches!(mode, "fs-v5-cut-shrink" | "fs-v5-cut-free") {
+        let fd = get(os::open("/data/old", os::OPEN_WRITE));
+        resize(fd, if mode == "fs-v5-cut-free" { 0 } else { 100 });
+        get(os::close(fd));
+        return;
+    }
+    if mode == "fs-v5-dac" {
+        get(os::create("/data/dac-guard", true));
+        get(os::create("/data/dac-guard/file", false));
+        get(ctl::chmod("/data/dac-guard", 0o700));
+        check(
+            get(os::wait(get(os::spawn("probe fs-v5-dac-child")))) == 0,
+            "v5 DAC child",
+        );
+        get(os::unlink("/data/dac-guard/file"));
+        get(os::unlink("/data/dac-guard"));
+        check(resources() == baseline, "v5 DAC resource baseline");
+        os::println!("probe: v5 persistent ancestor/read/create/unlink/rename/cwd DAC OK");
+        return;
+    }
+    if mode == "fs-v5-boundary" {
+        let fd = get(os::open(
+            "/data/boundary",
+            os::OPEN_CREATE | os::OPEN_READ | os::OPEN_WRITE,
+        ));
+        let capacity = get(os::file_limit("/data/boundary"));
+        get(os::seek(fd, capacity as i64 - 3, 0));
+        check(
+            get(os::write_fd(fd, b"end!")) == 3,
+            "v5 capacity short write",
+        );
+        check(
+            os::write_fd(fd, b"x") == Err(os::TOO_LARGE),
+            "v5 write beyond capacity",
+        );
+        check(
+            os::seek(fd, 1, 1) == Err(os::TOO_LARGE),
+            "v5 seek beyond capacity",
+        );
+        check(
+            unsafe { os::raw_syscall(os::FD_TRUNCATE, fd, capacity as u64 + 1, 0, 0) }
+                == os::TOO_LARGE,
+            "v5 resize beyond capacity",
+        );
+        get(os::seek(fd, -8, 2));
+        let mut bytes = [0; 8];
+        check(
+            get(os::read(fd, &mut bytes)) == 8 && &bytes == b"\0\0\0\0\0end",
+            "v5 capacity gap contents",
+        );
+        let second = get(os::open("/data/second", os::OPEN_CREATE | os::OPEN_WRITE));
+        check(
+            os::write_fd(second, b"x") == Err(os::DISK_FULL),
+            "v5 actual free-block exhaustion",
+        );
+        get(os::close(fd));
+        get(os::unlink("/data/boundary"));
+        get(os::write_all(second, b"reused"));
+        get(os::close(second));
+        check(resources() == baseline, "v5 disk-full resource baseline");
+        os::println!(
+            "probe: v5 capacity short write, disk-full, validated resize bounds and reuse OK"
+        );
+        return;
+    }
+    let mut buffer = [0; 4096];
+    let writing = mode == "fs-v5-write";
+    if writing {
+        for i in 0..40 {
+            let mut path = *b"/data/n00";
+            path[7] = b'0' + i / 10;
+            path[8] = b'0' + i % 10;
+            get(os::create(core::str::from_utf8(&path).unwrap(), false));
+        }
+    }
+    let fd = get(os::open(
+        "/data/large",
+        if writing {
+            os::OPEN_CREATE | os::OPEN_WRITE
+        } else if mode == "fs-v5-resize" {
+            os::OPEN_READ | os::OPEN_WRITE
+        } else {
+            os::OPEN_READ
+        },
+    ));
+    if mode == "fs-v5-resize" {
+        resize(fd, 123);
+        resize(fd, 8193);
+        get(os::seek(fd, 0, 0));
+        let mut offset = 0;
+        while offset < 8193 {
+            let count = buffer.len().min(8193 - offset);
+            check(
+                get(os::read(fd, &mut buffer[..count])) == count,
+                "resize read",
+            );
+            check(
+                buffer[..count].iter().enumerate().all(|(i, b)| {
+                    *b == if offset + i < 123 {
+                        pattern(offset + i)
+                    } else {
+                        0
+                    }
+                }),
+                "shrink/grow never exposes freed contents",
+            );
+            offset += count;
+        }
+        get(os::close(fd));
+        get(os::unlink("/data/large"));
+        let fd = get(os::open(
+            "/data/reused",
+            os::OPEN_CREATE | os::OPEN_READ | os::OPEN_WRITE,
+        ));
+        get(os::write_all(fd, b"reused-block"));
+        get(os::close(fd));
+        os::println!("probe: v5 shrink/grow/delete/reuse exact zero contents OK");
+    } else {
+        for offset in (0..V5_LENGTH).step_by(buffer.len()) {
+            let count = buffer.len().min(V5_LENGTH - offset);
+            if writing {
+                for (i, b) in buffer[..count].iter_mut().enumerate() {
+                    *b = pattern(offset + i);
+                }
+                get(os::write_all(fd, &buffer[..count]));
+            } else {
+                check(
+                    get(os::read(fd, &mut buffer[..count])) == count,
+                    "v5 large read count",
+                );
+                check(
+                    buffer[..count]
+                        .iter()
+                        .enumerate()
+                        .all(|(i, b)| *b == pattern(offset + i)),
+                    "v5 exact >2MiB contents",
+                );
+            }
+        }
+        if writing {
+            get(os::seek(fd, (V5_LENGTH + 5000) as i64, 0));
+            get(os::write_all(fd, b"END"));
+        } else {
+            let mut remaining = 5000;
+            while remaining != 0 {
+                let count = buffer.len().min(remaining);
+                check(
+                    get(os::read(fd, &mut buffer[..count])) == count,
+                    "v5 gap count",
+                );
+                check(
+                    buffer[..count].iter().all(|&b| b == 0),
+                    "v5 zero-filled growth",
+                );
+                remaining -= count;
+            }
+            check(
+                get(os::read(fd, &mut buffer[..3])) == 3 && &buffer[..3] == b"END",
+                "v5 gap suffix",
+            );
+            check(get(os::read(fd, &mut buffer)) == 0, "v5 EOF");
+        }
+        get(os::close(fd));
+        check(
+            get(ctl::stat("/data/large")).size == (V5_LENGTH + 5003) as u64,
+            "v5 >2MiB stat",
+        );
+        os::println!("probe: v5 40 nodes, 2105345 patterned bytes + 5000 zeros + END OK");
+    }
+    check(
+        resources() == baseline,
+        "v5 streaming memory/resource baseline",
+    );
+}
+
 pub fn progress() {
     get(os::create("/tmp/fs-progress", true));
     let fd = get(os::open(
@@ -71,6 +259,40 @@ pub fn progress() {
 
 pub fn run(args: &str) -> i32 {
     match args.split_whitespace().nth(1) {
+        Some("fs-v5-dac-child") => {
+            get(os::chdir("/data"));
+            get(ctl::set_identity(1000, 1000));
+            check(
+                ctl::stat("dac-guard/file").err() == Some(os::PERMISSION),
+                "v5 stat ancestor DAC",
+            );
+            check(
+                os::read_file("dac-guard/file", &mut [0; 1]) == Err(os::PERMISSION),
+                "v5 read DAC",
+            );
+            check(
+                os::create("dac-guard/new", false) == Err(os::PERMISSION),
+                "v5 create DAC",
+            );
+            check(
+                os::unlink("dac-guard/file") == Err(os::PERMISSION),
+                "v5 unlink DAC",
+            );
+            check(
+                os::rename("dac-guard/file", "/data/stolen") == Err(os::PERMISSION),
+                "v5 rename DAC",
+            );
+            check(os::chdir("dac-guard") == Err(os::PERMISSION), "v5 cwd DAC");
+            check(
+                os::chdir("dac-guard/..") == Err(os::PERMISSION),
+                "v5 dotdot ancestor DAC",
+            );
+            return 0;
+        }
+        Some(mode) if mode.starts_with("fs-v5-") => {
+            v5(mode);
+            return 0;
+        }
         Some("fs-cwd-child") => {
             let mut cwd = [0; os::MAX_PATH];
             check(
