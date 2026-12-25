@@ -129,6 +129,7 @@ check: image optional-apps
 	cargo test --offline -p minik-json -p minik-pkg
 	cargo test --offline -p minik-apps --lib
 	python3 tools/pkg-publisher-test.py
+	python3 tools/pkg-lifecycle.py
 	python3 tools/optional-apps.py --install-packages --apps-dir "$(OUT)"
 	python3 tools/optional-apps.py --published-apps
 

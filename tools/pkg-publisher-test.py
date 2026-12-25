@@ -100,6 +100,45 @@ class Publisher(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publisher.build(self.args())
 
+    def test_signed_format2_dependencies_and_invalid_graphs(self):
+        base = dict(self.package, name="base")
+        self.package["depends"] = [dict(name="base", version="1.0.0")]
+        self.manifest.write_text(json.dumps([self.package, base]))
+        publisher.build(self.args())
+        catalog = json.loads((self.root / "public/catalog.json").read_bytes())
+        self.assertEqual(catalog["format"], 2)
+        self.assertEqual(catalog["packages"][1]["depends"], self.package["depends"])
+        self.assertEqual(catalog["packages"][0]["depends"], [])
+        for deps in [
+            [dict(name="missing", version="1.0.0")],
+            [dict(name="base", version="2.0.0")],
+            [dict(name="fixture", version="1.0.0")],
+            [dict(name="base", version="1.0.0")] * 5,
+            [dict(name="base", version="1.0.0", hook="no")],
+        ]:
+            self.package["depends"] = deps
+            self.manifest.write_text(json.dumps([self.package, base]))
+            with self.assertRaises(ValueError):
+                publisher.build(self.args("invalid"))
+            self.assertFalse((self.root / "invalid").exists())
+
+    def test_existing_public_signature_and_all_original_payloads(self):
+        repository = ROOT / "docs/pkg"
+        public = self.root / "production-public.pem"
+        publisher.run("openssl", "pkey", "-pubin", "-inform", "DER", "-in",
+                      str(ROOT / "packages/pkg/trust/publisher.der"), "-out", str(public))
+        publisher.run("openssl", "dgst", "-sha256", "-verify", str(public), "-signature",
+                      str(repository / "catalog.sig"), str(repository / "catalog.json"))
+        catalog = json.loads((repository / "catalog.json").read_bytes())
+        self.assertEqual(catalog["format"], 1)
+        self.assertEqual(len(catalog["packages"]), 11)
+        for package in catalog["packages"]:
+            self.assertEqual(package["version"], "0.1.0")
+            data = (repository / package["path"]).read_bytes()
+            self.assertEqual(package["size"], len(data))
+            self.assertEqual(package["sha256"], hashlib.sha256(data).hexdigest())
+            publisher.elf(data)
+
 
 if __name__ == "__main__":
     unittest.main()

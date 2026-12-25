@@ -16,6 +16,39 @@ NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,23}\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z")
 MAX_ARTIFACT = 256 * 1024
 MAX_CATALOG = 16 * 1024
+MAX_DEPENDENCIES = 4
+
+
+def dependencies(packages):
+    versions = {p["name"]: p["version"] for p in packages}
+    for package in packages:
+        deps = package.get("depends", [])
+        if not isinstance(deps, list) or len(deps) > MAX_DEPENDENCIES:
+            raise ValueError("depends must be an array of at most 4 exact requirements")
+        seen = set()
+        for dep in deps:
+            if (not isinstance(dep, dict) or set(dep) != {"name", "version"}
+                    or not isinstance(dep["name"], str) or not NAME.fullmatch(dep["name"])
+                    or not isinstance(dep["version"], str) or not VERSION.fullmatch(dep["version"])
+                    or dep["name"] in seen):
+                raise ValueError("invalid/duplicate dependency")
+            seen.add(dep["name"])
+            if versions.get(dep["name"]) != dep["version"]:
+                raise ValueError("unknown dependency or exact version conflict")
+    colors = {}
+    by_name = {p["name"]: p for p in packages}
+
+    def visit(name):
+        if colors.get(name) == 1:
+            raise ValueError("dependency cycle")
+        if colors.get(name) == 2:
+            return
+        colors[name] = 1
+        for dep in by_name[name].get("depends", []):
+            visit(dep["name"])
+        colors[name] = 2
+    for name in sorted(by_name):
+        visit(name)
 
 
 def run(*args):
@@ -113,9 +146,11 @@ def build(args):
             raise ValueError("invalid or private publisher notice input")
     names = set()
     for package in spec:
-        if not isinstance(package, dict) or set(package) != {"name", "version", "elf", "license"}:
-            raise ValueError("manifest entries require name, version, elf, license only")
-        if not all(isinstance(value, str) for value in package.values()):
+        if (not isinstance(package, dict)
+                or set(package) not in ({"name", "version", "elf", "license"},
+                                       {"name", "version", "elf", "license", "depends"})):
+            raise ValueError("manifest entries require name, version, elf, license; optional depends")
+        if not all(isinstance(package[field], str) for field in ("name", "version", "elf", "license")):
             raise ValueError("manifest fields must be strings")
         name, version = package["name"], package["version"]
         if not NAME.fullmatch(name) or not VERSION.fullmatch(version) or name in names:
@@ -130,6 +165,8 @@ def build(args):
         if license_path.stat().st_size > 65536:
             raise ValueError("oversized license")
         inputs.append((package, source, license_path))
+    dependencies(spec)
+    format_version = 2 if any("depends" in package for package in spec) else 1
     output = Path(args.output).resolve()
     # Never publish a private-key ancestor, source directory, or existing output.
     if output == key.parent or output in key.parents or key.parent in output.parents:
@@ -160,11 +197,13 @@ def build(args):
                 shutil.copyfile(license_path, output / f"{name}-LICENSE.txt")
                 packages.append(dict(name=name, version=version, path=artifact,
                                      size=len(data), sha256=hashlib.sha256(data).hexdigest()))
+                if format_version == 2:
+                    packages[-1]["depends"] = package.get("depends", [])
             now = int(time.time())
             serial = args.serial if args.serial is not None else now
             if not 1 <= serial <= (1 << 53) or not 1 <= args.days <= 90:
                 raise ValueError("serial/days out of range")
-            catalog = dict(format=1, arch="x86_64", abi=1, serial=serial,
+            catalog = dict(format=format_version, arch="x86_64", abi=1, serial=serial,
                            expires=now + args.days * 86400,
                            packages=sorted(packages, key=lambda p: p["name"]))
             data = (json.dumps(catalog, separators=(",", ":"), ensure_ascii=True) + "\n").encode()
