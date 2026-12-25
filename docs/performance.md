@@ -116,6 +116,10 @@ Shell pipeline waiters sleep for 10 ms between unfinished polls, including
 console-owner retirement races. Merely yielding leaves the shell runnable and
 prevents a single-CPU guest from idling while a child awaits device I/O.
 Foreground cancellation and console-owner selection remain polled.
+The held-network IRQ proof accepts a recorded kernel-idle wake or an
+IRQ-generation-triggered early poll: interrupts can arrive during ring-3
+execution rather than `HLT`. Both counters remain reported; a hardware IRQ
+count alone does not satisfy the wake/reschedule assertion.
 
 ## Branch-only measurements
 

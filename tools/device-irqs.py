@@ -55,11 +55,12 @@ def network(cpus, sparse=False, iso=None):
         guest.until("minik> ")
         after = snapshot(guest)
         assert after["network"] > before["network"], (before, after)
-        assert after["halt-wakes"] > before["halt-wakes"], (before, after)
+        assert (after["halt-wakes"] > before["halt-wakes"]
+                or after["early-polls"] > before["early-polls"]), (before, after)
         assert after["network-status"] & 1, after
         assert free_pages(guest.command("mem")) == baseline
         guest.halt()
-        print(f"PASS actual RTL8139 held receive IRQ/HLT wake: cpus={cpus} sparse={sparse} {after}")
+        print(f"PASS actual RTL8139 held receive IRQ wake/reschedule: cpus={cpus} sparse={sparse} {after}")
     finally:
         (ROOT / f"build/device-irqs-{cpus}-{sparse}.log").write_bytes(guest.transcript)
         if peer:
