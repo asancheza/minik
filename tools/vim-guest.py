@@ -18,8 +18,10 @@ def launch(guest, path):
     guest.launch_command(f"/data/vim -u NONE -i NONE {path}")
 
 
-def run(cpus):
+def run(cpus, columns=80, rows=24):
     started = time.monotonic()
+    dimensions = {"columns": columns, "rows": rows}
+    suffix = "" if (columns, rows) == (80, 24) else f"-{columns}x{rows}"
     iso = ROOT / "build/vim/minik.iso"
     binary = (ROOT / "build/vim/dist/vim").read_bytes()
     verify((ROOT / "target/x86_64-unknown-none/release/vim").read_bytes(), binary)
@@ -32,7 +34,7 @@ def run(cpus):
         root = Path(directory)
         source, disk = root / "source.img", root / "private.img"
         compat["provision"](source, version=4)
-        guest = Terminal(cpus=cpus, network=False, disk=source, iso=iso)
+        guest = Terminal(cpus=cpus, network=False, disk=source, iso=iso, **dimensions)
         try:
             contains(guest.until("minik> "), "/data mounted (v4")
             guest.halt()
@@ -47,7 +49,7 @@ def run(cpus):
             f"/data/truncate.txt={fixture}",
         ])
         assert source.read_bytes() == original
-        guest = Terminal(cpus=cpus, network=False, disk=disk, iso=iso)
+        guest = Terminal(cpus=cpus, network=False, disk=disk, iso=iso, **dimensions)
         try:
             contains(guest.until("minik> "), "/data mounted (v4")
             baseline = free_pages(guest.command("mem"))
@@ -119,12 +121,12 @@ def run(cpus):
             assert free_pages(guest.command("mem")) == baseline
             guest.halt()
         finally:
-            (ROOT / f"build/vim/guest-{cpus}.log").write_bytes(guest.transcript)
+            (ROOT / f"build/vim/guest-{cpus}{suffix}.log").write_bytes(guest.transcript)
             guest.close()
         committed = disk.read_bytes()
         compat["image_tools"]["validate_image"](committed)
         guest = Terminal(cpus=cpus, network=False, disk=disk, iso=iso,
-                         disk_options=",readonly=on")
+                         disk_options=",readonly=on", **dimensions)
         try:
             contains(guest.until("minik> "), "/data mounted (v4")
             contains(guest.command(
@@ -142,7 +144,7 @@ def run(cpus):
             guest.until("minik> ")
             guest.halt()
         finally:
-            (ROOT / f"build/vim/guest-readonly-{cpus}.log").write_bytes(guest.transcript)
+            (ROOT / f"build/vim/guest-readonly-{cpus}{suffix}.log").write_bytes(guest.transcript)
             guest.close()
         assert disk.read_bytes() == committed
         guest = Minik(cpus=cpus, network=False, disk=disk, iso=iso)
@@ -153,11 +155,12 @@ def run(cpus):
             contains(guest.command("echo terminal-restored"), "terminal-restored\n")
             guest.halt()
         finally:
-            (ROOT / f"build/vim/guest-no-dsr-{cpus}.log").write_bytes(guest.transcript)
+            (ROOT / f"build/vim/guest-no-dsr-{cpus}{suffix}.log").write_bytes(guest.transcript)
             guest.close()
     print(f"Vim: native open/insert/search/save/truncate/quit/dirty-quit/new-file/glob/"
           f"reboot/readonly/no-DSR/frame recovery "
-          f"passed at 128 MiB CPU={cpus} in {time.monotonic() - started:.1f}s")
+          f"passed at 128 MiB CPU={cpus} terminal={columns}x{rows} "
+          f"in {time.monotonic() - started:.1f}s")
     print(f"Vim: ELF={len(binary)} PT_LOAD={sum(s[3] for s in segments)} "
           f"load_pages={pages}; libc heap cap=384 pages, actual peak unmeasured")
 
@@ -165,4 +168,9 @@ def run(cpus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpus", type=int, choices=(1, 2, 4), default=1)
-    run(parser.parse_args().cpus)
+    parser.add_argument("--columns", type=int, default=80)
+    parser.add_argument("--rows", type=int, default=24)
+    args = parser.parse_args()
+    if not 20 <= args.columns <= 9999 or not 5 <= args.rows <= 9999:
+        parser.error("terminal size requires 20..9999 columns and 5..9999 rows")
+    run(args.cpus, args.columns, args.rows)

@@ -32,10 +32,12 @@ real directory entries. Command-line argument wildcards are literal.
 The runtime/help tree is not installed; `-u NONE -i NONE` avoids requiring it.
 
 The terminal must answer genuine ANSI cursor-position requests. Initial size
-comes from the external grid, never fabricated dimensions. The adapter accepts
-20..120 columns and 5..48 rows. No DSR produces an explicit failure and restores
-the native terminal mode. `:mode` re-queries size; changing the external
-terminal size is unavailable.
+comes from the external grid, never fabricated dimensions. The shared adapter
+requires at least 20 columns and 5 rows, with a bounded four-digit DSR parser;
+there is no former 120x48 ceiling. Screen allocations still consume the real
+process quota. No DSR produces an explicit failure and restores the native
+terminal mode. `:mode` re-queries size; automatic resize detection and changing
+the external terminal size are unavailable.
 
 ## Deliberately unavailable features
 
@@ -60,12 +62,13 @@ ELF means it cannot actually consume that entire allowance within 512 frames.
 Native allocation failures remain errors. The focused small-file proof fits;
 large-file capacity and actual peak heap are not measured. The 128 KiB
 `maxmem` defaults bound Vim's memfile cache, not its total heap.
-The roughly 1 MiB ELF exceeds the existing 256 KiB signed-artifact cap.
-No package publication or transport-limit increase is included; the 2 MiB
-native disk-ELF limit is sufficient for this proof.
+The roughly 1 MiB ELF fits the current 1 MiB signed-artifact cap, but the
+public catalog already fills its 16-entry limit. No package publication,
+package transport proof or limit increase is included; the 2 MiB native
+disk-ELF limit is sufficient for this proof.
 
 The final GCC 12 stripped ELF measures **1,004,080 bytes**, with
-**1,019,550 PT_LOAD bytes / 250 loaded pages** in three separate R-X, R-- and
+**1,019,534 PT_LOAD bytes / 250 loaded pages** in three separate R-X, R-- and
 RW- segments. With the existing 24-page stack reserve, ELF plus the entire
 384-page allocator allowance would total 658 pages, so those individual caps
 are not a simultaneous working-set guarantee for Vim.
@@ -93,9 +96,13 @@ restored shell terminal and exact free-frame recovery. It also verifies static
 ELF shape, W^X, and identical loadable bytes before/after stripping.
 Every transcript is capped at 512 KiB; logs are under `build/vim/`.
 Do not use the parent project's disk or interactive VM for these tests.
+Use `--columns 172 --rows 62` with `tools/vim-guest.py` to exercise a wider
+physical terminal; its logs have a dimension suffix and retain the 80x24 logs.
 
 The complete proof passed serially on the unchanged production kernel at
-**128 MiB, CPUs 1/2/4**, in **12.2 / 12.7 / 13.6 seconds** respectively.
+**128 MiB, CPUs 1/2/4**, in **12.7 / 12.9 / 13.8 seconds** respectively.
+The same complete proof also passed on a real **172x62** terminal at CPU=1
+in **12.5 seconds**, using the current shared dynamic-size adapter.
 Relative `./vim.txt` paths and native new-file 0644 mode also passed.
 The existing `make check-editors-host` nano/kilo suite passed unchanged.
 No new syscall, guest test-feature, publisher key, user disk or interactive VM
