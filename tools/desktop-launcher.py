@@ -129,6 +129,30 @@ def main():
         text(qmp, "/data/work/copied.txt")
         key(qmp, "ret")
         guest.until("Operation saved.", timeout=120)
+        if args.menus:
+            before_popup = screenshot(qmp, root / "menu-files-before-popup.ppm")
+            first_row = pixel(before_popup, 1000, 230)
+            second_row = pixel(before_popup, 1000, 254)
+            assert first_row != second_row, "need two differently selected real Files rows"
+            point(35, 20)
+            click()
+            guest.until("menu: open=Some(0)", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            point(1000, 258)
+            click()
+            guest.until("menu: open=None app=Files", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            consumed = screenshot(qmp, root / "menu-files-outside-click-consumed.ppm")
+            assert pixel(consumed, 1000, 230) == first_row
+            assert pixel(consumed, 1000, 254) == second_row
+            # Positive control: the same press without a popup selects the other row.
+            click()
+            guest.until("minikwm: repaint complete", timeout=120)
+            selected = screenshot(qmp, root / "menu-files-outside-click-positive-control.ppm")
+            assert pixel(selected, 1000, 230) != first_row
+            assert pixel(selected, 1000, 254) == first_row
+            key(qmp, "up")
+            guest.until("minikwm: repaint complete", timeout=120)
         open_grid(1, existing=True)
         point(70, 238)
         click()

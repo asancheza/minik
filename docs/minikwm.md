@@ -43,7 +43,19 @@ opening visible menus. The dock blends its surface with actual underlying
 pixels using inexpensive alpha composition, not a blurred framebuffer cache.
 `tools/desktop-launcher.py --menus` additionally verifies real menu-triggered
 file copy/Mail composition, close/reopen, geometry, dismissal, quit cancellation
-and confirmed exit with exact reclamation.
+and confirmed exit with exact reclamation. It compares actual mouse-opened
+Minik popup pixels and the dock's two alpha layers against scanout. A Files
+outside-click leaves both real selection rows unchanged; the identical press
+with no popup must select the other row, providing a working positive control
+instead of relying only on a paused game's unchanged pixels.
+
+The private integrated menu candidate passes these native proofs at 2 and
+4 CPUs. `tools/wm-budget.py --cpus 2|4` measures the original default 512-page
+quota independently: HTTP uses 422/423/423 owned frames (89 pages remaining);
+the isolated disposable-CA TLS build uses 423/424/424 (88 remaining).
+The test CA is not added to the production image. These are fixture workloads,
+not guarantees that every maximum-capacity document fits. The candidate is
+stopped and separate from the previously frozen launcher/UTM pair.
 
 ## Native Video window
 
@@ -1110,7 +1122,7 @@ initialized individually in place before borrowing them. This avoids both large
 stack temporaries and eagerly charging unused HTTP body capacity. Capacities,
 the default 512-page process quota and the 64 KiB stack are unchanged.
 
-The combined launcher/own-engine default-profile HTTP redirect and hyperlink
+The first frozen launcher/own-engine default-profile HTTP redirect and hyperlink
 proof measured 421, 422 and 422 owned frames through syscall 193/top, with
 90 pages remaining and exact free-page restoration on exit. This is a measured
 fixture workload, not a guarantee that every maximum-capacity document fits.
