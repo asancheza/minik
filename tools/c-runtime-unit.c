@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include "../user/c/examples/pow-cases.h"
 extern size_t test_page_count;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "unit:%d: %s\n", __LINE__, #x); return 1; } } while (0)
 static int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
@@ -74,7 +75,13 @@ int main(void) {
     CHECK(frexp(0x1p-1074, &exponent) == 0.5 && exponent == -1073);
     CHECK(ldexp(0.5, -1073) == 0x1p-1074 && ldexp(0.5, 4) == 8);
     CHECK(sqrt(81) == 9 && pow(2, 10) == 1024 && pow(-2, 3) == -8);
-    CHECK(fabs(pow(9, 0.5) - 3) < 0.000000001);
+    CHECK(pow(9, 0.5) == 3);
+    for (size_t i = 0; i < sizeof(pow_cases) / sizeof(pow_cases[0]); ++i) {
+        if (pow(pow_cases[i].x, pow_cases[i].y) != pow_cases[i].expected) {
+            fprintf(stderr, "pow case %zu mismatch\n", i);
+            return 1;
+        }
+    }
     CHECK(fmod(-7.5, 2) == -1.5 && fmod(0x1p900, 3) == 1);
     CHECK(modf(-1.25, &whole) == -0.25 && whole == -1);
     CHECK(signbit(modf(-INFINITY, &whole)) && whole == -INFINITY);

@@ -9,9 +9,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "pow-cases.h"
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "foundation:%d: %s: %s\n", \
     __LINE__, #x, strerror(errno)); return 1; } } while (0)
-static int near(double x, double y) { return fabs(x - y) < 0.000000001; }
 static void exit_first(void) { puts("C exit: first"); }
 static void exit_second(void) { puts("C exit: second"); }
 int main(int argc, char **argv) {
@@ -55,7 +55,10 @@ int main(int argc, char **argv) {
     CHECK(unsetenv("C_PORT") == 0 && !getenv("C_PORT"));
     double value = strtod("-12.5e2", NULL), whole;
     int exponent;
-    CHECK(value == -1250 && near(pow(2, 10), 1024) && near(sqrt(81), 9));
+    CHECK(value == -1250 && pow(2, 10) == 1024 && sqrt(81) == 9);
+    CHECK(pow(9, 0.5) == 3);
+    for (size_t i = 0; i < sizeof(pow_cases) / sizeof(pow_cases[0]); ++i)
+        CHECK(pow(pow_cases[i].x, pow_cases[i].y) == pow_cases[i].expected);
     CHECK(floor(-1.25) == -2 && ceil(-1.25) == -1);
     CHECK(fmod(-7.5, 2) == -1.5 && modf(-1.25, &whole) == -0.25 && whole == -1);
     CHECK(frexp(8, &exponent) == 0.5 && exponent == 4 && ldexp(0.5, 4) == 8);

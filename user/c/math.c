@@ -88,24 +88,15 @@ double exp2(double x) {
     return ldexp(out, (int)whole);
 }
 double exp(double x) { return exp2(x * 0x1.71547652b82fep+0); }
+extern double minik_math_pow(double, double);
 double pow(double x, double y) {
-    if (!y || x == 1) return 1;
-    if (isnan(x) || isnan(y)) return x + y;
-    if (isinf(y)) {
-        double a = fabs(x);
-        if (a == 1) return 1;
-        return (a > 1) == (y > 0) ? HUGE_VAL : 0;
+    /* Positive square roots have a correctly-rounded native SSE2 operation. */
+    if (x > 0 && y == 0.5) return sqrt(x);
+    double out = minik_math_pow(x, y);
+    if (isfinite(x) && isfinite(y)) {
+        if (x < 0 && trunc(y) != y) errno = EDOM;
+        else if ((!x && y < 0) || isinf(out) ||
+                 (x && fabs(out) < 0x1p-1022)) errno = ERANGE;
     }
-    int negative = signbit(x) && trunc(y) == y && fmod(fabs(y), 2) == 1;
-    if (isinf(x)) {
-        double out = y > 0 ? HUGE_VAL : 0;
-        return copysign(out, negative ? -1 : 1);
-    }
-    if (!x) {
-        if (y < 0) errno = ERANGE;
-        return copysign(y < 0 ? HUGE_VAL : 0, negative ? -1 : 1);
-    }
-    if (x < 0 && trunc(y) != y) { errno = EDOM; return NAN; }
-    double out = exp2(y * log2(fabs(x)));
-    return negative ? -out : out;
+    return out;
 }

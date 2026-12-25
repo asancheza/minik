@@ -9,6 +9,8 @@
 #define isfinite(x) __builtin_isfinite(x)
 #define isnormal(x) __builtin_isnormal(x)
 #define signbit(x) __builtin_signbit(x)
+typedef float float_t;
+typedef double double_t;
 double fabs(double);
 double copysign(double, double);
 double floor(double);

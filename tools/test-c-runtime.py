@@ -39,6 +39,15 @@ for module in modules:
     objects.append(obj)
     for line in subprocess.check_output(["nm", "-g", "--defined-only", str(obj)], text=True).splitlines():
         symbols.add(line.split()[-1])
+if "math" in modules:
+    math_source = Path("user/c/upstream/musl-math")
+    for source in sorted(math_source.glob("*.c")):
+        obj = OUT / ("musl-" + source.stem + ".o")
+        run(CC, *flags, "-I" + str(math_source), "-Dpow=minik_math_pow",
+            "-c", str(source), "-o", str(obj))
+        objects.append(obj)
+        for line in subprocess.check_output(["nm", "-g", "--defined-only", str(obj)], text=True).splitlines():
+            symbols.add(line.split()[-1])
 mapping = OUT / "symbols"
 mapping.write_text("".join(f"{s} test_{s}\n" for s in sorted(symbols)))
 for obj in objects:

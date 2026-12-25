@@ -1,7 +1,8 @@
 # Static C compatibility foundation
 
 `user/c` is an original MIT-licensed, freestanding **single-threaded** C
-library for Minik x86_64 LP64, not Linux libc, a full POSIX implementation or
+library for Minik x86_64 LP64, with selected pinned MIT-licensed math code,
+not Linux libc, a full POSIX implementation or
 a new kernel ABI. It uses the existing `int 0x80` native IDs and layouts.
 The compiler is hosted on the development machine; the resulting executable
 runs in Minik. Selected genuine sbase tools are included; no nano, jq,
@@ -152,6 +153,13 @@ unsupported operations with `ENOTSUP`; UTC `gmtime` is implemented.
 Access mode checks other than existence reject `ENOTSUP`, rather than inventing
 DAC results. Math uses binary64 and genuine x87/SSE2, not AVX; it is not a full
 libm or a correctly-rounded transcendental implementation.
+`pow` uses the pinned musl 1.2.5 portable binary64 implementation and tables,
+not an intermediate `exp2(y * log2(x))` approximation. Positive square roots
+use native SSE2's correctly-rounded operation. Provenance and exact adaptations
+are recorded in `user/c/upstream/musl-math/MINIK.md`; no other musl libc surface
+is used. Twelve fixed exact-result cases cover adjacent inputs around sqrt(9),
+near-one large powers, large and subnormal inputs/results in both the host-x86
+suite and prepared native guest tests. They are not a universal rounding claim.
 Do not assume programs written for a general POSIX libc can be recompiled
 unchanged against this surface.
 
