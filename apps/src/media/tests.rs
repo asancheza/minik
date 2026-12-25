@@ -8,9 +8,8 @@ use std::{fs, path::PathBuf, sync::Mutex};
 use std::{vec, vec::Vec};
 static SERIAL: Mutex<()> = Mutex::new(());
 fn fixture(name: &str) -> Vec<u8> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/media-fixtures");
-    fs::read(root.join(name))
-        .expect("run python3 tools/media-fixtures.py before media integration tests")
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("media/fixtures");
+    fs::read(root.join(name)).expect("read committed original media regression fixture")
 }
 #[test]
 fn reference_play_pause_seek_and_end() {
@@ -54,9 +53,13 @@ fn reference_play_pause_seek_and_end() {
         }
     }
     assert_eq!(player.state(), State::Ended);
+    assert_eq!(player.current_time_ms(), player.duration_ms());
     assert!(player.stats().decoded >= 50);
     assert!(player.duration_ms() >= 1900);
     assert_eq!(player.play(800), Err(Error::Clock));
+    player.seek_ms(player.duration_ms(), 4000).unwrap();
+    assert_eq!(player.state(), State::Ended);
+    assert_eq!(player.current_time_ms(), player.duration_ms());
     player.seek_ms(0, 4000).unwrap();
     assert_eq!(player.frame().unwrap().rgb, &first);
 }

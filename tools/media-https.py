@@ -83,7 +83,8 @@ def main():
         guest.halt()
     finally:
         guest.close()
-    upgrade(blank,disk,additions=[f"/data/mediaprobe={binary}"])
+    upgrade(blank,disk,additions=[f"/data/mediaprobe={binary}",
+                                 f"/data/PL-MPEG-NOTICE={ROOT/'apps/media/NOTICE'}"])
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.maximum_version = ssl.TLSVersion.TLSv1_2

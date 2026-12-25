@@ -39,7 +39,8 @@ def main():
         (root/"format.log").write_bytes(guest.transcript)
         guest.close()
     upgrade(blank, disk, additions=[f"/data/mediaprobe={binary}",
-                                   f"/data/clip.mpg={args.clip}"])
+                                   f"/data/clip.mpg={args.clip}",
+                                   f"/data/PL-MPEG-NOTICE={ROOT/'apps/media/NOTICE'}"])
     guest = Minik(iso=iso, disk=disk, network=False, cpus=args.cpus, qmp=root/"qmp.sock")
     monitor = None
     try:
@@ -81,8 +82,10 @@ def main():
             return min(errors),errors.index(min(errors))
         key(monitor,"r")
         guest.until("media: seek=0",timeout=20)
-        guest.until("media: ended",timeout=30)
-        guest.until("minik> ",timeout=20)
+        ended = guest.until("media: ended",timeout=30)+guest.until("minik> ",timeout=20)
+        import re
+        times = re.search(r"ended duration=(\d+) position=(\d+)",ended)
+        assert times and times[1] == times[2],ended
         after = free_pages(guest.command("mem"))
         assert after == before, (before,after)
         first_error,first_index = closest(first)
@@ -91,7 +94,6 @@ def main():
         assert first_index != second_index
         # Kill a looping process and verify lease/mappings are also reclaimed.
         output = guest.command("/data/mediaprobe /data/clip.mpg --loop"+(" --scale4" if args.scale4 else "")+" &")
-        import re
         pid = re.search(r"pid=(\d+)",output)
         if pid is None:
             pid = re.search(r"\[\d+\]\s+(\d+)",output)

@@ -187,8 +187,9 @@ fn run() -> Result<(), i64> {
         }
         if player.state() == State::Ended {
             os::println!(
-                "media: ended duration={} stats={:?}",
+                "media: ended duration={} position={} stats={:?}",
                 player.duration_ms(),
+                player.current_time_ms(),
                 player.stats()
             );
             if let Some(stream) = &mut stream {

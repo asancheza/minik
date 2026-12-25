@@ -305,6 +305,8 @@ impl Player {
             if !self.pending && !self.decode()? {
                 if target < self.duration_ms {
                     self.state = State::Playing;
+                } else {
+                    self.current_ms = self.duration_ms;
                 }
                 break;
             }
@@ -339,7 +341,7 @@ impl Player {
     /// Short-clip seek rewinds and decodes up to 1800 frames. No unbounded scan.
     pub fn seek_ms(&mut self, position: u64, now: u64) -> Result<(), Error> {
         self.clock(now)?;
-        if position > 60_000 {
+        if position > 60_000 || position > self.duration_ms {
             return Err(Error::Seek);
         }
         {
@@ -355,6 +357,17 @@ impl Player {
         self.current_ms = 0;
         for _ in 0..1800 {
             if !self.decode()? {
+                if self.has_frame && position == self.duration_ms {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            self.memory.pointer(INPUT_LIMIT + ARENA_SIZE),
+                            self.memory.pointer(INPUT_LIMIT + ARENA_SIZE + RGB_SIZE),
+                            self.width as usize * self.height as usize * 3,
+                        );
+                    }
+                    self.current_ms = self.duration_ms;
+                    return Ok(());
+                }
                 return Err(Error::Seek);
             }
             self.current_ms = self.pending_ms;

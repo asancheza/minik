@@ -2,8 +2,13 @@
 """Generate original small MPEG fixtures; never download proprietary media."""
 from pathlib import Path
 import subprocess
+import argparse
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "build/media-fixtures"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--out",type=Path,default=ROOT/"build/media-fixtures")
+parser.add_argument("--reference-frames",type=int,default=0)
+args = parser.parse_args()
+OUT = args.out.resolve()
 OUT.mkdir(parents=True, exist_ok=True)
 def encode(name, size, seconds, rate, container, gop):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
@@ -37,5 +42,6 @@ for name in ("low.ts", "high.ts"):
         data[end-4:end] = crc(data[at:end-4]).to_bytes(4,"big")
     (OUT/name).write_bytes(data)
 subprocess.run(["ffmpeg", "-v", "error", "-i", str(OUT/"clip.mpg"),
+                *(["-frames:v",str(args.reference_frames)] if args.reference_frames else []),
                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-y",
                 str(OUT/"reference.rgb")], check=True)

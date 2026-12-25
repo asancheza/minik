@@ -15,6 +15,8 @@ resume, bounded rewind-and-decode seek, end/error states and actual
 decoded/presented/dropped/late-frame counters are exposed. Nominal duration is
 computed from validated picture count and constant sequence rate at open;
 malformed pictures/decoding errors are still reported, not concealed.
+At end, playback position equals duration; seeking exactly to that endpoint
+retains the last frame and enters Ended, while beyond-duration seeks fail.
 Decoder calls are serialized by an atomic guard; a
 concurrent attempt returns `Busy` rather than sharing allocator state.
 
@@ -74,7 +76,13 @@ this proof loop as the integrated WM's network architecture.
 ## Reproduction and provenance
 
 `python3 tools/media-fixtures.py` generates original FFmpeg test-pattern clips
-and independent RGB reference output. FFmpeg's TS muxer incorrectly marks
+and independent RGB reference output. Small compressed regression clips and
+one independently decoded reference frame are committed under
+`apps/media/fixtures`; ordinary library tests need no FFmpeg or generated
+build-directory files. Reproduce those assets with
+`python3 tools/media-fixtures.py --out apps/media/fixtures --reference-frames 1`.
+They are original generated patterns, not the authorized NASA footage.
+FFmpeg's TS muxer incorrectly marks
 MPEG-1 as stream type 2; the fixture generator corrects PMT type/CRC without
 changing any elementary video bytes. `cargo test --offline -p minik-apps --lib`
 checks reference decoding, changing frames, pause/seek/end, TS rejection,
@@ -96,8 +104,11 @@ packet capture are private; production trust roots are not replaced.
 
 The vendored decoder is **pl_mpeg**, MIT licensed, upstream
 <https://github.com/phoboslab/pl_mpeg>, pinned commit
-`c871f2be022ece7ef4f64230b4fb8e1fb9eb6023`. Its full license is retained in
-`apps/media/pl_mpeg.h`. Local modifications check the three allocation sites
+`c871f2be022ece7ef4f64230b4fb8e1fb9eb6023`. Its upstream SPDX license identifier
+and author credit are retained in `apps/media/pl_mpeg.h`; the complete MIT
+terms and provenance are provided in `apps/media/NOTICE`. Include that notice
+with distributed native executables containing the decoder. The private proof
+scripts also stage it alongside their binary. Local modifications check the three allocation sites
 used by the elementary-video wrapper, reject oversized/invalid-rate sequences,
 and preserve fixed-memory buffers instead of discarding them (necessary for
 bounded rewind and correct EOF). Custom allocation is confined to the supplied
