@@ -278,14 +278,7 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         )
     };
     loop {
-        if crate::irq::take(crate::irq::DISK) & 2 != 0 {
-            unsafe {
-                let device = DEVICE.as_mut().expect("submitted disk request");
-                device.failed = true;
-                outb(device.port + 18, 0x87);
-            }
-            return Err(DISK_IO);
-        }
+        info()?;
         let pending = unsafe {
             (memory::direct(used_address).add(2) as *const u16).read_volatile() == expected
         };
