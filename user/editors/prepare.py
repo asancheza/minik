@@ -16,6 +16,10 @@ for name, path in (("kilo", "kilo.c"), ("nano", "nano-9.4.tar.xz")):
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     if digest != manifest[name]["sha256"]:
         raise SystemExit(f"{name}: upstream source digest mismatch")
+for name, path in (("kilo", "KILO-LICENSE"), ("nano", "NANO-COPYING")):
+    digest = hashlib.sha256((PORT / "upstream" / path).read_bytes()).hexdigest()
+    if digest != manifest[name]["license_sha256"]:
+        raise SystemExit(f"{name}: upstream license digest mismatch")
 
 BUILD.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(PORT / "upstream/kilo.c", BUILD / "kilo.c")

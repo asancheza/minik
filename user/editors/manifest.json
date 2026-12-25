@@ -3,13 +3,15 @@
     "commit": "323d93b29bd89a2cb446de90c4ed4fea1764176e",
     "source": "https://raw.githubusercontent.com/antirez/kilo/323d93b29bd89a2cb446de90c4ed4fea1764176e/kilo.c",
     "sha256": "4a44dd0e41670a9e49ecccb338ee199334f0dd472fc7f86467569cf99c391abe",
-    "license": "BSD-2-Clause"
+    "license": "BSD-2-Clause",
+    "license_sha256": "b4a76f8575c0d9f3f927988133e6d9a24a55bca1d8e1ce094b30e7c44bcc9eb6"
   },
   "nano": {
     "version": "9.4",
     "source": "https://www.nano-editor.org/dist/v9/nano-9.4.tar.xz",
     "sha256": "f3b688f50d7458cd6cfcea1200a8dad7405fe92da7036200eb7ecf42480c99be",
     "license": "GPL-3.0-or-later",
+    "license_sha256": "fc82ca8b6fdb18d4e3e85cfd8ab58d1bcd3f1b29abe782895abd91d64763f8e7",
     "configuration": "NANO_TINY, ASCII, literal search, Minik ANSI window backend"
   },
   "build": {
@@ -17,6 +19,7 @@
     "architecture": "arm64",
     "compiler": "x86_64-linux-gnu-gcc",
     "link": "static freestanding Minik libc; no Linux interpreter",
-    "dependencies": ["make", "python3", "patch", "tar", "xz", "x86_64-linux-gnu-binutils"]
+    "dependencies": ["make", "python3", "patch", "tar", "xz", "x86_64-linux-gnu-binutils"],
+    "test_dependencies": "user/editors/test-requirements.txt"
   }
 }

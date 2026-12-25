@@ -26,6 +26,14 @@ docker run --rm --pull=never --network none -e CARGO_BUILD_JOBS=2 \
 
 Debug executables are `target/x86_64-unknown-none/release/{kilo,nano}`.
 Separate stripped distribution files are `build/editors/dist/{kilo,nano}`.
+The verified GCC 12 build in the existing ARM image measures:
+
+| Editor | Stripped ELF bytes | PT_LOAD bytes | Loaded pages |
+| --- | ---: | ---: | ---: |
+| kilo | 38,328 | 32,223 | 9 |
+| nano | 74,536 | 92,813 | 24 |
+
+Both fit the existing 256 KiB signed-artifact cap without transport changes.
 The build checks ELF machine/type, absence of dynamic loading, writable-executable
 segments, and the 512-owned-frame budget. The shared allocator caps retained
 heap pages at 384 (1.5 MiB). This is a cap, not a measured editing working set.
@@ -55,6 +63,12 @@ The upstream tiny configuration disables color syntax, multibuffer, nanorc,
 spell/formatter tools, history, help texts, mouse, UTF-8 and suspension.
 The Minik patch additionally removes regex and temporary-file integrations.
 It does not advertise ncurses capabilities or implement fake signal handlers.
+Permissions and jails are enforced by native open/save, not an unsupported
+POSIX access preflight. Changed-file warnings use real inode and size; same-size
+in-place changes cannot be detected without timestamps. Emergency `.save`
+creation is unavailable until native atomic exclusive-create exists; failures
+are reported, never replaced by unsafe check-then-create. Append streams are
+unsupported by the shared runtime.
 Tiny nano's omitted fsync is restored: neither editor clears its dirty state
 or reports a successful save until native sync and close succeed.
 
@@ -66,8 +80,23 @@ EOF. No POSIX signal delivery is promised.
 ## Evidence
 
 `make check-editors-host` compiles the genuine patched sources with a test-only
-real POSIX PTY adapter, exercises actual screen bytes and saved file bytes,
-and checks unsaved quit. The adapter is never part of a guest executable.
+real POSIX PTY adapter for the four native terminal calls. It links the actual
+shipped platform parser, uses a real pyte 80x24 grid to calculate DSR replies,
+exercises actual screen and saved file bytes, checks unsaved quit, and proves
+missing DSR fails and restores actual terminal state.
+The adapter is never part of a guest executable. Install the declared test-only
+dependencies into the private build directory, not a shared Python environment:
+
+```sh
+python3 -m pip install --target build/editors/test-python \
+  -r user/editors/test-requirements.txt
+```
+
+`make check-editors-guest` uses the same real pyte grid and a private v4 disk
+with the merged foundation ISO. It checks actual editor rendering, raw keys,
+search, cancellation, saved bytes, frame recovery, reboot persistence and
+readonly save failures. It must only run after the shared host is cleared
+for heavy guests; this target does not build an ISO or access the user's disk.
 Native guest editing, deadline/EOF, permissions/quotas and private v4 reboot
 persistence remain separate required integration checks; host checks cannot
 establish them.

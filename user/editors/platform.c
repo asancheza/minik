@@ -74,7 +74,7 @@ static int cursor_position(int *row, int *col) {
         errno = EINVAL;
         return -1;
     }
-    errno = ETIMEDOUT;
+    errno = EAGAIN;
     return -1;
 }
 int editor_terminal_size(int *rows, int *cols) {

@@ -1,0 +1,3 @@
+# Test-only real ANSI/VT terminal emulator; never linked into guest editors.
+pyte==0.8.2
+wcwidth==0.2.13

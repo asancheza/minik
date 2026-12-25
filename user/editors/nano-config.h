@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <sys/types.h>
+#include <strings.h>
 #define MINIK_EDITOR 1
 #define NANO_TINY 1
 #define PACKAGE "nano"

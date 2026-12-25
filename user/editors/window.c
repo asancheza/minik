@@ -10,6 +10,7 @@
 #define MAX_ROWS 48
 #define MAX_COLS 120
 #define MAX_WINDOWS 4
+#define SUPPORTED_ATTRIBUTES (A_BOLD | A_REVERSE | A_UNDERLINE | A_DIM)
 struct cell { unsigned char byte; unsigned short attr; };
 struct editor_window {
     int rows, cols, top, left, y, x;
@@ -131,6 +132,7 @@ int wmove(WINDOW *win, int y, int x) {
 }
 int waddch(WINDOW *win, chtype ch) {
     if (!valid(win)) return failure(EINVAL);
+    if (ch & ~(A_CHARTEXT | SUPPORTED_ATTRIBUTES)) return failure(ENOTSUP);
     unsigned char byte = ch & A_CHARTEXT;
     if (byte == '\n') {
         wclrtoeol(win);
@@ -142,7 +144,7 @@ int waddch(WINDOW *win, chtype ch) {
         return OK;
     }
     if (byte == '\r') { win->x = 0; return OK; }
-    if (byte < 32 || byte > 126) return failure(EILSEQ);
+    if (byte < 32 || byte > 126) return failure(ENOTSUP);
     struct cell *cell = &win->cells[win->y * win->cols + win->x];
     cell->byte = byte;
     cell->attr = win->attr | (ch & A_ATTRIBUTES);
@@ -183,17 +185,20 @@ int mvwprintw(WINDOW *win, int y, int x, const char *format, ...) {
     return mvwaddnstr(win, y, x, text, count);
 }
 int wattron(WINDOW *win, int attr) {
-    if (!valid(win) || (attr & ~A_ATTRIBUTES)) return failure(EINVAL);
+    if (!valid(win)) return failure(EINVAL);
+    if (attr & ~SUPPORTED_ATTRIBUTES) return failure(ENOTSUP);
     win->attr |= attr;
     return OK;
 }
 int wattroff(WINDOW *win, int attr) {
     if (!valid(win)) return failure(EINVAL);
+    if (attr & ~SUPPORTED_ATTRIBUTES) return failure(ENOTSUP);
     win->attr &= ~attr;
     return OK;
 }
 int wattrset(WINDOW *win, int attr) {
-    if (!valid(win) || (attr & ~A_ATTRIBUTES)) return failure(EINVAL);
+    if (!valid(win)) return failure(EINVAL);
+    if (attr & ~SUPPORTED_ATTRIBUTES) return failure(ENOTSUP);
     win->attr = attr;
     return OK;
 }

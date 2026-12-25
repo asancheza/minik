@@ -173,7 +173,15 @@
  	/* Copy the tail of the original line. */
 --- a/src/nano.c
 +++ b/src/nano.c
-@@ -38,6 +38,9 @@
+@@ -32,12 +32,17 @@
+ #ifdef ENABLE_UTF8
+ #include <langinfo.h>
+ #endif
++#ifndef MINIK_EDITOR
+ #include <locale.h>
++#endif
+ #include <string.h>
+ #ifdef HAVE_TERMIOS_H
  #include <termios.h>
  #endif
  #include <unistd.h>
@@ -183,7 +191,7 @@
  #ifdef __linux__
  #include <sys/vt.h>
  #endif
-@@ -55,13 +58,15 @@
+@@ -55,13 +60,15 @@
  #ifdef HAVE_TERMIOS_H
  static struct termios original_state;
  		/* The original settings of the user's terminal. */
@@ -200,7 +208,7 @@
  
  /* Create a new linestruct node.  Note that we do not set prevnode->next. */
  linestruct *make_new_node(linestruct *prevnode)
-@@ -234,7 +239,12 @@
+@@ -234,7 +241,12 @@
  	printf("\x1B[?2004l");
  	fflush(stdout);
  #endif
@@ -213,7 +221,20 @@
  }
  
  /* Exit normally: restore terminal state and report any startup errors. */
-@@ -426,6 +436,11 @@
+@@ -328,8 +340,12 @@
+ 	char *plainname, *targetname;
+ 
+ 	if (*filename == '\0') {
++#ifdef MINIK_EDITOR
++		plainname = copy_of("nano");
++#else
+ 		plainname = nmalloc(28);
+ 		sprintf(plainname, "nano.%u", getpid());
++#endif
+ 	} else
+ 		plainname = copy_of(filename);
+ 
+@@ -426,6 +442,11 @@
  		footwin = newwin(bottomrows, COLS, LINES - bottomrows, 0);
  	}
  
@@ -225,7 +246,7 @@
  	/* In case the terminal shrunk, make sure the status line is clear. */
  	wnoutrefresh(footwin);
  
-@@ -816,6 +831,7 @@
+@@ -816,6 +837,7 @@
  	control_C_was_pressed = TRUE;
  }
  
@@ -233,7 +254,7 @@
  /* Make ^C interrupt a system call and set a flag. */
  void install_handler_for_Ctrl_C(void)
  {
-@@ -834,6 +850,7 @@
+@@ -834,6 +856,7 @@
  	sigaction(SIGINT, &oldaction, NULL);
  	disable_kb_interrupt();
  }
@@ -241,7 +262,7 @@
  
  #ifndef NANO_TINY
  /* Reconnect standard input to the tty, and store its state. */
-@@ -904,6 +921,7 @@
+@@ -904,6 +927,7 @@
  }
  #endif /* !NANO_TINY */
  
@@ -249,7 +270,7 @@
  /* Register five more signal handlers. */
  void set_up_signal_handlers(void)
  {
-@@ -953,6 +971,7 @@
+@@ -953,6 +977,7 @@
  {
  	die(_("Received SIGHUP or SIGTERM\n"));
  }
@@ -257,7 +278,7 @@
  
  #if !defined(NANO_TINY) && !defined(DEBUG)
  /* Handler for SIGSEGV (segfault) and SIGABRT (abort). */
-@@ -1219,6 +1238,10 @@
+@@ -1219,6 +1244,10 @@
   * control characters. */
  void terminal_init(void)
  {
@@ -268,7 +289,7 @@
  	raw();
  	nonl();
  	noecho();
-@@ -1229,6 +1252,7 @@
+@@ -1229,6 +1258,7 @@
  		enable_flow_control();
  
  	disable_kb_interrupt();
@@ -276,7 +297,7 @@
  
  #ifndef NANO_TINY
  	/* Tell the terminal to enable bracketed pastes. */
-@@ -1840,7 +1864,9 @@
+@@ -1840,7 +1870,9 @@
  #endif
  
  	/* Back up the terminal settings so that they can be restored. */
@@ -286,7 +307,16 @@
  
  #if defined(F_GETFL) && defined(F_SETFL)
  	/* Get the state of standard input and ensure it uses blocking mode. */
-@@ -2154,12 +2180,21 @@
+@@ -1854,7 +1886,7 @@
+ 	 * need to use the multibyte functions for text processing. */
+ 	if (setlocale(LC_ALL, "") && strcmp(nl_langinfo(CODESET), "UTF-8") == 0)
+ 		using_utf8 = TRUE;
+-#else
++#elif !defined(MINIK_EDITOR)
+ 	setlocale(LC_ALL, "");
+ #endif
+ 
+@@ -2154,12 +2186,21 @@
  		die(_("Standard output is not a terminal\n"));
  
  	/* Curses needs TERM; if it is unset, try falling back to a VT220. */
@@ -309,7 +339,7 @@
  
  #ifdef ENABLE_COLOR
  	/* If the terminal can do colors, tell ncurses to switch them on. */
-@@ -2435,7 +2470,9 @@
+@@ -2435,7 +2476,9 @@
  #endif
  	editwincols = COLS - sidebar;
  
@@ -319,7 +349,7 @@
  
  #ifdef ENABLE_MOUSE
  	/* Initialize mouse support. */
-@@ -2499,7 +2536,9 @@
+@@ -2499,7 +2542,9 @@
  	operatorplus  = get_keycode("kpADD", ERR);
  
  	/* Disable the type-ahead checking that ncurses normally does. */
@@ -331,7 +361,7 @@
  	/* Tell ncurses to pass the Esc key quickly. */
 --- a/src/files.c
 +++ b/src/files.c
-@@ -29,7 +29,9 @@
+@@ -29,9 +29,15 @@
  #endif
  #include <string.h>
  #include <unistd.h>
@@ -339,24 +369,39 @@
  #include <sys/wait.h>
 +#endif
  
++#ifdef MINIK_EDITOR
++#define RW_FOR_ALL  0666
++#else
  #define RW_FOR_ALL  (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH)
++#endif
  
-@@ -403,8 +405,14 @@
- 	if (*filename && stat(filename, &fileinfo) == 0) {
- 		if (S_ISDIR(fileinfo.st_mode)) {
+ #ifndef HAVE_FSYNC
+ # define fsync(...)  0
+@@ -365,8 +371,10 @@
+ 			statusline(ALERT, _("Path '%s': %s"), parentdir, strerror(errno));
+ 	} else if (!S_ISDIR(parentinfo.st_mode))
+ 		statusline(ALERT, _("Path '%s' is not a directory"), parentdir);
++#ifndef MINIK_EDITOR
+ 	else if (access(parentdir, X_OK) < 0)
+ 		statusline(ALERT, _("Path '%s' is not accessible"), parentdir);
++#endif
+ #ifndef NANO_TINY
+ 	else if (ISSET(LOCKING) && !ISSET(VIEW_MODE) && access(parentdir, W_OK) < 0)
+ 		statusline(MILD, _("Directory '%s' is not writable"), parentdir);
+@@ -405,6 +413,12 @@
  			statusline(ALERT, _("'%s' is a directory"), filename);
-+			return FALSE;
-+		}
+ 			return FALSE;
+ 		}
 +#ifdef MINIK_EDITOR
 +		if (!S_ISREG(fileinfo.st_mode)) {
 +			statusline(ALERT, _("'%s' is not a regular Minik file"), filename);
- 			return FALSE;
- 		}
++			return FALSE;
++		}
 +#else
  		if (S_ISCHR(fileinfo.st_mode) || S_ISBLK(fileinfo.st_mode)) {
  			statusline(ALERT, _("'%s' is a device file"), filename);
  			return FALSE;
-@@ -418,6 +426,7 @@
+@@ -418,6 +432,7 @@
  		if (new_one && !(fileinfo.st_mode & (S_IWUSR|S_IWGRP|S_IWOTH)) && geteuid() == ROOT_UID)
  			statusline(ALERT, _("'%s' is meant to be read-only"), filename);
  #endif
@@ -364,7 +409,7 @@
  	} else if (*filename && filename[strlen(filename) - 1] == '/') {
  		statusline(ALERT, _("'%s' is an invalid filename"), filename);
  		return FALSE;
-@@ -452,11 +461,15 @@
+@@ -452,11 +467,15 @@
  
  	/* If we've successfully opened an existing file, read it in. */
  	if (descriptor > 0) {
@@ -380,7 +425,55 @@
  	}
  
  	/* For a new buffer, store filename and put cursor at start of buffer. */
-@@ -825,6 +838,12 @@
+@@ -655,8 +674,10 @@
+ 		/* The current value we read from the file, either a byte or EOF. */
+ 	int errornumber;
+ 		/* The error code, in case an error occurred during reading. */
++#ifndef MINIK_EDITOR
+ 	bool writable = TRUE;
+ 		/* Whether the file is writable (in case we care). */
++#endif
+ #ifndef NANO_TINY
+ 	format_type format = NIX_FILE;
+ 		/* The type of line ending the file uses: Unix or DOS. */
+@@ -751,7 +772,11 @@
+ #endif
+ 
+ 	/* If there was a real error during the reading, let the user know. */
++#ifdef MINIK_EDITOR
++	if (ferror(stream))
++#else
+ 	if (ferror(stream) && errornumber != EINTR && errornumber != 0)
++#endif
+ 		statusline(ALERT, "%s", strerror(errornumber));
+ 
+ 	if (control_C_was_pressed)
+@@ -759,8 +784,10 @@
+ 
+ 	fclose(stream);
+ 
++#ifndef MINIK_EDITOR
+ 	if (fd > 0 && !undoable && !ISSET(VIEW_MODE))
+ 		writable = (access(filename, W_OK) == 0);
++#endif
+ 
+ 	/* If the file ended with a newline, or it was entirely empty, make the
+ 	 * last line blank.  Otherwise, put the last read data in. */
+@@ -779,9 +806,12 @@
+ 	/* Set the desired x position at the end of what was inserted. */
+ 	openfile->placewewant = xplustabs();
+ 
++#ifndef MINIK_EDITOR
+ 	if (!writable)
+ 		statusline(ALERT, _("File '%s' is unwritable"), filename);
+-	else if ((ISSET(ZERO) || ISSET(MINIBAR)) && !(we_are_running && undoable))
++	else
++#endif
++	if ((ISSET(ZERO) || ISSET(MINIBAR)) && !(we_are_running && undoable))
+ 		;  /* No blurb for new buffers with --zero or --mini. */
+ #ifndef NANO_TINY
+ 	else if (format == DOS_FILE)
+@@ -825,6 +855,12 @@
  	int fd;
  
  	if (stat(filename, &fileinfo) < 0) {
@@ -393,7 +486,19 @@
  		if (new_one) {
  			statusline(REMARK, _("New File"));
  			return 0;
-@@ -1398,6 +1417,7 @@
+@@ -851,9 +887,11 @@
+ #endif
+ 
+ 	if (fd < 0) {
++#ifndef MINIK_EDITOR
+ 		if (errno == EINTR || errno == 0)
+ 			statusline(ALERT, _("Interrupted"));
+ 		else
++#endif
+ 			statusline(ALERT, _("Error reading %s: %s"), filename, strerror(errno));
+ 	} else {
+ 		/* The file is A-OK.  Associate a stream with it. */
+@@ -1398,6 +1436,7 @@
  /* Create, safely, a temporary file in the standard temp directory.
   * On success, return the malloc()ed filename, plus the corresponding
   * file stream opened in read-write mode.  On error, return NULL. */
@@ -401,7 +506,7 @@
  char *safe_tempfile(FILE **stream)
  {
  	const char *env_dir = getenv("TMPDIR");
-@@ -1439,6 +1459,7 @@
+@@ -1439,6 +1478,7 @@
  
  	return tempfile_name;
  }
@@ -409,7 +514,31 @@
  
  #ifdef ENABLE_OPERATINGDIR
  /* Change to the specified operating directory, when it's valid. */
-@@ -1888,6 +1909,14 @@
+@@ -1773,7 +1813,11 @@
+ 	/* When it's not a temporary file, this is where we open or create it.
+ 	 * For an emergency file, access is restricted to just the owner. */
+ 	if (thefile == NULL) {
++#ifdef MINIK_EDITOR
++		mode_t permissions = (normal ? RW_FOR_ALL : 0600);
++#else
+ 		mode_t permissions = (normal ? RW_FOR_ALL : S_IRUSR|S_IWUSR);
++#endif
+ 
+ #ifndef NANO_TINY
+ 		block_sigwinch(TRUE);
+@@ -1793,9 +1837,11 @@
+ 
+ 		/* If we couldn't open the file, give up. */
+ 		if (descriptor < 0) {
++#ifndef MINIK_EDITOR
+ 			if (errno == EINTR || errno == 0)
+ 				statusline(ALERT, _("Interrupted"));
+ 			else
++#endif
+ 				statusline(ALERT, _("Error writing %s: %s"), filename, strerror(errno));
+ #ifndef NANO_TINY
+ 			if (tempname)
+@@ -1888,6 +1934,14 @@
  		}
  #endif
  
@@ -424,6 +553,19 @@
  	if (fclose(thefile) == EOF) {
  		statusline(ALERT, _("Error writing %s: %s"), filename, strerror(errno));
  
+@@ -2198,8 +2252,12 @@
+ 			/* Complain if the file exists, the name hasn't changed,
+ 			 * and the old stat info doesn't match the current info. */
+ 			else if (name_exists && openfile->statinfo &&
++#ifdef MINIK_EDITOR
++						(openfile->statinfo->st_size != fileinfo.st_size ||
++#else
+ 						(openfile->statinfo->st_mtime < fileinfo.st_mtime ||
+ 						openfile->statinfo->st_dev != fileinfo.st_dev ||
++#endif
+ 						openfile->statinfo->st_ino != fileinfo.st_ino)) {
+ 
+ 				warn_and_briefly_pause(_("File on disk has changed"));
 --- a/src/winio.c
 +++ b/src/winio.c
 @@ -23,6 +23,9 @@
@@ -460,3 +602,14 @@
  #else
  		if (!the_window_resized)
  			input = wgetch(frame);
+@@ -2526,8 +2538,8 @@
+ 		statusline(ALERT, "Misplaced cursor -- please report a bug");
+ #endif
+ 
+-#ifdef _CURSES_H_
+-	wnoutrefresh(midwin);  /* Only needed for NetBSD curses. */
++#if defined(_CURSES_H_) || defined(MINIK_EDITOR)
++	wnoutrefresh(midwin);  /* Explicit staging for the Minik window backend. */
+ #endif
+ 
+ 	openfile->cursor_row = row;

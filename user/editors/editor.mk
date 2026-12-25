@@ -6,24 +6,26 @@ EDITOR_FLAGS := $(filter-out -Werror,$(MINIK_CFLAGS)) -Os \
 	-Werror=implicit-function-declaration -Werror=incompatible-pointer-types \
 	-Iuser/editors -Iuser/editors/include
 EDITOR_OBJECTS := $(addprefix $(EDITOR_DIR)/native/,$(addsuffix .o,$(EDITOR_SRCS)))
+EDITOR_HEADERS := $(wildcard user/c/include/*.h user/c/include/sys/*.h) \
+	user/editors/platform.h user/editors/include/curses.h
 EDITOR_INPUTS := $(wildcard user/editors/upstream/* user/editors/patches/*) \
 	user/editors/manifest.json user/editors/nano-config.h user/editors/prepare.py
 
-.PHONY: editor-sources c-editors check-editors-host
+.PHONY: editor-sources c-editors check-editors-host check-editors-guest
 editor-sources: $(EDITOR_DIR)/.sources-ready
 $(EDITOR_DIR)/.sources-ready: $(EDITOR_INPUTS)
 	python3 user/editors/prepare.py
 
-$(EDITOR_DIR)/native/%.o: $(EDITOR_DIR)/.sources-ready
+$(EDITOR_DIR)/native/%.o: $(EDITOR_DIR)/.sources-ready $(EDITOR_HEADERS) user/editors/editor.mk Makefile
 	mkdir -p $(EDITOR_DIR)/native
 	$(MINIK_CC) $(EDITOR_FLAGS) -DHAVE_CONFIG_H -I$(EDITOR_DIR)/nano-9.4 \
 		-c $(EDITOR_DIR)/nano-9.4/src/$*.c -o $@
 
-$(EDITOR_DIR)/native/window.o: user/editors/window.c user/editors/include/curses.h user/editors/platform.h
+$(EDITOR_DIR)/native/window.o: user/editors/window.c $(EDITOR_HEADERS) user/editors/editor.mk Makefile
 	mkdir -p $(EDITOR_DIR)/native
 	$(MINIK_CC) $(EDITOR_FLAGS) -c $< -o $@
 
-$(EDITOR_DIR)/native/platform.o: user/editors/platform.c user/editors/platform.h user/c/include/minik.h
+$(EDITOR_DIR)/native/platform.o: user/editors/platform.c $(EDITOR_HEADERS) user/editors/editor.mk Makefile
 	mkdir -p $(EDITOR_DIR)/native
 	$(MINIK_CC) $(EDITOR_FLAGS) -c $< -o $@
 
@@ -56,9 +58,16 @@ check-editors-host: editor-sources
 	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors/include -Iuser/editors \
 		-Wall -Wextra -Werror -c user/editors/window.c -o $(EDITOR_DIR)/host/window.o
 	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors -Wall -Wextra -Werror \
-		-c tools/editor-host-terminal.c -o $(EDITOR_DIR)/host/terminal.o
+		-idirafter user/c/include -c tools/editor-host-terminal.c -o $(EDITOR_DIR)/host/terminal.o
+	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors -Wall -Wextra -Werror \
+		-idirafter user/c/include -c user/editors/platform.c -o $(EDITOR_DIR)/host/platform.o
 	gcc -Wl,--gc-sections $(addprefix $(EDITOR_DIR)/host/,$(addsuffix .o,$(EDITOR_SRCS))) \
-		$(EDITOR_DIR)/host/window.o $(EDITOR_DIR)/host/terminal.o -o $(EDITOR_DIR)/host/nano
+		$(EDITOR_DIR)/host/window.o $(EDITOR_DIR)/host/platform.o \
+		$(EDITOR_DIR)/host/terminal.o -o $(EDITOR_DIR)/host/nano
 	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors -Os $(EDITOR_DIR)/kilo.c \
-		$(EDITOR_DIR)/host/terminal.o -o $(EDITOR_DIR)/host/kilo
-	python3 tools/test-editors-host.py
+		$(EDITOR_DIR)/host/platform.o $(EDITOR_DIR)/host/terminal.o -o $(EDITOR_DIR)/host/kilo
+	PYTHONPATH="$(EDITOR_DIR)/test-python:$(PYTHONPATH)" python3 tools/test-editors-host.py
+
+check-editors-guest: c-editors
+	@test -f build/minik.iso || { echo "Build the merged foundation ISO first" >&2; exit 1; }
+	PYTHONPATH="$(EDITOR_DIR)/test-python:$(PYTHONPATH)" python3 tools/editors-guest.py --cpus $(CPUS)

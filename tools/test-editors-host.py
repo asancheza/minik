@@ -8,27 +8,38 @@ import fcntl
 from pathlib import Path
 import os
 import pty
+import re
 import select
 import struct
 import subprocess
 import tempfile
 import termios
 import time
+import pyte
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 512 * 1024
 
 
 class Editor:
-    def __init__(self, name, path):
+    def __init__(self, name, path, emulate=True):
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        self.original_state = termios.tcgetattr(slave)
         self.process = subprocess.Popen(
             [str(ROOT / "build/editors/host" / name), str(path)],
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
         )
         os.close(slave)
         self.output = bytearray()
+        editor = self
+
+        class Screen(pyte.Screen):
+            def write_process_input(self, data):
+                os.write(editor.master, data.encode("ascii"))
+
+        self.screen = Screen(80, 24)
+        self.stream = pyte.ByteStream(self.screen) if emulate else None
 
     def drain(self, duration=0.3):
         deadline = time.monotonic() + duration
@@ -44,6 +55,8 @@ class Editor:
                 if not data:
                     break
                 self.output.extend(data)
+                if self.stream is not None:
+                    self.stream.feed(data)
                 if len(self.output) > LIMIT:
                     raise AssertionError("editor capture exceeded bounded limit")
         return bytes(self.output[start:])
@@ -74,12 +87,24 @@ def run():
                 screen = editor.drain()
                 assert b"alpha" in screen and b"beta" in screen, screen[-2000:]
                 assert b"\x1b[" in screen, "must render real ANSI screen"
+                if name == "kilo":
+                    editor.key(b"\x04")
+                    assert editor.process.poll() is None, "raw Ctrl-D is a byte, not EOF"
                 editor.key(b"X")
                 # Exercise upstream literal search and cancellation.
                 prompt = editor.key(b"\x06" if name == "kilo" else b"\x17")
                 assert b"Search" in prompt, prompt[-2000:]
-                editor.key(b"beta")
-                editor.key(b"\x1b" if name == "kilo" else b"\x03")
+                found = editor.key(b"beta\r")
+                positions = re.findall(rb"\x1b\[(\d+);(\d+)H", found)
+                expected_row = b"1" if name == "kilo" else b"3"
+                assert positions[-1] == (expected_row, b"1"), (name, positions[-1])
+                if name == "kilo":
+                    assert found.rsplit(b"\x1b[H", 1)[-1].startswith(b"beta")
+                editor.key(b"\x06" if name == "kilo" else b"\x17")
+                editor.key(b"missing")
+                cancelled = editor.key(b"\x1b" if name == "kilo" else b"\x03")
+                if name == "nano":
+                    assert b"Cancelled" in cancelled
                 # Move to first line, home, insert, then actual upstream save.
                 editor.key(b"\x1b[H")
                 editor.key(b"\x1b[A\x1b[H")
@@ -98,6 +123,33 @@ def run():
                 print(f"{name}: genuine render/search/cancel/navigation/save/quit passed")
             finally:
                 editor.close()
+            failure_path = Path(directory) / (name + "-save-failure")
+            editor = Editor(name, failure_path)
+            try:
+                editor.drain()
+                editor.key(b"X")
+                failure_path.mkdir()
+                if name == "kilo":
+                    failed = editor.key(b"\x13")
+                    assert b"Can't save" in failed and b"Is a directory" in failed
+                    for _ in range(4):
+                        editor.key(b"\x11")
+                else:
+                    editor.key(b"\x0f")
+                    failed = editor.key(b"\r")
+                    if b"Save file under DIFFERENT NAME?" in failed:
+                        failed = editor.key(b"y")
+                    if b"OVERWRITE?" in failed:
+                        failed = editor.key(b"y")
+                    assert b"directory" in failed, failed[-2000:]
+                    editor.key(b"\x03")
+                    editor.key(b"\x18")
+                    editor.key(b"n")
+                editor.finish()
+                assert failure_path.is_dir() and list(failure_path.iterdir()) == []
+                print(f"{name}: real failed save does not claim success or mutate directory")
+            finally:
+                editor.close()
             # Cancel a modified buffer without writing anything to disk.
             editor = Editor(name, path)
             try:
@@ -113,6 +165,15 @@ def run():
                 editor.finish()
                 assert path.read_bytes() == b"Xalpha\nbeta\n"
                 print(f"{name}: unsaved quit preserves original bytes")
+            finally:
+                editor.close()
+            editor = Editor(name, path, emulate=False)
+            try:
+                editor.drain(1)
+                assert editor.process.wait(timeout=3) == 1
+                assert b"terminal" in editor.output or b"screen" in editor.output
+                assert termios.tcgetattr(editor.master) == editor.original_state
+                print(f"{name}: missing DSR fails explicitly and restores actual terminal")
             finally:
                 editor.close()
 
