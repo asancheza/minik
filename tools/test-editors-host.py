@@ -22,9 +22,9 @@ LIMIT = 512 * 1024
 
 
 class Editor:
-    def __init__(self, name, path, emulate=True):
+    def __init__(self, name, path, emulate=True, columns=80, rows=24):
         self.master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         self.original_state = termios.tcgetattr(slave)
         self.process = subprocess.Popen(
             [str(ROOT / "build/editors/host" / name), str(path)],
@@ -39,7 +39,7 @@ class Editor:
             def write_process_input(self, data):
                 os.write(editor.master, data.encode("ascii"))
 
-        self.screen = Screen(80, 24)
+        self.screen = Screen(columns, rows)
         self.stream = pyte.ByteStream(self.screen) if emulate else None
 
     def drain(self, duration=0.3):
@@ -80,6 +80,23 @@ class Editor:
 
 def run():
     with tempfile.TemporaryDirectory(prefix="minik-editor-host-") as directory:
+        for columns, rows in ((172, 62), (300, 60), (20, 5)):
+            path = Path(directory) / f"nano-{columns}-{rows}.txt"
+            editor = Editor("nano", path, columns=columns, rows=rows)
+            try:
+                editor.drain()
+                assert editor.process.poll() is None, bytes(editor.output[-2000:])
+                editor.key(b"wide terminal")
+                assert "wide terminal" in "\n".join(editor.screen.display)
+                editor.key(b"\x0f")
+                assert b"Wrote" in editor.key(b"\r"), bytes(editor.output[-2000:])
+                editor.key(b"\x18")
+                editor.finish()
+                assert path.read_bytes() == b"wide terminal\n"
+                assert editor.screen.cursor.x < columns and editor.screen.cursor.y < rows
+                print(f"nano: real {columns}x{rows} DSR, render, save and quit passed")
+            finally:
+                editor.close()
         for name in ("kilo", "nano"):
             path = Path(directory) / (name + ".txt")
             path.write_bytes(b"alpha\nbeta\n")

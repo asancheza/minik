@@ -37,9 +37,12 @@ Both fit the existing 256 KiB signed-artifact cap without transport changes.
 The build checks ELF machine/type, absence of dynamic loading, writable-executable
 segments, and the 512-owned-frame budget. The shared allocator caps retained
 heap pages at 384 (1.5 MiB). This is a cap, not a measured editing working set.
-The window backend has a 23,040-byte static staged grid, at most four allocated
-windows, and a 512-byte bounded formatting buffer; it never allocates a full
-screen transcript. Screens must be 20..120 columns and 5..48 rows.
+The window backend dynamically allocates its staged grid and at most four
+windows within the unchanged heap and process budgets. A 256-byte rendering
+buffer splits arbitrarily wide attribute runs without a variable-size stack
+allocation. Real DSR dimensions require at least 20 columns and 5 rows; the
+former 120-column/48-row maximum is removed. Oversized grids fail explicitly
+when memory cannot be allocated, rather than inventing or clipping dimensions.
 
 The build requires the common C runtime, native terminal 198/200/201, and real
 truncate/sync 232/233. No Linux libc, dynamic interpreter, guest compiler, POSIX

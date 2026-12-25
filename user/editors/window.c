@@ -7,8 +7,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#define MAX_ROWS 48
-#define MAX_COLS 120
 #define MAX_WINDOWS 4
 #define SUPPORTED_ATTRIBUTES (A_BOLD | A_REVERSE | A_UNDERLINE | A_DIM)
 struct cell { unsigned char byte; unsigned short attr; };
@@ -22,7 +20,7 @@ int LINES, COLS;
 WINDOW *stdscr;
 static WINDOW physical_screen;
 WINDOW *curscr = &physical_screen;
-static struct cell screen[MAX_ROWS * MAX_COLS];
+static struct cell *screen;
 static WINDOW *windows[MAX_WINDOWS];
 static bool ended = true;
 static int cursor_y, cursor_x, cursor_visible = 1, pushed = ERR;
@@ -64,16 +62,16 @@ WINDOW *initscr(void) {
     if (stdscr) return stdscr;
     if (editor_terminal_enter() < 0) return NULL;
     if (editor_terminal_size(&LINES, &COLS) < 0) goto failed;
-    if (LINES < 5 || LINES > MAX_ROWS || COLS < 20 || COLS > MAX_COLS) {
-        failure(EOVERFLOW);
-        goto failed;
-    }
+    screen = calloc((size_t)LINES * COLS, sizeof(*screen));
+    if (!screen) goto failed;
     stdscr = newwin(LINES, COLS, 0, 0);
     if (!stdscr) goto failed;
     ended = false;
     wnoutrefresh(stdscr);
     return stdscr;
 failed:
+    free(screen);
+    screen = NULL;
     editor_terminal_leave();
     return NULL;
 }
@@ -226,7 +224,7 @@ int wnoutrefresh(WINDOW *win) {
 }
 int doupdate(void) {
     if (ended) return failure(ENOTTY);
-    char position[32], run[MAX_COLS];
+    char position[32], run[256];
     for (int y = 0; y < LINES; ++y) {
         int size = snprintf(position, sizeof(position), "\x1b[%d;1H", y + 1);
         if (editor_write_all(1, position, size) < 0) return ERR;
@@ -236,7 +234,8 @@ int doupdate(void) {
             do {
                 run[count++] = screen[y * COLS + x].byte;
                 ++x;
-            } while (x < COLS && screen[y * COLS + x].attr == attr);
+            } while (x < COLS && (size_t)count < sizeof(run) &&
+                     screen[y * COLS + x].attr == attr);
             size = snprintf(position, sizeof(position), "\x1b[0%s%s%s%sm",
                 attr & A_BOLD ? ";1" : "", attr & A_DIM ? ";2" : "",
                 attr & A_UNDERLINE ? ";4" : "", attr & A_REVERSE ? ";7" : "");

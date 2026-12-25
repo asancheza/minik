@@ -92,7 +92,7 @@ int editor_terminal_size(int *rows, int *cols) {
     }
     if (editor_write_all(1, restore, (size_t)size) < 0) return -1;
     if (result < 0) { errno = error; return -1; }
-    if (*rows < 5 || *rows > 48 || *cols < 20 || *cols > 120) {
+    if (*rows < 5 || *cols < 20) {
         errno = EOVERFLOW;
         return -1;
     }

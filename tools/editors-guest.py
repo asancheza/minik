@@ -19,7 +19,7 @@ CAPTURE_LIMIT = 512 * 1024
 
 
 class Terminal(Minik):
-    def __init__(self, **kwargs):
+    def __init__(self, columns=80, rows=24, **kwargs):
         super().__init__(**kwargs)
         guest = self
 
@@ -29,7 +29,7 @@ class Terminal(Minik):
                 # cursor/grid state, not a scripted fake editor transcript.
                 guest.send(data.encode("ascii"))
 
-        self.screen = Screen(80, 24)
+        self.screen = Screen(columns, rows)
         self.stream = pyte.ByteStream(self.screen)
 
     def send(self, data):
