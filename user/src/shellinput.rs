@@ -70,6 +70,12 @@ pub struct History {
     draft: Line,
 }
 
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl History {
     pub const fn new() -> Self {
         Self {
@@ -136,6 +142,12 @@ impl Variable {
 
 pub struct Variables {
     entries: [Variable; VARIABLES],
+}
+
+impl Default for Variables {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn name_valid(name: &str) -> bool {
