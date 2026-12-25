@@ -64,6 +64,9 @@ function selectTab(selected, focus) {
     tab.tabIndex = active ? 0 : -1;
     document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
   }
+  if (selected.closest(".app-view-tabs")) {
+    history.replaceState(null, "", `#${selected.getAttribute("aria-controls")}`);
+  }
   if (focus) selected.focus();
 }
 tabs.forEach((tab, index) => {
