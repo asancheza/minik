@@ -216,37 +216,40 @@ Only the focused browser receives the real PS/2 US-layout keyboard:
 |---|---|
 | Ctrl-L | Clear and focus the URL entry; type an absolute HTTP(S) URL |
 | Enter / Backspace / Escape while editing | Fetch / delete last byte / cancel editing |
-| Up/Down or k/j | Select and reveal an actual supported link |
-| Enter outside URL editing | Fetch the selected link |
+| Up/Down or k/j | Select and reveal an actual link or script-bearing button |
+| Enter outside URL editing / page click | Activate the selected / hit-tested DOM element |
 | b or Backspace outside URL editing | Re-fetch the previous page and restore its scroll/selection |
 | r | Re-fetch the current page without adding history |
-| PageUp/PageDown; u/d | Scroll one 16-row page; one line |
+| PageUp/PageDown; u/d | Scroll one actual pixel viewport; 18 pixels |
 | F6 / mouse click | Cycle / select desktop focus |
 | F10 from any focus | Close the entire desktop, after any active fetch returns |
 
 An optional initial URL also works: `/data/minikwm browser http://HOST/PATH`.
 An empty initial view accepts typing immediately. Escape cancels URL entry,
 not the browser; use F10 to close. URL entry is append/backspace only, not a
-general text editor. It displays the tail of long addresses; the selected-link
-label is clipped with `...`, but navigation retains the full bounded URL.
+general text editor. It displays the tail of long addresses, but navigation
+retains the full bounded URL.
 Enter without a selected link and reload without a page do nothing; neither
 leaves a false loading indicator. History-full navigation is rejected before
 showing loading or issuing a request.
 
-The browser reuses `minik_user::http::Client` and
-`minik_user::html::{Output, render_to}`, including real DNS/TCP, verified TLS,
+The browser reuses `minik_user::http::Client`, `Url::resolve` and the existing
+HTML entity decoder, including real DNS/TCP, verified TLS,
 redirect resolution and HTTPS-to-HTTP downgrade rejection. Redirects update the
-address to the actual final URL. HTML becomes readable 76-column ASCII text,
-with numbered selectable link rows, highlight, visible HTTP status, viewport
-position and history depth. Script/style/head/comment contents are omitted;
-non-ASCII/control bytes use the existing visible escapes, not terminal commands.
-Unsupported URL schemes are visibly unresolved and are not selectable.
+address to the actual final URL. The graphical page now uses our own structured
+DOM/parser, CSS cascade, box layout, paint list and source-parsed JavaScript
+interpreter in `apps/src/engine/`. Head/style/script/comment contents are not
+rendered as text. Inline scripts execute and can change real page pixels.
+The separate serial `browse` text renderer and its escapes remain unchanged.
+Graphical text is printable ASCII (non-ASCII/control bytes become `?`, whitespace
+is safe); it never injects terminal commands. Non-HTTP links are not selectable.
 
 The fixed budgets are **256 KiB buffered HTTP body**, **4 KiB HTTP headers**,
-**1024 rendered lines**, **64 selectable links**, **1100-byte URL storage**
+**512 DOM nodes**, **128 CSS rules**, **2048 paint operations**, **96 KiB shared
+page/source/string arena**, **64 interactive elements**, **1100-byte URL storage**
 (the existing URL parser additionally limits host to 253 and target to 768
 bytes), and **16 previous pages**. Rendered-line/link overflow displays
-`TRUNCATED`; HTTP body/header/budget overflow is an error, not a partial success.
+`PAGE ERROR`/`TRUNCATED`; HTTP body/header/budget overflow is an error, not a partial success.
 Full history refuses navigation without silently discarding old entries.
 Back and reload fetch real content again; there is no cache or offline history.
 Transport, TLS, malformed/truncated response, unsupported encoding/type and
@@ -261,20 +264,91 @@ dragging or close requests; there is no cancellable background loader.
 Existing network per-operation timeouts and receive/read budgets apply, not
 a new total wall-clock deadline. Queued input may arrive afterward; PS/2 loss
 resets modifiers and shows a retry diagnostic. Do not type ahead during loading.
-This is a minimal text renderer, not full HTML/CSS layout: no JavaScript, CSS,
-images, forms, login, downloads, tabs, resizing, Unicode font or general GUI
-IPC. Explicit non-text MIME types are rejected. Missing MIME is interpreted
-as an HTML fragment; `text/plain` uses the same bounded ASCII text machinery
-without interpreting tags or entities.
+Explicit non-text MIME types are rejected. Missing MIME is interpreted as an
+HTML fragment; `text/plain` becomes a preformatted DOM node without interpreting
+tags or entities. A DOM parse/budget failure shows the partial page with an
+explicit page error; transport failures preserve the previous page.
+
+### Own engine features and compatibility limits
+
+HTML supports nested block and inline elements, headings, paragraphs, sections,
+lists, links, buttons, `br`, `pre`, IDs/classes, quoted/unquoted attributes,
+entities, inline style and style blocks. Common repeated `p`/`li` tags close
+implicitly. This is not the HTML5 tree-reconstruction algorithm: no table
+layout, forms, images/media, Unicode shaping, accessibility tree or iframe.
+
+CSS supports tag/universal/ID/class compound selectors, descendant selectors
+and comma groups. Cascade is per property, specificity then source order;
+inline declarations and `!important` have explicit priority. Color and font
+size inherit. Supported properties: display (`none`, `block`, `inline`), color,
+background(-color), font-size, integer pixel width/height, margin/padding
+shorthands and four edges, solid border/width/color. Colors are #RGB/#RRGGBB
+and a small named palette. Layout is a simplified border-box block flow with
+word-wrapped inline text and bounded inline decorated boxes, not full CSS
+inline formatting/margin collapsing. No percentages, flex/grid, floats,
+positioning, transforms, media queries, pseudo-selectors, font families or
+animations. Unsupported/invalid CSS declarations are ignored and counted in
+the visible `CSS IGNORED` compatibility diagnostic.
+
+JavaScript source is lexed and fully parsed into an AST before each script's
+first effect; syntax failures cannot execute a valid prefix. It supports
+integer/string/boolean/null/undefined literals, variables (`let`/`const`/`var`),
+lexical blocks, function declarations/expressions with captured environments,
+calls/parameters/return, if/else, while/for, assignments/+=/-=, postfix ++/--,
+arithmetic, comparisons, strict equality, boolean short-circuiting and
+string concatenation. Numbers are checked signed 32-bit integers; overflow,
+division by zero and nonintegral division are errors, not fake JS results.
+No floating point, arrays/objects, prototypes, classes, arrow functions,
+exceptions, async/promises/modules, coercive equality, general automatic
+semicolon insertion, declaration hoisting/TDZ or per-iteration closure bindings.
+
+The DOM surface is document.body/getElementById/querySelector/createElement,
+element textContent/id/className/tagName/style, appendChild, onclick and
+addEventListener('click', function). Style mutation supports the listed
+properties, including camelCase backgroundColor/fontSize/borderColor.
+Text replacement detaches old children; creation/append and callback execution
+are actual DOM operations followed by recomputation/layout/paint. Callbacks
+receive the target element, not a standard browser Event object. No event
+bubbling, preventDefault, `this`, innerHTML, timers, cookies/storage, fetch/XHR,
+network/system/filesystem APIs, canvas/WebGL/WebGPU, modern frameworks or
+Safari/Chromium compatibility. External stylesheet/script URLs are **not
+fetched** and explicitly counted as `EXTERNAL NOT LOADED`; inline source is
+the supported path. TLS/network privileges are never exposed to page scripts.
+
+Each script/event has 20,000 interpreter operations and 32 parser/execution
+nesting levels, with 2048 AST nodes, 128 bindings, 128 persistent scope records
+and 1024-byte intermediate strings. AST/bindings/scopes/string arena persist
+until navigation so closures remain valid; repeated mutations/calls can exhaust
+them and report an error. There is no garbage collector. Parse/runtime/API
+errors and exhausted budgets stop execution and appear as `JS ERROR` in the
+actual framebuffer; earlier runtime effects are retained, not rolled back.
+
+`Engine::layout(width, Metrics { advance, height })` accepts shared
+`fn(u16)->i32` font metrics. Paint records expose pixel bounds, color, string
+span, requested font size and interactive node. The adapter derives its viewport
+from `Rect` and clips both horizontal scanline and vertical viewport; scrolling
+and hit testing use the same document-pixel coordinates. This isolated layer's
+adapter scales the existing mono glyphs; integration with the UI atlas should
+replace the metric functions and text primitive together, not just change the
+font while retaining old wrapping. Call `Browser::viewport(Rect)` before first
+load and on size changes; title/client offsets remain the current WM's 28px.
 
 Large desktop/grid initialization is kept in non-inlined helpers so its
 temporary stack storage is not reserved throughout nested HTTP/TLS calls on
 the existing 64 KiB user stack. Terminal grid storage and behavior are unchanged.
-Browser storage and the reused HTTP client allocate fixed process-owned
+All large DOM/paint/AST/string arrays are initialized directly in process-owned
+page arenas, not as nested stack temporaries. Browser storage and the reused HTTP client allocate fixed process-owned
 pages once and reuse them across navigation. Existing process exit/fault/kill
 reclamation retires those pages and the original display lease; no new kernel
 calls, networking/TLS implementation, virtual-console membership or lifecycle
 rules are introduced.
+Resolved URLs are not duplicated in a 64x1100-byte arena: activation resolves
+the original DOM href with the existing URL helper, saving 18 owned pages.
+String-literal/intermediate/style scratch is kept in non-inlined helpers; the
+native recursive evaluation frame was reduced from 1144 to 232 bytes after a
+real 64 KiB-stack recursion failure. The fixed 32-level guard now reports an
+error in native pixels without terminating the process. No stack/quota increase
+was made.
 
 ### Offline native browser proof
 
@@ -284,6 +358,7 @@ Use the cached image, a separate ISO and new private disks only:
 docker run --rm --pull=never --network none -e CARGO_BUILD_JOBS=2 \
   -v "$PWD:/work" minik-storage-dev bash -c '
     cargo test --offline -p minik-apps --lib &&
+    python3 tools/test-tls-roots.py &&
     python3 tools/test-browser-text.py &&
     python3 tools/test-graphical-console.py &&
     python3 tools/test-shell-terminal.py &&
@@ -299,7 +374,9 @@ docker run --rm --pull=never --network none -e CARGO_BUILD_JOBS=2 \
 
 Repeat with `--cpus 4`. The fixture uses actual HTTP/TLS sockets inside the
 externally disconnected container and QEMU's RTL8139/user networking.
-`--tls-test` generates a disposable CA in this checkout, builds a **separate**
+`--tls-test` generates a disposable CA in this checkout, appends it to the
+complete pinned production roots (never substitutes a smaller trust bundle),
+builds a **separate**
 test-trust ISO/app under `build/browser-tls*` and `target/browser-tls`, and checks
 that the original ISO's hash is unchanged. Test trust is never production trust.
 All URL/link/back/scroll actions are genuine QMP-to-i8042 PS/2 events.
@@ -307,10 +384,24 @@ The harness compares exact font pixels and highlight colors in unmodified QEMU
 framebuffer captures, not merely UART trace markers; checks server request
 paths, focus isolation, reload/refetch, actual 404 bodies, malformed/truncated
 and oversized responses, unsupported encoding/type/URL, redirect loops,
-rendered-line/link/history caps, TLS expiry and downgrade rejection, slow
+DOM/link/history caps, TLS expiry and downgrade rejection, slow
 loading, back viewport restoration, kill/reopen and exact free-page/process recovery. `format.log`,
 `serial.log`, `requests.json`, `evidence.json`, packet capture and PPM/PNG
 screenshots remain under the reported private evidence directories.
+The current harness dispatches to `tools/native_engine.py` and additionally
+proves nested CSS background/border pixels, per-property specificity, JavaScript
+arithmetic/functions/loops, DOM creation, keyboard and mouse callback text/style
+mutation pixels, malformed-source nonexecution and infinite-loop diagnostics.
+
+At base `2b1947bdfe6b28e91313259744e4532fb074466e`, the completed own-engine
+layer measured **405/512 owned pages, 107 pages headroom**, in both ready and
+HTTP/TLS-loaded/layout states, using syscall **193** for the actual MinikWM PID.
+Syscall 195 is aggregate memory and must not be reported as per-process quota.
+The adapter logs PID, source=193, current/peak observed owned pages and headroom.
+Native 2/4-CPU 128 MiB proofs include exact free-page recovery; the 4-CPU
+complete-roots+test-CA TLS proof recovered 28327 -> 28327 free pages.
+These are this isolated layer's measurements, not proof that a later combined
+UI/font/wallpaper layer fits; measure that executable separately.
 
 Existing `tools/minikwm.py`, `tools/graphical-terminal.py`, `tools/network.py`
 and `tools/commands.py` remain applicable regressions; set

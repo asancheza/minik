@@ -1,0 +1,299 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub struct Metrics {
+    pub advance: fn(u16) -> i32,
+    pub height: fn(u16) -> i32,
+}
+#[derive(Clone, Copy)]
+struct Flow {
+    x: i32,
+    y: i32,
+    left: i32,
+    right: i32,
+    line: i32,
+    space: bool,
+}
+impl Flow {
+    fn newline(&mut self) {
+        self.y += self.line;
+        self.x = self.left;
+        self.line = 0;
+        self.space = false;
+    }
+}
+impl Engine<'_> {
+    fn paint(&mut self, p: Paint) -> Result<usize, Error> {
+        if self.paint_count == self.paints.len() {
+            return Err(Error::Paint);
+        }
+        let i = self.paint_count;
+        self.paints[i] = p;
+        self.paint_count += 1;
+        Ok(i)
+    }
+    pub fn layout(&mut self, width: i32, metrics: Metrics) -> Result<(), Error> {
+        self.paint_count = 0;
+        self.compute();
+        let mut flow = Flow {
+            x: 0,
+            y: 0,
+            left: 0,
+            right: width.clamp(16, 16384),
+            line: 0,
+            space: false,
+        };
+        self.layout_node(0, &mut flow, metrics, NONE, 0)?;
+        self.height = (flow.y + flow.line).min(1_000_000);
+        Ok(())
+    }
+    fn layout_node(
+        &mut self,
+        id: u16,
+        flow: &mut Flow,
+        m: Metrics,
+        interactive: u16,
+        depth: usize,
+    ) -> Result<(), Error> {
+        if depth >= 32 {
+            return Err(Error::Depth);
+        }
+        let node = self.nodes[id as usize];
+        let s = node.style;
+        if s.display == 0 {
+            return Ok(());
+        }
+        let interactive = if node.href.len > 0
+            || node.handler.len > 0
+            || node.callback != NONE
+            || self.text(node.tag) == "button"
+        {
+            id
+        } else {
+            interactive
+        };
+        if node.tag.len == 0 {
+            self.layout_text(id, node.text, flow, m, interactive)?;
+            return Ok(());
+        }
+        if self.text(node.tag) == "br" {
+            flow.line = flow.line.max((m.height)(s.font as u16));
+            flow.newline();
+            return Ok(());
+        }
+        let block = s.display == 2;
+        if !block
+            && s.border == 0
+            && s.padding == [0; 4]
+            && s.margin == [0; 4]
+            && s.width.is_none()
+            && s.height.is_none()
+            && s.background.is_none()
+        {
+            let start_x = flow.x;
+            let start_y = flow.y;
+            let mut child = node.first;
+            while child != NONE {
+                self.layout_node(child, flow, m, interactive, depth + 1)?;
+                child = self.nodes[child as usize].next;
+            }
+            self.nodes[id as usize].bounds = BoxRect {
+                x: if flow.y == start_y {
+                    start_x
+                } else {
+                    flow.left
+                },
+                y: start_y,
+                w: if flow.y == start_y {
+                    flow.x - start_x
+                } else {
+                    flow.right - flow.left
+                },
+                h: flow.y + flow.line - start_y,
+            };
+            return Ok(());
+        }
+        if block && flow.line > 0 {
+            flow.newline();
+        }
+        let start_x = if block { flow.left } else { flow.x };
+        let x = start_x + s.margin[3];
+        let y = flow.y + s.margin[0];
+        let border = s.border.min(64);
+        let natural = (flow.right - x - s.margin[1]).max(1);
+        let width = s.width.unwrap_or(natural).min(natural).max(1);
+        let outer_width = width.min(natural);
+        let content_left = x + border + s.padding[3];
+        let content_right = (x + outer_width - border - s.padding[1]).max(content_left + 1);
+        let bg = self.paint(Paint {
+            rect: BoxRect {
+                x,
+                y,
+                w: outer_width,
+                h: 0,
+            },
+            color: s.background.unwrap_or(0xffffff),
+            node: interactive,
+            ..Paint::EMPTY
+        })?;
+        // Inline backgrounds are painted only when requested; reserve then patch dimensions.
+        if s.background.is_none() {
+            self.paints[bg].rect.w = 0;
+        }
+        let mut inside = Flow {
+            x: content_left,
+            y: y + border + s.padding[0],
+            left: content_left,
+            right: content_right,
+            line: 0,
+            space: flow.space,
+        };
+        let mut child = node.first;
+        while child != NONE {
+            self.layout_node(child, &mut inside, m, interactive, depth + 1)?;
+            child = self.nodes[child as usize].next;
+        }
+        let height = s
+            .height
+            .unwrap_or(inside.y + inside.line - y + border + s.padding[2])
+            .max(border * 2 + s.padding[0] + s.padding[2]);
+        let used_width = if block || s.width.is_some() {
+            outer_width
+        } else {
+            (inside.x - x + border + s.padding[1])
+                .max(1)
+                .min(outer_width)
+        };
+        let rect = BoxRect {
+            x,
+            y,
+            w: used_width,
+            h: height,
+        };
+        self.nodes[id as usize].bounds = rect;
+        if s.background.is_some() {
+            self.paints[bg].rect = rect;
+        }
+        if border > 0 {
+            for r in [
+                BoxRect { h: border, ..rect },
+                BoxRect {
+                    y: y + height - border,
+                    h: border,
+                    ..rect
+                },
+                BoxRect { w: border, ..rect },
+                BoxRect {
+                    x: x + used_width - border,
+                    w: border,
+                    ..rect
+                },
+            ] {
+                self.paint(Paint {
+                    rect: r,
+                    color: s.border_color,
+                    node: interactive,
+                    ..Paint::EMPTY
+                })?;
+            }
+        }
+        if block {
+            flow.x = flow.left;
+            flow.y = y + height + s.margin[2];
+            flow.line = 0;
+            flow.space = false;
+        } else {
+            flow.x = x + used_width + s.margin[1];
+            flow.line = flow.line.max(height + s.margin[0] + s.margin[2]);
+            flow.space = inside.space;
+        }
+        Ok(())
+    }
+    fn layout_text(
+        &mut self,
+        id: u16,
+        span: Span,
+        flow: &mut Flow,
+        m: Metrics,
+        interactive: u16,
+    ) -> Result<(), Error> {
+        let font = self.nodes[id as usize].style.font as u16;
+        let advance = (m.advance)(font).max(1);
+        let height = (m.height)(font).max(1);
+        let mut ancestor = self.nodes[id as usize].parent;
+        let mut pre = false;
+        while ancestor != NONE {
+            if self.text(self.nodes[ancestor as usize].tag) == "pre" {
+                pre = true;
+                break;
+            }
+            ancestor = self.nodes[ancestor as usize].parent;
+        }
+        let mut at = 0usize;
+        while at < span.len as usize {
+            let b = self.strings[span.start as usize + at];
+            if b.is_ascii_whitespace() {
+                if pre {
+                    flow.line = flow.line.max(height);
+                    if b == b'\n' {
+                        flow.newline();
+                    } else if b != b'\r' {
+                        flow.x += advance * if b == b'\t' { 4 } else { 1 };
+                        if flow.x >= flow.right {
+                            flow.newline();
+                        }
+                    }
+                    at += 1;
+                    continue;
+                }
+                flow.space = flow.x > flow.left;
+                at += 1;
+                continue;
+            }
+            let start = at;
+            while at < span.len as usize
+                && !self.strings[span.start as usize + at].is_ascii_whitespace()
+            {
+                at += 1;
+            }
+            let mut start = start;
+            let word_width = (at - start) as i32 * advance;
+            let gap = if flow.space { advance } else { 0 };
+            if flow.x > flow.left && flow.x + gap + word_width > flow.right {
+                flow.newline();
+            }
+            if flow.space {
+                flow.x += advance;
+                flow.space = false;
+            }
+            while start < at {
+                let fit = ((flow.right - flow.x) / advance).max(1) as usize;
+                let count = fit.min(at - start);
+                let text = Span {
+                    start: span.start + start as u32,
+                    len: count as u32,
+                };
+                let rect = BoxRect {
+                    x: flow.x,
+                    y: flow.y,
+                    w: count as i32 * advance,
+                    h: height,
+                };
+                self.paint(Paint {
+                    rect,
+                    color: self.nodes[id as usize].style.color,
+                    text,
+                    font: font as i32,
+                    node: interactive,
+                })?;
+                flow.x += rect.w;
+                flow.line = flow.line.max(height);
+                start += count;
+                if start < at {
+                    flow.newline();
+                }
+            }
+        }
+        Ok(())
+    }
+}

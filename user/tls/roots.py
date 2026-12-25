@@ -9,7 +9,7 @@ source = Path(sys.argv[1]).read_text()
 test_ca = os.environ.get("MINIK_TLS_TEST_CA")
 if test_ca:
     # Test builds are visibly distinct and never overwrite the production ISO.
-    source = Path(test_ca).read_text()
+    source += "\n" + Path(test_ca).read_text()
 certs = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", source, re.S)
 assert certs, "empty trust bundle"
 data = bytearray()

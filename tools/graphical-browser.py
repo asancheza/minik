@@ -100,6 +100,25 @@ class Handler(socketserver.BaseRequestHandler):
                     b'<p>Unsafe &#27;[2J label</p>' +
                     b"".join(f"<p>Scroll row {i:02}</p>".encode() for i in range(60)))
             routes = {
+                b"/engine": response(
+                    b"<style>body{background:#f4f7fb} .card{background:#e8eef8;padding:12px;border:2px solid #334466;margin:4px;width:420px}"
+                    b".card p{color:#315080}#result{color:#123456;font-size:14px;padding:4px}button{font-size:14px}"
+                    b"</style><div class='card'><h2>Own native web engine</h2>"
+                    b"<p id='result' style='color:#804020'>Waiting</p>"
+                    b"<button id='go'>Run DOM event</button><p><a href='/dir/next?x=1&amp;y=2'>Real relative link</a></p></div>"
+                    b"<script>let total=0;function sum(n){let i=0;while(i<n){total=total+i;i++;}return total;}"
+                    b"let result=sum(5);if(result===10){document.getElementById('result').textContent='Computed '+result;}"
+                    b"let p=document.createElement('p');p.textContent='Created by JavaScript';document.body.appendChild(p);"
+                    b"document.getElementById('go').addEventListener('click',function(target){total++;"
+                    b"document.getElementById('result').textContent='Clicked '+total;"
+                    b"document.getElementById('result').style.backgroundColor='#24a060';});</script>"
+                    + b"".join(f"<p>Native scroll {i:02}</p>".encode() for i in range(40)),
+                    extra=b"Content-Type: text/html\r\n"),
+                b"/engine-malformed": response(b"<p id='result'>Unchanged by bad JS</p><script>document.getElementById('result').textContent='wrong';let = ;</script>"),
+                b"/engine-loop": response(b"<h2>Budget preserved page</h2><script>while(true){}</script>"),
+                b"/engine-recursion": response(b"<p>Recursion kept page</p><script>function f(){return f();} f();</script>"),
+                b"/engine-css": response(b"<style>p{color:#123456}#specific{color:#ff0000}p{color:#0000ff;padding:10px}</style><p id='specific'>Specific cascade</p>"),
+                b"/engine-external": response(b"<link href='/not-loaded.css'><script src='/not-loaded.js'></script><p>External explicitly omitted</p>"),
                 b"/start": response(b"", b"302 Found", b"Location: /dir/home\r\n"),
                 b"/dir/home": response(home, extra=b"Content-Type: text/html\r\n"),
                 b"/dir/next?x=1&y=2": response(b"<h1>Relative native success</h1>"),
@@ -167,7 +186,8 @@ def matches(image, value, x, y, font, fg=(21, 52, 72), bg=(231, 238, 241)):
     return True
 
 
-def proof(args, root, iso, binary, server, tls=False, invalid=None):
+def legacy_text_proof(args, root, iso, binary, server, tls=False, invalid=None):
+    """Retained baseline pixel protocol; main runs the structured-engine proof."""
     blank, disk = root / "blank.img", root / "browser.img"
     provision(blank)
     guest = Minik(iso=iso, disk=blank, network=False, cpus=args.cpus)
@@ -382,6 +402,7 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
 
 
 def main():
+    from native_engine import proof
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iso", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

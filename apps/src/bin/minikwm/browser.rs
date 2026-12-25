@@ -1,145 +1,238 @@
-use core::fmt::Write;
-use minik_apps::browser::{View, HISTORY, LINES, LINKS, ROWS, URL, WIDTH};
-use minik_user::{self as os, buffer::Buffer, html::Output};
-
 use super::{Rect, Row};
+use core::fmt::Write;
+use minik_apps::{
+    browser::{HISTORY, LINKS, URL},
+    engine::{self, Engine, Metrics, NONE},
+    wm::glyph,
+};
+use minik_user::{self as os, buffer::Buffer};
 
 enum Error {
     Http(os::http::Error),
     Mime,
     Address,
 }
-
 impl From<os::http::Error> for Error {
-    fn from(error: os::http::Error) -> Self {
-        Self::Http(error)
+    fn from(e: os::http::Error) -> Self {
+        Self::Http(e)
     }
 }
-
 impl From<core::fmt::Error> for Error {
     fn from(_: core::fmt::Error) -> Self {
         Self::Http(os::http::Error::Limit)
     }
 }
-
 impl core::fmt::Display for Error {
-    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Http(error) => write!(out, "{}", error),
-            Self::Mime => out.write_str("unsupported Content-Type (need HTML or plain text)"),
-            Self::Address => out.write_str("URL entry full (1100 bytes); Backspace or Ctrl-L"),
+            Self::Http(e) => write!(f, "{}", e),
+            Self::Mime => f.write_str("unsupported Content-Type (need HTML or plain text)"),
+            Self::Address => f.write_str("URL entry full (1100 bytes); Backspace or Ctrl-L"),
         }
     }
 }
-
-fn pages(size: usize) -> Result<&'static mut [u8], os::http::Error> {
-    let pointer = os::allocate_pages(size.div_ceil(os::PAGE_SIZE))?;
-    // Exclusive process-owned pages, including the HTTP client's pages, retire at exit.
-    Ok(unsafe { core::slice::from_raw_parts_mut(pointer, size) })
-}
-
-struct Document {
-    text: &'static mut [u8],
-    urls: &'static mut [u8],
-    count: usize,
-    links: usize,
-    lengths: [usize; LINKS],
-    positions: [usize; LINKS],
-    omitted: bool,
-}
-
-impl Output for Document {
-    fn interactive(&self) -> bool {
-        true
-    }
-
-    fn line(&mut self, line: &str) {
-        if self.count == LINES {
-            self.omitted = true;
-            return;
+fn arena<T: Copy>(count: usize, empty: T) -> Result<&'static mut [T], os::http::Error> {
+    let bytes = core::mem::size_of::<T>() * count;
+    let pointer = os::allocate_pages(bytes.div_ceil(os::PAGE_SIZE))?.cast::<T>();
+    // Initialize before forming references, including enum/Option discriminants.
+    for i in 0..count {
+        unsafe {
+            pointer.add(i).write(empty);
         }
-        let row = &mut self.text[self.count * WIDTH..(self.count + 1) * WIDTH];
-        row.fill(b' ');
-        row[..line.len()].copy_from_slice(line.as_bytes());
-        self.count += 1;
     }
-
-    fn link(&mut self, url: &str) -> Option<usize> {
-        if self.links == LINKS || self.count == LINES {
-            self.omitted = true;
-            return None;
-        }
-        let i = self.links;
-        self.urls[i * URL..i * URL + url.len()].copy_from_slice(url.as_bytes());
-        self.lengths[i] = url.len();
-        self.positions[i] = self.count;
-        self.links += 1;
-        Some(self.links)
-    }
+    Ok(unsafe { core::slice::from_raw_parts_mut(pointer, count) })
 }
-
-impl Document {
-    fn url(&self, i: usize) -> &str {
-        core::str::from_utf8(&self.urls[i * URL..i * URL + self.lengths[i]])
-            .expect("validated ASCII URL")
-    }
+fn advance(font: u16) -> i32 {
+    6 * i32::from((font / 7).clamp(1, 4))
+}
+fn height(font: u16) -> i32 {
+    9 * i32::from((font / 7).clamp(1, 4))
+}
+pub fn metrics() -> Metrics {
+    Metrics { advance, height }
 }
 
 pub struct Browser {
     client: os::http::Client,
-    document: Document,
+    pub engine: Engine<'static>,
+    vm: engine::js::Vm<'static>,
+    link_lengths: [usize; LINKS],
+    link_nodes: [u16; LINKS],
+    links: usize,
+    selected: usize,
+    scroll: i32,
+    width: i32,
+    viewport_height: i32,
     history: &'static mut [u8],
     lengths: [usize; HISTORY],
-    scrolls: [usize; HISTORY],
+    scrolls: [i32; HISTORY],
     selections: [usize; HISTORY],
     depth: usize,
-    view: View,
     current: Buffer<URL>,
     address: Buffer<URL>,
     editing: bool,
     pub status: Buffer<256>,
     code: u16,
+    page_error: Option<engine::Error>,
+    peak_owned: u64,
 }
-
 impl Browser {
     pub fn new() -> Result<Self, os::http::Error> {
-        let mut browser = Self {
+        let mut b = Self {
             client: os::http::Client::new()?,
-            document: Document {
-                text: pages(LINES * WIDTH)?,
-                urls: pages(LINKS * URL)?,
-                count: 0,
-                links: 0,
-                lengths: [0; LINKS],
-                positions: [0; LINKS],
-                omitted: false,
-            },
-            history: pages(HISTORY * URL)?,
+            engine: Engine::new(
+                arena(engine::NODES, engine::Node::EMPTY)?,
+                arena(engine::RULES, engine::Rule::EMPTY)?,
+                arena(engine::PAINTS, engine::Paint::EMPTY)?,
+                arena(engine::STRINGS, 0u8)?,
+            ),
+            vm: engine::js::Vm::new(
+                arena(engine::js::ASTS, engine::js::Ast::EMPTY)?,
+                arena(engine::js::BINDINGS, engine::js::Binding::EMPTY)?,
+            ),
+            link_lengths: [0; LINKS],
+            link_nodes: [NONE; LINKS],
+            links: 0,
+            selected: 0,
+            scroll: 0,
+            width: 480,
+            viewport_height: 160,
+            history: arena(HISTORY * URL, 0u8)?,
             lengths: [0; HISTORY],
             scrolls: [0; HISTORY],
             selections: [0; HISTORY],
             depth: 0,
-            view: View::default(),
             current: Buffer::default(),
             address: Buffer::default(),
             editing: true,
             status: Buffer::default(),
             code: 0,
+            page_error: None,
+            peak_owned: 0,
         };
-        browser
-            .status
+        b.status
             .write_str("TYPE HTTP[S] URL THEN ENTER; CTRL-L: NEW URL")?;
-        Ok(browser)
+        b.memory_snapshot();
+        Ok(b)
     }
-
+    fn memory_snapshot(&mut self) {
+        let pid = unsafe { os::raw_syscall(os::SELF_PID, 0, 0, 0, 0) };
+        if pid <= 0 {
+            os::eprintln!("browser: self PID diagnostic failed: {}", pid);
+            return;
+        }
+        for index in 0..16 {
+            match os::runtime::process_info(index) {
+                Ok(Some(info)) if info.pid == pid as u64 => {
+                    self.peak_owned = self.peak_owned.max(info.owned_frames);
+                    os::println!(
+                        "browser: memory owned={} peak={} headroom={} default_cap=512 pid={} source=193",
+                        info.owned_frames,
+                        self.peak_owned,
+                        512u64.saturating_sub(self.peak_owned),
+                        info.pid
+                    );
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    os::eprintln!("browser: process memory diagnostic failed: {}", error);
+                    return;
+                }
+            }
+        }
+        os::eprintln!("browser: process memory diagnostic missing current PID");
+    }
+    pub fn viewport(&mut self, r: Rect) {
+        self.width = (r.w - 24).max(16);
+        self.viewport_height = (r.h - 140).max(16);
+        if self.engine.count > 0 {
+            self.relayout();
+        }
+    }
+    fn relayout(&mut self) {
+        self.page_error = None;
+        if let Err(e) = self.engine.layout(self.width, metrics()) {
+            self.page_error = Some(e);
+            self.status.clear();
+            write!(self.status, "PAGE ERROR: {}", e).expect("bounded engine diagnostic");
+            os::eprintln!("browser: {}", e);
+        }
+        self.scroll = self
+            .scroll
+            .clamp(0, (self.engine.height - self.viewport_height).max(0));
+    }
+    fn compatibility(&mut self) {
+        self.status.clear();
+        if let Some(e) = self.page_error {
+            write!(self.status, "PAGE ERROR: {}; ", e).expect("bounded status");
+        } else if self.code >= 400 {
+            write!(
+                self.status,
+                "HTTP ERROR {}; RESPONSE BODY SHOWN; ",
+                self.code
+            )
+            .expect("bounded status");
+        } else {
+            self.status
+                .write_str("PAGE LOADED; OWN DOM/CSS/JS; ")
+                .expect("bounded status");
+        }
+        if let Some(e) = self.engine.script_error {
+            write!(self.status, "JS ERROR: {}; ", e).expect("bounded status");
+        }
+        write!(
+            self.status,
+            "CSS IGNORED {}; EXTERNAL NOT LOADED {}; ASCII/MONO SUBSET",
+            self.engine.css_ignored, self.engine.external_omitted
+        )
+        .expect("bounded status");
+    }
+    fn rebuild_links(&mut self, base: &os::http::Url) {
+        self.links = 0;
+        for i in 1..self.engine.count {
+            let n = self.engine.nodes[i];
+            if !self.engine.connected(i as u16) || n.style.display == 0 || n.bounds.h == 0 {
+                continue;
+            }
+            let target = if n.href.len > 0 && self.engine.text(n.tag) == "a" {
+                let href = self.engine.text(n.href);
+                if href.contains(':')
+                    && !href.starts_with("http://")
+                    && !href.starts_with("https://")
+                {
+                    continue;
+                }
+                base.resolve(href).ok()
+            } else {
+                None
+            };
+            let button =
+                n.handler.len > 0 || n.callback != NONE || self.engine.text(n.tag) == "button";
+            if target.is_none() && !button {
+                continue;
+            }
+            if self.links == LINKS {
+                self.status.clear();
+                self.status
+                    .write_str("PAGE LIMIT: 64 INTERACTIVE ELEMENTS; TRUNCATED")
+                    .expect("bounded");
+                break;
+            }
+            // Resolve on activation from the DOM; do not retain a redundant 64x1100 URL arena.
+            self.link_lengths[self.links] = usize::from(target.is_some());
+            self.link_nodes[self.links] = i as u16;
+            self.links += 1;
+        }
+        self.selected = self.selected.min(self.links.saturating_sub(1));
+    }
     fn load(&mut self, url: &str) -> Result<(), Error> {
         let response = self.client.get(url)?;
         let mut plain = false;
-        // Do not replace the previous document on transport or explicit MIME failure.
-        for header in response.headers().split(|&b| b == b'\n') {
-            if let Some(colon) = header.iter().position(|&b| b == b':') {
-                if header[..colon].eq_ignore_ascii_case(b"content-type") {
-                    let mime = header[colon + 1..]
+        for h in response.headers().split(|&b| b == b'\n') {
+            if let Some(colon) = h.iter().position(|&b| b == b':') {
+                if h[..colon].eq_ignore_ascii_case(b"content-type") {
+                    let mime = h[colon + 1..]
                         .split(|&b| b == b';')
                         .next()
                         .unwrap_or_default()
@@ -150,7 +243,7 @@ impl Browser {
                         b"application/xhtml+xml",
                     ]
                     .iter()
-                    .any(|supported| mime.eq_ignore_ascii_case(supported))
+                    .any(|v| mime.eq_ignore_ascii_case(v))
                     {
                         return Err(Error::Mime);
                     }
@@ -158,31 +251,42 @@ impl Browser {
                 }
             }
         }
-        self.document.count = 0;
-        self.document.links = 0;
-        self.document.omitted = false;
-        if plain {
-            os::html::render_text_to(response.body(), &mut self.document);
-        } else {
-            os::html::render_to(response.body(), &response.url, &mut self.document);
-        }
+        self.vm.reset();
+        self.links = 0;
+        self.selected = 0;
+        self.scroll = 0;
+        self.code = response.status;
+        let parsed = self.engine.parse(response.body(), plain, os::html::entity);
         self.current.clear();
         write!(self.current, "{}", response.url)?;
         self.address.clear();
         self.address.write_str(self.current.text())?;
         self.editing = false;
-        self.code = response.status;
-        self.view = View::default();
-        self.status.clear();
-        if self.code >= 400 {
-            write!(self.status, "HTTP ERROR {}; RESPONSE BODY SHOWN", self.code)?;
-        } else {
-            self.status
-                .write_str("PAGE LOADED; HTML TEXT SUBSET (NO JS/CSS/FORMS/IMAGES)")?;
+        if let Err(e) = parsed {
+            self.relayout();
+            self.status.clear();
+            write!(self.status, "PAGE ERROR: {}; TRUNCATED", e)?;
+            os::eprintln!("browser: {}", e);
+            return Ok(());
         }
+        let original = self.engine.count;
+        for i in 1..original {
+            let n = self.engine.nodes[i];
+            if self.engine.text(n.tag) == "script" && n.href.len == 0 {
+                if let Err(e) = self.vm.run(&mut self.engine, n.text) {
+                    self.engine.script_error = Some(e);
+                    os::eprintln!("browser: JS {}", e);
+                    break;
+                }
+            }
+        }
+        let base = os::http::Url::parse(self.current.text())?;
+        self.relayout();
+        self.compatibility();
+        self.rebuild_links(&base);
+        self.memory_snapshot();
         Ok(())
     }
-
     fn navigate(&mut self, target: &str) -> Result<(), Error> {
         if self.depth == HISTORY && !self.current.bytes().is_empty() {
             self.status.clear();
@@ -192,7 +296,7 @@ impl Browser {
         }
         let mut previous = Buffer::<URL>::default();
         previous.write_str(self.current.text())?;
-        let (scroll, selected) = (self.view.scroll, self.view.selected);
+        let (scroll, selected) = (self.scroll, self.selected);
         self.load(target)?;
         if !previous.bytes().is_empty() {
             let i = self.depth;
@@ -205,26 +309,60 @@ impl Browser {
         }
         Ok(())
     }
-
     pub fn initial(&mut self, url: &str) {
-        let result = self.load(url);
-        self.report(result);
+        let r = self.load(url);
+        self.report(r);
     }
-
     fn report(&mut self, result: Result<(), Error>) {
-        if let Err(error) = result {
+        if let Err(e) = result {
             self.status.clear();
-            write!(self.status, "ERROR (PAGE UNCHANGED): {}", error)
-                .expect("bounded HTTP diagnostic");
-            os::eprintln!("browser: {}", error);
+            write!(self.status, "ERROR (PAGE UNCHANGED): {}", e).expect("bounded diagnostic");
+            os::eprintln!("browser: {}", e);
         }
-        os::println!(
-            "browser: state HTTP={} lines={} links={} scroll={} selected={} history={} edit={} truncated={} status={}",
-            self.code, self.document.count, self.document.links, self.view.scroll,
-            self.view.selected, self.depth, self.editing, self.document.omitted, self.status.text()
-        );
+        os::println!("browser: state HTTP={} nodes={} paints={} links={} scroll={} selected={} history={} edit={} status={}",
+            self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.selected,self.depth,self.editing,self.status.text());
     }
-
+    fn activate(&mut self, id: u16) -> Result<(), Error> {
+        let n = self.engine.nodes[id as usize];
+        let result = if n.callback != NONE {
+            self.vm.callback(&mut self.engine, n.callback, id)
+        } else if n.handler.len > 0 {
+            self.vm.run(&mut self.engine, n.handler)
+        } else {
+            Ok(())
+        };
+        let failed = result.is_err();
+        if let Err(e) = result {
+            self.engine.script_error = Some(e);
+            os::eprintln!("browser: JS {}", e);
+        }
+        self.relayout();
+        self.compatibility();
+        let base = os::http::Url::parse(self.current.text())?;
+        self.rebuild_links(&base);
+        if !failed && self.engine.text(n.tag) == "a" && n.href.len > 0 {
+            let target = base.resolve(self.engine.text(n.href))?;
+            let mut url = Buffer::<URL>::default();
+            write!(url, "{}", target)?;
+            return self.navigate(url.text());
+        }
+        Ok(())
+    }
+    pub fn click(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        let page = Self::page_rect(r);
+        if self.editing || !page.contains(x, y) {
+            return false;
+        }
+        if let Some(id) = self.engine.hit(x - page.x, y - page.y + self.scroll) {
+            if let Some(i) = self.link_nodes[..self.links].iter().position(|&n| n == id) {
+                self.selected = i;
+            }
+            let result = self.activate(id);
+            self.report(result);
+            return true;
+        }
+        false
+    }
     pub fn key(&mut self, code: u64, bytes: &[u8]) -> bool {
         if code & 128 != 0 {
             return false;
@@ -233,7 +371,6 @@ impl Browser {
         self.report(result);
         true
     }
-
     fn handle(&mut self, code: u64, bytes: &[u8]) -> Result<(), Error> {
         if bytes == [12] {
             self.address.clear();
@@ -256,45 +393,26 @@ impl Browser {
                     return self.navigate(target.text());
                 }
                 [8] | [127] => {
-                    let mut shortened = Buffer::<URL>::default();
-                    shortened.write_str(
+                    let mut short = Buffer::<URL>::default();
+                    short.write_str(
                         &self.address.text()[..self.address.bytes().len().saturating_sub(1)],
                     )?;
-                    self.address = shortened;
+                    self.address = short;
                 }
-                [byte] if (0x20..=0x7e).contains(byte) => {
-                    self.address
-                        .write_char(char::from(*byte))
-                        .map_err(|_| Error::Address)?;
-                }
+                [b] if (32..=126).contains(b) => self
+                    .address
+                    .write_char(char::from(*b))
+                    .map_err(|_| Error::Address)?,
                 _ => {}
             }
         } else {
             match code {
-                0x148 => self.view.select(
-                    false,
-                    &self.document.positions[..self.document.links],
-                    self.document.count,
-                ),
-                0x150 => self.view.select(
-                    true,
-                    &self.document.positions[..self.document.links],
-                    self.document.count,
-                ),
-                0x149 => self.view.scroll_by(false, ROWS, self.document.count),
-                0x151 => self.view.scroll_by(true, ROWS, self.document.count),
+                0x148 | 0x150 => self.select(code == 0x150),
+                0x149 | 0x151 => self.scroll_by(code == 0x151, self.viewport_height),
                 _ => match bytes {
-                    [b'j'] | [b'k'] => self.view.select(
-                        bytes == b"j",
-                        &self.document.positions[..self.document.links],
-                        self.document.count,
-                    ),
-                    [b'u'] | [b'd'] => self.view.scroll_by(bytes == b"d", 1, self.document.count),
-                    [13] if self.document.links > 0 => {
-                        let mut target = Buffer::<URL>::default();
-                        target.write_str(self.document.url(self.view.selected))?;
-                        return self.navigate(target.text());
-                    }
+                    [b'j'] | [b'k'] => self.select(bytes == b"j"),
+                    [b'd'] | [b'u'] => self.scroll_by(bytes == b"d", 18),
+                    [13] if self.links > 0 => return self.activate(self.link_nodes[self.selected]),
                     [b'b'] | [8] | [127] => {
                         if self.depth == 0 {
                             self.status.clear();
@@ -306,22 +424,19 @@ impl Browser {
                                 core::str::from_utf8(
                                     &self.history[i * URL..i * URL + self.lengths[i]],
                                 )
-                                .expect("validated history URL"),
+                                .expect("history URL"),
                             )?;
                             self.load(target.text())?;
                             self.depth = i;
-                            self.view.restore(
-                                self.scrolls[i],
-                                self.selections[i],
-                                self.document.count,
-                                self.document.links,
-                            );
+                            self.scroll = self.scrolls[i]
+                                .min((self.engine.height - self.viewport_height).max(0));
+                            self.selected = self.selections[i].min(self.links.saturating_sub(1));
                         }
                     }
                     [b'r'] if !self.current.bytes().is_empty() => {
-                        let mut target = Buffer::<URL>::default();
-                        target.write_str(self.current.text())?;
-                        return self.load(target.text());
+                        let mut url = Buffer::<URL>::default();
+                        url.write_str(self.current.text())?;
+                        return self.load(url.text());
                     }
                     _ => {}
                 },
@@ -329,94 +444,135 @@ impl Browser {
         }
         Ok(())
     }
-
-    pub fn loading(&mut self) {
-        self.status.clear();
-        self.status
-            .write_str("LOADING: SYNCHRONOUS HTTP/TLS; INPUT/WM PAUSED UNTIL RETURN")
-            .expect("bounded label");
+    fn scroll_by(&mut self, down: bool, amount: i32) {
+        self.scroll = if down {
+            self.scroll.saturating_add(amount)
+        } else {
+            self.scroll.saturating_sub(amount)
+        }
+        .clamp(0, (self.engine.height - self.viewport_height).max(0));
     }
-
+    fn select(&mut self, down: bool) {
+        self.selected = if down {
+            self.selected.saturating_add(1)
+        } else {
+            self.selected.saturating_sub(1)
+        }
+        .min(self.links.saturating_sub(1));
+        if self.links > 0 {
+            let r = self.engine.nodes[self.link_nodes[self.selected] as usize].bounds;
+            if r.y < self.scroll || r.y + r.h > self.scroll + self.viewport_height {
+                self.scroll = (r.y - self.viewport_height / 2)
+                    .clamp(0, (self.engine.height - self.viewport_height).max(0));
+            }
+        }
+    }
     pub fn will_load(&self, bytes: &[u8]) -> bool {
-        let can_navigate = self.depth < HISTORY || self.current.bytes().is_empty();
+        let room = self.depth < HISTORY || self.current.bytes().is_empty();
         if self.editing {
-            return bytes == [13] && can_navigate;
+            return bytes == [13] && room;
         }
         match bytes {
-            [13] => self.document.links > 0 && can_navigate,
+            [13] => self.links > 0 && self.link_lengths[self.selected] > 0 && room,
             [b'r'] => !self.current.bytes().is_empty(),
             [b'b'] | [8] | [127] => self.depth > 0,
             _ => false,
         }
     }
-
+    pub fn loading(&mut self) {
+        self.status.clear();
+        self.status
+            .write_str("LOADING: SYNCHRONOUS HTTP/TLS; INPUT/WM PAUSED UNTIL RETURN")
+            .expect("bounded");
+    }
     pub fn input_loss(&mut self) {
         self.status.clear();
         self.status
             .write_str("PS/2 INPUT LOST; MODIFIERS RESET; RETRY INPUT")
-            .expect("bounded label");
+            .expect("bounded");
     }
-
+    fn page_rect(r: Rect) -> Rect {
+        Rect {
+            x: r.x + 12,
+            y: r.y + 62,
+            w: r.w - 24,
+            h: (r.h - 140).max(16),
+        }
+    }
     pub fn draw(&self, row: &mut Row<'_>, r: Rect, active: bool) {
         let x = r.x + 12;
         let y = r.y + 34;
-        let address = self.address.text();
-        let offset = address.len().saturating_sub(WIDTH - 6);
+        let columns = ((r.w - 60) / 6).max(1) as usize;
+        let offset = self.address.bytes().len().saturating_sub(columns);
         row.small_text(x, y, if self.editing { "URL> " } else { "URL: " }, 0x153448);
-        row.small_text(x + 30, y, &address[offset..], 0x153448);
-        if self.editing && active {
-            row.rect(
-                Rect {
-                    x: x + 30 + (address.len() - offset) as i32 * 6,
-                    y: y + 7,
-                    w: 5,
-                    h: 1,
-                },
-                0x153448,
-            );
-        }
+        row.small_text(x + 30, y, &self.address.text()[offset..], 0x153448);
         row.small_text(
             x,
             y + 14,
-            "CTRL-L URL  UP/DOWN LINKS  ENTER FOLLOW  B BACK  R RELOAD  PGUP/DN SCROLL",
+            "CTRL-L URL  UP/DOWN LINKS  ENTER/CLICK  B BACK  R RELOAD  PGUP/DN",
             0x153448,
         );
-        for line in 0..ROWS {
-            let index = self.view.scroll + line;
-            let selected =
-                self.document.links > 0 && index == self.document.positions[self.view.selected];
-            let ly = y + 28 + line as i32 * 9;
-            if selected {
-                row.rect(
-                    Rect {
-                        x,
-                        y: ly,
-                        w: WIDTH as i32 * 6,
-                        h: 9,
-                    },
-                    if active { 0x167b80 } else { 0x435d70 },
-                );
-            }
-            if index < self.document.count {
-                let text =
-                    core::str::from_utf8(&self.document.text[index * WIDTH..(index + 1) * WIDTH])
-                        .expect("ASCII HTML renderer");
-                row.small_text(x, ly, text, if selected { 0xffffff } else { 0x153448 });
+        let page = Self::page_rect(r);
+        row.rect(page, 0xffffff);
+        if row.y >= page.y && row.y < page.y + page.h {
+            let left = row.x.max(page.x);
+            let right = (row.x + row.pixels.len() as i32).min(page.x + page.w);
+            if left < right {
+                let begin = (left - row.x) as usize;
+                let end = (right - row.x) as usize;
+                let mut clipped = Row {
+                    x: left,
+                    y: row.y,
+                    pixels: &mut row.pixels[begin..end],
+                };
+                for p in &self.engine.paints[..self.engine.paint_count] {
+                    let rect = Rect {
+                        x: page.x + p.rect.x,
+                        y: page.y + p.rect.y - self.scroll,
+                        w: p.rect.w,
+                        h: p.rect.h,
+                    };
+                    let selected = self.links > 0 && p.node == self.link_nodes[self.selected];
+                    if p.font == 0 {
+                        clipped.rect(rect, p.color);
+                    } else {
+                        if selected {
+                            clipped.rect(rect, if active { 0x167b80 } else { 0x435d70 });
+                        }
+                        let color = if selected { 0xffffff } else { p.color };
+                        let scale = (p.font / 7).clamp(1, 4);
+                        if scale == 1 {
+                            clipped.small_text(rect.x, rect.y, self.engine.text(p.text), color);
+                        } else if clipped.y >= rect.y && clipped.y < rect.y + 7 * scale {
+                            let dy = ((clipped.y - rect.y) / scale) as usize;
+                            for (i, b) in self.engine.text(p.text).bytes().enumerate() {
+                                let bits = glyph(b)[dy];
+                                for bit in 0..5 {
+                                    if bits & (16 >> bit) != 0 {
+                                        clipped.rect(
+                                            Rect {
+                                                x: rect.x
+                                                    + i as i32 * advance(p.font as u16)
+                                                    + bit * scale,
+                                                y: clipped.y,
+                                                w: scale,
+                                                h: 1,
+                                            },
+                                            color,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        let target = if self.document.links == 0 {
-            "NO SUPPORTED LINKS"
-        } else {
-            self.document.url(self.view.selected)
-        };
-        row.small_text(x, y + 176, &target[..target.len().min(WIDTH)], 0x153448);
-        if target.len() > WIDTH {
-            row.small_text(x + (WIDTH - 3) as i32 * 6, y + 176, "...", 0xb00000);
-        }
-        for (i, chunk) in self.status.bytes().chunks(80).enumerate() {
+        let bottom = page.y + page.h + 6;
+        for (i, chunk) in self.status.bytes().chunks(columns).take(4).enumerate() {
             row.small_text(
                 x,
-                y + 190 + i as i32 * 9,
+                bottom + i as i32 * 9,
                 core::str::from_utf8(chunk).expect("ASCII status"),
                 0xb00000,
             );
@@ -424,25 +580,20 @@ impl Browser {
         let mut info = Buffer::<128>::default();
         write!(
             info,
-            "HTTP {} ROW {}/{} LINK {}/{} BACK {}/16{}",
+            "HTTP {} SCROLL {}/{} LINK {}/{} BACK {}/16",
             self.code,
-            self.view.scroll + usize::from(self.document.count > 0),
-            self.document.count,
-            usize::from(self.document.links > 0) * (self.view.selected + 1),
-            self.document.links,
-            self.depth,
-            if self.document.omitted {
-                " TRUNCATED"
-            } else {
-                ""
-            }
+            self.scroll,
+            self.engine.height,
+            usize::from(self.links > 0) * (self.selected + 1),
+            self.links,
+            self.depth
         )
-        .expect("bounded label");
-        row.small_text(x, y + 230, info.text(), 0x153448);
+        .expect("bounded");
+        row.small_text(x, r.y + r.h - 22, info.text(), 0x153448);
         row.small_text(
             x,
-            y + 244,
-            "LIMITS: 1024 ROWS / 64 LINKS / 256K BODY; ASCII; NO JS/CSS/FORMS",
+            r.y + r.h - 12,
+            "OWN ENGINE: NO FRAMEWORKS/IMAGES/FORMS/WEBGL; BOUNDED JS",
             0x153448,
         );
     }

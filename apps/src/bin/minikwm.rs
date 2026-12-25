@@ -438,6 +438,7 @@ fn run() -> os::Result<()> {
             w: 504,
             h: 300,
         };
+        c.browser.as_mut().expect("browser").viewport(d.windows[2]);
     }
     let mut keyboard = Keyboard::default();
     let mut pending = [0u8; 4096];
@@ -540,6 +541,17 @@ fn run() -> os::Result<()> {
                 }
             } else if event.kind == 2 {
                 d.pointer(event.dx, event.dy, event.buttons);
+                if browser_mode
+                    && d.order[2] == 2
+                    && buttons & 1 == 0
+                    && event.buttons & 1 != 0
+                    && c.browser
+                        .as_mut()
+                        .expect("browser")
+                        .click(d.x, d.y, d.windows[2])
+                {
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                }
             } else if event.kind == 3 {
                 d.drag = None;
                 d.buttons = 0;

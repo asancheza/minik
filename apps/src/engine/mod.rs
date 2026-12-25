@@ -1,0 +1,298 @@
+//! Allocation-free native document engine. All page-controlled storage is bounded.
+mod css;
+pub mod js;
+mod layout;
+mod parser;
+pub use layout::Metrics;
+#[cfg(test)]
+mod tests;
+
+pub const NODES: usize = 512;
+pub const RULES: usize = 128;
+pub const PAINTS: usize = 2048;
+pub const STRINGS: usize = 98304;
+pub const NONE: u16 = u16::MAX;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Span {
+    pub start: u32,
+    pub len: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Error {
+    Nodes,
+    Strings,
+    Rules,
+    Paint,
+    Depth,
+    Html,
+    JavaScript(js::Error),
+}
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Nodes => f.write_str("DOM node budget exceeded"),
+            Self::Strings => f.write_str("page string budget exceeded"),
+            Self::Rules => f.write_str("CSS rule budget exceeded"),
+            Self::Paint => f.write_str("paint budget exceeded"),
+            Self::Depth => f.write_str("DOM nesting budget exceeded"),
+            Self::Html => f.write_str("malformed HTML"),
+            Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Style {
+    pub color: u32,
+    pub background: Option<u32>,
+    pub border_color: u32,
+    pub font: i32,
+    pub margin: [i32; 4],
+    pub padding: [i32; 4],
+    pub border: i32,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub display: u8, // 0 hidden, 1 inline, 2 block
+}
+
+#[derive(Clone, Copy)]
+pub struct Node {
+    pub tag: Span,
+    pub text: Span,
+    pub id: Span,
+    pub class: Span,
+    pub inline: Span,
+    pub href: Span,
+    pub handler: Span,
+    pub callback: u16,
+    pub parent: u16,
+    pub first: u16,
+    pub next: u16,
+    pub style: Style,
+    pub bounds: BoxRect,
+}
+impl Node {
+    pub const EMPTY: Self = Self {
+        tag: Span { start: 0, len: 0 },
+        text: Span { start: 0, len: 0 },
+        id: Span { start: 0, len: 0 },
+        class: Span { start: 0, len: 0 },
+        inline: Span { start: 0, len: 0 },
+        href: Span { start: 0, len: 0 },
+        handler: Span { start: 0, len: 0 },
+        callback: NONE,
+        parent: NONE,
+        first: NONE,
+        next: NONE,
+        style: Style {
+            color: 0x153448,
+            background: None,
+            border_color: 0,
+            font: 7,
+            margin: [0; 4],
+            padding: [0; 4],
+            border: 0,
+            width: None,
+            height: None,
+            display: 1,
+        },
+        bounds: BoxRect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        },
+    };
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct BoxRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+impl BoxRect {
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Rule {
+    selector: Span,
+    declarations: Span,
+}
+impl Rule {
+    pub const EMPTY: Self = Self {
+        selector: Span { start: 0, len: 0 },
+        declarations: Span { start: 0, len: 0 },
+    };
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Paint {
+    pub rect: BoxRect,
+    pub color: u32,
+    pub text: Span,
+    pub font: i32,
+    pub node: u16,
+}
+impl Paint {
+    pub const EMPTY: Self = Self {
+        rect: BoxRect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        },
+        color: 0,
+        text: Span { start: 0, len: 0 },
+        font: 0,
+        node: NONE,
+    };
+}
+
+pub struct Engine<'a> {
+    pub nodes: &'a mut [Node],
+    pub rules: &'a mut [Rule],
+    pub paints: &'a mut [Paint],
+    pub strings: &'a mut [u8],
+    pub count: usize,
+    pub rule_count: usize,
+    pub paint_count: usize,
+    pub used: usize,
+    pub height: i32,
+    pub css_ignored: usize,
+    pub external_omitted: usize,
+    pub script_error: Option<js::Error>,
+}
+impl<'a> Engine<'a> {
+    pub fn new(
+        nodes: &'a mut [Node],
+        rules: &'a mut [Rule],
+        paints: &'a mut [Paint],
+        strings: &'a mut [u8],
+    ) -> Self {
+        Self {
+            nodes,
+            rules,
+            paints,
+            strings,
+            count: 0,
+            rule_count: 0,
+            paint_count: 0,
+            used: 0,
+            height: 0,
+            css_ignored: 0,
+            external_omitted: 0,
+            script_error: None,
+        }
+    }
+    pub fn text(&self, s: Span) -> &str {
+        core::str::from_utf8(&self.strings[s.start as usize..(s.start + s.len) as usize])
+            .expect("engine stores ASCII")
+    }
+    pub fn store(&mut self, bytes: &[u8]) -> Result<Span, Error> {
+        if self.used + bytes.len() > self.strings.len() {
+            return Err(Error::Strings);
+        }
+        let s = Span {
+            start: self.used as u32,
+            len: bytes.len() as u32,
+        };
+        for (dst, &byte) in self.strings[self.used..self.used + bytes.len()]
+            .iter_mut()
+            .zip(bytes)
+        {
+            *dst = if byte.is_ascii_whitespace() || (32..=126).contains(&byte) {
+                byte
+            } else {
+                b'?'
+            };
+        }
+        self.used += bytes.len();
+        Ok(s)
+    }
+    pub fn element(&mut self, tag: Span) -> Result<u16, Error> {
+        if self.count == self.nodes.len() {
+            return Err(Error::Nodes);
+        }
+        let id = self.count as u16;
+        self.nodes[self.count] = Node { tag, ..Node::EMPTY };
+        self.count += 1;
+        Ok(id)
+    }
+    pub fn append(&mut self, parent: u16, child: u16) -> Result<(), Error> {
+        if parent as usize >= self.count || child as usize >= self.count || child == 0 {
+            return Err(Error::Html);
+        }
+        let mut ancestor = parent;
+        for _ in 0..self.count {
+            if ancestor == child {
+                return Err(Error::Html);
+            }
+            if ancestor == NONE {
+                break;
+            }
+            ancestor = self.nodes[ancestor as usize].parent;
+        }
+        if self.nodes[child as usize].parent != NONE {
+            return Err(Error::Html);
+        }
+        self.nodes[child as usize].parent = parent;
+        let first = self.nodes[parent as usize].first;
+        if first == NONE {
+            self.nodes[parent as usize].first = child;
+        } else {
+            let mut n = first;
+            while self.nodes[n as usize].next != NONE {
+                n = self.nodes[n as usize].next;
+            }
+            self.nodes[n as usize].next = child;
+        }
+        Ok(())
+    }
+    pub fn set_text(&mut self, node: u16, text: Span) -> Result<(), Error> {
+        if node as usize >= self.count {
+            return Err(Error::Html);
+        }
+        let child = self.element(Span::default())?;
+        self.nodes[child as usize].text = text;
+        let mut old = self.nodes[node as usize].first;
+        while old != NONE {
+            let next = self.nodes[old as usize].next;
+            self.nodes[old as usize].parent = NONE;
+            self.nodes[old as usize].next = NONE;
+            old = next;
+        }
+        self.nodes[node as usize].first = NONE;
+        self.append(node, child)
+    }
+    pub fn connected(&self, id: u16) -> bool {
+        let mut n = id;
+        for _ in 0..self.count {
+            if n == 0 {
+                return true;
+            }
+            if n == NONE {
+                return false;
+            }
+            n = self.nodes[n as usize].parent;
+        }
+        false
+    }
+    pub fn find_id(&self, name: &str) -> Option<u16> {
+        (1..self.count)
+            .find(|&i| self.text(self.nodes[i].id) == name && self.connected(i as u16))
+            .map(|i| i as u16)
+    }
+    pub fn hit(&self, x: i32, y: i32) -> Option<u16> {
+        self.paints[..self.paint_count]
+            .iter()
+            .rev()
+            .find(|p| p.node != NONE && p.rect.contains(x, y))
+            .map(|p| p.node)
+    }
+}

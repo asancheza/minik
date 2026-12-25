@@ -114,7 +114,7 @@ fn attribute<'a>(mut bytes: &'a [u8], wanted: &[u8]) -> Option<&'a [u8]> {
     None
 }
 
-fn entity(bytes: &[u8]) -> Option<u8> {
+pub fn entity(bytes: &[u8]) -> Option<u8> {
     match bytes {
         b"amp" => Some(b'&'),
         b"lt" => Some(b'<'),

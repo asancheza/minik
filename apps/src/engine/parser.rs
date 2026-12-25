@@ -1,0 +1,233 @@
+use super::*;
+
+fn tag_end(bytes: &[u8]) -> Option<usize> {
+    let mut quote = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'\'' || b == b'"' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+    }
+    None
+}
+
+pub fn attributes(
+    mut bytes: &[u8],
+    mut f: impl FnMut(&[u8], &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    while !bytes.is_empty() {
+        bytes = bytes.trim_ascii_start();
+        if bytes.is_empty() || bytes == b"/" {
+            break;
+        }
+        let end = bytes
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || *b == b'=' || *b == b'/')
+            .unwrap_or(bytes.len());
+        if end == 0 {
+            return Err(Error::Html);
+        }
+        let name = &bytes[..end];
+        bytes = bytes[end..].trim_ascii_start();
+        if bytes.first() != Some(&b'=') {
+            f(name, b"")?;
+            continue;
+        }
+        bytes = bytes[1..].trim_ascii_start();
+        let value;
+        if let Some(&q @ (b'\'' | b'"')) = bytes.first() {
+            let end = bytes[1..].iter().position(|&b| b == q).ok_or(Error::Html)? + 1;
+            value = &bytes[1..end];
+            bytes = &bytes[end + 1..];
+        } else {
+            let end = bytes
+                .iter()
+                .position(u8::is_ascii_whitespace)
+                .unwrap_or(bytes.len());
+            value = &bytes[..end];
+            bytes = &bytes[end..];
+        }
+        f(name, value)?;
+    }
+    Ok(())
+}
+
+impl Engine<'_> {
+    pub fn parse(
+        &mut self,
+        bytes: &[u8],
+        plain: bool,
+        entity: fn(&[u8]) -> Option<u8>,
+    ) -> Result<(), Error> {
+        self.count = 0;
+        self.used = 0;
+        self.rule_count = 0;
+        self.paint_count = 0;
+        self.css_ignored = 0;
+        self.external_omitted = 0;
+        self.script_error = None;
+        let root = self.store(b"body")?;
+        self.element(root)?;
+        if plain {
+            let tag = self.store(b"pre")?;
+            let node = self.element(tag)?;
+            self.append(0, node)?;
+            let text = self.store(bytes)?;
+            self.set_text(node, text)?;
+            return Ok(());
+        }
+        let mut stack = [0u16; 32];
+        let mut depth = 1;
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(b"<!--") {
+                let end = bytes[i + 4..]
+                    .windows(3)
+                    .position(|s| s == b"-->")
+                    .ok_or(Error::Html)?;
+                i += end + 7;
+                continue;
+            }
+            if bytes[i] != b'<' {
+                let end = bytes[i..]
+                    .iter()
+                    .position(|&b| b == b'<')
+                    .unwrap_or(bytes.len() - i)
+                    + i;
+                let text = self.decode(&bytes[i..end], entity)?;
+                let node = self.element(Span::default())?;
+                self.nodes[node as usize].text = text;
+                self.append(stack[depth - 1], node)?;
+                i = end;
+                continue;
+            }
+            let end = tag_end(&bytes[i + 1..]).ok_or(Error::Html)? + i + 1;
+            let raw = bytes[i + 1..end].trim_ascii();
+            i = end + 1;
+            if raw.starts_with(b"!") || raw.starts_with(b"?") {
+                continue;
+            }
+            let close = raw.starts_with(b"/");
+            let raw = if close { &raw[1..] } else { raw };
+            let name_end = raw
+                .iter()
+                .position(|b| b.is_ascii_whitespace() || *b == b'/')
+                .unwrap_or(raw.len());
+            let name = &raw[..name_end];
+            if name.is_empty() {
+                return Err(Error::Html);
+            }
+            if close {
+                for d in (1..depth).rev() {
+                    if self
+                        .text(self.nodes[stack[d] as usize].tag)
+                        .as_bytes()
+                        .eq_ignore_ascii_case(name)
+                    {
+                        depth = d;
+                        break;
+                    }
+                }
+                continue;
+            }
+            // The bounded parser implements common implicit p/li closes, not HTML5 tree reconstruction.
+            if depth > 1
+                && (name.eq_ignore_ascii_case(b"p") || name.eq_ignore_ascii_case(b"li"))
+                && self
+                    .text(self.nodes[stack[depth - 1] as usize].tag)
+                    .as_bytes()
+                    .eq_ignore_ascii_case(name)
+            {
+                depth -= 1;
+            }
+            let tag = self.store(name)?;
+            self.strings[tag.start as usize..(tag.start + tag.len) as usize].make_ascii_lowercase();
+            let id = self.element(tag)?;
+            self.append(stack[depth - 1], id)?;
+            attributes(&raw[name_end..], |key, value| {
+                let s = self.decode(value, entity)?;
+                let n = &mut self.nodes[id as usize];
+                if key.eq_ignore_ascii_case(b"id") {
+                    n.id = s;
+                } else if key.eq_ignore_ascii_case(b"class") {
+                    n.class = s;
+                } else if key.eq_ignore_ascii_case(b"style") {
+                    n.inline = s;
+                } else if key.eq_ignore_ascii_case(b"href") {
+                    n.href = s;
+                } else if key.eq_ignore_ascii_case(b"onclick") {
+                    n.handler = s;
+                } else if key.eq_ignore_ascii_case(b"src") {
+                    n.href = s;
+                }
+                Ok(())
+            })?;
+            if name.eq_ignore_ascii_case(b"link")
+                || (name.eq_ignore_ascii_case(b"script") && self.nodes[id as usize].href.len > 0)
+            {
+                self.external_omitted += 1;
+            }
+            if name.eq_ignore_ascii_case(b"script") || name.eq_ignore_ascii_case(b"style") {
+                let rest = &bytes[i..];
+                let end = rest
+                    .windows(name.len() + 2)
+                    .position(|s| s.starts_with(b"</") && s[2..].eq_ignore_ascii_case(name))
+                    .ok_or(Error::Html)?;
+                let source = self.store(&rest[..end])?;
+                self.nodes[id as usize].text = source;
+                if name.eq_ignore_ascii_case(b"style") {
+                    self.stylesheet(source)?;
+                }
+                i += end;
+                continue;
+            }
+            if [
+                b"br".as_slice(),
+                b"hr",
+                b"img",
+                b"input",
+                b"meta",
+                b"link",
+                b"base",
+            ]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
+                || raw.ends_with(b"/")
+            {
+                continue;
+            }
+            if depth == stack.len() {
+                return Err(Error::Depth);
+            }
+            stack[depth] = id;
+            depth += 1;
+        }
+        Ok(())
+    }
+    fn decode(&mut self, bytes: &[u8], entity: fn(&[u8]) -> Option<u8>) -> Result<Span, Error> {
+        let start = self.used;
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'&' {
+                if let Some(end) = bytes[i..].iter().take(16).position(|&b| b == b';') {
+                    if let Some(b) = entity(&bytes[i + 1..i + end]) {
+                        self.store(&[b])?;
+                        i += end + 1;
+                        continue;
+                    }
+                }
+            }
+            self.store(&bytes[i..i + 1])?;
+            i += 1;
+        }
+        Ok(Span {
+            start: start as u32,
+            len: (self.used - start) as u32,
+        })
+    }
+}

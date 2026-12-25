@@ -4,6 +4,7 @@ pub mod browser;
 pub mod calculator;
 pub mod console;
 pub mod document;
+pub mod engine;
 pub mod game2048;
 pub mod json;
 pub mod markdown;
