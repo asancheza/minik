@@ -330,7 +330,10 @@ async fn validate_image() -> Result<(), i64> {
             let mut hops = 0;
             while current != 0 {
                 hops += 1;
-                if hops >= NODES || record(current)[0] == 0 {
+                if current >= NODES || hops >= NODES {
+                    return Err(FS_CORRUPT);
+                }
+                if record(current)[0] == 0 || record(current)[1] >= 48 {
                     return Err(FS_CORRUPT);
                 }
                 path_len += 1 + name(current).len();

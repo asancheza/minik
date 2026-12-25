@@ -84,8 +84,8 @@ unchanged block driver. No persistence success is fabricated.
 
 At mount, nonzero undo control requires writable media. Control bounds and both
 checksums are validated before modifying the main image. Recovery restores the
-extent and metadata, flushes them, restores/flushed the old header last, and
-only then clears/flushed undo control. A second interruption repeats the same
+extent and metadata, flushes them, restores and flushes the old header last, and
+only then clears and flushes undo control. A second interruption repeats the same
 bounded rollback. A zero control leaves the main image subject to full normal
 validation. Invalid control/undo is rejected without repair; a read-only pending
 transaction is rejected without writes. Before undo publication a cut leaves
@@ -95,4 +95,10 @@ operations require the complete new state.
 
 `tools/filesystem.py` exercises real 128MiB QEMU RAMFS/v4 namespace, descriptors,
 cwd, DAC, repeated slot reuse and baseline resources, including a reboot.
-Crash-cut validation is a separate test suite, not implied by lifecycle tests.
+`tools/filesystem-crash.py` (`make check-filesystem-crash`) builds separate
+fault-checkpoint ISOs and SIGKILLs QEMU, without normal shutdown. It covers
+94 v4 cuts across seven mutation types and five recovery phases, comparing the
+entire main region to exact pre-operation and acknowledged snapshots. The
+original v3 dirty-write cut is a negative control that must reject mounting.
+Malformed control, bounds, undo metadata/data and read-only pending recovery
+are rejected without touching the image. No host disk or default image is used.

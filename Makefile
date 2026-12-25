@@ -108,6 +108,7 @@ check: image optional-apps
 	python3 tools/smp.py
 	python3 tools/tls.py
 	python3 tools/storage.py
+	python3 tools/filesystem.py
 	python3 tools/groups.py
 	python3 tools/disk-exec.py
 	cargo test --offline -p minik-json -p minik-pkg
@@ -115,6 +116,10 @@ check: image optional-apps
 	python3 tools/pkg-publisher-test.py
 	python3 tools/optional-apps.py --install-packages --apps-dir "$(OUT)"
 	python3 tools/optional-apps.py --published-apps
+
+.PHONY: check-filesystem-crash
+check-filesystem-crash: image
+	python3 tools/filesystem-crash.py
 
 .PHONY: disk-examples
 disk-examples:

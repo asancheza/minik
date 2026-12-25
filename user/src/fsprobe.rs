@@ -192,6 +192,12 @@ pub fn run(args: &str) -> i32 {
     check(get(os::wait(child)) == 0, "child cwd");
     get(os::unlink("child"));
     check(os::unlink(".") == Err(os::BUSY), "cwd lease");
+    get(os::create("../empty", true));
+    check(
+        os::rename("../empty", ".") == Err(os::BUSY),
+        "replacement cwd lease",
+    );
+    get(os::unlink("../empty"));
     get(os::chdir(".."));
     get(os::rename("moved", "again"));
     get(os::chdir("again"));
@@ -217,6 +223,11 @@ pub fn run(args: &str) -> i32 {
         os::rename("a", "file") == Err(os::NOT_DIR),
         "directory/file replacement",
     );
+    get(os::create("later", true));
+    get(os::rename("a/b", "later/b"));
+    check(get(ctl::stat("later/b")).kind == 1, "later-slot parent");
+    get(os::rename("later/b", "a/b"));
+    get(os::unlink("later"));
     check(
         os::rename("file", "/bin/file")
             == if persistent {
@@ -233,6 +244,23 @@ pub fn run(args: &str) -> i32 {
     }
     get(os::unlink("a/b"));
     get(os::unlink("a"));
+    const LONG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NESTED: &str = "x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LEAF: &str = "x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    get(os::create("x", true));
+    get(os::create(NESTED, true));
+    get(os::create(LEAF, false));
+    check(
+        os::rename("x", LONG) == Err(os::TOO_LARGE),
+        "subtree path bound",
+    );
+    check(
+        get(ctl::stat(LEAF)).kind == 0,
+        "failed rename leaves subtree",
+    );
+    get(os::unlink(LEAF));
+    get(os::unlink(NESTED));
+    get(os::unlink("x"));
     for _ in 0..80 {
         let fd = get(os::open(
             "reuse",

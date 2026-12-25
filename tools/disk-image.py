@@ -9,9 +9,9 @@ RECOVERY_SECTORS = SECTORS + 1 + 6 + 4096
 
 
 def provision(path, version=3):
+    if version not in (2, 3, 4):
+        raise ValueError("unsupported provisioning format")
     with Path(path).open("xb") as image:
-        if version not in (2, 3, 4):
-            raise ValueError("unsupported provisioning format")
         image.write(b"MINIKN04" if version == 4 else b"MINIKNEW")
         image.truncate((261 if version == 2 else RECOVERY_SECTORS if version == 4 else SECTORS) * 512)
         image.flush()

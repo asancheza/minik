@@ -114,7 +114,7 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Scheduling | 1/2/4 CPUs, per-CPU 100 Hz local APIC preemption and exclusive task ownership; parallel user mode and bounded gate-protected kernel steps |
 | Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
-| Filesystem | Ephemeral RAMFS (64 nodes, 4 KiB mutable files) and streamed MinikFS v3 at `/data` (32 nodes, 2 MiB/file); numeric ownership/modes, 47-byte names, 128-byte absolute paths; legacy v1/v2 supported |
+| Filesystem | Ephemeral RAMFS (64 nodes, 4 KiB mutable files) and streamed MinikFS v3/v4 at `/data` (32 nodes, 2 MiB/file); numeric ownership/modes, 47-byte names, 128-byte paths, inherited cwd, atomic RAMFS/v4 unlink/rename and v4 recovery; legacy v1/v2 supported |
 | Identities and quotas | Process-owned UID/GID, inherited on spawn/shared by threads; 16 hierarchical groups with aggregate physical frame, task and CPU limits |
 | Block device | Guest legacy virtio-blk PCI driver, ordered bounded DMA requests, deferred completion, device flush and fail-closed timeout |
 | I/O | Owned cooperative syscall jobs; independent processes progress during network/disk waits; shared descriptor offsets, inheritance and blocking pipes |
