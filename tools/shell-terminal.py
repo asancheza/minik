@@ -6,7 +6,9 @@ import importlib.util
 from pathlib import Path
 import runpy
 import tempfile
-from smoke import Minik, ROOT, contains, free_pages
+import time
+import shutil
+from smoke import Minik, ROOT, USER_ELFS, contains, free_pages
 
 
 def exercise(cpus):
@@ -15,10 +17,12 @@ def exercise(cpus):
     def command(text):
         return guest.command(text)
 
-    def input_command(text, data, marker="shellterm: input-ready"):
+    def input_command(text, data, marker="shellterm: input-ready", delay=0):
         guest.process.stdin.write(text.encode() + b"\r")
         guest.process.stdin.flush()
         guest.until(marker)
+        if delay:
+            time.sleep(delay)
         guest.process.stdin.write(data)
         guest.process.stdin.flush()
         return guest.until("minik> ")
@@ -33,6 +37,8 @@ def exercise(cpus):
                      'raw [probe shellterm-args "a b" \'\' c\\ d]'):
             contains(output, text)
         contains(command("probe shellterm-native"), "exact cleanup OK")
+        contains(input_command("probe shellterm-jail-controller", b"ab", "shellterm: jail-mode-ready"),
+                 "jail entry clears old controller mode/input OK")
         command("export TEST=hello world")
         contains(command("probe shellterm-args"), "env [TEST=hello world]")
         contains(command("control jail /bin 1001 77 0 /probe shellterm-jail"),
@@ -98,6 +104,14 @@ def exercise(cpus):
                 "python -c while True: pass | cat | cat")
             contains(output, "exit status 137")
             contains(command("jobs"), f"[{job_id}] running {background_pid}")
+        contains(input_command(
+            "echo startup | python -c print('tail-ready'); exec('while True: pass')",
+            b"\x03", "tail-ready"),
+            "exit status 137")
+        output = input_command(
+            "probe shellterm-producer | python -c print('tail-ready'); exec('while True: pass')",
+            b"\x03", "shellterm: producer-done", delay=0.25)
+        assert output.count("exit status 137") == 1, output
         command(f"kill %{job_id}")
         command("jobs")
         contains(input_command("cat", b"\x04", "cat"), "minik> ")
@@ -178,8 +192,70 @@ def disk(cpus, late=False):
             guest.close()
 
 
+def typeahead():
+    spec = importlib.util.spec_from_file_location("disk_progress", ROOT / "tools/io-disk-progress.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
+    upgrade = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))["upgrade"]
+    with tempfile.TemporaryDirectory(prefix="shell-typeahead-", dir=ROOT / "build") as directory:
+        root = Path(directory)
+        empty = root / "empty.img"
+        provision(empty)
+        guest = Minik(network=False, cpus=1, disk=empty)
+        try:
+            guest.until("minik> ", timeout=120)
+            guest.halt()
+        finally:
+            guest.close()
+        seed = root / "seed.img"
+        upgrade(empty, seed, additions=[f"/data/slow-probe={USER_ELFS / 'probe'}"])
+        for cpus in (1, 2, 4):
+            for event, data in (("eof", b"\x04"), ("cancel", b"\x03")):
+                image = root / f"case-{cpus}-{event}.img"
+                shutil.copyfile(seed, image)
+                guest = Minik(cpus=cpus, network=False, disk=f"blkdebug::{image}",
+                              qmp=root / f"qmp-{cpus}-{event}.sock")
+                monitor = None
+                try:
+                    guest.until("minik> ", timeout=120)
+                    guest.command("terminal cooked")
+                    baseline = free_pages(guest.command("mem"))
+                    monitor = module.Monitor(root / f"qmp-{cpus}-{event}.sock")
+                    monitor.hmp('qemu-io data "break read_aio held-exec"')
+                    mode = "shellterm-read" if event == "eof" else "shellterm-loop"
+                    guest.process.stdin.write(f"cat | /data/slow-probe {mode}\r".encode())
+                    guest.process.stdin.flush()
+                    guest.until("blkdebug: Suspended request 'held-exec'", timeout=10)
+                    monitor.hmp('qemu-io data "wait_break held-exec"')
+                    guest.process.stdin.write(data)
+                    guest.process.stdin.flush()
+                    time.sleep(0.1)
+                    monitor.hmp('qemu-io data "resume held-exec"')
+                    output = guest.until("minik> ", timeout=12)
+                    if event == "eof":
+                        contains(output, "shellterm: read 0 []")
+                        assert "exit status" not in output, output
+                    else:
+                        assert output.count("exit status 137") == 2, output
+                    assert "busy" not in output.lower(), output
+                    contains(guest.command("echo recovered"), "recovered\n")
+                    assert free_pages(guest.command("mem")) == baseline
+                    guest.halt()
+                    print(f"PASS shell typeahead: CPUs={cpus}, real held ELF read, {event}, "
+                          "owner-safe raw restoration, controller recovery, exact frames")
+                except Exception:
+                    sys.stderr.write(guest.transcript.decode(errors="replace")[-24000:])
+                    raise
+                finally:
+                    if monitor:
+                        monitor.close()
+                    guest.close()
+
+
 if __name__ == "__main__":
     for cpus in (1, 2, 4):
         exercise(cpus)
         disk(cpus)
         disk(cpus, late=True)
+    typeahead()

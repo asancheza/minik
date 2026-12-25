@@ -59,7 +59,9 @@ fn main() -> i32 {
     os::println!("  halt                stop the virtual machine (UID 0 only)");
     os::println!("  exit                shell builtin; init restarts the shell");
     os::println!("Shell: spaced | pipelines; suffix < > >> 2> 2>> 2>&1 1>&2");
-    os::println!("Quotes protect operators but remain literal; no shell unquoting.");
+    os::println!(
+        "Quotes protect operators: raw consumers retain quotes; native argv decodes them."
+    );
     os::println!(
         "Shell: Up/Down history, Tab command completion; history, set NAME=VALUE, unset NAME."
     );
@@ -68,6 +70,7 @@ fn main() -> i32 {
         "cd [PATH] changes process cwd (default /); pwd prints it; paths may be relative."
     );
     os::println!("source PATH runs bounded shell scripts; see user/SHELL.md for exact rules.");
+    os::println!("export NAME=VALUE inherits an environment; PATH searches up to 8 directories (default /bin).");
     os::println!(
         "Final & backgrounds a pipeline (4 jobs); jobs lists PIDs/status; fg %ID transfers input."
     );
@@ -75,7 +78,10 @@ fn main() -> i32 {
         "kill %ID cancels all job children; kill PID uses native cancellation, not signals."
     );
     os::println!(
-        "No stop/resume/PTY; foreground Ctrl-C belongs to the program; exit cleans up jobs."
+        "terminal raw|cooked: raw default preserves TUIs; cooked adds line input, Ctrl-D EOF and all-stage Ctrl-C."
+    );
+    os::println!(
+        "No stop/resume/PTY; raw foreground Ctrl-C belongs to the program; exit cleans up jobs."
     );
     0
 }

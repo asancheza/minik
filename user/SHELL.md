@@ -27,6 +27,8 @@ same 16-byte name bound, values have a 128-byte UTF-8/non-NUL bound, and there
 are eight entries. Children inherit a snapshot, including through the original
 spawn calls; a child's changes do not mutate its parent. `set` alone does not
 change an exported value. Environment contents are not recursively expanded.
+The right side of `export NAME=VALUE` is literal, including any quotes; spaces
+do not require quotes in this bounded non-POSIX builtin.
 
 Only a complete whitespace-delimited `${NAME}` token expands, outside quotes,
 backslash escapes and balanced delimiters. Undefined names fail explicitly;
@@ -103,9 +105,13 @@ children cannot consume console input; pipe/file reads are unaffected.
 `fg %ID` selects the job's first still-live child for console input and waits
 for **all** its stages. Live descendants of the selected child inherit the
 input lease. The shell reacquires its lease afterward, and subsequent normal
-foreground programs use the same transfer/reap path. Background completion
-polling resumes when foreground execution returns. There is no multi-shell
-terminal controller, PTY, stop/resume, signal delivery or POSIX session support.
+foreground programs use the same transfer/reap path.
+When the selected stage completes, the next still-live direct stage receives
+the foreground lease; an early producer exit cannot strand a later input
+reader or hide Ctrl-C from a cooked infinite tail.
+Background completion polling resumes when foreground execution returns.
+There is no multi-shell terminal controller, PTY, stop/resume, signal delivery
+or POSIX session support.
 The shell editor always stays raw. Default `terminal raw` preserves original
 native/immutable ABI-1 games, editors and Python REPL input: foreground Ctrl-C
 belongs to the program. `terminal` reports the mode; `terminal cooked` explicitly
@@ -126,8 +132,11 @@ job members or recursively killed. There are no signals or PTYs.
 
 New TUIs explicitly select raw with `terminal::mode(TERMINAL_RAW)` (Screen
 does this). The original console READ_KEY also retains its raw byte contract
-when used after cooked opt-in. Switching cooked to raw preserves already
-buffered bytes in order, without a second echo. Pending empty EOF or cancellation
+when used after cooked opt-in. Until that first raw request, Ctrl-C is still
+cooked cancellation: an old TUI's first screen paint is not a mode declaration.
+Use the default `terminal raw` for raw input from the start of an old executable.
+Switching cooked to raw preserves already buffered bytes in order, without a
+second echo. Pending empty EOF or cancellation
 cannot be represented as a raw key: mode change returns `BUSY` rather than
 discarding it. Changing the selected input owner or retiring it resets the
 old lease's buffered bytes/events so another owner cannot receive them.

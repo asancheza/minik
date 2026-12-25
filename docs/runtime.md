@@ -98,6 +98,8 @@ a console stdin, and cooked selection requires an existing controller.
 Ineligible background callers can change only their own inherited default,
 not the selected owner's mode/input. Eligible descendants share their selected
 ancestor's console mode; selecting raw preserves old READ_KEY/TUI behavior.
+After explicit cooked opt-in, an old binary becomes raw on its first READ_KEY,
+not its first screen paint; earlier Ctrl-C remains a cooked cancellation.
 Controller polling never consumes raw keys. Ordinary cooked bytes are buffered
 for the eligible console reader, and foreground Ctrl-C is an event only for
 the existing controller, not a new kill authority or signal.
@@ -108,6 +110,9 @@ bytes; pending empty EOF/cancellation returns BUSY instead of dropping an event.
 Transfer/retirement resets the old owner's buffer, and all cancellation still
 uses the original pinned syscall drain/quarantine contract above. No async
 disk job or borrowed memory is dropped to deliver a terminal event.
+Without a controller the console is always raw. A controller entering a jail
+loses its mode and buffered input with its authority; fresh jail descriptors
+cannot consume the previous controller's pending line.
 
 `terminal::info()` reads the effective selected console mode for an eligible
 caller, or its own inherited mode when ineligible; it requires console stdin.

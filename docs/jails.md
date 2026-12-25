@@ -90,6 +90,10 @@ Their own runtime process records, clock, entropy, task/current-CPU IDs and
 ordinary permitted filesystem/descriptor/thread calls remain available.
 All unjailed behavior is unchanged.
 
+A process which held the console controller before entry also loses its old
+cooked mode and buffered input when entry installs fresh console descriptors.
+An outside controller's existing lease still governs ordinary jailed children.
+
 ## Important limitations
 
 There are no mount, PID, user or network namespaces, virtual devices, private

@@ -76,6 +76,30 @@ pub fn run(raw: &str) -> i32 {
             );
             os::println!("shellterm: jailed vector/environment/root contract OK");
         }
+        Some("shellterm-jail-controller") => {
+            os::require(os::runtime::console_owner(0), "own controller");
+            os::require(os::terminal::mode(os::TERMINAL_COOKED), "own cooked mode");
+            os::println!("shellterm: jail-mode-ready");
+            os::require(os::thread::sleep_ms(500), "jail input delay");
+            check(
+                !os::require(os::terminal::poll_cancel(), "buffer cooked bytes"),
+                "no cancellation",
+            );
+            os::require(os::jail_enter("/bin", 1001, 77), "controller jail entry");
+            check(
+                os::require(os::terminal::info(), "fresh jail mode").mode == os::TERMINAL_RAW,
+                "controller cleared to raw",
+            );
+            check(
+                os::terminal::read_timeout(0, &mut [0; 1], 0) == Err(os::WOULD_BLOCK),
+                "old controller input cleared",
+            );
+            check(
+                os::terminal::poll_cancel() == Err(os::PERMISSION),
+                "jail cannot retain controller",
+            );
+            os::println!("shellterm: jail entry clears old controller mode/input OK");
+        }
         Some("shellterm-read") => {
             os::println!("shellterm: input-ready");
             let mut bytes = [0; 300];
@@ -105,6 +129,13 @@ pub fn run(raw: &str) -> i32 {
                 core::str::from_utf8(&bytes[..count]).unwrap()
             );
         }
+        Some("shellterm-producer") => {
+            os::require(os::thread::sleep_ms(1000), "producer delay");
+            os::eprintln!("shellterm: producer-done");
+        }
+        Some("shellterm-loop") => loop {
+            core::hint::spin_loop();
+        },
         Some("shellterm-boundary") | Some("shellterm-boundary-eof") => {
             os::println!("shellterm: boundary-ready");
             os::require(os::thread::sleep_ms(500), "boundary delay");

@@ -285,18 +285,28 @@ impl Pipeline {
 
     pub fn foreground(&mut self) -> Result<i64> {
         self.poll()?;
-        if let Some(pid) = self.pids.iter().copied().find(|&pid| pid != 0) {
-            match os::runtime::console_owner(pid) {
-                Ok(()) => {}
-                Err(error) if error == os::NO_PROCESS => {
-                    // Retirement can race console transfer; retain/reap all stages.
-                    self.poll()?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let mut selected = None;
         let result: Result<i64> = (|| {
             while !self.done() {
+                self.poll()?;
+                let next = self.pids.iter().copied().find(|&pid| pid != 0);
+                if selected != next {
+                    if let Some(pid) = next {
+                        match os::runtime::console_owner(pid) {
+                            Ok(()) => selected = next,
+                            Err(error) if error == os::NO_PROCESS => {
+                                // A completed first stage must not strand later readers/loops.
+                                self.poll()?;
+                                selected = None;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                if self.done() {
+                    break;
+                }
                 if os::terminal::poll_cancel()? {
                     self.cancel()?;
                 }

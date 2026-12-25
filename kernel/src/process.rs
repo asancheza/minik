@@ -177,14 +177,13 @@ pub fn console_input() -> bool {
 
 pub fn terminal_cooked() -> bool {
     unsafe {
-        let index = if CONSOLE_PID == 0 {
-            current()
-        } else {
-            PROCESSES
-                .iter()
-                .position(|p| p.pid == CONSOLE_PID && p.state != State::Free)
-                .unwrap_or(MAX_PROCESSES)
-        };
+        if CONSOLE_PID == 0 {
+            return false;
+        }
+        let index = PROCESSES
+            .iter()
+            .position(|p| p.pid == CONSOLE_PID && p.state != State::Free)
+            .unwrap_or(MAX_PROCESSES);
         index != MAX_PROCESSES && PROCESSES[index].terminal_mode == TERMINAL_COOKED
     }
 }
@@ -1013,6 +1012,8 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 if CONSOLE_CONTROLLER == pid {
                     CONSOLE_CONTROLLER = 0;
                     CONSOLE_PID = 0;
+                    PROCESSES[index].terminal_mode = TERMINAL_RAW;
+                    descriptor::reset_console();
                 }
             }
             Ok(0)

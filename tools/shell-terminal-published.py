@@ -33,8 +33,8 @@ def main():
                       for path in originals]
         apps.UPGRADE(empty, source, additions=additions)
         state = root / "state"
-        state.write_text("MINIK-PKG-STATE-1\n" + "".join(
-            f"I {path.name.removesuffix('-0.1.0.elf')} 0.1.0 {path.stat().st_size} {digest}\n"
+        state.write_text("MINIK-PKG-STATE-2\n" + "".join(
+            f"R {path.name.removesuffix('-0.1.0.elf')} 0.1.0 {path.stat().st_size} {digest} -\n"
             for path, digest in originals.items()))
         lock = root / "lock"
         lock.write_bytes(b"")
@@ -53,17 +53,22 @@ def main():
                 for mode in ("raw", "cooked"):
                     guest.command(f"terminal {mode}")
                     for prefix in ("/data/apps/", "pkg run "):
-                        for name, args, marker, quitting in [
-                            ("edit", "/data/fixtures/edit.txt", apps.EDIT, b"\x11"),
-                            ("less", "/data/fixtures/pager.txt", apps.PAGER, b"\x03"),
-                            ("notes", "", apps.NOTES, b"\x03"),
-                            ("sysmon", "", "1 second interval", b"\x03"),
-                            ("tetris", "", apps.GAMES["tetris"], b"\x03"),
-                            ("2048", "", apps.GAMES["2048"], b"\x03"),
-                            ("sudoku", "", apps.GAMES["sudoku"], b"\x03"),
+                        for name, args, marker, ready_key, quitting in [
+                            ("edit", "/data/fixtures/edit.txt", apps.EDIT, b"x", b"\x11"),
+                            ("less", "/data/fixtures/pager.txt", apps.PAGER, b"j", b"\x03"),
+                            ("notes", "", apps.NOTES, b"v", b"\x03"),
+                            ("sysmon", "", "1 second interval", b" ", b"\x03"),
+                            ("tetris", "", apps.GAMES["tetris"], b"p", b"\x03"),
+                            ("2048", "", apps.GAMES["2048"], b"r", b"\x03"),
+                            ("sudoku", "", apps.GAMES["sudoku"], b"r", b"\x03"),
                         ]:
                             command = prefix + name + (f" {args}" if args else "")
                             apps.start(guest, command, marker)
+                            if mode == "cooked":
+                                # First paint precedes legacy READ_KEY: acknowledge an actual raw read.
+                                apps.key(guest, ready_key, marker)
+                                if name == "edit":
+                                    contains(apps.key(guest, quitting, marker), "UNSAVED")
                             output = apps.quit_app(guest, quitting)
                             assert "exit status 137" not in output, output
                             assert free_pages(guest.command("mem")) == baseline
