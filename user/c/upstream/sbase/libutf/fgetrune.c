@@ -10,12 +10,21 @@ int
 fgetrune(Rune *r, FILE *fp)
 {
 	char buf[UTFmax];
-	int  i = 0, c;
+	int  i = 0, c, n;
 
+	*r = Runeerror;
 	while (i < UTFmax && (c = fgetc(fp)) != EOF) {
 		buf[i++] = c;
-		if (charntorune(r, buf, i) > 0)
+		if ((n = charntorune(r, buf, i)) > 0) {
+			if (n < i) {
+				if (ungetc((unsigned char)buf[i - 1], fp) == EOF) {
+					errno = EIO;
+					return -1;
+				}
+				i = n;
+			}
 			break;
+		}
 	}
 	if (ferror(fp))
 		return -1;

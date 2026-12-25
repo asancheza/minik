@@ -215,7 +215,7 @@ check(FILE *fp, const char *fname)
 	static size_t prevsize, cursize, tmpsize;
 	ssize_t len;
 
-	if (!prev.data) {
+	if (!prev.len) {
 		if ((len = getline(&prev.data, &prevsize, fp)) < 0) {
 			if (ferror(fp))
 				enprintf(2, "getline %s:", fname);

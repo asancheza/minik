@@ -173,6 +173,17 @@ It also executes the real selected upstream code for UTF-8 wc, numeric/reverse/
 key/unique/check/output-file sort and missing-file failures.
 These tests are not native-kernel or guest evidence. Guest execution of new
 SSE2 C builds is deferred until the merged per-task FPU foundation is ready.
+The optional host-only x86-64 execution mode also tests the actual x87/SSE2 math
+implementation under qemu-user (included in the toolchain manifest):
+
+```sh
+HOST_CC=x86_64-linux-gnu-gcc HOST_OBJCOPY=x86_64-linux-gnu-objcopy \
+  C_RUNTIME_RUNNER='qemu-x86_64 -L /usr/x86_64-linux-gnu' \
+  python3 tools/test-c-runtime.py
+```
+
+This mode links the explicitly renamed **test-only shim** against host Linux
+libc; guest `c-library`/`c-tools` builds never do so.
 
 `tools/c-compat.py` checks linked ELFs for unresolved symbols, absence of
 dynamic/interpreter segments and the three non-WX LOAD segments. It executes

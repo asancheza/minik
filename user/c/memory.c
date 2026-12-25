@@ -16,6 +16,7 @@ typedef struct block {
 } block;
 _Static_assert(sizeof(block) % 16 == 0, "malloc alignment");
 static block *blocks;
+static block *hint;
 static size_t pages;
 static size_t live_bytes, peak_bytes;
 extern void *minik_c_pages(size_t);
@@ -30,6 +31,7 @@ static void account(size_t size) {
 static void merge(block *b) {
     while (b->next && b->next->available &&
            (char *)(b + 1) + b->size == (char *)b->next) {
+        if (hint == b->next) hint = b;
         b->size += sizeof(block) + b->next->size;
         b->next = b->next->next;
     }
@@ -45,20 +47,28 @@ static void split(block *b, size_t size) {
     b->size = size;
     merge(tail);
 }
+static void *take(block *b, size_t size) {
+    split(b, size);
+    b->available = 0;
+    hint = b->next;
+    account(b->size);
+    return b + 1;
+}
 void *malloc(size_t size) {
     if (!size) size = 1;
     if (size > SIZE_MAX - 15) { errno = ENOMEM; return NULL; }
     size = (size + 15) & ~(size_t)15;
+    if (hint && hint->available) {
+        merge(hint);
+        if (hint->size >= size) return take(hint, size);
+    }
     block **link = &blocks;
     for (; *link; link = &(*link)->next) {
         block *b = *link;
         if (b->available) {
             merge(b);
             if (b->size >= size) {
-                split(b, size);
-                b->available = 0;
-                account(b->size);
-                return b + 1;
+                return take(b, size);
             }
         }
     }
@@ -75,9 +85,7 @@ void *malloc(size_t size) {
     b->available = 0;
     memset(b->padding, 0, sizeof(b->padding));
     *link = b;
-    split(b, size);
-    account(b->size);
-    return b + 1;
+    return take(b, size);
 }
 void free(void *ptr) {
     if (!ptr) return;
@@ -85,8 +93,9 @@ void free(void *ptr) {
     live_bytes -= b->size;
     b->available = 1;
     merge(b);
+    hint = b;
     for (block *prev = blocks; prev && prev->next; prev = prev->next)
-        if (prev->next == b && prev->available) { merge(prev); break; }
+        if (prev->next == b && prev->available) { merge(prev); hint = prev; break; }
 }
 void *realloc(void *ptr, size_t size) {
     if (!ptr) return malloc(size);
@@ -105,6 +114,7 @@ void *realloc(void *ptr, size_t size) {
     if (aligned <= possible) merge(b);
     if (aligned <= b->size) {
         split(b, aligned);
+        hint = b->next;
         live_bytes -= old_size;
         account(b->size);
         return ptr;

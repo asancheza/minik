@@ -1,7 +1,7 @@
 FROM rust:1.85.1-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    make xorriso qemu-system-x86 python3 git ca-certificates \
+    make xorriso qemu-system-x86 qemu-user python3 git ca-certificates \
     gcc-x86-64-linux-gnu libc6-dev-amd64-cross openssl \
     && apt-get clean
 RUN rustup target add x86_64-unknown-none \

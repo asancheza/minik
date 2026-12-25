@@ -5,6 +5,7 @@
 #include <getopt.h>
 #include <libgen.h>
 #include <locale.h>
+#include <math.h>
 #include <minik.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,6 +35,24 @@ int main(void) {
     CHECK(!calloc(SIZE_MAX, 2) && errno == ENOMEM);
     free(a);
     CHECK(minik_heap_live_bytes() == 0 && minik_heap_peak_bytes() >= 512);
+    char *slots[64] = {0}; size_t lengths[64] = {0};
+    unsigned seed = 7;
+    for (int i = 0; i < 4000; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        size_t slot = seed % 64, size = (seed >> 8) % 7000 + 1;
+        if (slots[slot]) {
+            for (size_t n = 0; n < lengths[slot]; ++n)
+                CHECK((unsigned char)slots[slot][n] == slot + 1);
+        }
+        if (seed & 128) {
+            char *resized = realloc(slots[slot], size); CHECK(resized);
+            size_t kept = lengths[slot] < size ? lengths[slot] : size;
+            for (size_t n = 0; n < kept; ++n) CHECK((unsigned char)resized[n] == slot + 1);
+            memset(resized, slot + 1, size); slots[slot] = resized; lengths[slot] = size;
+        } else { free(slots[slot]); slots[slot] = NULL; lengths[slot] = 0; }
+    }
+    for (size_t i = 0; i < 64; ++i) free(slots[i]);
+    CHECK(!minik_heap_live_bytes());
     char buf[128], *end;
     CHECK(snprintf(buf, 5, "%s", "abcdef") == 6 && !strcmp(buf, "abcd"));
     CHECK(snprintf(NULL, 0, "%lld", (-9223372036854775807LL - 1)) == 20);
@@ -47,6 +66,23 @@ int main(void) {
     CHECK(strtod("-12.5e2?", &end) == -1250.0 && *end == '?');
     CHECK(strtod("0x1.8p2!", &end) == 6.0 && *end == '!');
     CHECK(strtod("3e+", &end) == 3.0 && !strcmp(end, "e+"));
+#if defined(__x86_64__)
+    int exponent;
+    double whole;
+    CHECK(floor(-1.25) == -2 && ceil(-1.25) == -1 && trunc(-1.25) == -1);
+    CHECK(signbit(ceil(-0.25)) && round(-0.5) == -1);
+    CHECK(frexp(0x1p-1074, &exponent) == 0.5 && exponent == -1073);
+    CHECK(ldexp(0.5, -1073) == 0x1p-1074 && ldexp(0.5, 4) == 8);
+    CHECK(sqrt(81) == 9 && pow(2, 10) == 1024 && pow(-2, 3) == -8);
+    CHECK(fabs(pow(9, 0.5) - 3) < 0.000000001);
+    CHECK(fmod(-7.5, 2) == -1.5 && fmod(0x1p900, 3) == 1);
+    CHECK(modf(-1.25, &whole) == -0.25 && whole == -1);
+    CHECK(signbit(modf(-INFINITY, &whole)) && whole == -INFINITY);
+    CHECK(isinf(pow(-INFINITY, 0.5)) && !signbit(pow(-INFINITY, 0.5)));
+    errno = 0; CHECK(isnan(sqrt(-1)) && errno == EDOM);
+    errno = 0; CHECK(isinf(log(0)) && signbit(log(0)) && errno == ERANGE);
+    errno = 0; CHECK(isnan(fmod(1, 0)) && errno == EDOM);
+#endif
     int values[] = {3, -2, 8, 3, 0};
     qsort(values, 5, sizeof(int), cmp);
     CHECK(values[0] == -2 && values[4] == 8 && values[2] == 3);
