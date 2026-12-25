@@ -262,6 +262,8 @@ also match that new snapshot. Eight no-write controls include checksum-valid
 invalid redo inodes, extents and allocation graphs, not just damaged checksums.
 Private ISO/ISO_ROOT, target/embedded/MicroPython outputs
 and temporary image fixtures must remain in the owning isolated worktree.
+The v5 crash driver selects its own Cargo target directory, independently of
+the caller's target setting, matching its private Make output paths.
 The original v4 crash matrix also accepts `--iso PRIVATE_ISO`, which isolates
 its target, embedded and MicroPython outputs and restores that private baseline
 instead of writing the normal ISO.

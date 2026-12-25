@@ -98,6 +98,9 @@ Every transcript is capped at 512 KiB; logs are under `build/vim/`.
 Do not use the parent project's disk or interactive VM for these tests.
 Use `--columns 172 --rows 62` with `tools/vim-guest.py` to exercise a wider
 physical terminal; its logs have a dimension suffix and retain the 80x24 logs.
+`MINIK_TEST_ISO=PRIVATE_ISO` selects a newer private production kernel.
+`--format 5` copies the stopped v4 fixture into a new v5 volume and repeats the
+same real disk-ELF/editing/reboot/error/reclamation proof, retaining v4 logs.
 
 The complete proof passed serially on the unchanged production kernel at
 **128 MiB, CPUs 1/2/4**, in **12.7 / 12.9 / 13.8 seconds** respectively.

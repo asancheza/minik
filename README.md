@@ -126,7 +126,7 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 | Scheduling | 1/2/4 CPUs, per-CPU 100 Hz local APIC preemption and exclusive task ownership; parallel user mode and bounded gate-protected kernel steps |
 | Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
 | Exceptions | User faults terminate that process; kernel faults print a panic |
-| Filesystem | Ephemeral RAMFS (64 nodes, 4 KiB mutable files) and streamed MinikFS v3/v4 at `/data` (32 nodes, 2 MiB/file); numeric ownership/modes, 47-byte names, 128-byte paths, inherited cwd, atomic RAMFS/v4 unlink/rename and v4 recovery; legacy v1/v2 supported |
+| Filesystem | Ephemeral RAMFS (64 nodes, 4 KiB mutable files), MinikFS v3/v4 (32 nodes, 2 MiB/file), and opt-in v5 with disk-resident inodes and allocated blocks; numeric ownership/modes, 47-byte names, 128-byte paths, inherited cwd, RAMFS/v4/v5 unlink/rename; v4 undo and v5 bounded redo recovery; legacy v1/v2 supported |
 | Identities and quotas | Process-owned UID/GID, inherited on spawn/shared by threads; 16 hierarchical groups with aggregate physical frame, task and CPU limits |
 | Block device | Guest legacy virtio-blk PCI driver, ordered bounded DMA requests, deferred completion, device flush and fail-closed timeout |
 | I/O | Owned cooperative syscall jobs; independent processes progress during network/disk waits; shared descriptor offsets, inheritance and blocking pipes |
@@ -147,9 +147,11 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 - No USB, GPU acceleration, login/password database, or supplementary groups.
   [Bounded native jails](docs/jails.md) are available, not full containers.
   `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.
-- The filesystem has no links or deletion yet. Built-in executables remain
+- The filesystem has no hardlinks or symlinks. Unlink/rename work on RAMFS and
+  explicit v4/v5 disks. Built-in executables remain
   embedded and read-only; native static ELF files can also run from `/data`.
-  Mutable RAMFS and legacy v1/v2 files hold 4096 bytes; v3 files hold 2 MiB.
+  Mutable RAMFS and legacy v1/v2 files hold 4096 bytes; v3/v4 files hold 2 MiB.
+  V5 instead shares its allocated block capacity among files.
 - The shell supports ASCII lines up to 256 bytes, foreground execution, and
   absolute paths, bounded pipelines, and redirections described below.
   There is no `cd`, expansion, shell unquoting, or job control.
@@ -179,6 +181,16 @@ supports the same namespace operations and processes have inherited cwd/relative
 paths. See [filesystem API and recovery contract](docs/filesystem.md) for safe
 separate-output migration, descriptor lifetimes and the additive ABI.
 
+Opt-in **MinikFS v5** stores inodes on disk and allocates 4 KiB blocks carrying
+3584-byte file extents as files grow. Its provisioning-time inode quota is
+64..65536 (128 by default); a 64 MiB volume shares 58,652,160 payload bytes
+among files. Files larger than 2 MiB and more than 32 linked nodes are supported.
+Use `python3 tools/disk-image.py --format 5 NEW_IMAGE` for a new volume;
+conversion requires a stopped clean source and a separate new output.
+V5 redo recovery is atomic per bounded transaction, not per large write or
+whole-file replacement. Existing v1-v4 images and normal v3 provisioning
+remain unchanged; there is no automatic conversion.
+
 `make run` preserves and attaches **`build/minik-data.img`**, an ordinary raw
 virtual-disk image, across boots. When that path does not exist, the host
 `tools/disk-image.py` tool exclusively creates a 67,111,936-byte (131,078-sector)
@@ -203,8 +215,8 @@ and Python script loader accept `/data` paths. Explicit `/data/PROGRAM` commands
 load the actual disk bytes through normal spawn, including redirections and
 pipelines; there is no embedded executable fallback by basename.
 
-MinikFS is our own deliberately small filesystem, not FAT/ext or a host
-directory proxy. It has 32 nodes including its root (31 usable files/directories),
+MinikFS is our own filesystem, not FAT/ext or a host directory proxy.
+The default v3 format has 32 nodes including its root (31 usable files/directories),
 47-byte UTF-8 component names, 128-byte absolute paths including `/data`, and
 2 MiB per v3 file. Every node has a fixed extent; directories consume a
 node too. There is no deletion, resize, journal, recovery tool, timestamps,

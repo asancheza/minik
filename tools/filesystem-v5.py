@@ -181,7 +181,9 @@ def kill(directory, label, disk, iso, phase, command=None):
 
 def build(directory, phase):
     iso = directory / (phase + ".iso")
-    env = dict(os.environ, CARGO_BUILD_JOBS="2", MINIK_FS_CRASH_PHASE=phase)
+    env = dict(os.environ, CARGO_BUILD_JOBS="2",
+               CARGO_TARGET_DIR=str(ROOT / "build/v5-target"),
+               MINIK_FS_CRASH_PHASE=phase)
     path = directory / (phase + "-build.log")
     with path.open("wb") as output:
         result = subprocess.run(["make", "-j2", "image", f"ISO={iso}",

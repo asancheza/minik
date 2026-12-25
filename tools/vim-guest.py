@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise genuine native Vim on disposable v4 disks, never a live image."""
+"""Exercise genuine native Vim on disposable v4/v5 disks, never a live image."""
 import argparse
+import os
 from pathlib import Path
 import runpy
 import tempfile
@@ -18,11 +19,13 @@ def launch(guest, path):
     guest.launch_command(f"/data/vim -u NONE -i NONE {path}")
 
 
-def run(cpus, columns=80, rows=24):
+def run(cpus, columns=80, rows=24, version=4):
     started = time.monotonic()
     dimensions = {"columns": columns, "rows": rows}
     suffix = "" if (columns, rows) == (80, 24) else f"-{columns}x{rows}"
-    iso = ROOT / "build/vim/minik.iso"
+    if version != 4:
+        suffix += f"-v{version}"
+    iso = Path(os.environ.get("MINIK_TEST_ISO", ROOT / "build/vim/minik.iso"))
     binary = (ROOT / "build/vim/dist/vim").read_bytes()
     verify((ROOT / "target/x86_64-unknown-none/release/vim").read_bytes(), binary)
     _, segments = load_image(binary)
@@ -30,7 +33,7 @@ def run(cpus, columns=80, rows=24):
                 for address, _, _, memsz, _, _, _ in segments)
     assert len(binary) <= 2 * 1024 * 1024 and pages + 24 < 512
     assert all(flags & 3 != 3 for _, _, _, _, flags, _, _ in segments)
-    with tempfile.TemporaryDirectory(prefix=f"vim-v4-{cpus}-", dir=ROOT / "build/vim") as directory:
+    with tempfile.TemporaryDirectory(prefix=f"vim-v{version}-{cpus}-", dir=ROOT / "build/vim") as directory:
         root = Path(directory)
         source, disk = root / "source.img", root / "private.img"
         compat["provision"](source, version=4)
@@ -43,7 +46,7 @@ def run(cpus, columns=80, rows=24):
         original = source.read_bytes()
         fixture = root / "fixture.txt"
         fixture.write_bytes(b"alpha\nbeta\n")
-        compat["image_tools"]["upgrade"](source, disk, version=4, additions=[
+        compat["image_tools"]["upgrade"](source, disk, version=version, additions=[
             f"/data/vim={ROOT / 'build/vim/dist/vim'}",
             f"/data/vim.txt={fixture}",
             f"/data/truncate.txt={fixture}",
@@ -51,13 +54,13 @@ def run(cpus, columns=80, rows=24):
         assert source.read_bytes() == original
         guest = Terminal(cpus=cpus, network=False, disk=disk, iso=iso, **dimensions)
         try:
-            contains(guest.until("minik> "), "/data mounted (v4")
+            contains(guest.until("minik> "), f"/data mounted (v{version}")
             baseline = free_pages(guest.command("mem"))
-            version = guest.command("/data/vim --version")
-            contains(version, "VIM - Vi IMproved 9.1")
-            contains(version, "Modified by Minik native port")
-            contains(version, "-writebackup")
-            contains(version, "-title")
+            version_output = guest.command("/data/vim --version")
+            contains(version_output, "VIM - Vi IMproved 9.1")
+            contains(version_output, "Modified by Minik native port")
+            contains(version_output, "-writebackup")
+            contains(version_output, "-title")
             launch(guest, "/data/vim.txt")
             guest.screen_until("alpha")
             guest.screen_until("beta")
@@ -124,11 +127,16 @@ def run(cpus, columns=80, rows=24):
             (ROOT / f"build/vim/guest-{cpus}{suffix}.log").write_bytes(guest.transcript)
             guest.close()
         committed = disk.read_bytes()
-        compat["image_tools"]["validate_image"](committed)
+        if version == 5:
+            from minikfs5 import validate
+            with disk.open("rb") as image:
+                validate(image)
+        else:
+            compat["image_tools"]["validate_image"](committed)
         guest = Terminal(cpus=cpus, network=False, disk=disk, iso=iso,
                          disk_options=",readonly=on", **dimensions)
         try:
-            contains(guest.until("minik> "), "/data mounted (v4")
+            contains(guest.until("minik> "), f"/data mounted (v{version}")
             contains(guest.command(
                 "python -c print(open('/data/vim.txt','rb').read()==b'Xalpha\\nbeta\\n')"),
                 "True\n")
@@ -149,7 +157,7 @@ def run(cpus, columns=80, rows=24):
         assert disk.read_bytes() == committed
         guest = Minik(cpus=cpus, network=False, disk=disk, iso=iso)
         try:
-            contains(guest.until("minik> "), "/data mounted (v4")
+            contains(guest.until("minik> "), f"/data mounted (v{version}")
             output = guest.command("/data/vim -u NONE -i NONE -T ansi /data/vim.txt")
             contains(output, "ANSI DSR size:")
             contains(guest.command("echo terminal-restored"), "terminal-restored\n")
@@ -159,7 +167,7 @@ def run(cpus, columns=80, rows=24):
             guest.close()
     print(f"Vim: native open/insert/search/save/truncate/quit/dirty-quit/new-file/glob/"
           f"reboot/readonly/no-DSR/frame recovery "
-          f"passed at 128 MiB CPU={cpus} terminal={columns}x{rows} "
+          f"passed at 128 MiB CPU={cpus} terminal={columns}x{rows} v{version} "
           f"in {time.monotonic() - started:.1f}s")
     print(f"Vim: ELF={len(binary)} PT_LOAD={sum(s[3] for s in segments)} "
           f"load_pages={pages}; libc heap cap=384 pages, actual peak unmeasured")
@@ -170,7 +178,8 @@ if __name__ == "__main__":
     parser.add_argument("--cpus", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--columns", type=int, default=80)
     parser.add_argument("--rows", type=int, default=24)
+    parser.add_argument("--format", type=int, choices=(4, 5), default=4)
     args = parser.parse_args()
     if not 20 <= args.columns <= 9999 or not 5 <= args.rows <= 9999:
         parser.error("terminal size requires 20..9999 columns and 5..9999 rows")
-    run(args.cpus, args.columns, args.rows)
+    run(args.cpus, args.columns, args.rows, args.format)
