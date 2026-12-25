@@ -2,6 +2,7 @@
 """Real upstream jq acceptance on private MinikFSv4 disks, never a Linux proxy."""
 import argparse
 import json
+import re
 from pathlib import Path
 import runpy
 import shlex
@@ -30,6 +31,7 @@ def failure(guest, status, text, *args):
 
 def run(cpus, iso):
     artifact = ROOT / "build/ports-jq/jq"
+    profile = ROOT / "build/ports-jq/profile/jq"
     measurement = json.loads((ROOT / "build/ports-jq/measurement.json").read_text())
     if artifact.stat().st_size > 2097152 or measurement["elf_loaded_pages"] >= 512:
         raise ValueError("jq exceeds unchanged native disk/process budget")
@@ -50,7 +52,7 @@ def run(cpus, iso):
             "bad.json": '{"broken":}\n',
             "bad.jq": ". | (\n",
         }
-        additions = [f"/data/jq={artifact}"]
+        additions = [f"/data/jq={artifact}", f"/data/jq-profile={profile}"]
         for name, content in fixtures.items():
             path = work / name
             path.write_text(content)
@@ -67,6 +69,9 @@ def run(cpus, iso):
                    "-nc", "--arg", "word", "a b",
                    "{a:[range(0;4)|.*.],b:$word}")
             result(guest, '{"x":7}', "-nc", "--argjson", "x", "7", "{x:$x}")
+            result(guest, '""', "-nc", "--arg", "word", "", "$word")
+            guest.command("export JQ_NATIVE=real")
+            result(guest, '"real"', "-nc", "$ENV.JQ_NATIVE")
             result(guest, "true", "-nc", r'"\u00e9\u00e9"|test("^(.)\\1$")')
             result(guest, '{"x":"é","y":"a"}', "-nc",
                    r'"\u00e9a"|capture("(?<x>\u00e9)(?<y>a)")')
@@ -87,8 +92,20 @@ def run(cpus, iso):
             failure(guest, 4, "parse error", "-c", ".", "/data/bad.json")
             failure(guest, 3, "compile error", "-cf", "/data/bad.jq", "/data/input.json")
             failure(guest, 2, "Could not open file", "-c", ".", "/data/missing")
-            contains(command(guest, "/data/jq", "-nc", "now"),
-                     "now not implemented on Minik")
+            result(guest, "true", "-nc", "now>1700000000 and now<4102444800")
+            result(guest, "[1970,0,1,0,0,0,4,0]", "-nc", "0|gmtime")
+            samples = []
+            for filter, expected in [("1", "1"), ("[range(0;1000)]|length", "1000"),
+                                     (r'"\u00e9\u00e9"|test("^(.)\\1$")', "true")]:
+                output = command(guest, "/data/jq-profile", "-nc", filter)
+                assert output.startswith(expected + "\n"), output
+                match = re.search(r"MINIK-JQ-MEMORY pages=(\d+) live=(\d+) peak=(\d+)", output)
+                assert match, output
+                assert int(match[1]) <= 384 and int(match[3]) >= int(match[2]), output
+                samples.append(dict(filter=filter, heap_pages=int(match[1]),
+                                    live_bytes=int(match[2]), peak_bytes=int(match[3])))
+            (ROOT / f"build/ports-jq/allocations-{cpus}.json").write_text(
+                json.dumps(dict(cpus=cpus, native_heap_samples=samples), indent=2) + "\n")
             # A real upstream allocation failure, followed by exact process-frame recovery.
             oom = command(guest, "/data/jq", "-nc", "[range(0;1000000)]|length")
             assert "cannot allocate memory" in oom or "out of memory" in oom, oom

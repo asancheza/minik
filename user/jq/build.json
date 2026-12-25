@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "target": "Minik x86_64 LP64 int80",
+  "normalize_crlf": ["vendor/decNumber/decContext.c", "vendor/decNumber/decContext.h"],
   "cflags": [
     "-std=c11", "-Os", "-Wall", "-Wextra", "-Wno-unused-parameter",
     "-Wno-unused-function", "-Werror=implicit-function-declaration",

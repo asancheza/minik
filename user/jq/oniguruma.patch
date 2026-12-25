@@ -1,0 +1,26 @@
+diff --git a/src/regcomp.c b/src/regcomp.c
+--- a/src/regcomp.c
++++ b/src/regcomp.c
+@@ -2974,2 +2974,3 @@
+-  map = (GroupNumMap* )xalloca(sizeof(GroupNumMap) * (env->num_mem + 1));
++  /* Capture count is input-dependent; keep it off Minik's 64 KiB stack. */
++  map = (GroupNumMap* )xmalloc(sizeof(GroupNumMap) * (env->num_mem + 1));
+   CHECK_NULL_RETURN_MEMERR(map);
+@@ -2981,5 +2982,5 @@
+   r = make_named_capture_number_map(root, map, &counter);
+-  if (r < 0) return r;
++  if (r < 0) { xfree(map); return r; }
+-
++
+   r = renumber_backref_traverse(*root, map);
+-  if (r != 0) return r;
++  if (r != 0) { xfree(map); return r; }
+-
++
+   for (i = 1, pos = 1; i <= env->num_mem; i++) {
+@@ -3005,2 +3006,4 @@
+-  return onig_renumber_name_table(reg, map);
++  r = onig_renumber_name_table(reg, map);
++  xfree(map);
++  return r;
+ }

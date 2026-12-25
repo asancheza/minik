@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -43,6 +44,8 @@ def build(args):
     config = json.loads((ROOT / "user/jq/build.json").read_text())
     output = ROOT / "build/ports-jq"
     output.mkdir(parents=True, exist_ok=True)
+    published = output / "profile" if args.profile else output
+    published.mkdir(parents=True, exist_ok=True)
     library = ROOT / "build/c/libminikc.a"
     startup = ROOT / "build/c/crt0.o"
     run(["make", "-j2", "c-library", f"MINIK_CC={args.cc}", f"MINIK_AR={args.ar}"])
@@ -56,8 +59,14 @@ def build(args):
         trees = {source["name"]: extract(source, work, output / "downloads")
                  for source in manifest["sources"]}
         jq, onig = trees["jq"], trees["oniguruma"]
-        run(["git", "apply", "--recount", str(ROOT / "user/jq/minik.patch")],
+        for name in config["normalize_crlf"]:
+            path = jq / name
+            path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+        run(["git", "apply", "--recount",
+             str(ROOT / "user/jq/minik.patch")],
             cwd=jq, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(ROOT)})
+        run(["git", "apply", "--recount", str(ROOT / "user/jq/oniguruma.patch")],
+            cwd=onig, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(ROOT)})
         generated = work / "config"
         generated.mkdir()
         common = {
@@ -68,12 +77,14 @@ def build(args):
             "SIZEOF_INT": 4, "SIZEOF_LONG": 8, "SIZEOF_LONG_LONG": 8, "SIZEOF_VOIDP": 8,
             "PACKAGE": '"jq"', "PACKAGE_VERSION": '"1.8.2"'
         }
+        common["xalloca"] = "__builtin_alloca"
         # Optional libm builtins keep upstream's explicit unavailable-function errors.
         math_names = set()
         for line in (jq / "src/libm.h").read_text().splitlines():
             if line.startswith("LIBM_") and "_NO(" not in line:
                 math_names.add(line.split("(")[1].split(",")[0].rstrip(")"))
-        for name in math_names | {"memmem", "isatty", "atexit", "getentropy"}:
+        for name in math_names | {"memmem", "isatty", "atexit", "getentropy",
+                                  "gmtime", "gmtime_r"}:
             if name in symbols:
                 common["HAVE_" + name.upper()] = 1
         header = generated / "config.h"
@@ -82,7 +93,7 @@ def build(args):
         (jq / "src/config_opts.inc").write_text(
             '#define JQ_CONFIG "Minik static; Oniguruma 6.9.10; decNumber; single-thread; SSE2"\n')
         (jq / "src/builtin.inc").write_text(
-            ",".join(str(byte) for byte in (jq / "src/builtin.jq").read_bytes()) + "\n")
+            ",".join(str(byte) for byte in (jq / "src/builtin.jq").read_bytes()) + ",\n")
         check = generated / "abi.c"
         check.write_text(
             '_Static_assert(sizeof(int)==4 && sizeof(long)==8 && sizeof(void*)==8, "LP64");\n'
@@ -91,22 +102,38 @@ def build(args):
         include = ["-I" + str(generated), "-include", str(header),
                    "-I" + str(jq), "-I" + str(jq / "src"), "-I" + str(jq / "vendor"),
                    "-I" + str(onig / "src")]
-        flags += [f"-ffile-prefix-map={work}=upstream", f"-ffile-prefix-map={ROOT}=."]
+        flags += [f"-ffile-prefix-map={ROOT}=.", f"-ffile-prefix-map={work}=upstream"]
         units = [jq / name for name in config["jq_sources"]]
         units += [onig / "src" / name for name in config["oniguruma_sources"]]
         units += [ROOT / "user/jq/dtoa-context.c", jq / "src/lexer.c", jq / "src/parser.c"]
+        if args.profile:
+            units.append(ROOT / "user/jq/profile.c")
         objects = [work / f"unit-{index}.o" for index in range(len(units))]
 
         def compile_unit(item):
             source, obj = item
-            run([args.cc, *flags, *include, "-c", str(source), "-o", str(obj)])
+            return source, subprocess.run(
+                [args.cc, *flags, *include, "-c", str(source), "-o", str(obj)],
+                cwd=ROOT, capture_output=True, text=True,
+            )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(compile_unit, zip(units, objects)))
+            results = list(pool.map(compile_unit, zip(units, objects)))
+        failed = []
+        for source, result in results:
+            if result.stderr:
+                print(result.stderr, file=sys.stderr, end="")
+            if result.returncode:
+                failed.append(str(source.relative_to(ROOT)))
+        if failed:
+            raise RuntimeError("native compilation failed: " + ", ".join(failed))
         if "getentropy" not in symbols:
             raise ValueError("Minik libc prerequisite missing: getentropy (no fake hash entropy)")
         executable = work / "jq.debug"
-        run([args.cc, *config["ldflags"], str(startup), *map(str, objects),
+        linkflags = config["ldflags"].copy()
+        if args.profile:
+            linkflags.append("-Wl,--wrap=exit,--wrap=abort")
+        run([args.cc, *linkflags, str(startup), *map(str, objects),
              str(library), "-lgcc", "-Wl,-Map," + str(output / "jq.map"),
              "-o", str(executable)])
         stripped = work / "jq"
@@ -120,24 +147,33 @@ def build(args):
             "target": config["target"], "stripped_bytes": stripped.stat().st_size,
             "elf_loaded_pages": len(pages), "elf_loaded_bytes": len(pages) * 4096,
             "runtime_allocations": None, "native_tests": "not run",
+            "profile_instrumentation": args.profile,
             "sources": manifest["sources"], "build_manifest_sha256": digest(ROOT / "user/jq/build.json"),
+            "build_driver_sha256": digest(ROOT / "tools/jq-build.py"),
+            "source_tool_sha256": digest(ROOT / "tools/jq-sources.py"),
+            "dtoa_context_sha256": digest(ROOT / "user/jq/dtoa-context.c"),
+            "profile_source_sha256": digest(ROOT / "user/jq/profile.c") if args.profile else None,
+            "linker_script_sha256": digest(ROOT / "user/linker.ld"),
             "patch_sha256": digest(ROOT / "user/jq/minik.patch"),
+            "oniguruma_patch_sha256": digest(ROOT / "user/jq/oniguruma.patch"),
             "libminikc_sha256": digest(library), "crt0_sha256": digest(startup),
             "compiler": run([args.cc, "--version"], capture_output=True, text=True).stdout.splitlines()[0],
-            "enabled_features": common
+            "enabled_features": dict(sorted(common.items()))
         }
         for name in ("COPYING",):
-            (output / f"jq-{name}").write_bytes((jq / name).read_bytes())
-            (output / f"oniguruma-{name}").write_bytes((onig / name).read_bytes())
-        executable.replace(output / "jq.debug")
-        stripped.replace(output / "jq")
-        report["artifact_sha256"] = digest(output / "jq")
-        (output / "measurement.json").write_text(json.dumps(report, indent=2) + "\n")
+            (published / f"jq-{name}").write_bytes((jq / name).read_bytes())
+            (published / f"oniguruma-{name}").write_bytes((onig / name).read_bytes())
+        executable.replace(published / "jq.debug")
+        stripped.replace(published / "jq")
+        report["artifact_sha256"] = digest(published / "jq")
+        (published / "measurement.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report, indent=2))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", action="store_true",
+                        help="separate real-jq artifact reporting native allocator counters")
     for name in ("cc", "ar", "nm", "strip"):
         suffix = "gcc" if name == "cc" else name
         parser.add_argument("--" + name, default="x86_64-linux-gnu-" + suffix)

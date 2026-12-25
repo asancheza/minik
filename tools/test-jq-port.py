@@ -77,15 +77,21 @@ class SourceSafety(unittest.TestCase):
 class UpstreamAdaptation(unittest.TestCase):
     def test_patch_applies_to_pinned_release(self):
         manifest = json.loads((ROOT / "user/jq/sources.json").read_text())
-        source = manifest["sources"][0]
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory)
-            archive_path = ROOT / "build/ports-jq/downloads/jq-1.8.2.tar.gz"
-            with tarfile.open(archive_path, "r:gz") as archive:
-                sources.extract_verified(archive, output, source["root"])
-            subprocess.run(["git", "apply", "--check", "--recount",
-                            str(ROOT / "user/jq/minik.patch")],
-                           cwd=output / source["root"], check=True)
+        for source in manifest["sources"]:
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                archive_path = ROOT / "build/ports-jq/downloads" / source["url"].rsplit("/", 1)[1]
+                with tarfile.open(archive_path, "r:gz") as archive:
+                    sources.extract_verified(archive, output, source["root"])
+                config = json.loads((ROOT / "user/jq/build.json").read_text())
+                if source["name"] == "jq":
+                    for name in config["normalize_crlf"]:
+                        path = output / source["root"] / name
+                        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+                patch = "minik.patch" if source["name"] == "jq" else "oniguruma.patch"
+                subprocess.run(["git", "apply", "--check", "--recount",
+                                str(ROOT / "user/jq" / patch)],
+                               cwd=output / source["root"], check=True)
 
     def test_build_source_lists_match_upstream(self):
         config = json.loads((ROOT / "user/jq/build.json").read_text())

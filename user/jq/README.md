@@ -12,7 +12,7 @@ rejects absolute/traversing paths, symlinks, devices and duplicate members,
 and permits only hardlinks to ordinary files in the same archive.
 The verified original archives remain in `build/ports-jq/downloads`, including
 all upstream corresponding source and license notices. Keep those archives,
-`sources.json`, `build.json`, `minik.patch` and the platform source alongside
+`sources.json`, `build.json`, both patches and the platform source alongside
 any distributed binary. The build also retains both upstream COPYING files.
 No publisher key, public catalog, or signed publication is involved here.
 
@@ -27,7 +27,8 @@ python3 tools/test-jq-port.py
 
 The source preparation command intentionally refuses to overwrite extracted
 source trees. Builds independently re-extract the verified archives into
-private temporary directories and apply the recorded patch. Release lexer
+private temporary directories, normalize only the recorded decContext CRLF
+files and apply both recorded patches. Release lexer
 and parser C files are used, so flex/bison are not guest/build prerequisites.
 Build parallelism is bounded to two compilers.
 
@@ -42,9 +43,14 @@ Its decimal/dtoa caches are process-local, and hash initialization uses actual
 native entropy; entropy failure is fatal rather than a fake time/random
 success. Regular expressions, captures/backreferences and decNumber are not
 disabled. Optional libm functions are enabled only when exported by Minik libc;
-upstream's unavailable-function errors remain for the others. POSIX wall-clock,
-timezone and locale capabilities are not advertised. `now` explicitly reports
-that Minik has no wall clock instead of returning `-1` as a successful timestamp.
+upstream's unavailable-function errors remain for the others. `now` uses real
+native UNIX_TIME64 with whole-second precision; UTC gmtime is supported.
+Microsecond gettimeofday, local timezone conversion and general strftime are
+not advertised. The upstream strptime fallback retains numeric-date parsing,
+but rejects `%z`/`%Z` without pretending to have a timezone database/offset field.
+Decimal traps abort with an explicit error rather than fake POSIX SIGFPE delivery.
+Oniguruma's input-sized capture-number map uses bounded heap allocation and
+frees it on all paths instead of overflowing the 64 KiB stack.
 
 On successful link, `build/ports-jq/measurement.json` records the actual stripped
 artifact size/digest, unique PT_LOAD pages, exact source/build/patch/libc/startup
@@ -53,15 +59,24 @@ and native tests unrun until measured in a real guest. Stripping is checked
 against the debug ELF's entry, permissions, addresses and every PT_LOAD byte.
 Do not treat these build results as native-runtime acceptance.
 
-The existing 256 KiB signed-artifact/HTTP workspace, 2 MiB disk-file capacity,
-512 process-frame quota and 128 MiB guest budget remain unchanged. A native
-artifact that exceeds package limits needs a coordinated verified-streaming
-implementation; raising a constant or calling the build dependencies runtime
-programs is not a solution. Native acceptance and disk-only installation are
-pending the merged libc, argv/env shell startup and per-task FPU foundations.
+The actual stripped native artifact is 700288 bytes and 171 load pages.
+V4 package artifacts now use bounded verified streaming up to 1 MiB, with
+independent readback and a 64 KiB workspace; buffered HTTP and v3 retain
+256 KiB limits. The 2 MiB disk-file capacity, 512 process-frame quota and
+128 MiB guest budget remain unchanged. Native acceptance and disk-only
+installation remain pending coordinator permission to launch heavy guests.
+`tools/jq-build.py --profile` produces a separate instrumented upstream binary
+under `build/ports-jq/profile`; exit/abort report real native heap pages and
+live/peak rounded block payload bytes, not a Linux reference estimate.
 `tools/jq-native.py --iso <private-built-iso> --foundations-ready --cpus 1 2 4`
 is the explicit native acceptance harness. It creates private v4 fixtures and
 disks only, checks Unicode captures/backreferences, decimal/float behavior,
 argv/files/stdin/pipelines, exact reported exit statuses, malformed input,
 bounded OOM/frame recovery and durable redirected output after a read-only reboot.
 Do not supply the readiness flag until the coordinator permits heavy guests.
+`tools/pkg-jq-native.py --foundations-ready --cpus 1 2 4` builds an isolated
+test-trust ISO with an ephemeral key and checks real large-artifact HTTPS
+install/run, quoted/empty arguments, offline health, corruption/truncation/ELF
+and permissions rejection, cleanup of a full-sized stage, published-intent
+preservation/reboot recovery, and oversized v3 rejection. It never uses the
+production publisher key or updates the public catalog.

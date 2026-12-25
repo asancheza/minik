@@ -88,10 +88,63 @@ diff --git a/src/builtin.c b/src/builtin.c
 @@ -1927,5 +1927,9 @@
  static jv f_now(jq_state *jq, jv a) {
    jv_free(a);
-+#ifdef MINIK
-+  return jv_invalid_with_msg(jv_string("now not implemented on Minik: no wall clock"));
-+#else
-   return jv_number(time(NULL));
-+#endif
+-  return jv_number(time(NULL));
++  time_t stamp = time(NULL);
++  if (stamp == (time_t)-1)
++    return jv_invalid_with_msg(jv_string("now: native UTC clock unavailable"));
++  return jv_number(stamp);
  }
  #endif
+diff --git a/src/util.c b/src/util.c
+--- a/src/util.c
++++ b/src/util.c
+@@ -18,2 +18,5 @@
+ #include <string.h>
++#ifdef MINIK
++#include <strings.h>
++#endif
+ #include <unistd.h>
+@@ -929,3 +929,7 @@
+         case 'Z':       // time zone name
+         case 'z':       //
++#ifdef MINIK
++            return NULL; /* No timezone database or tm_gmtoff on Minik. */
++#else
+ #ifdef _WIN32
+@@ -1127,3 +1131,4 @@
+ #endif
+             continue;
++#endif
+-
++
+         /*
+diff --git a/vendor/decNumber/decContext.h b/vendor/decNumber/decContext.h
+--- a/vendor/decNumber/decContext.h
++++ b/vendor/decNumber/decContext.h
+@@ -47,2 +47,6 @@
+   #include <stdio.h>               /* for printf, etc.                */
++#ifdef MINIK
++  #include <stdlib.h>
++#else
+   #include <signal.h>              /* for traps                       */
++#endif
+-
++
+   /* Extended flags setting -- set this to 0 to use only IEEE flags   */
+diff --git a/vendor/decNumber/decContext.c b/vendor/decNumber/decContext.c
+--- a/vendor/decNumber/decContext.c
++++ b/vendor/decNumber/decContext.c
+@@ -211,4 +211,12 @@
+ decContext * decContextSetStatus(decContext *context, uInt status) {
+   context->status|=status;
+-  if (status & context->traps) raise(SIGFPE);
++  if (status & context->traps) {
++#ifdef MINIK
++    /* jq sets traps=0. Do not pretend to deliver unsupported POSIX signals. */
++    fprintf(stderr, "jq: decimal trap: POSIX SIGFPE unavailable on Minik\n");
++    abort();
++#else
++    raise(SIGFPE);
++#endif
++  }
+   return context;} // decContextSetStatus
