@@ -14,6 +14,13 @@ TARGET := x86_64-unknown-none
 OUT := target/$(TARGET)/release
 EMBEDDED_USER_DIR ?= $(OUT)/embedded
 OBJCOPY ?= x86_64-linux-gnu-objcopy
+MINIK_CC ?= x86_64-linux-gnu-gcc
+MINIK_AR ?= x86_64-linux-gnu-ar
+MINIK_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
+	-fno-stack-protector -fno-pie -mno-red-zone -mgeneral-regs-only \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-tree-loop-distribute-patterns \
+	-nostdinc -Iuser/c/include -isystem $(shell $(MINIK_CC) -print-file-name=include 2>/dev/null)
+MINIK_LDFLAGS := -nostdlib -static -no-pie -Wl,--build-id=none,-T,user/linker.ld
 ISO_ROOT ?= build/iso
 ISO ?= build/minik.iso
 USER_FLAGS := -C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes
@@ -117,6 +124,7 @@ check: image optional-apps
 	python3 tools/test-filesystem-build.py
 	python3 tools/groups.py
 	python3 tools/disk-exec.py
+	$(MAKE) check-c
 	cargo test --offline -p minik-json -p minik-pkg
 	cargo test --offline -p minik-apps --lib
 	python3 tools/pkg-publisher-test.py
@@ -142,6 +150,34 @@ disk-examples:
 	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
 		-fno-pie -no-pie -mno-red-zone -mgeneral-regs-only -O2 -DTEST_TEXT -Wl,--build-id=none,-T,user/linker.ld \
 		user/examples/disk-hello.c -o build/disk-examples/text
+
+# Static C programs remain disk-only, outside the embedded RAMFS manifest.
+.PHONY: c-library c-program c-examples check-c
+c-library: build/c/crt0.o build/c/libminikc.a
+
+build/c/crt0.o: user/c/crt0.S
+	mkdir -p build/c
+	$(MINIK_CC) $(MINIK_CFLAGS) -c $< -o $@
+
+build/c/libc.o: user/c/libc.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
+	mkdir -p build/c
+	$(MINIK_CC) $(MINIK_CFLAGS) -c $< -o $@
+
+build/c/libminikc.a: build/c/libc.o
+	$(MINIK_AR) rcs $@ $<
+
+c-program: c-library
+	@test -n "$(C_SOURCE)" -a -n "$(C_OUTPUT)" || \
+		{ echo "Set C_SOURCE and C_OUTPUT for c-program" >&2; exit 1; }
+	$(MINIK_CC) $(MINIK_CFLAGS) $(CFLAGS) $(MINIK_LDFLAGS) build/c/crt0.o \
+		"$(C_SOURCE)" build/c/libminikc.a -o "$(C_OUTPUT)"
+
+c-examples: c-library
+	$(MAKE) c-program C_SOURCE=user/c/examples/check.c C_OUTPUT=build/c/check
+	$(MAKE) c-program C_SOURCE=user/c/examples/copy.c C_OUTPUT=build/c/copy
+
+check-c: c-examples
+	python3 tools/c-compat.py --cpus $(CPUS)
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

@@ -2,7 +2,7 @@
 
 An educational x86_64 operating system written in Rust: its own kernel,
 user-mode processes, RAM filesystem, `init`, shell, and standalone commands.
-It does not use the Linux kernel, libc, BusyBox, or an existing shell.
+It does not use the Linux kernel, a host libc, BusyBox, or an existing shell.
 It also runs the real upstream MicroPython interpreter as a separate user process.
 
 ## Website
@@ -90,6 +90,13 @@ Eleven separately installed native applications (`edit`, `calc`, `less`,
 are documented in [the optional application guide](apps/README.md).
 They build with `make optional-apps` inside the toolchain and are not
 automatically embedded in the ISO/kernel.
+
+Small **single-threaded static C programs** can use the project's own
+freestanding `crt0`, headers and `libminikc.a`, translating a bounded
+POSIX-style subset to the original Minik ABI. `make c-examples` builds a
+streaming copy utility and a file/process/error test; they run from private
+`/data` images, not embedded `/bin`. See [C compatibility](docs/c-compatibility.md)
+for the build path, actual QEMU checks and deliberately unsupported features.
 
 ## Initial architecture
 
