@@ -102,3 +102,7 @@ entire main region to exact pre-operation and acknowledged snapshots. The
 original v3 dirty-write cut is a negative control that must reject mounting.
 Malformed control, bounds, undo metadata/data and read-only pending recovery
 are rejected without touching the image. No host disk or default image is used.
+Crash-checkpoint builds must use both a separate ISO and ISO_ROOT; the image
+target rejects default outputs (including equivalent absolute/relative paths)
+before building. Compiler failures print their flushed build log before
+temporary cleanup and propagate the original error, without retries.

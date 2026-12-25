@@ -49,6 +49,10 @@ image:
 	@if [ -n "$(findstring guard-fault,$(KERNEL_FEATURES))" ]; then \
 		test "$(ISO)" != build/minik.iso && test "$(ISO_ROOT)" != build/iso || \
 		{ echo "Guard fault harness requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
+	@if [ -n "$(MINIK_FS_CRASH_PHASE)" ]; then \
+		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \
+		test "$(abspath $(ISO_ROOT))" != "$(abspath build/iso)" || \
+		{ echo "Filesystem crash tests require a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
 	@if [ -n "$(MINIK_TLS_TEST_CA)" ]; then \
 		test "$(ISO)" != build/minik.iso && test "$(ISO_ROOT)" != build/iso || \
 		{ echo "Test trust requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
@@ -110,6 +114,7 @@ check: image optional-apps
 	python3 tools/tls.py
 	python3 tools/storage.py
 	python3 tools/filesystem.py
+	python3 tools/test-filesystem-build.py
 	python3 tools/groups.py
 	python3 tools/disk-exec.py
 	cargo test --offline -p minik-json -p minik-pkg
@@ -120,6 +125,7 @@ check: image optional-apps
 
 .PHONY: check-filesystem-crash
 check-filesystem-crash: image
+	python3 tools/test-filesystem-build.py
 	python3 tools/filesystem-crash.py
 
 .PHONY: disk-examples

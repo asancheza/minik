@@ -40,9 +40,15 @@ OPERATIONS = {
 def build_iso(directory, phase):
     iso = directory / f"{phase}.iso"
     env = dict(os.environ, MINIK_FS_CRASH_PHASE=phase)
-    with (directory / f"{phase}-build.log").open("wb") as log:
-        subprocess.run(["make", "image", f"ISO={iso}", f"ISO_ROOT={directory / 'iso-root'}"],
-                       cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    log_path = directory / f"{phase}-build.log"
+    try:
+        with log_path.open("wb") as log:
+            subprocess.run(["make", "image", f"ISO={iso}", f"ISO_ROOT={directory / 'iso-root'}"],
+                           cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    except subprocess.CalledProcessError:
+        sys.stderr.write(f"Filesystem crash ISO build failed ({phase}); {log_path}:\n")
+        sys.stderr.write(log_path.read_text(errors="replace"))
+        raise
     return iso
 
 
