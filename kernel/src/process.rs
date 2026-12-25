@@ -156,11 +156,19 @@ fn cwd() -> usize {
     }
 }
 
-async fn read_path(address: u64, length: u64, output: &mut [u8; MAX_PATH]) -> Result<&str, i64> {
+async fn read_path(
+    address: u64,
+    length: u64,
+    output: &mut [u8; MAX_PATH],
+) -> Result<(&str, Option<crate::storage::Lease>), i64> {
     let mut input = [0; MAX_PATH];
     let path = read_text(address, length, &mut input)?;
+    let namespace = fs::namespace(path, cwd()).await?;
     let len = fs::resolve(path, cwd(), output).await?;
-    str::from_utf8(&output[..len]).map_err(|_| INVALID)
+    Ok((
+        str::from_utf8(&output[..len]).map_err(|_| INVALID)?,
+        namespace,
+    ))
 }
 pub fn job_identity() -> u64 {
     if current_task() == NO_TASK_INDEX {
@@ -273,12 +281,16 @@ pub async fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
 }
 
 async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result<u64, i64> {
-    let _namespace = crate::storage::lease().await;
     if command.is_empty() || command.len() > MAX_ARGS || command.as_bytes().contains(&0) {
         return Err(INVALID);
     }
     let program = command.split_whitespace().next().ok_or(INVALID)?;
     let mut path = [0u8; MAX_PATH];
+    let _namespace = if program.contains('/') {
+        fs::namespace(program, cwd()).await?
+    } else {
+        None
+    };
     let path_len = if program.contains('/') {
         fs::resolve(program, cwd(), &mut path).await?
     } else {
@@ -682,8 +694,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
         }
         FD_OPEN => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut fds = unsafe { PROCESSES[current()].fds };
             let result = descriptor::open(&mut fds, path, c).await;
             unsafe { PROCESSES[current()].fds = fds };
@@ -732,8 +743,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         STAT | CHMOD | CHOWN => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             match frame.rax {
                 STAT => {
                     let stat = fs::stat(path).await?;
@@ -914,8 +924,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(length as i64)
         }
         READ_DIR => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             if let Some(entry) = fs::read_dir(path, c as usize).await? {
                 write_value(d, &entry)?;
                 Ok(1)
@@ -924,8 +933,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
         }
         READ_FILE => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut data = [0; FILE_CAPACITY];
             let capacity = data.len().min(d as usize);
             let length = fs::read(path, &mut data[..capacity]).await?;
@@ -979,8 +987,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(start as i64)
         },
         CREATE_FILE | MAKE_DIR => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             fs::create(path, frame.rax == MAKE_DIR).await?;
             Ok(0)
         }
@@ -994,8 +1001,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             arch::poweroff()
         }
         FILE_LIMIT => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             Ok(fs::path_capacity(path).await? as i64)
         }
         STORAGE_INFO => {
@@ -1008,8 +1014,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         WRITE_FILE => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut data = [0; FILE_CAPACITY];
             let length = usize::try_from(d).map_err(|_| TOO_LARGE)?;
             let data = data.get_mut(..length).ok_or(TOO_LARGE)?;
@@ -1020,8 +1025,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(length as i64)
         }
         UNLINK | CHDIR => {
-            let _namespace = crate::storage::lease().await;
-            let path = read_path(a, b, &mut path_buffer).await?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             if frame.rax == UNLINK {
                 fs::unlink(path).await?;
             } else {
@@ -1040,15 +1044,18 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         RENAME => {
-            let _namespace = crate::storage::lease().await;
-            let old = read_path(a, b, &mut path_buffer).await?;
+            let (old, _old_namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut new_buffer = [0; MAX_PATH];
-            let new = read_path(c, d, &mut new_buffer).await?;
+            let (new, _new_namespace) = read_path(c, d, &mut new_buffer).await?;
             fs::rename(old, new).await?;
             Ok(0)
         }
         GETCWD => {
-            let _namespace = crate::storage::lease().await;
+            let _namespace = if cwd() >= 64 {
+                Some(crate::storage::lease().await)
+            } else {
+                None
+            };
             let len = fs::node_path(cwd(), &mut path_buffer).await?;
             if b < len as u64 {
                 return Err(TOO_LARGE);

@@ -28,6 +28,47 @@ fn contents(fd: u64, expected: &[u8]) {
     );
 }
 
+pub fn progress() {
+    get(os::create("/tmp/fs-progress", true));
+    let fd = get(os::open(
+        "/tmp/fs-progress/file",
+        os::OPEN_CREATE | os::OPEN_READ | os::OPEN_WRITE,
+    ));
+    get(os::write_all(fd, b"independent"));
+    contents(fd, b"independent");
+    check(
+        get(ctl::stat("/tmp/fs-progress/file")).size == 11,
+        "RAM stat bypasses disk",
+    );
+    check(
+        get(os::file_limit("/tmp/fs-progress/file")) == 4096,
+        "RAM capacity bypasses disk",
+    );
+    check(
+        get(os::read_dir("/tmp/fs-progress", 0)).is_some(),
+        "RAM readdir bypasses disk",
+    );
+    let mut bytes = [0; 32];
+    check(
+        get(os::read_file("/tmp/fs-progress/file", &mut bytes)) == 11,
+        "RAM path read bypasses disk",
+    );
+    get(os::write_file("/tmp/fs-progress/file", b"path-write"));
+    get(os::rename(
+        "/tmp/fs-progress/file",
+        "/tmp/fs-progress/moved",
+    ));
+    get(os::unlink("/tmp/fs-progress/moved"));
+    contents(fd, b"path-write");
+    get(os::close(fd));
+    get(os::unlink("/tmp/fs-progress"));
+    for command in ["probe child", "/bin/probe child"] {
+        let child = get(os::spawn(command));
+        check(get(os::wait(child)) == 37, "embedded spawn bypasses disk");
+    }
+    os::println!("probe: absolute RAMFS/open/read/write/stat/readdir/rename/unlink/spawn progress with disk cwd");
+}
+
 pub fn run(args: &str) -> i32 {
     match args.split_whitespace().nth(1) {
         Some("fs-cwd-child") => {

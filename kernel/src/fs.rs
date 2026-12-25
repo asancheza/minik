@@ -115,31 +115,7 @@ pub async fn resolve(path: &str, cwd: usize, output: &mut [u8; MAX_PATH]) -> Res
             return Err(NOT_DIR);
         }
         crate::access::check(&metadata, 1)?;
-        match part {
-            "." => {}
-            ".." => {
-                len = output[..len]
-                    .iter()
-                    .rposition(|&b| b == b'/')
-                    .unwrap_or(0)
-                    .max(1);
-            }
-            _ => {
-                if part.len() >= 48 {
-                    return Err(INVALID);
-                }
-                let separator = usize::from(len != 1);
-                let end = len + separator + part.len();
-                if end > MAX_PATH {
-                    return Err(TOO_LARGE);
-                }
-                if separator != 0 {
-                    output[len] = b'/';
-                }
-                output[len + separator..end].copy_from_slice(part.as_bytes());
-                len = end;
-            }
-        }
+        advance(output, &mut len, part)?;
     }
     if path.ends_with('/') {
         let target = stat(core::str::from_utf8(&output[..len]).map_err(|_| INVALID)?).await?;
@@ -150,14 +126,71 @@ pub async fn resolve(path: &str, cwd: usize, output: &mut [u8; MAX_PATH]) -> Res
     Ok(len)
 }
 
+fn advance(output: &mut [u8; MAX_PATH], len: &mut usize, part: &str) -> Result<(), i64> {
+    match part {
+        "." => {}
+        ".." => {
+            *len = output[..*len]
+                .iter()
+                .rposition(|&b| b == b'/')
+                .unwrap_or(0)
+                .max(1);
+        }
+        _ => {
+            if part.len() >= 48 {
+                return Err(INVALID);
+            }
+            let separator = usize::from(*len != 1);
+            let end = *len + separator + part.len();
+            if end > MAX_PATH {
+                return Err(TOO_LARGE);
+            }
+            if separator != 0 {
+                output[*len] = b'/';
+            }
+            output[*len + separator..end].copy_from_slice(part.as_bytes());
+            *len = end;
+        }
+    }
+    Ok(())
+}
+
+pub async fn namespace(path: &str, cwd: usize) -> Result<Option<crate::storage::Lease>, i64> {
+    if path.is_empty() || path.len() > MAX_PATH || path.as_bytes().contains(&0) {
+        return Err(INVALID);
+    }
+    if path.starts_with('/') {
+        validate(path)?;
+        return Ok(if path == "/data" || path.starts_with("/data/") {
+            Some(crate::storage::lease().await)
+        } else {
+            None
+        });
+    }
+    if cwd >= MAX_NODES {
+        return Ok(Some(crate::storage::lease().await));
+    }
+    // RAM cwd reconstruction and this lexical preview never suspend. Acquire the
+    // disk lease only if actual resolution traverses the persistent mount.
+    let mut output = [0; MAX_PATH];
+    let mut len = node_path(cwd, &mut output).await?;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        advance(&mut output, &mut len, part)?;
+        if &output[..len] == b"/data" || output[..len].starts_with(b"/data/") {
+            return Ok(Some(crate::storage::lease().await));
+        }
+    }
+    Ok(None)
+}
+
 pub async fn unlink(path: &str) -> Result<(), i64> {
     use minik_abi::{BUSY, NOT_EMPTY};
-    let _lease = crate::storage::lease().await;
     validate(path)?;
     if path == "/" || path == "/data" {
         return Err(BUSY);
     }
     if path.starts_with("/data/") {
+        let _lease = crate::storage::lease().await;
         crate::access::check(&stat_node(0).await?, 1)?;
         return crate::storage::unlink(path).await;
     }
@@ -182,7 +215,6 @@ pub async fn unlink(path: &str) -> Result<(), i64> {
 
 pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
     use minik_abi::{BUSY, CROSS_DEVICE, NOT_EMPTY};
-    let _lease = crate::storage::lease().await;
     validate(old)?;
     validate(new)?;
     if old == "/" || new == "/" || old == "/data" || new == "/data" {
@@ -192,6 +224,7 @@ pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
         return Err(CROSS_DEVICE);
     }
     if old.starts_with("/data/") {
+        let _lease = crate::storage::lease().await;
         crate::access::check(&stat_node(0).await?, 1)?;
         return crate::storage::rename(old, new).await;
     }

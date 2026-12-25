@@ -482,11 +482,13 @@ async fn recover() -> Result<(), i64> {
         let count = (length - offset).min(buffer.len());
         block::read(JOURNAL_DATA + (offset / 512) as u64, &mut buffer[..count]).await?;
         extent_write(index - 1, start + offset, &buffer[..count]).await?;
+        crash_phase("recovery-data-write").await;
     }
     crash_phase("recovery-data").await;
     for sector in 1..METADATA / 512 {
         block::read(JOURNAL_META + sector as u64, &mut buffer[..512]).await?;
         block::write(sector as u64, &mut buffer[..512]).await?;
+        crash_phase("recovery-metadata-write").await;
     }
     block::flush().await?;
     crash_phase("recovery-metadata").await;

@@ -28,6 +28,10 @@ loading keeps its existing filesystem lease through loading, preventing
 namespace changes or reuse while disk bytes are being mapped. No live syscall
 transaction is cancelled or dropped: the existing process pending-exit path
 waits for its job to complete before releasing descriptions, cwd or mappings.
+Pure RAMFS resolution and mutation never acquire the disk lease. Absolute RAMFS
+paths and `/bin` spawning also bypass it when the caller's cwd is on disk.
+Relative resolution acquires the lease only if its cwd or actual traversal uses
+`/data`, keeping persistent resolve-and-operate atomic across cooperative waits.
 
 ## Explicit v4 opt-in
 
