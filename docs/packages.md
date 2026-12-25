@@ -13,14 +13,18 @@ pkg upgrade calc
 pkg upgrade
 pkg remove calc
 pkg list
+pkg verify
+pkg verify calc
+pkg doctor
+pkg clean
 pkg run calc 6 * 7
 pkg recover
 ```
 
 Mutations require uid 0 and writable, explicitly provisioned storage. Legacy
 dependency-free installation and update still support MinikFSv3. Upgrade, removal,
-recovery and dependency transactions require **MinikFSv4**; older disks receive
-an explicit error, never automatic migration or formatting. `search`, `list`, and
+recovery, cleanup and dependency transactions require **MinikFSv4**; older disks
+receive an explicit error, never automatic migration or formatting. `search`, `list`, and
 `run` use local metadata after update.
 The normal shell does not search `/data/apps`: use `pkg run NAME [ARGS]` or the
 absolute `/data/apps/NAME` path. `pkg run` checks the receipt, size, digest, ELF,
@@ -128,9 +132,9 @@ permission-denied or I/O-failing disks produce explicit errors.
 
 Pkg checks root ownership and absence of group/world write access on `/data`,
 `/data/apps`, and its files. Metadata must be regular and non-executable. It uses
-one cooperative nonblocking advisory `FD_LOCK` on `.lock` for update, install,
-search, list, and run's verification/spawn. A competing operation fails with
-`WOULD_BLOCK`; it does not steal stale PID locks. The kernel owns locks through
+one cooperative nonblocking advisory `FD_LOCK` on `.lock` for all mutations,
+search, list, health diagnostics, and run's verification/spawn. A competing
+operation fails with `WOULD_BLOCK`; it does not steal stale PID locks. The kernel owns locks through
 shared open-file descriptions; final close, exit or fault releases them. This is
 an advisory lock, not protection against arbitrary noncooperating uid-0 programs.
 
@@ -210,6 +214,34 @@ package-level intent does not add a stronger disk/host power-loss guarantee.
 No arbitrary hooks are supported. Cached serial rollback protection is not a
 hardware monotonic counter and does not survive reverting the disk. Parent
 directories and unrelated files are never removed or reformatted by pkg.
+
+### Offline health and cleanup
+
+`verify [NAME]` checks installed receipt size, SHA-256, ELF, ownership and exact
+`0555` permissions using the same verifier as `run`. `doctor` checks all receipts
+and explains each installed version's recorded exact requirements, including
+missing or conflicting versions and pending reservations. Both take the existing
+lock without creating files or changing disk contents and work without network,
+including on read-only storage and as nonroot when paths are readable. Neither
+loads the latest catalog or treats it as evidence for an older installed version.
+Missing state is explicitly unknown, malformed state and pending transactions
+fail closed, and failed verification, pending receipts or inconsistent installed
+requirements produce a nonzero exit. Payload failures are reported per package
+so a damaged app does not hide the other payload results. Selecting one package
+still checks the complete installed dependency graph.
+
+There is no retained download cache: only the signed catalog is cached.
+`doctor` identifies the four known temporary files. `clean` requires uid 0,
+writable MinikFSv4 and the existing mutation lock. It refuses a published `.txn`,
+pending legacy reservations, missing/invalid state, inconsistent dependencies or
+damaged installed payloads; it does not perform recovery or repair corruption.
+After preflighting every temporary file's type, ownership, permissions and size,
+it removes only `.stage`, `.txn-new`, `.state-new` and `.catalog-new` left before
+intent publication (or after completion). Partial unpublished temporary contents
+may be discarded; active recovery inputs never are. It reports removed files and
+bytes, including an explicit zero when there is nothing to clean. It preserves
+`.lock`, `.catalog`, `.state`, every installed/referenced payload and all unknown
+paths.
 
 ## Offline publisher workflow
 

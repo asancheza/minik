@@ -947,15 +947,7 @@ fn installed(name: Option<&str>, arguments: &str) -> Result<i32> {
             );
             continue;
         }
-        let path = app_path(receipt.name)?;
-        verify(
-            read_file(path.text(), io, true)?,
-            receipt.size,
-            &receipt.digest,
-        )?;
-        if safe(path.text(), false, true)?.mode != 0o555 {
-            return Err(Error::Policy("installed executable permissions changed"));
-        }
+        verify_receipt(*receipt, io)?;
         if name.is_some() {
             selected = Some(*receipt);
         } else {
@@ -975,6 +967,154 @@ fn installed(name: Option<&str>, arguments: &str) -> Result<i32> {
     Ok(0)
 }
 
+const LEFTOVERS: [(&str, bool, usize); 4] = [
+    (STAGE, true, MAX_ARTIFACT),
+    (INTENT_NEW, false, MAX_TRANSACTION),
+    (STATE_NEW, false, MAX_STATE),
+    (CATALOG_NEW, false, MAX_CATALOG + 128),
+];
+
+fn health(name: Option<&str>, doctor: bool) -> Result<i32> {
+    let lock = setup(false)?;
+    no_transaction()?;
+    if !exists(STATE)? {
+        return Err(Error::Policy(
+            "installed state missing; package health unknown",
+        ));
+    }
+    let state_buffer = pages(MAX_STATE)?;
+    let state = load_state(state_buffer)?;
+    let io = pages(MAX_ARTIFACT)?;
+    let mut failed = false;
+    let mut count = 0;
+    os::println!("pkg: offline receipt verification; catalog not consulted");
+    if let Err(error) = state.check_dependencies() {
+        os::eprintln!("pkg: installed dependencies: {}", Error::from(error));
+        failed = true;
+    }
+    for receipt in state.receipts[..state.count].iter().flatten() {
+        if name.is_some_and(|name| name != receipt.name) {
+            continue;
+        }
+        count += 1;
+        if !receipt.installed {
+            os::eprintln!(
+                "pkg: {} {} pending; health unknown, retry pkg install NAME",
+                receipt.name,
+                receipt.version
+            );
+            failed = true;
+        } else {
+            match verify_receipt(*receipt, io) {
+                Ok(()) => os::println!("pkg: {} {} verified", receipt.name, receipt.version),
+                Err(error) => {
+                    os::eprintln!("pkg: {} {}: {error}", receipt.name, receipt.version);
+                    failed = true;
+                }
+            }
+        }
+        if doctor && receipt.installed {
+            if receipt.dependency_count == 0 {
+                os::println!("pkg: {}: no recorded dependencies", receipt.name);
+            }
+            for dependency in &receipt.depends[..receipt.dependency_count] {
+                match state.find(dependency.name) {
+                    Some(actual) => os::println!(
+                        "pkg: {} requires {}@{}; recorded {} ({})",
+                        receipt.name,
+                        dependency.name,
+                        dependency.version,
+                        actual.version,
+                        if actual.installed {
+                            "installed"
+                        } else {
+                            "pending"
+                        }
+                    ),
+                    None => os::println!(
+                        "pkg: {} requires {}@{}; missing",
+                        receipt.name,
+                        dependency.name,
+                        dependency.version
+                    ),
+                }
+            }
+        }
+    }
+    if name.is_some() && count == 0 {
+        return Err(Error::Policy("package is not installed"));
+    }
+    if doctor {
+        os::println!("pkg: cache layout: one catalog file (not checked), no retained downloads");
+        for (path, executable, bound) in LEFTOVERS {
+            if exists(path)? {
+                let stat = safe(path, false, executable)?;
+                os::println!(
+                    "pkg: leftover {path} ({} bytes); pkg clean as uid 0",
+                    stat.size
+                );
+                if stat.size > bound as u64 {
+                    return Err(Error::Policy(
+                        "cleanup artifact exceeds package bound; offline inspection required",
+                    ));
+                }
+            }
+        }
+    }
+    lock.close()?;
+    os::println!("pkg: checked {count} receipts");
+    Ok(i32::from(failed))
+}
+
+fn clean() -> Result<i32> {
+    let lock = setup(true)?;
+    no_transaction()?;
+    require_v4()?;
+    if !exists(STATE)? {
+        return Err(Error::Policy(
+            "installed state missing; package health unknown",
+        ));
+    }
+    let state_buffer = pages(MAX_STATE)?;
+    let state = load_state(state_buffer)?;
+    state.check_dependencies()?;
+    let io = pages(MAX_ARTIFACT)?;
+    for receipt in state.receipts[..state.count].iter().flatten() {
+        if !receipt.installed {
+            return Err(Error::Policy(
+                "pending legacy package; complete installation before cleanup",
+            ));
+        }
+        verify_receipt(*receipt, io)?;
+    }
+    // Preflight every known path before unlinking any; never scan arbitrary names.
+    let mut present = [false; LEFTOVERS.len()];
+    let mut bytes = 0;
+    for (index, (path, executable, bound)) in LEFTOVERS.iter().enumerate() {
+        if exists(path)? {
+            let stat = safe(path, false, *executable)?;
+            if stat.size > *bound as u64 {
+                return Err(Error::Policy(
+                    "cleanup artifact exceeds package bound; offline inspection required",
+                ));
+            }
+            present[index] = true;
+            bytes += stat.size;
+        }
+    }
+    let mut count = 0;
+    for (index, (path, executable, _)) in LEFTOVERS.iter().enumerate() {
+        if present[index] {
+            discard(path, *executable)?;
+            count += 1;
+            os::println!("pkg: removed leftover {path}");
+        }
+    }
+    lock.close()?;
+    os::println!("pkg: cleaned {count} temporary files ({bytes} bytes); retained catalog, receipts and packages");
+    Ok(0)
+}
+
 fn execute() -> Result<i32> {
     if TESTING {
         os::eprintln!("pkg: TEST REPOSITORY/TRUST (not for production)");
@@ -987,6 +1127,15 @@ fn execute() -> Result<i32> {
     match command {
         Some("update") if parts.next().is_none() => update(),
         Some("list") if parts.next().is_none() => installed(None, ""),
+        Some("doctor") if parts.next().is_none() => health(None, true),
+        Some("clean") if parts.next().is_none() => clean(),
+        Some("verify") => {
+            let name = parts.next();
+            if name.is_some_and(|n| !minik_pkg::valid_name(n)) || parts.next().is_some() {
+                return Err(Error::Policy("usage: pkg verify [NAME]"));
+            }
+            health(name, false)
+        }
         Some("search") => {
             let query = parts.next().unwrap_or("");
             if parts.next().is_some() {
@@ -1029,7 +1178,7 @@ fn execute() -> Result<i32> {
             installed(Some(name), &args[start..])
         }
         _ => Err(Error::Policy(
-            "usage: pkg update | search [QUERY] | install NAME | upgrade [NAME] | remove NAME | recover | list | run NAME [ARGS]",
+            "usage: pkg update | search [QUERY] | install NAME | upgrade [NAME] | remove NAME | recover | list | verify [NAME] | doctor | clean | run NAME [ARGS]",
         )),
     }
 }
