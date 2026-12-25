@@ -69,5 +69,5 @@ check-editors-host: editor-sources
 	PYTHONPATH="$(EDITOR_DIR)/test-python:$(PYTHONPATH)" python3 tools/test-editors-host.py
 
 check-editors-guest: c-editors
-	@test -f build/minik.iso || { echo "Build the merged foundation ISO first" >&2; exit 1; }
+	@test -f build/editors/minik.iso || { echo "Build the private merged foundation ISO first" >&2; exit 1; }
 	PYTHONPATH="$(EDITOR_DIR)/test-python:$(PYTHONPATH)" python3 tools/editors-guest.py --cpus $(CPUS)

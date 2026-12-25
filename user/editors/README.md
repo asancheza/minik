@@ -94,8 +94,14 @@ python3 -m pip install --target build/editors/test-python \
   -r user/editors/test-requirements.txt
 ```
 
-`make check-editors-guest` uses the same real pyte grid and a private v4 disk
-with the merged foundation ISO. It checks actual editor rendering, raw keys,
+`make check-editors-guest CPUS=1` uses the same real pyte grid and a private v4 disk
+with `build/editors/minik.iso`. Build that isolated ISO without starting guests:
+
+```sh
+make -j2 image CPUS=1 ISO=build/editors/minik.iso ISO_ROOT=build/editors/iso
+```
+
+The guest target checks actual editor rendering, raw keys,
 search, cancellation, saved bytes, frame recovery, reboot persistence and
 readonly save failures. It must only run after the shared host is cleared
 for heavy guests; this target does not build an ISO or access the user's disk.
