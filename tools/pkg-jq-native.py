@@ -2,6 +2,7 @@
 """Real large jq HTTPS install/health/recovery on disposable MinikFS disks."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -17,8 +18,11 @@ import tls
 def build_iso(server, key):
     baseline = ROOT / "build/ports-jq/native.iso"
     original = hashlib.sha256(baseline.read_bytes()).digest()
+    public = key.with_suffix(".der")
+    pkg.command("openssl", "pkey", "-in", key, "-pubout", "-outform", "DER",
+                "-out", public)
     env = dict(os.environ, MINIK_TLS_TEST_CA=str(tls.FIXTURES / "ca.pem"),
-               MINIK_PKG_TESTING="1", MINIK_PKG_TEST_KEY=str(key),
+               MINIK_PKG_TESTING="1", MINIK_PKG_TEST_KEY=str(public),
                MINIK_PKG_TEST_URL=f"https://10.0.2.2:{server.server_address[1]}/pkg/",
                CARGO_TARGET_DIR="target/pkg-jq-test", CARGO_BUILD_JOBS="2")
     iso = ROOT / "build/ports-jq/pkg-test.iso"
@@ -32,6 +36,7 @@ def build_iso(server, key):
 
 
 def checks(server, root, key, iso, cpus):
+    (ROOT / f"build/ports-jq/pkg-results-{cpus}.json").unlink(missing_ok=True)
     payload = (ROOT / "build/ports-jq/jq").read_bytes()
     assert 262144 < len(payload) <= 1048576
     entries = []
@@ -73,10 +78,11 @@ def checks(server, root, key, iso, cpus):
         server.files[fresh] = b"x" + payload[1:]
         pkg.rejected(guest, "pkg install fresh", "SHA-256 mismatch")
         contains(guest.command("control stat /data/apps/.stage"), "not found")
-        server.files[fresh] = payload
+        server.files[fresh] = payload[:-1]
         server.short = fresh
         pkg.rejected(guest, "pkg install fresh", "truncated")
         server.short = None
+        server.files[fresh] = payload
         contains(guest.command("control stat /data/apps/.stage"), "not found")
         del server.files[fresh]
         pkg.rejected(guest, "pkg install fresh", "HTTP status rejected (404)")
@@ -93,10 +99,12 @@ def checks(server, root, key, iso, cpus):
         contains(guest.command("pkg verify jq"), "jq 1.0.0 verified")
         assert free_pages(guest.command("mem")) == baseline
         contains(guest.command("pkg run jq --version"), "jq-1.8.2\n")
-        contains(guest.command("pkg run jq -nc --arg word 'a b' '$word'"), '"a b"\n')
-        contains(guest.command("pkg run jq -nc --arg word '' '$word'"), '""\n')
-        contains(guest.command("pkg run jq -nc '0.1+0.2'"), "0.30000000000000004\n")
-        contains(guest.command("pkg run jq -nc 'pow(9.000000000000002;0.5)'"),
+        contains(guest.command("pkg run jq -Mnc --arg word 'a b' '$word'"), '"a b"\n')
+        contains(guest.command("pkg run jq -Mnc --arg word '' '$word'"), '""\n')
+        guest.command("export JQ_NATIVE=pkg")
+        contains(guest.command("pkg run jq -Mnc '$ENV.JQ_NATIVE'"), '"pkg"\n')
+        contains(guest.command("pkg run jq -Mnc '0.1+0.2'"), "0.30000000000000004\n")
+        contains(guest.command("pkg run jq -Mnc 'pow(9.000000000000002;0.5)'"),
                  "3.0000000000000004\n")
         saved = server.files
         server.files = {}
@@ -104,6 +112,10 @@ def checks(server, root, key, iso, cpus):
             for _ in range(3):
                 contains(guest.command("pkg verify jq"), "jq 1.0.0 verified")
                 contains(guest.command("pkg doctor"), "jq 1.0.0 verified")
+                contains(guest.command("control run 1001 77 0 pkg verify jq"),
+                         "jq 1.0.0 verified")
+                contains(guest.command("control run 1001 77 0 pkg doctor"),
+                         "jq 1.0.0 verified")
                 contains(guest.command("pkg clean"), "cleaned 0 temporary files")
                 assert free_pages(guest.command("mem")) == baseline
         finally:
@@ -163,6 +175,22 @@ def checks(server, root, key, iso, cpus):
         guest.halt()
     finally:
         close(guest)
+    (ROOT / f"build/ports-jq/pkg-results-{cpus}.json").write_text(
+        json.dumps(dict(cpus=cpus, guest_mib=128, artifact_bytes=len(payload),
+                        artifact_sha256=hashlib.sha256(payload).hexdigest(),
+                        test_iso_sha256=hashlib.sha256(iso.read_bytes()).hexdigest(),
+                        harness_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                        trust="disposable test-only P-256 SPKI and CA",
+                        result="PASS",
+                        checks=["signed HTTPS actual jq install/readback",
+                                "exact 1 MiB TLS -0x6800 rejection and stage cleanup",
+                                "quoted/empty argv and adjacent binary64 pow",
+                                "offline verify/doctor/clean and frame recovery",
+                                "corruption/truncation/ELF/0555 rejection",
+                                "full-size stage cleanup",
+                                "published intent preserved and reboot recovery",
+                                "oversized v3 rejection"]),
+                   indent=2) + "\n")
     print(f"PASS native large jq HTTPS install/run/health/cleanup/recovery, CPUs={cpus}")
 
 
@@ -178,6 +206,7 @@ def main():
         key = root / "test-key.pem"
         pkg.command("openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",
                     "ec_paramgen_curve:P-256", "-out", key)
+        tls.certificates()
         server = pkg.Server()
         try:
             iso = build_iso(server, key)

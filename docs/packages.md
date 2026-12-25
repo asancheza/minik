@@ -81,8 +81,10 @@ after request, handshake and record overhead. The catalog/body limit is not a
 guarantee that every accepted size can be transported within the TLS budget.
 The current measured jq ELF is 704384 bytes after the libc numeric update;
 its actual HTTPS installation and the
-exact-1-MiB rejection/failed-stage cleanup are covered by the readiness-gated
-`tools/pkg-jq-native.py` harness and remain unrun until native guests are released.
+exact-1-MiB TLS rejection/failed-stage cleanup passed on a serialized single-CPU
+128 MiB native guest using disposable test trust, with unchanged frame baseline.
+The readiness-gated `tools/pkg-jq-native.py` harness records digest-bound results;
+CPUs 2/4 have not been run for this port.
 Non-200 responses never reach the file sink. Signed expected length and digest
 must match exactly, and ELF headers/load-page checks run before publication.
 Failed downloads remove their unpublished stage or report cleanup failure.

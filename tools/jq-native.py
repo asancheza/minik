@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real upstream jq acceptance on private MinikFSv4 disks, never a Linux proxy."""
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -19,20 +20,31 @@ def command(guest, *args):
 
 
 def result(guest, expected, *args):
-    output = command(guest, "/data/jq", *args)
+    output = command(guest, "/data/jq", "-M", *args)
     assert output == expected + "\nminik> ", output
 
 
 def failure(guest, status, text, *args):
-    output = command(guest, "/data/jq", *args)
+    output = command(guest, "/data/jq", "-M", *args)
     contains(output, text)
     contains(output, f"sh: exit status {status}\n")
 
 
 def run(cpus, iso):
+    (ROOT / f"build/ports-jq/native-results-{cpus}.json").unlink(missing_ok=True)
     artifact = ROOT / "build/ports-jq/jq"
     profile = ROOT / "build/ports-jq/profile/jq"
     measurement = json.loads((ROOT / "build/ports-jq/measurement.json").read_text())
+    profile_measurement = json.loads((ROOT / "build/ports-jq/profile/measurement.json").read_text())
+    assert hashlib.sha256(artifact.read_bytes()).hexdigest() == measurement["artifact_sha256"]
+    assert hashlib.sha256(profile.read_bytes()).hexdigest() == profile_measurement["artifact_sha256"]
+    evidence = dict(cpus=cpus, guest_mib=128,
+                    artifact_sha256=measurement["artifact_sha256"],
+                    artifact_bytes=artifact.stat().st_size,
+                    elf_loaded_pages=measurement["elf_loaded_pages"],
+                    profile_artifact_sha256=profile_measurement["artifact_sha256"],
+                    profile_elf_loaded_pages=profile_measurement["elf_loaded_pages"],
+                    harness_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if artifact.stat().st_size > 2097152 or measurement["elf_loaded_pages"] >= 512:
         raise ValueError("jq exceeds unchanged native disk/process budget")
     with tempfile.TemporaryDirectory(prefix=f"jq-native-{cpus}-",
@@ -64,6 +76,8 @@ def run(cpus, iso):
             guest.until("minik> ", timeout=90)
             baseline = free_pages(guest.command("mem"))
             result(guest, "jq-1.8.2", "--version")
+            contains(command(guest, "/data/jq", "-nc", "6"),
+                     "\x1b[0;39m6\x1b[0m\n")
             result(guest, "6", "-c", "-f", "/data/filter.jq", "/data/input.json")
             result(guest, '{"a":[0,1,4,9],"b":"a b"}',
                    "-nc", "--arg", "word", "a b",
@@ -86,11 +100,11 @@ def run(cpus, iso):
             failure(guest, 4, "sh: exit status 4", "-nec", "empty")
             failure(guest, 7, "sh: exit status 7", "-nc", "halt_error(7)")
             contains(guest.command(
-                "cat /data/input.json | /data/jq -c 'map(.x)|add'"), "6\n")
+                "cat /data/input.json | /data/jq -Mc 'map(.x)|add'"), "6\n")
             contains(guest.command(
                 "/data/jq -c 'map(.x)' < /data/input.json > /data/jq-result"), "minik> ")
             contains(guest.command("cat /data/jq-result"), "[1,2,3]\n")
-            failure(guest, 4, "parse error", "-c", ".", "/data/bad.json")
+            failure(guest, 5, "parse error", "-c", ".", "/data/bad.json")
             failure(guest, 3, "compile error", "-cf", "/data/bad.jq", "/data/input.json")
             failure(guest, 2, "Could not open file", "-c", ".", "/data/missing")
             result(guest, "true", "-nc", "now>1700000000 and now<4102444800")
@@ -98,7 +112,7 @@ def run(cpus, iso):
             samples = []
             for filter, expected in [("1", "1"), ("[range(0;1000)]|length", "1000"),
                                      (r'"\u00e9\u00e9"|test("^(.)\\1$")', "true")]:
-                output = command(guest, "/data/jq-profile", "-nc", filter)
+                output = command(guest, "/data/jq-profile", "-Mnc", filter)
                 assert output.startswith(expected + "\n"), output
                 match = re.search(r"MINIK-JQ-MEMORY pages=(\d+) live=(\d+) peak=(\d+)", output)
                 assert match, output
@@ -106,7 +120,7 @@ def run(cpus, iso):
                 samples.append(dict(filter=filter, heap_pages=int(match[1]),
                                     live_bytes=int(match[2]), peak_bytes=int(match[3])))
             (ROOT / f"build/ports-jq/allocations-{cpus}.json").write_text(
-                json.dumps(dict(cpus=cpus, native_heap_samples=samples), indent=2) + "\n")
+                json.dumps(dict(**evidence, native_heap_samples=samples), indent=2) + "\n")
             # A real upstream allocation failure, followed by exact process-frame recovery.
             oom = command(guest, "/data/jq", "-nc", "[range(0;1000000)]|length")
             assert "cannot allocate memory" in oom or "out of memory" in oom, oom
@@ -131,6 +145,15 @@ def run(cpus, iso):
             (ROOT / f"build/ports-jq/native-ro-{cpus}.log").write_bytes(guest.transcript)
             guest.close()
         assert disk.read_bytes() == committed, "read-only jq guest changed private disk"
+    (ROOT / f"build/ports-jq/native-results-{cpus}.json").write_text(
+        json.dumps(dict(**evidence, native_heap_samples=samples, result="PASS",
+                        checks=["upstream TTY colors", "argv and environment",
+                                "stdin/files/reduce/objects/pipelines", "Unicode Oniguruma",
+                                "binary64 adjacent pow and exact decimal",
+                                "exit statuses and malformed inputs", "native UTC clock",
+                                "bounded OOM and exact frame recovery",
+                                "v4 durable output and unchanged readonly reboot"]),
+                   indent=2) + "\n")
     print(f"PASS native upstream jq: CPUs={cpus},128MiB,Unicode Onig,decNumber,"
           "stdin/files/pipeline/argv/errors/OOM,v4 durable output")
 

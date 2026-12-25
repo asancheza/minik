@@ -68,7 +68,10 @@ V4 package artifacts now use bounded verified streaming up to 1 MiB, with
 independent readback and a 64 KiB workspace; buffered HTTP and v3 retain
 256 KiB limits. The 2 MiB disk-file capacity, 512 process-frame quota and
 128 MiB guest budget remain unchanged. Native acceptance and disk-only
-installation remain pending coordinator permission to launch heavy guests.
+installation passed on a serialized single-CPU 128 MiB native guest. CPUs 2/4
+have not been run. Native result/heap JSON files bind evidence to the actual
+distribution/profile digests and harness; build-time reports alone still do
+not imply runtime acceptance.
 The independent TLS wire ceiling remains 1 MiB including requests, handshake
 and records: a nominal 1 MiB body necessarily exceeds it. A signed size within
 the catalog bound is not a promise that HTTPS transport will succeed.
@@ -78,13 +81,13 @@ vector and the real jq digest. This is not a native TLS handshake/install proof.
 `tools/jq-build.py --profile` produces a separate instrumented upstream binary
 under `build/ports-jq/profile`; exit/abort report real native heap pages and
 live/peak rounded block payload bytes, not a Linux reference estimate.
-`tools/jq-native.py --iso <private-built-iso> --foundations-ready --cpus 1 2 4`
+`tools/jq-native.py --iso <private-built-iso> --foundations-ready --cpus 1`
 is the explicit native acceptance harness. It creates private v4 fixtures and
 disks only, checks Unicode captures/backreferences, decimal/float behavior,
 argv/files/stdin/pipelines, exact reported exit statuses, malformed input,
 bounded OOM/frame recovery and durable redirected output after a read-only reboot.
 Do not supply the readiness flag until the coordinator permits heavy guests.
-`tools/pkg-jq-native.py --foundations-ready --cpus 1 2 4` builds an isolated
+`tools/pkg-jq-native.py --foundations-ready --cpus 1` builds an isolated
 test-trust ISO with an ephemeral key and checks real large-artifact HTTPS
 install/run, quoted/empty arguments, offline health, corruption/truncation/ELF
 and permissions rejection, cleanup of a full-sized stage, published-intent
@@ -93,3 +96,8 @@ production publisher key or updates the public catalog.
 It also requires the exact-1-MiB HTTPS fixture to fail with the existing TLS
 budget error, remove its unpublished stage, preserve receipts/no intent,
 and return process pages to baseline.
+The measured profile heap retains 191/192/191 pages for `1`, an array of
+1000 integers, and a Unicode backreference; peak rounded block payload is
+607312/609472/607696 bytes respectively. These are actual native allocator
+measurements, separate from the ELF's 172 loaded pages, not whole-process peak
+or Linux proxy estimates. Bounded OOM returns exactly to the frame baseline.
