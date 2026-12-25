@@ -113,6 +113,13 @@ This evidence is not a claim about transient socket/kernel memory or an unlimite
 future browser-engine budget. Combining another engine must remeasure its own
 quota, especially before enabling the additional disk override.
 
+Ordinary HTTP GET and streaming requests retain a 1536-byte request-header
+buffer on the native 64-KiB stack. Authenticated API requests use their separate
+8192-byte specialization, preserving the existing bearer/header limits.
+Using the API-sized buffer for browser navigation exhausted the stack under
+the synchronous link-activation call chain; the native browser proof covers
+that path without increasing the stack or process quota.
+
 Each proof exclusively provisions new `build/gpu/native-*/blank.img` and
 `proof.img`, strips probe/WM copies, stops every guest in `finally`, and writes
 `format.log`, `serial.log`, `evidence.json`. No default/live disk, viewer,

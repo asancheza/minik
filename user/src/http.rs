@@ -604,7 +604,7 @@ impl Client {
 
     pub fn request(&mut self, input: &str, request: &Request<'_>) -> Result<Response<'_>> {
         let mut offset = 0;
-        let (status, url, header_len, body_len) = fetch_with(
+        let (status, url, header_len, body_len) = fetch_with::<8192>(
             self.headers,
             input,
             self.body.len(),
@@ -635,7 +635,7 @@ pub fn get(input: &str) -> Result<Response<'static>> {
 
 fn fetch<'a>(headers: &'a mut [u8], body: &'a mut [u8], input: &str) -> Result<Response<'a>> {
     let mut offset = 0;
-    let (status, url, header_len, body_len) = fetch_with(
+    let (status, url, header_len, body_len) = fetch_with::<1536>(
         headers,
         input,
         body.len(),
@@ -677,7 +677,7 @@ pub fn stream_get_resolved(
         return Err(Error::Limit);
     }
     let mut headers = [0; HEADER_LIMIT];
-    let (_, url, _, length) = fetch_with(
+    let (_, url, _, length) = fetch_with::<1536>(
         &mut headers,
         input,
         limit,
@@ -689,7 +689,7 @@ pub fn stream_get_resolved(
     Ok((length, url))
 }
 
-fn fetch_with(
+fn fetch_with<const REQUEST_BYTES: usize>(
     headers: &mut [u8],
     input: &str,
     limit: usize,
@@ -699,7 +699,8 @@ fn fetch_with(
     mut sink: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<(u16, Url, usize, usize)> {
     let mut url = Url::parse(input)?;
-    let mut request = Buffer::<8192>::default();
+    // Ordinary GETs retain their smaller frame on the native 64-KiB stack.
+    let mut request = Buffer::<REQUEST_BYTES>::default();
     request_head(&url, api, &mut request)?;
     for redirects in 0..=5 {
         let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
