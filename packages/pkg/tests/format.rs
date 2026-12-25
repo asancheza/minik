@@ -128,3 +128,148 @@ fn rejects_non_native_or_unbounded_executables() {
     }
     assert!(validate_elf(&original[..127]).is_err());
 }
+
+fn dependent(name: &str, requirements: &[(&str, &str)]) -> String {
+    let dependencies = requirements
+        .iter()
+        .map(|(name, version)| format!(r#"{{"name":"{name}","version":"{version}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let entry = package(name);
+    format!(
+        "{},\"depends\":[{dependencies}]}}",
+        &entry[..entry.len() - 1]
+    )
+}
+
+fn format2(entries: &[String]) -> String {
+    catalog(&entries.join(",")).replacen("\"format\":1", "\"format\":2", 1)
+}
+
+#[test]
+fn dependency_graph_is_exact_bounded_and_deterministic() {
+    let input = format2(&[
+        dependent("root", &[("left", "1.0.0"), ("right", "1.0.0")]),
+        dependent("left", &[("base", "1.0.0")]),
+        dependent("right", &[("base", "1.0.0")]),
+        dependent("base", &[]),
+    ]);
+    let mut tokens = [Token::EMPTY; TOKEN_COUNT];
+    let parsed = Catalog::parse(&input, &mut tokens, 1000).unwrap();
+    let plan = parsed.resolve(&[0, 0]).unwrap();
+    assert_eq!(&plan.indices[..plan.count], &[3, 1, 2, 0]);
+    for (entries, expected) in [
+        (
+            vec![dependent("root", &[("absent", "1.0.0")])],
+            Error::UnknownDependency,
+        ),
+        (
+            vec![
+                dependent("root", &[("base", "2.0.0")]),
+                dependent("base", &[]),
+            ],
+            Error::VersionConflict,
+        ),
+        (
+            vec![
+                dependent("root", &[("base", "1.0.0")]),
+                dependent("base", &[("root", "1.0.0")]),
+            ],
+            Error::Cycle,
+        ),
+    ] {
+        let input = format2(&entries);
+        let parsed = Catalog::parse(&input, &mut tokens, 1000).unwrap();
+        assert_eq!(parsed.resolve(&[0]).err(), Some(expected));
+    }
+    let input = format2(
+        &(0..16)
+            .map(|i| {
+                if i == 15 {
+                    dependent(&format!("p{i}"), &[])
+                } else {
+                    dependent(&format!("p{i}"), &[(&format!("p{}", i + 1), "1.0.0")])
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    let parsed = Catalog::parse(&input, &mut tokens, 1000).unwrap();
+    assert_eq!(parsed.resolve(&[0]).unwrap().count, 16);
+    assert!(parse(&format2(&[dependent("root", &[("a", "1.0.0"); 5])])).is_err());
+    assert!(parse(&format2(&[dependent(
+        "root",
+        &[("a", "1.0.0"), ("a", "1.0.0")]
+    )]))
+    .is_err());
+    assert_eq!(
+        compare_versions("1.10.0", "1.9.999"),
+        Ok(core::cmp::Ordering::Greater)
+    );
+}
+
+#[test]
+fn installed_requirements_and_transaction_difference_are_preserved() {
+    let record = |name, deps| format!("R {name} 1.0.0 100 {} {deps}\n", "a".repeat(64));
+    let before = format!(
+        "{SNAPSHOT_MAGIC}{}{}",
+        record("root", "base@1.0.0"),
+        record("base", "-")
+    );
+    State::parse(&before).unwrap().check_dependencies().unwrap();
+    let missing = format!("{SNAPSHOT_MAGIC}{}", record("root", "base@1.0.0"));
+    assert_eq!(
+        State::parse(&missing).unwrap().check_dependencies(),
+        Err(Error::UnknownDependency)
+    );
+    let after = format!("{SNAPSHOT_MAGIC}{}", record("base", "-"));
+    let journal = format!("{TRANSACTION_MAGIC}root\n{before}\n{after}");
+    let parsed = Transaction::parse(&journal).unwrap();
+    assert_eq!(parsed.before, before);
+    assert_eq!(parsed.after, after);
+    assert_eq!(parsed.old.unwrap().depends[0].name, "base");
+    assert!(parsed.new.is_none());
+    for bad in [
+        journal.trim_end().to_owned(),
+        journal.replace("\nroot\n", "\nunknown\n"),
+        format!("{TRANSACTION_MAGIC}root\n{before}\n{SNAPSHOT_MAGIC}"),
+        format!("{TRANSACTION_MAGIC}root\n{before}\n{before}"),
+    ] {
+        assert!(Transaction::parse(&bad).is_err());
+    }
+    let legacy = format!(
+        "{STATE_MAGIC}P base 1.0.0 100 {}\nI base 1.0.0 100 {}\n",
+        "a".repeat(64),
+        "a".repeat(64)
+    );
+    let journal = format!("{TRANSACTION_MAGIC}base\n{legacy}\n{SNAPSHOT_MAGIC}");
+    assert!(Transaction::parse(&journal).is_ok());
+}
+
+#[test]
+fn original_public_format1_catalog_still_parses_unchanged() {
+    let input = include_str!("../../../docs/pkg/catalog.json");
+    let mut tokens = [Token::EMPTY; TOKEN_COUNT];
+    let document = minik_json::Document::parse(
+        input,
+        &mut tokens,
+        minik_json::Limits {
+            depth: 6,
+            tokens: TOKEN_COUNT,
+            string_bytes: 96,
+        },
+    )
+    .unwrap();
+    let expires = document
+        .root()
+        .member("expires")
+        .unwrap()
+        .unwrap()
+        .u64()
+        .unwrap();
+    let catalog = Catalog::parse(input, &mut tokens, expires - 1).unwrap();
+    assert_eq!(catalog.count, 11);
+    for package in &catalog.packages[..catalog.count] {
+        assert_eq!(package.version, "0.1.0");
+        assert_eq!(package.dependency_count, 0);
+    }
+}

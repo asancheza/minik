@@ -4,8 +4,8 @@
 use core::fmt::{self, Write};
 use minik_json::Token;
 use minik_pkg::{
-    Catalog, Package, Receipt, State, MAX_ARTIFACT, MAX_CATALOG, MAX_STATE, STATE_MAGIC,
-    TOKEN_COUNT,
+    Catalog, Package, Receipt, State, Transaction, MAX_ARTIFACT, MAX_CATALOG, MAX_PACKAGES,
+    MAX_STATE, MAX_TRANSACTION, SNAPSHOT_MAGIC, STATE_MAGIC, TOKEN_COUNT, TRANSACTION_MAGIC,
 };
 use minik_user::{self as os, buffer::Buffer};
 os::entry!(main);
@@ -16,6 +16,11 @@ const DIRECTORY: &str = "/data/apps";
 const LOCK: &str = "/data/apps/.lock";
 const CATALOG: &str = "/data/apps/.catalog";
 const STATE: &str = "/data/apps/.state";
+const STAGE: &str = "/data/apps/.stage";
+const INTENT: &str = "/data/apps/.txn";
+const INTENT_NEW: &str = "/data/apps/.txn-new";
+const STATE_NEW: &str = "/data/apps/.state-new";
+const CATALOG_NEW: &str = "/data/apps/.catalog-new";
 const BUNDLE_MAGIC: &[u8] = b"MINIK-PKG-CATALOG-1\n";
 
 #[derive(Debug)]
@@ -84,6 +89,39 @@ fn pages(size: usize) -> Result<&'static mut [u8]> {
     Ok(unsafe { core::slice::from_raw_parts_mut(pointer, size) })
 }
 
+fn tokens() -> Result<&'static mut [Token]> {
+    let memory = pages(TOKEN_COUNT * core::mem::size_of::<Token>())?;
+    let tokens = unsafe {
+        core::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<Token>(), TOKEN_COUNT)
+    };
+    tokens.fill(Token::EMPTY);
+    Ok(tokens)
+}
+
+fn v4() -> Result<bool> {
+    match os::rename(LOCK, LOCK) {
+        Ok(()) => Ok(true),
+        Err(os::FS_VERSION) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn require_v4() -> Result<()> {
+    if !v4()? {
+        return Err(Error::Policy("upgrade/remove/recover and dependency transactions require explicitly provisioned MinikFSv4; no automatic migration"));
+    }
+    Ok(())
+}
+
+fn no_transaction() -> Result<()> {
+    if exists(INTENT)? {
+        return Err(Error::Policy(
+            "interrupted package transaction; run pkg recover as uid 0",
+        ));
+    }
+    Ok(())
+}
+
 fn exists(path: &str) -> Result<bool> {
     match os::control::stat(path) {
         Ok(_) => Ok(true),
@@ -108,7 +146,7 @@ fn safe(path: &str, directory: bool, executable: bool) -> Result<os::FileStat> {
 
 fn setup(mutate: bool) -> Result<File> {
     if mutate && os::control::identity()?.uid != 0 {
-        return Err(Error::Policy("update/install requires uid 0"));
+        return Err(Error::Policy("package mutation requires uid 0"));
     }
     let storage = os::storage_info()?;
     if storage.error != 0 {
@@ -122,7 +160,7 @@ fn setup(mutate: bool) -> Result<File> {
     }
     if storage.file_capacity != 2 * 1024 * 1024 {
         return Err(Error::Policy(
-            "pkg requires an explicitly upgraded MinikFSv3 disk",
+            "pkg requires an explicitly provisioned MinikFSv3/v4 disk",
         ));
     }
     // The persistent mount itself must not permit untrusted replacement of apps.
@@ -186,6 +224,24 @@ fn create_private(path: &str) -> Result<()> {
     Ok(())
 }
 
+fn replace_private(path: &str, data: &[u8], executable: bool) -> Result<()> {
+    if exists(path)? {
+        safe(path, false, executable)?;
+        os::control::chmod(path, 0o600)?;
+    } else {
+        create_private(path)?;
+    }
+    write_file(path, data, false)
+}
+
+fn discard(path: &str, executable: bool) -> Result<()> {
+    if exists(path)? {
+        safe(path, false, executable)?;
+        os::unlink(path)?;
+    }
+    Ok(())
+}
+
 fn now() -> Result<u64> {
     let value = unsafe { os::raw_syscall(os::UNIX_TIME, 0, 0, 0, 0) };
     u64::try_from(value).map_err(|_| Error::System(value))
@@ -243,10 +299,11 @@ fn bundle<'a>(data: &'a [u8], tokens: &mut [Token], check_expiry: bool) -> Resul
 
 fn update() -> Result<i32> {
     let lock = setup(true)?;
-    let mut tokens = [Token::EMPTY; TOKEN_COUNT];
+    no_transaction()?;
+    let tokens = tokens()?;
     let cached = pages(MAX_CATALOG + 128)?;
     let old = if exists(CATALOG)? {
-        bundle(read_file(CATALOG, cached, false)?, &mut tokens, false)?.serial
+        bundle(read_file(CATALOG, cached, false)?, tokens, false)?.serial
     } else {
         0
     };
@@ -265,7 +322,7 @@ fn update() -> Result<i32> {
     let catalog_bytes = response.body();
     os::crypto::verify_p256(KEY, catalog_bytes, &signature[..signature_len])
         .map_err(|_| Error::Policy("catalog signature rejected by pinned publisher key"))?;
-    let catalog = Catalog::parse(text(catalog_bytes)?, &mut tokens, now()?)?;
+    let catalog = Catalog::parse(text(catalog_bytes)?, tokens, now()?)?;
     if catalog.serial < old {
         return Err(Error::Policy("catalog rollback rejected"));
     }
@@ -278,13 +335,22 @@ fn update() -> Result<i32> {
     offset += signature_len;
     cached[offset..offset + catalog_bytes.len()].copy_from_slice(catalog_bytes);
     let length = offset + catalog_bytes.len();
-    if !exists(CATALOG)? {
-        create_private(CATALOG)?;
+    if v4()? {
+        replace_private(CATALOG_NEW, &cached[..length], false)?;
+        os::control::chmod(CATALOG_NEW, 0o644)?;
+        bundle(read_file(CATALOG_NEW, cached, false)?, tokens, true)?;
+        phase("catalog-staged")?;
+        os::rename(CATALOG_NEW, CATALOG)?;
+        phase("catalog")?;
+    } else {
+        if !exists(CATALOG)? {
+            create_private(CATALOG)?;
+        }
+        write_file(CATALOG, &cached[..length], false)?;
     }
-    write_file(CATALOG, &cached[..length], false)?;
     os::control::chmod(CATALOG, 0o644)?;
     // Readback, not a power-loss durability guarantee.
-    bundle(read_file(CATALOG, cached, false)?, &mut tokens, true)?;
+    bundle(read_file(CATALOG, cached, false)?, tokens, true)?;
     lock.close()?;
     os::println!("pkg: updated signed catalog ({count} packages)");
     Ok(0)
@@ -347,15 +413,19 @@ fn verify(data: &[u8], size: usize, digest: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
-fn install(name: &str) -> Result<i32> {
+fn legacy_install(name: &str) -> Result<i32> {
     let lock = setup(true)?;
+    no_transaction()?;
     let cache = pages(MAX_CATALOG + 128)?;
-    let mut tokens = [Token::EMPTY; TOKEN_COUNT];
-    let catalog = bundle(read_file(CATALOG, cache, false)?, &mut tokens, true)?;
+    let tokens = tokens()?;
+    let catalog = bundle(read_file(CATALOG, cache, false)?, tokens, true)?;
     let package = *catalog.packages[..catalog.count]
         .iter()
         .find(|p| p.name == name)
         .ok_or(Error::Policy("package not found; run pkg update/search"))?;
+    if package.dependency_count != 0 {
+        require_v4()?;
+    }
     let state_buffer = pages(MAX_STATE)?;
     let state = load_state(state_buffer)?;
     let previous = state.receipts[..state.count]
@@ -424,11 +494,420 @@ fn install(name: &str) -> Result<i32> {
     Ok(0)
 }
 
+struct Text<'a> {
+    bytes: &'a mut [u8],
+    length: usize,
+}
+
+impl Write for Text<'_> {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        let end = self.length.checked_add(value.len()).ok_or(fmt::Error)?;
+        self.bytes
+            .get_mut(self.length..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(value.as_bytes());
+        self.length = end;
+        Ok(())
+    }
+}
+
+fn snapshot(state: &State<'_>, output: &mut [u8]) -> Result<usize> {
+    let mut out = Text {
+        bytes: output,
+        length: 0,
+    };
+    out.write_str(SNAPSHOT_MAGIC)?;
+    for r in state.receipts[..state.count].iter().flatten() {
+        write!(
+            out,
+            "{} {} {} {} ",
+            if r.installed { 'R' } else { 'P' },
+            r.name,
+            r.version,
+            r.size
+        )?;
+        for byte in r.digest {
+            write!(out, "{byte:02x}")?;
+        }
+        out.write_char(' ')?;
+        if r.dependency_count == 0 {
+            out.write_char('-')?;
+        }
+        for (index, dependency) in r.depends[..r.dependency_count].iter().enumerate() {
+            if index != 0 {
+                out.write_char(',')?;
+            }
+            write!(out, "{}@{}", dependency.name, dependency.version)?;
+        }
+        out.write_char('\n')?;
+    }
+    State::parse(text(&out.bytes[..out.length])?)?;
+    Ok(out.length)
+}
+
+fn change<'a>(state: &mut State<'a>, name: &str, receipt: Option<Receipt<'a>>) -> Result<()> {
+    let position = state.receipts[..state.count]
+        .iter()
+        .position(|r| r.is_some_and(|r| r.name == name));
+    match (position, receipt) {
+        (Some(index), Some(receipt)) => state.receipts[index] = Some(receipt),
+        (Some(index), None) => {
+            state.receipts[index..state.count].rotate_left(1);
+            state.count -= 1;
+            state.receipts[state.count] = None;
+        }
+        (None, Some(receipt)) if state.count < MAX_PACKAGES => {
+            state.receipts[state.count] = Some(receipt);
+            state.count += 1;
+        }
+        _ => return Err(Error::Policy("package missing or capacity exhausted (16)")),
+    }
+    Ok(())
+}
+
+fn state_text(buffer: &mut [u8]) -> Result<&str> {
+    if exists(STATE)? {
+        text(read_file(STATE, buffer, false)?)
+    } else {
+        Ok(STATE_MAGIC)
+    }
+}
+
+fn verify_receipt(receipt: Receipt<'_>, io: &mut [u8]) -> Result<()> {
+    let path = app_path(receipt.name)?;
+    verify(
+        read_file(path.text(), io, true)?,
+        receipt.size,
+        &receipt.digest,
+    )?;
+    if safe(path.text(), false, true)?.mode != 0o555 {
+        return Err(Error::Policy("installed executable permissions changed"));
+    }
+    Ok(())
+}
+
+fn phase(label: &str) -> Result<()> {
+    if TESTING && exists("/tmp/pkg-cut")? {
+        let mut buffer = [0; 32];
+        if text(read_file("/tmp/pkg-cut", &mut buffer, false)?)?.trim() == label {
+            os::eprintln!("pkg: TEST phase {label}");
+            loop {
+                os::yield_now();
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Workspace {
+    before: &'static mut [u8],
+    after: &'static mut [u8],
+    journal: &'static mut [u8],
+    io: &'static mut [u8],
+}
+
+impl Workspace {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            before: pages(MAX_STATE)?,
+            after: pages(MAX_STATE)?,
+            journal: pages(MAX_TRANSACTION)?,
+            io: pages(MAX_ARTIFACT)?,
+        })
+    }
+
+    fn recover(&mut self) -> Result<bool> {
+        if !exists(INTENT)? {
+            return Ok(false);
+        }
+        require_v4()?;
+        let transaction = Transaction::parse(text(read_file(INTENT, self.journal, false)?)?)?;
+        let current = state_text(self.before)?;
+        if current != transaction.before && current != transaction.after {
+            return Err(Error::Policy(
+                "transaction/state mismatch; offline inspection required",
+            ));
+        }
+        let path = app_path(transaction.name)?;
+        if let Some(new) = transaction.new {
+            if current == transaction.before && exists(STAGE)? {
+                verify(read_file(STAGE, self.io, true)?, new.size, &new.digest)?;
+                if safe(STAGE, false, true)?.mode != 0o555 {
+                    return Err(Error::Policy("staged executable permissions changed"));
+                }
+                // Refuse to replace an unexpected live inode, even during recovery.
+                if exists(path.text())? {
+                    let old = transaction
+                        .old
+                        .ok_or(Error::Policy("unowned live file during recovery"))?;
+                    if old.installed {
+                        verify_receipt(old, self.io)?;
+                    } else {
+                        safe(path.text(), false, true)?;
+                    }
+                } else if transaction.old.is_some_and(|r| r.installed) {
+                    return Err(Error::Policy("installed file missing before activation"));
+                }
+                os::rename(STAGE, path.text())?;
+            }
+            verify_receipt(new, self.io)?;
+        } else if exists(path.text())? {
+            if current == transaction.after {
+                return Err(Error::Policy("removed file unexpectedly reappeared"));
+            }
+            verify_receipt(
+                transaction
+                    .old
+                    .ok_or(Error::Policy("missing removal receipt"))?,
+                self.io,
+            )?;
+            os::unlink(path.text())?;
+        }
+        phase("activate")?;
+        if current == transaction.before {
+            replace_private(STATE_NEW, transaction.after.as_bytes(), false)?;
+            if text(read_file(STATE_NEW, self.after, false)?)? != transaction.after {
+                return Err(Error::Policy("receipt snapshot readback mismatch"));
+            }
+            os::control::chmod(STATE_NEW, 0o644)?;
+            phase("state-staged")?;
+            os::rename(STATE_NEW, STATE)?;
+        }
+        if state_text(self.before)? != transaction.after {
+            return Err(Error::Policy("receipt commit readback mismatch"));
+        }
+        phase("state")?;
+        discard(STAGE, true)?;
+        discard(STATE_NEW, false)?;
+        discard(CATALOG_NEW, false)?;
+        os::unlink(INTENT)?;
+        phase("clear")?;
+        Ok(true)
+    }
+
+    fn commit(
+        &mut self,
+        name: &str,
+        next: Option<Receipt<'_>>,
+        payload: Option<&[u8]>,
+    ) -> Result<()> {
+        no_transaction()?;
+        let before = state_text(self.before)?;
+        let mut desired = State::parse(before)?;
+        let previous = desired.find(name);
+        let path = app_path(name)?;
+        if let Some(old) = previous {
+            if old.installed {
+                verify_receipt(old, self.io)?;
+            } else if exists(path.text())? {
+                safe(path.text(), false, true)?;
+            }
+        } else if exists(path.text())? {
+            return Err(Error::Policy("refusing to overwrite an unowned file"));
+        }
+        change(&mut desired, name, next)?;
+        let length = snapshot(&desired, self.after)?;
+        let mut journal = Text {
+            bytes: self.journal,
+            length: 0,
+        };
+        write!(journal, "{TRANSACTION_MAGIC}{name}\n{before}\n")?;
+        journal.write_str(text(&self.after[..length])?)?;
+        Transaction::parse(text(&journal.bytes[..journal.length])?)?;
+        if let Some(receipt) = next {
+            let payload = payload.ok_or(Error::Policy("missing verified payload"))?;
+            verify(payload, receipt.size, &receipt.digest)?;
+            replace_private(STAGE, payload, true)?;
+            verify(
+                read_file(STAGE, self.io, false)?,
+                receipt.size,
+                &receipt.digest,
+            )?;
+            os::control::chmod(STAGE, 0o555)?;
+        }
+        phase("stage")?;
+        replace_private(INTENT_NEW, &journal.bytes[..journal.length], false)?;
+        let count = journal.length;
+        // Reuse after only after the desired snapshot is copied to the journal.
+        let readback = read_file(INTENT_NEW, self.io, false)?;
+        if readback != &journal.bytes[..count] {
+            return Err(Error::Policy("transaction readback mismatch"));
+        }
+        phase("intent-staged")?;
+        os::rename(INTENT_NEW, INTENT)?;
+        phase("intent")?;
+        self.recover()?;
+        Ok(())
+    }
+}
+
+fn recover() -> Result<i32> {
+    let lock = setup(true)?;
+    require_v4()?;
+    let mut work = Workspace::new()?;
+    let recovered = work.recover()?;
+    discard(STAGE, true)?;
+    discard(INTENT_NEW, false)?;
+    discard(STATE_NEW, false)?;
+    discard(CATALOG_NEW, false)?;
+    lock.close()?;
+    os::println!(
+        "pkg: {}",
+        if recovered {
+            "recovered package transaction"
+        } else {
+            "no pending package transaction"
+        }
+    );
+    Ok(0)
+}
+
+fn install(name: Option<&str>, upgrade: bool) -> Result<i32> {
+    let lock = setup(true)?;
+    if !v4()? {
+        if upgrade {
+            require_v4()?;
+        }
+        lock.close()?;
+        return legacy_install(name.ok_or(Error::Policy("usage: pkg install NAME"))?);
+    }
+    let mut work = Workspace::new()?;
+    if work.recover()? {
+        os::println!("pkg: recovered package transaction");
+    }
+    let cache = pages(MAX_CATALOG + 128)?;
+    let tokens = tokens()?;
+    let catalog = bundle(read_file(CATALOG, cache, false)?, tokens, true)?;
+    let before = state_text(work.before)?;
+    let mut projected = State::parse(before)?;
+    let mut roots = [0; MAX_PACKAGES];
+    let mut count = 0;
+    if let Some(name) = name {
+        if upgrade && !projected.find(name).is_some_and(|r| r.installed) {
+            return Err(Error::Policy("upgrade target is not installed"));
+        }
+        roots[0] = catalog.find(name)?;
+        count = 1;
+    } else {
+        for receipt in projected.receipts[..projected.count]
+            .iter()
+            .flatten()
+            .filter(|r| r.installed)
+        {
+            roots[count] = catalog.find(receipt.name)?;
+            count += 1;
+        }
+    }
+    let plan = catalog.resolve(&roots[..count])?;
+    for &index in &plan.indices[..plan.count] {
+        let package = catalog.packages[index];
+        let receipt = Receipt::from(package);
+        if let Some(old) = projected.find(package.name) {
+            if old != receipt
+                && (Receipt {
+                    installed: true,
+                    ..old
+                }) != receipt
+            {
+                if !upgrade || !old.installed {
+                    return Err(Error::Policy(
+                        "different installed/pending version; use pkg upgrade NAME",
+                    ));
+                }
+                if minik_pkg::compare_versions(package.version, old.version)?
+                    != core::cmp::Ordering::Greater
+                {
+                    return Err(Error::Policy(
+                        "downgrade or same-version metadata replacement rejected",
+                    ));
+                }
+            }
+        }
+        change(&mut projected, package.name, Some(receipt))?;
+    }
+    projected.check_dependencies()?;
+    // Validate all installed payloads, including unchanged reverse dependents,
+    // before the first graph mutation.
+    let original = State::parse(before)?;
+    for receipt in original.receipts[..original.count]
+        .iter()
+        .flatten()
+        .filter(|r| r.installed)
+    {
+        verify_receipt(*receipt, work.io)?;
+    }
+    let mut client = os::http::Client::new()?;
+    for &index in &plan.indices[..plan.count] {
+        let package = catalog.packages[index];
+        let state = load_state(work.before)?;
+        let receipt = Receipt::from(package);
+        if state.find(package.name) == Some(receipt) {
+            verify_receipt(receipt, work.io)?;
+            os::println!(
+                "pkg: {} {} already installed",
+                package.name,
+                package.version
+            );
+            continue;
+        }
+        let response = client.get(url(package.path)?.text())?;
+        if response.status != 200 {
+            return Err(Error::Policy(
+                "payload HTTP status rejected; earlier graph steps may be committed",
+            ));
+        }
+        verify(response.body(), package.size, &package.digest)?;
+        work.commit(package.name, Some(receipt), Some(response.body()))?;
+        os::println!(
+            "pkg: installed {} {} ({} bytes)",
+            package.name,
+            package.version,
+            package.size
+        );
+    }
+    load_state(work.before)?.check_dependencies()?;
+    lock.close()?;
+    Ok(0)
+}
+
+fn remove(name: &str) -> Result<i32> {
+    let lock = setup(true)?;
+    require_v4()?;
+    let mut work = Workspace::new()?;
+    if work.recover()? {
+        os::println!("pkg: recovered package transaction");
+    }
+    let mut state = load_state(work.before)?;
+    let receipt = state
+        .find(name)
+        .ok_or(Error::Policy("package is not installed"))?;
+    if !receipt.installed {
+        return Err(Error::Policy(
+            "pending legacy package; complete installation first",
+        ));
+    }
+    if state.receipts[..state.count].iter().flatten().any(|r| {
+        r.name != name
+            && r.depends[..r.dependency_count]
+                .iter()
+                .any(|d| d.name == name)
+    }) {
+        return Err(Error::Policy("package is required by an installed package"));
+    }
+    change(&mut state, name, None)?;
+    state.check_dependencies()?;
+    work.commit(name, None, None)?;
+    lock.close()?;
+    os::println!("pkg: removed {name}");
+    Ok(0)
+}
+
 fn search(query: &str) -> Result<i32> {
     let lock = setup(false)?;
+    no_transaction()?;
     let cache = pages(MAX_CATALOG + 128)?;
-    let mut tokens = [Token::EMPTY; TOKEN_COUNT];
-    let catalog = bundle(read_file(CATALOG, cache, false)?, &mut tokens, true)?;
+    let tokens = tokens()?;
+    let catalog = bundle(read_file(CATALOG, cache, false)?, tokens, true)?;
     for package in &catalog.packages[..catalog.count] {
         if package.name.contains(query) {
             os::println!(
@@ -445,8 +924,10 @@ fn search(query: &str) -> Result<i32> {
 
 fn installed(name: Option<&str>, arguments: &str) -> Result<i32> {
     let lock = setup(false)?;
+    no_transaction()?;
     let state_buffer = pages(MAX_STATE)?;
     let state = load_state(state_buffer)?;
+    state.check_dependencies()?;
     let io = pages(MAX_ARTIFACT)?;
     let mut selected: Option<Receipt<'_>> = None;
     for receipt in state.receipts[..state.count].iter().flatten() {
@@ -521,8 +1002,24 @@ fn execute() -> Result<i32> {
             if parts.next().is_some() {
                 return Err(Error::Policy("usage: pkg install NAME"));
             }
-            install(name)
+            install(Some(name), false)
         }
+        Some("upgrade") => {
+            let name = parts.next();
+            if name.is_some_and(|n| !minik_pkg::valid_name(n)) || parts.next().is_some() {
+                return Err(Error::Policy("usage: pkg upgrade [NAME]"));
+            }
+            install(name, true)
+        }
+        Some("remove") => {
+            let name = parts.next().filter(|n| minik_pkg::valid_name(n))
+                .ok_or(Error::Policy("usage: pkg remove NAME"))?;
+            if parts.next().is_some() {
+                return Err(Error::Policy("usage: pkg remove NAME"));
+            }
+            remove(name)
+        }
+        Some("recover") if parts.next().is_none() => recover(),
         Some("run") => {
             let name = parts
                 .next()
@@ -532,7 +1029,7 @@ fn execute() -> Result<i32> {
             installed(Some(name), &args[start..])
         }
         _ => Err(Error::Policy(
-            "usage: pkg update | search [QUERY] | install NAME | list | run NAME [ARGS]",
+            "usage: pkg update | search [QUERY] | install NAME | upgrade [NAME] | remove NAME | recover | list | run NAME [ARGS]",
         )),
     }
 }
