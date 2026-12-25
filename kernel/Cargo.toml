@@ -3,5 +3,8 @@ name = "minik-kernel"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+guard-fault = []
+
 [dependencies]
 minik-abi = { path = "../abi" }

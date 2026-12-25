@@ -18,6 +18,7 @@ ISO_ROOT ?= build/iso
 ISO ?= build/minik.iso
 USER_FLAGS := -C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes
 KERNEL_FLAGS := -C link-arg=-Tkernel/linker.ld -C relocation-model=static -C code-model=kernel -C no-redzone=yes
+KERNEL_FEATURES ?=
 DOCKER := docker run --rm --network none -e CPUS=$(CPUS) -v "$(CURDIR):/work" $(IMAGE)
 QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 128M -smp $(CPUS) \
 	-display none -chardev stdio,id=console,signal=off,mux=on \
@@ -45,6 +46,9 @@ fmt: docker-image
 	$(DOCKER) cargo fmt --all
 
 image:
+	@if [ -n "$(findstring guard-fault,$(KERNEL_FEATURES))" ]; then \
+		test "$(ISO)" != build/minik.iso && test "$(ISO_ROOT)" != build/iso || \
+		{ echo "Guard fault harness requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
 	@if [ -n "$(MINIK_TLS_TEST_CA)" ]; then \
 		test "$(ISO)" != build/minik.iso && test "$(ISO_ROOT)" != build/iso || \
 		{ echo "Test trust requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
@@ -53,7 +57,7 @@ image:
 	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-pkg --features native --bin pkg
 	$(MAKE) python
 	python3 tools/stage_user.py "$(OUT)" "$(EMBEDDED_USER_DIR)" --objcopy "$(OBJCOPY)"
-	MINIK_USER_DIR="$(abspath $(EMBEDDED_USER_DIR))" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel
+	MINIK_USER_DIR="$(abspath $(EMBEDDED_USER_DIR))" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel --features "$(KERNEL_FEATURES)"
 	cp $(OUT)/minik-kernel $(ISO_ROOT)/boot/minik
 	cp boot/limine.conf $(ISO_ROOT)/boot/limine/limine.conf
 	cp user/micropython/LICENSE $(ISO_ROOT)/MICROPYTHON-LICENSE.txt
@@ -96,6 +100,8 @@ check: image optional-apps
 	python3 tools/io.py
 	python3 tools/shell.py
 	python3 tools/shell-cwd.py
+	python3 tools/runtime.py --cpus $(CPUS)
+	python3 tools/runtime.py --disk --cpus $(CPUS)
 	python3 tools/io-progress.py --cpus $(CPUS)
 	python3 tools/io-disk-progress.py --cpus $(CPUS)
 	python3 tools/threads.py

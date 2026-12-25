@@ -31,6 +31,7 @@ pub extern "C" fn _start() -> ! {
     memory::init(map, direct);
     clock::init().expect("calibrate the polled clock");
     smp::init();
+    process::init_stacks();
     arch::init();
     groups::init();
     match net::init() {

@@ -1,0 +1,49 @@
+use crate::*;
+
+pub fn kill(pid: u64) -> Result<()> {
+    result(unsafe { raw_syscall(PROCESS_KILL, pid, 0, 0, 0) }).map(|_| ())
+}
+
+pub fn wait_poll(pid: u64) -> Result<Option<i64>> {
+    let mut code = 0i64;
+    result(unsafe { raw_syscall(WAIT_POLL, pid, &mut code as *mut _ as u64, 0, 0) })
+        .map(|found| (found != 0).then_some(code))
+}
+
+pub fn console_owner(pid: u64) -> Result<()> {
+    result(unsafe { raw_syscall(CONSOLE_OWNER, pid, 0, 0, 0) }).map(|_| ())
+}
+
+pub fn process_info(index: usize) -> Result<Option<RuntimeProcessInfo>> {
+    let mut info = RuntimeProcessInfo::default();
+    result(unsafe {
+        raw_syscall(
+            RUNTIME_PROCESS_INFO,
+            index as u64,
+            &mut info as *mut _ as u64,
+            0,
+            0,
+        )
+    })
+    .map(|found| (found != 0).then_some(info))
+}
+
+pub fn cpu_info(index: usize) -> Result<Option<RuntimeCpuInfo>> {
+    let mut info = RuntimeCpuInfo::default();
+    result(unsafe {
+        raw_syscall(
+            RUNTIME_CPU_INFO,
+            index as u64,
+            &mut info as *mut _ as u64,
+            0,
+            0,
+        )
+    })
+    .map(|found| (found != 0).then_some(info))
+}
+
+pub fn memory_info() -> Result<RuntimeMemoryInfo> {
+    let mut info = RuntimeMemoryInfo::default();
+    result(unsafe { raw_syscall(RUNTIME_MEMORY_INFO, &mut info as *mut _ as u64, 0, 0, 0) })?;
+    Ok(info)
+}

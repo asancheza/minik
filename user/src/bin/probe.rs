@@ -12,6 +12,8 @@ mod fs_tests;
 mod io_tests;
 #[path = "../lockprobe.rs"]
 mod lock_tests;
+#[path = "../runtimeprobe.rs"]
+mod runtime_tests;
 #[path = "../smpprobe.rs"]
 mod smp_tests;
 #[path = "../threadprobe.rs"]
@@ -26,6 +28,13 @@ fn main() -> i32 {
         .is_some_and(|mode| mode.starts_with("fs-"))
     {
         return fs_tests::run(args);
+    }
+    if args
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|s| s.starts_with("runtime"))
+    {
+        return runtime_tests::run(args);
     }
     if args
         .split_whitespace()

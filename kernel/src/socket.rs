@@ -296,6 +296,9 @@ fn emit(i: usize, pending: bool) -> Result<(), i64> {
 async fn emit_wait(i: usize, pending: bool) -> Result<(), i64> {
     let start = clock::millis();
     loop {
+        if crate::process::cancelling() {
+            return Err(CONNECTION_RESET);
+        }
         match emit(i, pending) {
             Err(WOULD_BLOCK) => {
                 if clock::millis() - start > 100 {
@@ -368,6 +371,9 @@ pub fn tick() {
 
 async fn wait_ack(i: usize) -> Result<(), i64> {
     loop {
+        if crate::process::cancelling() {
+            return Err(CONNECTION_RESET);
+        }
         net::poll();
         unsafe {
             let s = &SOCKETS[i];
@@ -472,6 +478,9 @@ pub async fn send(
     let deadline = clock::millis() + timeout_ms;
     let mut sent = 0;
     while sent < bytes.len() {
+        if crate::process::cancelling() {
+            return Err(CONNECTION_RESET);
+        }
         net::poll();
         let size = unsafe {
             let s = &SOCKETS[i];
@@ -511,6 +520,9 @@ pub async fn recv(
     }
     let deadline = clock::millis() + timeout_ms;
     loop {
+        if crate::process::cancelling() {
+            return Err(CONNECTION_RESET);
+        }
         let result = unsafe {
             let s = &mut SOCKETS[i];
             if s.kind == UDP && s.queued != 0 {
@@ -603,6 +615,9 @@ pub async fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> 
             queue_wait(i, FIN | ACK, &[], deadline).await?;
             wait_ack(i).await?;
             loop {
+                if crate::process::cancelling() {
+                    return Err(CONNECTION_RESET);
+                }
                 net::poll();
                 unsafe {
                     if let Some(error) = SOCKETS[i].error {

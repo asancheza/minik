@@ -96,6 +96,47 @@ pub const QUOTA: i64 = -141;
 pub const NO_GROUP: i64 = -142;
 pub const GROUP_FULL: i64 = -143;
 pub const GROUP_PERIOD_MS: u64 = 100;
+pub const PROCESS_KILL: u64 = 192;
+pub const RUNTIME_PROCESS_INFO: u64 = 193;
+pub const RUNTIME_CPU_INFO: u64 = 194;
+pub const RUNTIME_MEMORY_INFO: u64 = 195;
+pub const WAIT_POLL: u64 = 196;
+pub const CONSOLE_OWNER: u64 = 197;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct RuntimeProcessInfo {
+    pub pid: u64,
+    pub parent: u64,
+    pub uid: u64,
+    pub state: u64,
+    pub user_us: u64,
+    pub kernel_us: u64,
+    pub owned_frames: u64,
+    pub io_wait_us: u64,
+    pub io_completed: u64,
+    pub io_latency_us: u64,
+    pub io_max_us: u64,
+    pub name: [u8; 32],
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct RuntimeCpuInfo {
+    pub logical_id: u64,
+    pub user_us: u64,
+    pub kernel_us: u64,
+    pub sample_us: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct RuntimeMemoryInfo {
+    pub total_frames: u64,
+    pub free_frames: u64,
+    pub process_owned_frames: u64,
+    pub live_processes: u64,
+}
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]

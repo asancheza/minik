@@ -298,6 +298,9 @@ pub async fn read(table: Table, fd: u64, output: &mut [u8]) -> Result<usize, i64
         }
         match d.kind {
             Kind::Console => {
+                if !crate::process::console_input() {
+                    return Err(WOULD_BLOCK);
+                }
                 let byte = KEY.take().or_else(serial::read).ok_or(WOULD_BLOCK)?;
                 output[0] = byte;
                 Ok(1)

@@ -52,6 +52,7 @@ struct Process {
     identity: Identity,
     job: u64,
     pending_exit: Option<i64>,
+    metrics: RuntimeProcessInfo,
 }
 
 impl Process {
@@ -73,6 +74,20 @@ impl Process {
         identity: crate::access::ROOT,
         job: 0,
         pending_exit: None,
+        metrics: RuntimeProcessInfo {
+            pid: 0,
+            parent: 0,
+            uid: 0,
+            state: 0,
+            user_us: 0,
+            kernel_us: 0,
+            owned_frames: 0,
+            io_wait_us: 0,
+            io_completed: 0,
+            io_latency_us: 0,
+            io_max_us: 0,
+            name: [0; 32],
+        },
     };
 }
 
@@ -94,6 +109,8 @@ struct Task {
     io_write: bool,
     job_started: bool,
     poll_at: u64,
+    io_start: Option<u64>,
+    io_pending: Option<u64>,
 }
 
 impl Task {
@@ -115,13 +132,18 @@ impl Task {
         io_write: false,
         job_started: false,
         poll_at: 0,
+        io_start: None,
+        io_pending: None,
     };
 }
 
-#[repr(align(16))]
-struct Stacks([[u8; KERNEL_STACK]; MAX_TASKS]);
+static mut STACK_TOPS: [u64; MAX_TASKS] = [0; MAX_TASKS];
 
-static mut STACKS: Stacks = Stacks([[0; KERNEL_STACK]; MAX_TASKS]);
+pub fn init_stacks() {
+    for index in 0..MAX_TASKS {
+        unsafe { STACK_TOPS[index] = memory::kernel_stack(index + 4, KERNEL_STACK / PAGE_SIZE) };
+    }
+}
 static mut PROCESSES: [Process; MAX_PROCESSES] = [const { Process::EMPTY }; MAX_PROCESSES];
 static mut TASKS: [Task; MAX_TASKS] = [const { Task::EMPTY }; MAX_TASKS];
 const NO_TASK_INDEX: usize = MAX_TASKS;
@@ -131,6 +153,81 @@ static mut CURSORS: [usize; crate::smp::MAX_CPUS] = [MAX_TASKS - 1; crate::smp::
 static mut NEXT_PID: u64 = 1;
 static mut NEXT_TID: u64 = 1;
 static mut RUN_STARTS: [Option<u64>; crate::smp::MAX_CPUS] = [None; crate::smp::MAX_CPUS];
+static mut USER_RUN: [bool; crate::smp::MAX_CPUS] = [false; crate::smp::MAX_CPUS];
+static mut CPU_USER: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
+static mut CPU_KERNEL: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
+static mut CONSOLE_PID: u64 = 0;
+static mut CONSOLE_CONTROLLER: u64 = 0;
+
+pub fn console_input() -> bool {
+    console_for(current())
+}
+
+fn console_for(mut index: usize) -> bool {
+    unsafe {
+        if CONSOLE_PID == 0 {
+            return true;
+        }
+        if CONSOLE_PID == CONSOLE_CONTROLLER {
+            return PROCESSES[index].pid == CONSOLE_PID;
+        }
+        for _ in 0..MAX_PROCESSES {
+            let process = &PROCESSES[index];
+            if process.pid == CONSOLE_PID {
+                return process.pending_exit.is_none();
+            }
+            if process.pending_exit.is_some() {
+                return false;
+            }
+            let Some(parent) = PROCESSES
+                .iter()
+                .position(|p| p.state != State::Free && p.pid == process.parent)
+            else {
+                return false;
+            };
+            index = parent;
+        }
+        false
+    }
+}
+
+pub fn user_dispatch() {
+    unsafe {
+        let cpu = crate::smp::cpu();
+        let now = crate::clock::micros();
+        charge_cpu(cpu, now);
+        RUN_STARTS[cpu] = Some(now);
+        USER_RUN[cpu] = true;
+    }
+}
+
+pub fn cancelling() -> bool {
+    unsafe { current() != MAX_PROCESSES && PROCESSES[current()].pending_exit.is_some() }
+}
+
+fn kill(pid: u64) -> Result<i64, i64> {
+    unsafe {
+        if pid == 0 || pid == 1 {
+            return Err(PERMISSION);
+        }
+        let caller = current();
+        let target = PROCESSES
+            .iter()
+            .position(|p| p.pid == pid && p.state != State::Free)
+            .ok_or(NO_PROCESS)?;
+        if target == caller {
+            return Err(PERMISSION);
+        }
+        if identity().uid != 0 && identity().uid != PROCESSES[target].identity.uid {
+            return Err(PERMISSION);
+        }
+        if PROCESSES[target].state == State::Zombie {
+            return Err(NO_PROCESS);
+        }
+        begin_process_exit(target, 137);
+        Ok(0)
+    }
+}
 
 fn current() -> usize {
     unsafe { CURRENTS[crate::smp::cpu()] }
@@ -429,8 +526,12 @@ fn read_value<T: Copy + Default>(address: u64) -> Result<T, i64> {
 }
 
 fn finish(code: i64) {
+    finish_process(current(), code);
+}
+
+fn finish_process(owner: usize, code: i64) {
     unsafe {
-        let pid = PROCESSES[current()].pid;
+        let pid = PROCESSES[owner].pid;
         if pid == 1 {
             panic!("init exited with status {}", code);
         }
@@ -438,27 +539,42 @@ fn finish(code: i64) {
         // A parked remote owns no task-stack pointer or user translation.
         // Invalidate its lease before slots, frames or descriptors can be reused.
         for cpu in 0..crate::smp::count() {
-            if cpu != crate::smp::cpu() && CURRENTS[cpu] == current() {
+            if cpu != crate::smp::cpu() && CURRENTS[cpu] == owner {
                 CURRENT_TASKS[cpu] = NO_TASK_INDEX;
                 CURRENTS[cpu] = MAX_PROCESSES;
                 RUN_STARTS[cpu] = None;
             }
         }
         socket::release(pid);
-        descriptor::release(&mut PROCESSES[current()].fds);
-        fs::release(PROCESSES[current()].cwd);
-        PROCESSES[current()].code = code;
-        PROCESSES[current()].state = State::Zombie;
+        if CONSOLE_CONTROLLER == pid {
+            CONSOLE_CONTROLLER = 0;
+            CONSOLE_PID = 0;
+        } else if CONSOLE_PID == pid {
+            CONSOLE_PID = CONSOLE_CONTROLLER;
+        }
+        descriptor::release(&mut PROCESSES[owner].fds);
+        fs::release(PROCESSES[owner].cwd);
+        PROCESSES[owner].code = code;
+        PROCESSES[owner].state = State::Zombie;
+        let now = crate::clock::micros();
         for task in TASKS
             .iter_mut()
-            .filter(|t| t.state != State::Free && t.owner == current())
+            .filter(|t| t.state != State::Free && t.owner == owner)
+        {
+            if let Some(start) = task.io_pending.take() {
+                PROCESSES[owner].metrics.io_wait_us += now.saturating_sub(start);
+            }
+        }
+        for task in TASKS
+            .iter_mut()
+            .filter(|t| t.state != State::Free && t.owner == owner)
         {
             task.state = State::Zombie;
             task.reap = true;
         }
-        let mut reap = PROCESSES[current()].orphan;
-        let parent = PROCESSES[current()].parent;
-        let waiter = PROCESSES[current()].waiter;
+        let mut reap = PROCESSES[owner].orphan;
+        let parent = PROCESSES[owner].parent;
+        let waiter = PROCESSES[owner].waiter;
         for task in TASKS.iter_mut() {
             if task.tid == waiter
                 && task.state == State::Waiting
@@ -479,18 +595,21 @@ fn finish(code: i64) {
                 }
             }
         }
-        PROCESSES[current()].reap = reap;
+        PROCESSES[owner].reap = reap;
     }
 }
 
 fn begin_exit(code: i64) {
+    begin_process_exit(current(), code);
+}
+
+fn begin_process_exit(owner: usize, code: i64) {
     unsafe {
-        if PROCESSES[current()].job == 0 {
-            finish(code);
+        if PROCESSES[owner].job == 0 {
+            finish_process(owner, code);
             return;
         }
         account_all();
-        let owner = current();
         PROCESSES[owner].pending_exit = Some(code);
         let active = PROCESSES[owner].job;
         for task in TASKS.iter_mut() {
@@ -655,6 +774,122 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
     let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
     let mut path_buffer = [0; MAX_PATH];
     match frame.rax {
+        CONSOLE_OWNER => unsafe {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let caller = PROCESSES[current()].pid;
+            if CONSOLE_CONTROLLER != 0 && CONSOLE_CONTROLLER != caller {
+                return Err(PERMISSION);
+            }
+            let pid = if a == 0 { caller } else { a };
+            if pid != caller
+                && !PROCESSES.iter().any(|p| {
+                    p.pid == pid
+                        && p.parent == caller
+                        && !matches!(p.state, State::Free | State::Zombie)
+                        && p.pending_exit.is_none()
+                })
+            {
+                return Err(NO_PROCESS);
+            }
+            CONSOLE_CONTROLLER = caller;
+            CONSOLE_PID = pid;
+            Ok(0)
+        },
+        PROCESS_KILL => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            kill(a)
+        }
+        WAIT_POLL => unsafe {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            PROCESSES[current()]
+                .space
+                .check_write(b, size_of::<i64>())?;
+            let pid = PROCESSES[current()].pid;
+            let target = PROCESSES
+                .iter()
+                .position(|p| p.pid == a && p.parent == pid && p.state != State::Free)
+                .ok_or(NO_PROCESS)?;
+            if PROCESSES[target].waiter != 0 {
+                return Err(BUSY);
+            }
+            if PROCESSES[target].state != State::Zombie {
+                return Ok(0);
+            }
+            write_value(b, &PROCESSES[target].code)?;
+            PROCESSES[target].reap = true;
+            reap();
+            Ok(1)
+        },
+        RUNTIME_PROCESS_INFO => unsafe {
+            account_all();
+            if let Some(p) = PROCESSES
+                .iter()
+                .filter(|p| p.pid != 0 && p.state != State::Free)
+                .nth(a as usize)
+            {
+                let mut info = p.metrics;
+                info.pid = p.pid;
+                info.parent = p.parent;
+                info.uid = p.identity.uid as u64;
+                info.state = if p.state == State::Zombie {
+                    2
+                } else if p.pending_exit.is_some() {
+                    1
+                } else {
+                    0
+                };
+                info.owned_frames = p.space.owned();
+                info.name = p.name;
+                let now = crate::clock::micros();
+                for task in TASKS
+                    .iter()
+                    .filter(|t| t.state != State::Free && PROCESSES[t.owner].pid == p.pid)
+                {
+                    if let Some(start) = task.io_pending {
+                        info.io_wait_us += now.saturating_sub(start);
+                    }
+                }
+                write_value(b, &info)?;
+                Ok(1)
+            } else {
+                Ok(0)
+            }
+        },
+        RUNTIME_CPU_INFO => unsafe {
+            account_all();
+            if a >= crate::smp::count() as u64 {
+                return Ok(0);
+            }
+            write_value(
+                b,
+                &RuntimeCpuInfo {
+                    logical_id: a,
+                    user_us: CPU_USER[a as usize],
+                    kernel_us: CPU_KERNEL[a as usize],
+                    sample_us: crate::clock::micros(),
+                },
+            )?;
+            Ok(1)
+        },
+        RUNTIME_MEMORY_INFO => unsafe {
+            let (total, free) = memory::stats();
+            write_value(
+                a,
+                &RuntimeMemoryInfo {
+                    total_frames: total as u64,
+                    free_frames: free as u64,
+                    process_owned_frames: PROCESSES.iter().map(|p| p.space.owned()).sum(),
+                    live_processes: live_count(),
+                },
+            )?;
+            Ok(0)
+        },
         WRITE | FD_WRITE => {
             let mut buffer = [0; FILE_CAPACITY];
             let (fd, address, length) = if frame.rax == WRITE {
@@ -1195,6 +1430,9 @@ fn schedule() -> *const Frame {
             let now = crate::clock::millis();
             for task in TASKS.iter_mut() {
                 if task.state == State::Blocked
+                    && (console_for(task.owner)
+                        || !descriptor::console(&PROCESSES[task.owner].fds, task.io_fd)
+                            .unwrap_or(false))
                     && descriptor::ready(&PROCESSES[task.owner].fds, task.io_fd, task.io_write)
                 {
                     task.state = State::Ready;
@@ -1217,7 +1455,8 @@ fn schedule() -> *const Frame {
                 let index = (cursor + offset) % MAX_TASKS;
                 let owner = TASKS[index].owner;
                 if !matches!(TASKS[index].state, State::Ready | State::Kernel)
-                    || !groups::ready(PROCESSES[owner].space.group, crate::clock::micros())
+                    || PROCESSES[owner].pending_exit.is_none()
+                        && !groups::ready(PROCESSES[owner].space.group, crate::clock::micros())
                 {
                     continue;
                 }
@@ -1249,8 +1488,9 @@ fn schedule() -> *const Frame {
         CURSORS[cpu] = next;
         TASKS[next].state = State::Running;
         PROCESSES[current()].space.activate();
-        arch::kernel_stack(ptr::addr_of!(STACKS.0[next]) as u64 + KERNEL_STACK as u64);
+        arch::kernel_stack(STACK_TOPS[next]);
         RUN_STARTS[cpu] = Some(crate::clock::micros());
+        USER_RUN[cpu] = false;
         if TASKS.iter().any(|task| task.state == State::Ready) {
             crate::smp::wake_idle();
         }
@@ -1264,6 +1504,30 @@ unsafe fn poll_job(index: usize) {
     CURRENT_TASKS[cpu] = index;
     CURRENTS[cpu] = TASKS[index].owner;
     RUN_STARTS[cpu] = Some(crate::clock::micros());
+    USER_RUN[cpu] = false;
+    let now = crate::clock::micros();
+    if let Some(start) = TASKS[index].io_pending.take() {
+        PROCESSES[current()].metrics.io_wait_us += now.saturating_sub(start);
+    }
+    if matches!(
+        TASKS[index].frame.rax,
+        WRITE
+            | READ_KEY
+            | FD_READ
+            | FD_WRITE
+            | FD_OPEN
+            | FD_SEEK
+            | READ_FILE
+            | WRITE_FILE
+            | STORAGE_FLUSH
+            | SOCKET_CONNECT
+            | SOCKET_SEND
+            | SOCKET_RECV
+            | SOCKET_CLOSE
+    ) && TASKS[index].io_start.is_none()
+    {
+        TASKS[index].io_start = Some(now);
+    }
     if !TASKS[index].job_started {
         assert_eq!(PROCESSES[current()].job, 0);
         PROCESSES[current()].job = TASKS[index].tid;
@@ -1275,11 +1539,21 @@ unsafe fn poll_job(index: usize) {
         TASKS[index].job_started = false;
         let result = result.unwrap_or_else(|error| error);
         let frame = TASKS[index].frame;
+        if result != WOULD_BLOCK || !matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
+            if let Some(start) = TASKS[index].io_start.take() {
+                let elapsed = crate::clock::micros().saturating_sub(start);
+                let metrics = &mut PROCESSES[current()].metrics;
+                metrics.io_completed += 1;
+                metrics.io_latency_us += elapsed;
+                metrics.io_max_us = metrics.io_max_us.max(elapsed);
+            }
+        }
         if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
             TASKS[index].state = State::Blocked;
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
             TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE);
             TASKS[index].frame.rip -= 2;
+            TASKS[index].io_pending = Some(crate::clock::micros());
         } else {
             TASKS[index].frame.rax = result as u64;
             if TASKS[index].state == State::Kernel {
@@ -1290,6 +1564,9 @@ unsafe fn poll_job(index: usize) {
             finish(code);
         }
     } else {
+        if TASKS[index].io_start.is_some() {
+            TASKS[index].io_pending = Some(crate::clock::micros());
+        }
         TASKS[index].poll_at = crate::clock::millis() + 1;
     }
     charge_cpu(cpu, crate::clock::micros());
@@ -1328,6 +1605,15 @@ unsafe fn reap() {
 unsafe fn charge_cpu(cpu: usize, end: u64) {
     if let Some(start) = RUN_STARTS[cpu].take() {
         groups::charge(PROCESSES[CURRENTS[cpu]].space.group, start, end);
+        let elapsed = end.saturating_sub(start);
+        let metrics = &mut PROCESSES[CURRENTS[cpu]].metrics;
+        if USER_RUN[cpu] {
+            metrics.user_us = metrics.user_us.saturating_add(elapsed);
+            CPU_USER[cpu] = CPU_USER[cpu].saturating_add(elapsed);
+        } else {
+            metrics.kernel_us = metrics.kernel_us.saturating_add(elapsed);
+            CPU_KERNEL[cpu] = CPU_KERNEL[cpu].saturating_add(elapsed);
+        }
     }
 }
 
@@ -1343,6 +1629,7 @@ unsafe fn account_all() {
     }
     if current_task() != NO_TASK_INDEX {
         RUN_STARTS[crate::smp::cpu()] = Some(crate::clock::micros());
+        USER_RUN[crate::smp::cpu()] = false;
     }
 }
 
@@ -1354,11 +1641,16 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     }
     if frame.cs & 3 != 3 {
         panic!(
-            "kernel exception {} at {:#x}, error={:#x}, cr2={:#x}",
+            "kernel exception {} cpu={} rip={:#x} rsp={:#x} error={:#x} cr2={:#x} stack-slot={:?}; PF bits: present={} write={} user={} reserved={} execute={}",
             frame.vector,
+            crate::smp::cpu(),
             frame.rip,
+            frame.rsp,
             frame.error,
-            arch::fault_address()
+            arch::fault_address(),
+            memory::stack_region(arch::fault_address()),
+            frame.error & 1, (frame.error >> 1) & 1, (frame.error >> 2) & 1,
+            (frame.error >> 3) & 1, (frame.error >> 4) & 1
         );
     }
     crate::smp::lock();
@@ -1375,6 +1667,7 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
         TASKS[current_task()].frame = *frame;
         charge_cpu(crate::smp::cpu(), crate::smp::entry_us(crate::smp::cpu()));
         RUN_STARTS[crate::smp::cpu()] = Some(crate::clock::micros());
+        USER_RUN[crate::smp::cpu()] = false;
     }
     net::poll();
     if frame.vector == 128 && frame.rax == EXIT {
@@ -1387,11 +1680,15 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     } else if !matches!(frame.vector, 32 | 33 | 255) {
         unsafe {
             log!(
-                "minik: pid {} fault {} at {:#x}, address={:#x}; terminated\n",
+                "minik: pid {} fault {} at {:#x}, address={:#x}; terminated; tid={} cpu={} rsp={:#x} error={:#x}\n",
                 PROCESSES[current()].pid,
                 frame.vector,
                 frame.rip,
-                arch::fault_address()
+                arch::fault_address(),
+                TASKS[current_task()].tid,
+                crate::smp::cpu(),
+                frame.rsp,
+                frame.error
             );
         }
         begin_exit(128 + frame.vector as i64);

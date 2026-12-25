@@ -107,6 +107,7 @@ static mut TSS: [TaskState; crate::smp::MAX_CPUS] =
     [const { TaskState([0; 104]) }; crate::smp::MAX_CPUS];
 static mut GDT: [[u64; 7]; crate::smp::MAX_CPUS] = [[0; 7]; crate::smp::MAX_CPUS];
 static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
+static mut EMERGENCY: [[u64; 2]; crate::smp::MAX_CPUS] = [[0; 2]; crate::smp::MAX_CPUS];
 
 extern "C" {
     static trap_table: [u64; 32];
@@ -124,9 +125,18 @@ pub fn init() {
         if cpu == 0 {
             crate::io::outb(0x21, 0xff);
             crate::io::outb(0xa1, 0xff);
+            for owner in 0..crate::smp::MAX_CPUS {
+                for index in 0..2 {
+                    EMERGENCY[owner][index] =
+                        crate::memory::kernel_stack(36 + owner * 2 + index, 4);
+                }
+            }
         }
 
         let tss = ptr::addr_of_mut!(TSS[cpu].0) as *mut u8;
+        for index in 0..2 {
+            ptr::write_unaligned(tss.add(36 + index * 8).cast::<u64>(), EMERGENCY[cpu][index]);
+        }
         ptr::write_unaligned(tss.add(102) as *mut u16, size_of::<TaskState>() as u16);
         let base = tss as u64;
         GDT[cpu] = [
@@ -165,6 +175,9 @@ pub fn init() {
             for index in 0..32 {
                 IDT[index] = Gate::new(trap_table[index], false);
             }
+            IDT[2].ist = 1;
+            IDT[8].ist = 2;
+            IDT[14].ist = 2;
             IDT[128] = Gate::new(syscall_entry as usize as u64, true);
             IDT[32] = Gate::new(trap32 as usize as u64, false);
             IDT[33] = Gate::new(trap33 as usize as u64, false);
