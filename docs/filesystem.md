@@ -19,6 +19,27 @@ removed or renamed. Rename between RAMFS and `/data` returns `CROSS_DEVICE`
 Cycles and subtree paths exceeding the path limit are rejected before mutation.
 Parent write/search and all ancestor search permissions are required.
 
+Additive syscall 272, `RENAME_NO_REPLACE(old_ptr, old_len, new_ptr, new_len)`,
+is exposed as typed Rust `rename_no_replace(old, new) -> Result<()>`.
+It preserves the existing path bounds, DAC/jail/mount rules and normal
+145 `RENAME` replacement behavior. An existing destination, including the
+same source name, returns `EXISTS` (-7) without detaching either node or
+changing their data, identity or permissions. Destination checking and the
+successful move share the same MinikFS lease and v4 metadata transaction;
+there is no application-level stat/rename race. RAMFS uses its existing
+kernel-gate namespace serialization. On supported filesystems, missing
+sources and other errors propagate unchanged; readonly v4 returns `READ_ONLY`, v2/v3 and v5
+return `FS_VERSION` (v5 no-replace is not implemented). No copy fallback,
+quota, stack, process-wide lease or original-image changes are introduced.
+Trash metadata/recovery/UI are separate consumers of this primitive.
+`tools/filesystem.py` covers collisions, file/directory move and restore,
+open identities, two barrier-synchronized contenders, DAC/jail errors,
+readonly/unsupported disks and exact retirement. A private baseline ISO
+can be passed to `tools/filesystem-crash.py --iso <private.iso>
+--operation rename-no-replace` to restrict mutation cuts to this operation
+while retaining exact rollback, interrupted metadata recovery and negative
+controls. Both runners honor `CPUS=2|4` without changing memory budgets.
+
 Unlink and replacement rename immediately remove the old name. Open shared
 descriptions retain their original node, offset, attributes, contents and
 read/write access until the last description reference closes. Their slots

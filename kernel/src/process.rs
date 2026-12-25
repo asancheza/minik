@@ -2008,7 +2008,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             Ok(0)
         }
-        RENAME => {
+        RENAME | RENAME_NO_REPLACE => {
             let (old, _old_namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut new_buffer = [0; MAX_PATH];
             let (new, _new_namespace) = read_path(c, d, &mut new_buffer).await?;
@@ -2022,7 +2022,11 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     Err(error) => return Err(error),
                 }
             }
-            fs::rename(old, new).await?;
+            if frame.rax == RENAME_NO_REPLACE {
+                fs::rename_no_replace(old, new).await?;
+            } else {
+                fs::rename(old, new).await?;
+            }
             Ok(0)
         }
         GETCWD => {

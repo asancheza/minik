@@ -82,6 +82,19 @@ pub fn rename(old: &str, new: &str) -> Result<()> {
     .map(|_| ())
 }
 
+pub fn rename_no_replace(old: &str, new: &str) -> Result<()> {
+    result(unsafe {
+        raw_syscall(
+            RENAME_NO_REPLACE,
+            old.as_ptr() as u64,
+            old.len() as u64,
+            new.as_ptr() as u64,
+            new.len() as u64,
+        )
+    })
+    .map(|_| ())
+}
+
 pub fn chdir(path: &str) -> Result<()> {
     result(unsafe { raw_syscall(CHDIR, path.as_ptr() as u64, path.len() as u64, 0, 0) }).map(|_| ())
 }

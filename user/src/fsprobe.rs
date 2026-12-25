@@ -28,6 +28,99 @@ fn contents(fd: u64, expected: &[u8]) {
     );
 }
 
+fn await_name(path: &str) {
+    let deadline = get(os::monotonic_ms()) + 5000;
+    loop {
+        match ctl::stat(path) {
+            Ok(_) => return,
+            Err(os::NOT_FOUND) => {}
+            Err(error) => os::fail("probe: contender barrier", error),
+        }
+        check(get(os::monotonic_ms()) < deadline, "contender barrier timeout");
+        get(os::thread::sleep_ms(1));
+    }
+}
+
+fn no_replace() {
+    let source = get(os::open(
+        "nr-source", os::OPEN_CREATE | os::OPEN_READ | os::OPEN_WRITE,
+    ));
+    let target = get(os::open(
+        "nr-target", os::OPEN_CREATE | os::OPEN_READ | os::OPEN_WRITE,
+    ));
+    get(os::write_all(source, b"source"));
+    get(os::write_all(target, b"target"));
+    get(ctl::chmod("nr-source", 0o640));
+    get(ctl::chmod("nr-target", 0o600));
+    let source_stat = get(ctl::stat("nr-source"));
+    let target_stat = get(ctl::stat("nr-target"));
+    check(os::rename_no_replace("nr-source", "nr-target") == Err(os::EXISTS),
+          "no-replace occupied target");
+    check(os::rename_no_replace("nr-source", "nr-source") == Err(os::EXISTS),
+          "no-replace identical name");
+    for (path, before) in [("nr-source", source_stat), ("nr-target", target_stat)] {
+        let after = get(ctl::stat(path));
+        check(after.node == before.node && after.size == before.size
+              && after.uid == before.uid && after.gid == before.gid && after.mode == before.mode,
+              "no-replace collision preserves identity/data/permissions");
+    }
+    contents(source, b"source");
+    contents(target, b"target");
+    check(os::rename_no_replace("", "nr-other") == Err(os::INVALID),
+          "no-replace empty source");
+    check(os::rename_no_replace("nr-source", "") == Err(os::INVALID),
+          "no-replace empty destination");
+    check(os::rename_no_replace("nr-missing", "nr-moved") == Err(os::NOT_FOUND),
+          "no-replace missing source");
+    get(os::rename_no_replace("nr-source", "nr-moved"));
+    check(ctl::stat("nr-source").err() == Some(os::NOT_FOUND), "no-replace move");
+    check(get(ctl::stat("nr-moved")).node == source_stat.node, "no-replace moved identity");
+    get(os::rename_no_replace("nr-moved", "nr-source"));
+    contents(source, b"source");
+    get(os::close(source));
+    get(os::close(target));
+    get(os::unlink("nr-source"));
+    get(os::unlink("nr-target"));
+    get(os::create("nr-dir", true));
+    get(os::create("nr-other", true));
+    get(os::create("nr-other/child", false));
+    check(os::rename_no_replace("nr-dir", "nr-other") == Err(os::EXISTS),
+          "no-replace nonempty directory");
+    let directory_node = get(ctl::stat("nr-dir")).node;
+    get(os::rename_no_replace("nr-dir", "nr-moved"));
+    check(get(ctl::stat("nr-moved")).node == directory_node, "no-replace directory identity");
+    get(os::rename_no_replace("nr-moved", "nr-dir"));
+    get(os::unlink("nr-dir"));
+    get(os::unlink("nr-other/child"));
+    get(os::unlink("nr-other"));
+    for (name, bytes) in [("nr-a", b"A"), ("nr-b", b"B")] {
+        let fd = get(os::open(name, os::OPEN_CREATE | os::OPEN_WRITE));
+        get(os::write_all(fd, bytes));
+        get(os::close(fd));
+    }
+    let first = get(os::spawn("probe fs-no-replace-child nr-a"));
+    let second = get(os::spawn("probe fs-no-replace-child nr-b"));
+    await_name("nr-a-ready");
+    await_name("nr-b-ready");
+    get(os::create("nr-go", false));
+    let a = get(os::wait(first));
+    let b = get(os::wait(second));
+    check((a == 0 && b == 1) || (a == 1 && b == 0), "one no-replace contender wins");
+    let winner = get(os::open("nr-winner", os::OPEN_READ));
+    contents(winner, if a == 0 { b"A" } else { b"B" });
+    get(os::close(winner));
+    let loser_name = if a == 0 { "nr-b" } else { "nr-a" };
+    let loser = get(os::open(loser_name, os::OPEN_READ));
+    contents(loser, if a == 0 { b"B" } else { b"A" });
+    get(os::close(loser));
+    get(os::unlink("nr-winner"));
+    get(os::unlink(loser_name));
+    get(os::unlink("nr-a-ready"));
+    get(os::unlink("nr-b-ready"));
+    get(os::unlink("nr-go"));
+    os::println!("probe: atomic no-replace collision/move/restore/contenders OK");
+}
+
 const V5_LENGTH: usize = 2 * 1024 * 1024 + 8193;
 
 fn pattern(offset: usize) -> u8 {
@@ -259,6 +352,61 @@ pub fn progress() {
 
 pub fn run(args: &str) -> i32 {
     match args.split_whitespace().nth(1) {
+        Some("fs-no-replace-child") => {
+            let source = args.split_whitespace().nth(2).expect("contender source");
+            check(source == "nr-a" || source == "nr-b", "known contender");
+            get(os::create(if source == "nr-a" { "nr-a-ready" } else { "nr-b-ready" }, false));
+            await_name("nr-go");
+            return match os::rename_no_replace(source, "nr-winner") {
+                Ok(()) => 0,
+                Err(os::EXISTS) => 1,
+                Err(error) => get(Err(error)),
+            };
+        }
+        Some("fs-no-replace-jail") => {
+            let baseline = resources();
+            get(os::create("/tmp/nr-jail", true));
+            get(ctl::chmod("/tmp/nr-jail", 0o777));
+            let child = get(os::spawn("probe fs-no-replace-jailed"));
+            check(get(os::wait(child)) == 0, "no-replace jailed child");
+            get(os::unlink("/tmp/nr-jail"));
+            check(resources() == baseline, "no-replace jail resource baseline");
+            os::println!("probe: no-replace jail bounds/retirement OK");
+            return 0;
+        }
+        Some("fs-no-replace-jailed") => {
+            get(os::jail_enter("/tmp/nr-jail", 1001, 77));
+            get(os::create("/source", false));
+            get(os::rename_no_replace("/source", "../target"));
+            get(os::create("/source", false));
+            check(os::rename_no_replace("/source", "/target") == Err(os::EXISTS),
+                  "jailed no-replace collision");
+            check(os::rename_no_replace("/", "/escape") == Err(os::BUSY),
+                  "jailed no-replace source root");
+            check(os::rename_no_replace("/source", "/") == Err(os::BUSY),
+                  "jailed no-replace destination root");
+            get(os::unlink("/source"));
+            get(os::unlink("/target"));
+            return 0;
+        }
+        Some("fs-rename-no-replace") => {
+            get(os::rename_no_replace("/data/old", "/data/no-replace-target"));
+            return 0;
+        }
+        Some("fs-no-replace-unsupported") => {
+            let readonly = args.split_whitespace().nth(2) == Some("readonly");
+            let source = if readonly { "/data/ack" } else { "/data/old" };
+            check(
+                os::rename_no_replace(source, "/data/nr-new")
+                    == Err(if readonly { os::READ_ONLY } else { os::FS_VERSION }),
+                "no-replace unsupported/readonly error",
+            );
+            check(get(ctl::stat(source)).kind == 0, "unsupported source retained");
+            check(ctl::stat("/data/nr-new").err() == Some(os::NOT_FOUND),
+                  "unsupported destination absent");
+            os::println!("probe: no-replace unsupported/readonly unchanged OK");
+            return 0;
+        }
         Some("fs-v5-dac-child") => {
             get(os::chdir("/data"));
             get(ctl::set_identity(1000, 1000));
@@ -320,6 +468,10 @@ pub fn run(args: &str) -> i32 {
                 os::rename("guard", "/etc/guard") == Err(os::PERMISSION),
                 "rename parent DAC",
             );
+            check(
+                os::rename_no_replace("guard/secret", "guard/target") == Err(os::PERMISSION),
+                "no-replace parent DAC",
+            );
             check(os::chdir("guard") == Err(os::PERMISSION), "cwd search DAC");
             os::println!("probe: filesystem ancestor DAC OK");
             return 0;
@@ -340,6 +492,7 @@ pub fn run(args: &str) -> i32 {
     get(os::chdir(root));
     get(os::create("work", true));
     get(os::chdir("work"));
+    no_replace();
     let old = get(os::open(
         "old",
         os::OPEN_CREATE | os::OPEN_READ | os::OPEN_WRITE,

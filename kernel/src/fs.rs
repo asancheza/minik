@@ -235,6 +235,14 @@ pub async fn unlink(path: &str) -> Result<(), i64> {
 }
 
 pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
+    rename_impl(old, new, false).await
+}
+
+pub async fn rename_no_replace(old: &str, new: &str) -> Result<(), i64> {
+    rename_impl(old, new, true).await
+}
+
+async fn rename_impl(old: &str, new: &str, no_replace: bool) -> Result<(), i64> {
     use minik_abi::{BUSY, CROSS_DEVICE, NOT_EMPTY};
     validate(old)?;
     validate(new)?;
@@ -247,7 +255,11 @@ pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
     if old.starts_with("/data/") {
         let _lease = crate::storage::lease().await;
         crate::access::check(&stat_node(0).await?, 1)?;
-        return crate::storage::rename(old, new).await;
+        return if no_replace {
+            crate::storage::rename_no_replace(old, new).await
+        } else {
+            crate::storage::rename(old, new).await
+        };
     }
     let source = lookup(old).await?;
     let (parent, name) = new.rsplit_once('/').ok_or(INVALID)?;
@@ -263,6 +275,9 @@ pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
         }
         crate::access::check(&stat_node(NODES[source].parent).await?, 3)?;
         crate::access::check(&stat_node(parent).await?, 3)?;
+        if no_replace && target.is_some() {
+            return Err(EXISTS);
+        }
         if target == Some(source) {
             return Ok(());
         }

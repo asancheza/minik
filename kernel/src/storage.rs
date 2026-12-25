@@ -803,8 +803,19 @@ pub async fn unlink(path: &str) -> Result<(), i64> {
 }
 
 pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
+    rename_impl(old, new, false).await
+}
+
+pub async fn rename_no_replace(old: &str, new: &str) -> Result<(), i64> {
+    rename_impl(old, new, true).await
+}
+
+async fn rename_impl(old: &str, new: &str, no_replace: bool) -> Result<(), i64> {
     let _lease = lease().await;
     if crate::storage5::active() {
+        if no_replace {
+            return Err(FS_VERSION);
+        }
         return crate::storage5::rename(old, new).await;
     }
     let source = lookup(old).await?;
@@ -824,6 +835,9 @@ pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
         Err(NOT_FOUND) => None,
         Err(error) => return Err(error),
     };
+    if no_replace && target.is_some() {
+        return Err(EXISTS);
+    }
     if target == Some(source) {
         return Ok(());
     }
