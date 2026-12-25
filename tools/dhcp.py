@@ -47,6 +47,9 @@ class Link:
         self.server = bytes([10, 23, 0, 1])
         self.mac = bytes([2, 0, 0, 0, 0, 1])
         self.requests = []
+        self.held_reply = None
+        self.request_ready = threading.Event()
+        self.discovery_ready = threading.Event()
         self.errors = []
         self.connection = None
         self.stop = threading.Event()
@@ -93,6 +96,8 @@ class Link:
         opts = options(request)
         kind = opts[53][0]
         self.requests.append((kind, request, ip))
+        if kind == 1:
+            self.discovery_ready.set()
         if self.mode == "quiet":
             return
         if kind == 1:
@@ -115,6 +120,10 @@ class Link:
         response += bytes([53, 1, reply_kind, 54, 4]) + self.server
         response += bytes([1, 4, 255, 255, 0, 0, 3, 4]) + self.server
         response += bytes([6, 4, 10, 23, 0, 53, 51, 4]) + struct.pack("!I", self.seconds)
+        if self.mode == "hold" and kind == 3:
+            self.held_reply = response + b"\xff"
+            self.request_ready.set()
+            return
         if self.mode == "malformed":
             wrong = response.copy()
             wrong[4] ^= 1
@@ -281,10 +290,56 @@ def private_link(mode, seconds=60):
         assert corrupted >= 4, "malformed UDP fixture not exercised"
 
 
+def cancellation():
+    link = Link()
+    guest = Minik(netdev=link.netdev, capture="dhcp-cancel.pcap")
+    try:
+        guest.until("minik> ")
+        for renew, mode in ((False, "quiet"), (False, "hold"), (True, "hold")):
+            if renew:
+                link.mode = "valid"
+                contains(guest.command("ip dhcp"), "configuration=bound")
+            link.mode = mode
+            link.held_reply = None
+            link.request_ready.clear()
+            link.discovery_ready.clear()
+            guest.process.stdin.write(
+                ("netprobe cancel-config" + (" renew" if renew else "") + "\r").encode())
+            guest.process.stdin.flush()
+            guest.until("netprobe: DHCP cancellation ready")
+            ready = link.discovery_ready if mode == "quiet" else link.request_ready
+            assert ready.wait(2), "DHCP transaction did not reach private fixture"
+            requests = len(link.requests)
+            guest.process.stdin.write(b"k")
+            guest.process.stdin.flush()
+            guest.until("netprobe: DHCP kill accepted")
+            if mode == "hold":
+                reply = bytearray(link.held_reply)
+                if renew:
+                    reply[16:20] = bytes([10, 23, 0, 43])
+                link.send(reply)
+            output = guest.until("minik> ")
+            contains(output, "state and frames unchanged, no busy leak")
+            assert len(link.requests) == requests, "cancelled DHCP retransmitted"
+        link.mode = "valid"
+        contains(guest.command("ip dhcp"), "configuration=bound")
+        guest.halt()
+    except Exception:
+        sys.stderr.write(guest.transcript.decode(errors="replace"))
+        raise
+    finally:
+        (ROOT / "build/dhcp-cancel.txt").write_bytes(guest.transcript)
+        guest.close()
+        link.close()
+    list(packets("dhcp-cancel.pcap"))
+    print("PASS: native DHCP acquisition/renewal kill reaps in <250 ms, rejects late ACK, preserves lease/frames and releases config")
+
+
 def main():
     subprocess.run(["rustc", "--edition=2021", "--test", "kernel/src/dhcp_packet.rs",
                     "-o", "/tmp/minik-dhcp-packet-test"], cwd=ROOT, check=True)
     subprocess.run(["/tmp/minik-dhcp-packet-test"], check=True)
+    cancellation()
     user_network()
     for mode, seconds in [("valid", 60), ("malformed", 60), ("quiet", 60), ("nak", 60), ("valid", 4), ("valid", 8)]:
         private_link(mode, seconds)

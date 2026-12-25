@@ -198,6 +198,9 @@ async fn exchange(
     }
     let mut retry = 0;
     loop {
+        if crate::process::cancelling() {
+            return Err(CONNECTION_RESET);
+        }
         let now = clock::millis();
         if renew {
             unsafe {
@@ -290,6 +293,9 @@ pub async fn configure(request: NetworkConfig) -> Result<(), i64> {
         }
     }
     .await;
+    if crate::process::cancelling() {
+        return Err(CONNECTION_RESET);
+    }
     match result {
         Ok(reply) => {
             let now = clock::millis();

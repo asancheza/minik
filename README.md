@@ -564,6 +564,9 @@ the previous usable configuration, never silently switches to static. A renewal
 NAK or expiry disables the address, clears ARP, and marks existing sockets
 `NETWORK_DOWN` while retaining handles/endpoints for diagnostics and cleanup.
 Close all sockets before reconfiguration. Missing NIC is an explicit error.
+Native process kill cancels pending DHCP without publishing a late reply or
+changing the previous configuration/lease error; transaction cleanup releases
+the configuration guard before the killed process is reaped.
 
 `ip sockets` enumerates only the calling process's real sockets; `ip sockets
 --all` requires UID 0. Output includes owner/handle/protocol/endpoints,

@@ -17,6 +17,79 @@ fn main() -> i32 {
     let args = os::require(os::args(&mut args_buffer), "netprobe: args");
     let mut args = args.split_whitespace().skip(1);
     match args.next() {
+        Some("cancel-config") => {
+            let command = if args.next() == Some("renew") {
+                "ip renew 5000"
+            } else {
+                "ip dhcp 5000"
+            };
+            let before = os::require(os::network_info(), "netprobe: cancellation info");
+            let lease = os::require(os::network_lease(), "netprobe: cancellation lease");
+            let frames = os::require(os::runtime::memory_info(), "netprobe: cancellation frames")
+                .free_frames;
+            let pid = os::require(os::spawn(command), "netprobe: configuration child");
+            os::require(os::thread::sleep_ms(60), "netprobe: readiness wait");
+            check(
+                matches!(os::Socket::new(os::UDP), Err(os::BUSY)),
+                "DHCP transaction did not start",
+            );
+            os::println!("netprobe: DHCP cancellation ready");
+            os::require(os::read(0, &mut [0; 1]), "netprobe: cancellation trigger");
+            let start = os::require(os::monotonic_ms(), "netprobe: kill clock");
+            os::require(os::runtime::kill(pid), "netprobe: kill DHCP");
+            os::println!("netprobe: DHCP kill accepted");
+            loop {
+                if let Some(code) = os::require(os::runtime::wait_poll(pid), "netprobe: reap DHCP")
+                {
+                    check(code == 137, "DHCP killed exit status");
+                    break;
+                }
+                check(
+                    os::monotonic_ms().unwrap() - start < 250,
+                    "DHCP cancellation not prompt",
+                );
+                os::require(os::thread::sleep_ms(1), "netprobe: cancellation wait");
+            }
+            let elapsed = os::monotonic_ms().unwrap() - start;
+            os::require(os::thread::sleep_ms(100), "netprobe: late ACK wait");
+            let after = os::require(os::network_info(), "netprobe: cancelled info");
+            let current = os::require(os::network_lease(), "netprobe: cancelled lease");
+            check(
+                (after.address, after.netmask, after.gateway, after.dns)
+                    == (before.address, before.netmask, before.gateway, before.dns),
+                "cancelled config changed",
+            );
+            check(
+                (
+                    current.state,
+                    current.expires_ms,
+                    current.renew_ms,
+                    current.rebind_ms,
+                    current.server,
+                    current.error,
+                ) == (
+                    lease.state,
+                    lease.expires_ms,
+                    lease.renew_ms,
+                    lease.rebind_ms,
+                    lease.server,
+                    lease.error,
+                ),
+                "cancelled lease changed",
+            );
+            check(
+                os::runtime::kill(pid) == Err(os::NO_PROCESS),
+                "cancelled PID still live",
+            );
+            check(
+                os::runtime::memory_info().unwrap().free_frames == frames,
+                "DHCP frames leaked",
+            );
+            let socket = os::require(os::Socket::new(os::UDP), "netprobe: config busy leak");
+            os::require(socket.close(), "netprobe: cancellation close");
+            os::println!("netprobe: DHCP cancellation reaped in {} ms; state and frames unchanged, no busy leak", elapsed);
+            return 0;
+        }
         Some("transaction") => {
             let child = os::require(os::spawn("ip dhcp 1200"), "netprobe: DHCP child");
             os::require(os::thread::sleep_ms(200), "netprobe: transaction wait");
