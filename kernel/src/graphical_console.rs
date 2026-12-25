@@ -175,56 +175,60 @@ pub fn read(bytes: &mut [u8]) -> Result<usize, i64> {
             return Err(WOULD_BLOCK);
         }
 
-        #[cfg(test)]
-        mod tests {
-            use super::*;
-            #[test]
-            fn queue_partial_wraparound_and_backpressure() {
-                let mut q = Queue::EMPTY;
-                assert_eq!(q.write(&[1; 5000]), Ok(4096));
-                assert_eq!(q.write(b"x"), Err(WOULD_BLOCK));
-                assert_eq!(q.read(&mut [0; 3000]), 3000);
-                assert_eq!(q.write(&[2; 3000]), Ok(3000));
-                let mut bytes = [0; 4096];
-                assert_eq!(q.read(&mut bytes), 4096);
-                assert_eq!(&bytes[..1096], &[1; 1096]);
-                assert_eq!(&bytes[1096..], &[2; 3000]);
-                assert_eq!(q.read(&mut bytes), 0);
-            }
-            #[test]
-            fn owner_reset_and_isolated_transport() {
-                release();
-                assert_eq!(open(5), Ok(()));
-                assert_eq!(open(6), Err(BUSY));
-                assert_eq!(authorize(6), Err(PERMISSION));
-                assert_eq!(input(b"z"), Ok(1));
-                let mut bytes = [0; 1];
-                assert_eq!(read(&mut bytes), Ok(1));
-                assert_eq!(bytes[0], b'z');
-                assert_eq!(write(b"out"), Ok(3));
-                let mut bytes = [0; 8];
-                assert_eq!(output(&mut bytes), 3);
-                assert_eq!(&bytes[..3], b"out");
-                select(7, 8);
-                assert_eq!(context(), (7, 8));
-                input(b"stale").unwrap();
-                retire(8);
-                assert_eq!(context(), (7, 7));
-                assert_eq!(read(&mut bytes), Err(WOULD_BLOCK));
-                release();
-                assert_eq!(open(6), Ok(()));
-                release();
-            }
-        }
         if crate::process::terminal_cooked() {
             poll();
             return COOKED.read(bytes);
         }
+
         let byte = COOKED
             .raw_byte()
             .or_else(|| INPUT.byte())
             .ok_or(WOULD_BLOCK)?;
         bytes[0] = byte;
         Ok(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_partial_wraparound_and_backpressure() {
+        let mut q = Queue::EMPTY;
+        assert_eq!(q.write(&[1; 5000]), Ok(4096));
+        assert_eq!(q.write(b"x"), Err(WOULD_BLOCK));
+        assert_eq!(q.read(&mut [0; 3000]), 3000);
+        assert_eq!(q.write(&[2; 3000]), Ok(3000));
+        let mut bytes = [0; 4096];
+        assert_eq!(q.read(&mut bytes), 4096);
+        assert_eq!(&bytes[..1096], &[1; 1096]);
+        assert_eq!(&bytes[1096..], &[2; 3000]);
+        assert_eq!(q.read(&mut bytes), 0);
+    }
+
+    #[test]
+    fn owner_reset_and_isolated_transport() {
+        release();
+        assert_eq!(open(5), Ok(()));
+        assert_eq!(open(6), Err(BUSY));
+        assert_eq!(authorize(6), Err(PERMISSION));
+        assert_eq!(input(b"z"), Ok(1));
+        let mut bytes = [0; 1];
+        assert_eq!(read(&mut bytes), Ok(1));
+        assert_eq!(bytes[0], b'z');
+        assert_eq!(write(b"out"), Ok(3));
+        let mut bytes = [0; 8];
+        assert_eq!(output(&mut bytes), 3);
+        assert_eq!(&bytes[..3], b"out");
+        select(7, 8);
+        assert_eq!(context(), (7, 8));
+        input(b"stale").unwrap();
+        retire(8);
+        assert_eq!(context(), (7, 7));
+        assert_eq!(read(&mut bytes), Err(WOULD_BLOCK));
+        release();
+        assert_eq!(open(6), Ok(()));
+        release();
     }
 }

@@ -19,8 +19,10 @@ def keys(qmp, *codes):
 
 def text(qmp, value):
     names = {" ": "spc", "\r": "ret", "\n": "ret", "/": "slash", "-": "minus",
-             ".": "dot", ";": "semicolon", "'": "apostrophe", "=": "equal"}
-    shifted = {":": "semicolon", "_": "minus", '"': "apostrophe", ">": "dot", "|": "backslash"}
+             ".": "dot", ";": "semicolon", "'": "apostrophe", "=": "equal",
+             "\\": "backslash"}
+    shifted = {":": "semicolon", "_": "minus", '"': "apostrophe", ">": "dot", "|": "backslash",
+               "(": "9", ")": "0"}
     for char in value:
         if char.isupper():
             keys(qmp, "shift", char.lower())
@@ -57,6 +59,7 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
     parser.add_argument("--nano", type=Path)
+    parser.add_argument("--vim", type=Path)
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=f"terminal-{args.cpus}-", dir=args.evidence)).resolve()
@@ -73,6 +76,8 @@ def main():
     binaries = [("minikwm", args.out / "minikwm"), ("terminal-probe", args.out / "examples/terminal-probe")]
     if args.nano:
         binaries.append(("nano", args.nano))
+    if args.vim:
+        binaries.append(("vim", args.vim))
     for name, binary in binaries:
         stripped = root / f"{name}.elf"
         subprocess.run(["x86_64-linux-gnu-objcopy", "--strip-all", binary, stripped], check=True)
@@ -80,6 +85,8 @@ def main():
     note = root / "note.txt"
     note.write_text("alpha\nbeta\n")
     additions.append(f"/data/note.txt={note}")
+    if args.vim:
+        additions.append(f"/data/vim-note.txt={note}")
     scroll = root / "scroll.sh"
     scroll.write_text("".join(f"echo scroll-{i:02d}\n" for i in range(40)))
     additions.append(f"/data/scroll.sh={scroll}")
@@ -165,6 +172,22 @@ def main():
             keys(qmp, "ctrl", "x")
             guest.until("minik> ", timeout=90)
             contains(command(guest, qmp, "cat /data/note.txt"), "Xalpha\nbeta\n")
+        if args.vim:
+            guest.pending.clear()
+            text(qmp, "/data/vim -u NONE -i NONE -T ansi /data/vim-note.txt\r")
+            guest.until("alpha", timeout=90)
+            time.sleep(1)
+            text(qmp, "iX")
+            keys(qmp, "esc")
+            time.sleep(1)
+            vim_image = screenshot(qmp, root / "02-vim-edit.ppm")
+            assert framebuffer_rows(vim_image, "Xalpha", glyphs) == [0], "Vim edit missing from real pixels"
+            text(qmp, ":wq\r")
+            guest.until("minik> ", timeout=90)
+            contains(command(guest, qmp, "cat /data/vim-note.txt"), "Xalpha\nbeta\n")
+            contains(command(guest, qmp,
+                             "python -c print(open('/data/vim-note.txt').read() == 'Xalpha\\nbeta\\n')"),
+                     "\nTrue\n")
         contains(command(guest, qmp, "source /data/scroll.sh"), "scroll-39\n")
         time.sleep(1)
         scrolled = screenshot(qmp, root / "03-scroll.ppm")
@@ -202,6 +225,7 @@ def main():
         assert free_pages(guest.command("mem")) == baseline
         results = dict(cpus=args.cpus, baseline_free_pages=baseline, final_free_pages=baseline,
                        framebuffer_child_rows=matches, nano_edit_save=bool(args.nano), bounded_scroll=True,
+                       vim_edit_save=bool(args.vim),
                        contract="255 open shell / 256 input / 257 output / 258 drain-close",
                        keyboard="QMP send-key -> genuine i8042 PS2 -> focused native terminal")
         (root / "evidence.json").write_text(json.dumps(results, indent=2) + "\n")

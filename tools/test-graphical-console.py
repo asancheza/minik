@@ -34,6 +34,9 @@ def main():
         subprocess.run(["rustc", "--test", "--edition=2021", str(source),
                         "--extern", f"minik_abi={artifacts[0]}", "-o", str(binary)],
                        cwd=ROOT, check=True)
+        discovered = subprocess.check_output([str(binary), "--list"], text=True)
+        for name in ("queue_partial_wraparound_and_backpressure", "owner_reset_and_isolated_transport"):
+            assert f"graphical_console::tests::{name}: test" in discovered, f"missing console test: {name}"
         subprocess.run([str(binary), "--test-threads=1"], check=True)
 
 

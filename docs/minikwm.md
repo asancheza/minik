@@ -230,10 +230,11 @@ Underline/dim and other unsupported SGR attributes are not rendered.
 
 `/data/nano /data/note.txt` is genuine upstream native nano, not a simulated
 editor: PS/2 typing, Ctrl-O/Enter save, Ctrl-X exit and subsequent `cat` are
-verified on a private guest disk. Native Vim uses the same ANSI/DSR transport,
-but graphical Vim is **not verified** here: its pinned source archive is not
-available in this isolated checkout. Do not infer complete Vim compatibility
-from nano. See [Vim's existing contract](../user/editors/VIM-README.md).
+verified on a private guest disk. Genuine upstream Vim 9.1.0000 also runs with
+`/data/vim -u NONE -i NONE -T ansi /data/vim-note.txt`: native PS/2 insert,
+Escape, `:wq`, actual framebuffer glyphs and exact saved file bytes were
+verified on the four-CPU merged kernel. This is the minimal ASCII port, not
+complete Vim/xterm compatibility. See [Vim's existing contract](../user/editors/VIM-README.md).
 
 The transport is a single process-scoped virtual console, **not a Unix PTY**.
 The WM remains on UART; its shell and descendants inherit virtual-console
@@ -305,3 +306,10 @@ authorization, fault/exit/identity retirement, reacquisition and **exact**
 original free-page recovery. `format.log`, `serial.log`, `evidence.json` and
 PPM/PNG screenshots remain in the reported `build/terminal-evidence/terminal-*`
 directory. It never opens `build/minik-data.img` or any running user VM.
+
+When the pinned Vim artifact is available from the existing Vim build, add
+`--vim build/vim/dist/vim` to the final proof. It installs that genuine ELF on
+the new private disk, independently edits `/data/vim-note.txt`, compares the
+rendered `Xalpha` row pixel by pixel, saves/quits and checks exact native
+Python file readback. `02-vim-edit.png` and `vim_edit_save` in `evidence.json`
+record that optional proof; no Vim binary is silently substituted or downloaded.
