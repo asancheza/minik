@@ -504,7 +504,90 @@ pub struct Client {
     body: &'static mut [u8],
 }
 
+#[derive(Clone, Copy)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// Explicit API requests never follow redirects or replay credentials.
+pub struct Request<'a> {
+    pub method: Method,
+    pub bearer: Option<&'a str>,
+    pub content_type: Option<&'a str>,
+    pub body: &'a [u8],
+    pub prefer_text: bool,
+}
+
+fn request_head(url: &Url, api: Option<&Request<'_>>, out: &mut impl Write) -> Result<()> {
+    if let Some(api) = api {
+        if !url.secure
+            || api.body.len() > BODY_LIMIT
+            || matches!(api.method, Method::Get) && !api.body.is_empty()
+            || api.bearer.is_some_and(|value| {
+                value.is_empty()
+                    || value.len() > 4096
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
+            })
+            || api.content_type.is_some_and(|value| {
+                !matches!(
+                    value,
+                    "application/json" | "application/x-www-form-urlencoded" | "text/plain"
+                )
+            })
+            || !api.body.is_empty() && api.content_type.is_none()
+        {
+            return Err(Error::Response);
+        }
+    }
+    let method = if api.is_some_and(|r| matches!(r.method, Method::Post)) {
+        "POST"
+    } else {
+        "GET"
+    };
+    write!(
+        out,
+        "{} {} HTTP/1.1\r\nHost: {}",
+        method,
+        url.target.text(),
+        url.host.text()
+    )?;
+    if url.port != url.default_port() {
+        write!(out, ":{}", url.port)?;
+    }
+    out.write_str("\r\nUser-Agent: Minik/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")?;
+    if let Some(api) = api {
+        if let Some(token) = api.bearer {
+            write!(out, "Authorization: Bearer {}\r\n", token)?;
+        }
+        if let Some(kind) = api.content_type {
+            write!(out, "Content-Type: {}\r\n", kind)?;
+        }
+        if api.prefer_text {
+            out.write_str("Prefer: outlook.body-content-type=\"text\"\r\n")?;
+        }
+        if matches!(api.method, Method::Post) {
+            write!(out, "Content-Length: {}\r\n", api.body.len())?;
+        }
+    }
+    out.write_str("\r\n")?;
+    Ok(())
+}
+
 impl Client {
+    /// Reuse caller-owned process-lifetime storage (at least 4 KiB / 256 KiB).
+    pub fn with_buffers(headers: &'static mut [u8], body: &'static mut [u8]) -> Result<Self> {
+        if headers.len() < HEADER_LIMIT || body.len() < BODY_LIMIT {
+            return Err(Error::Limit);
+        }
+        Ok(Self {
+            headers: &mut headers[..HEADER_LIMIT],
+            body: &mut body[..BODY_LIMIT],
+        })
+    }
+
     /// Allocate once per command; all subsequent requests reuse these pages.
     pub fn new() -> Result<Self> {
         let pointer = crate::allocate_pages(HEADER_LIMIT / crate::PAGE_SIZE)?;
@@ -518,6 +601,31 @@ impl Client {
     pub fn get(&mut self, input: &str) -> Result<Response<'_>> {
         fetch(self.headers, self.body, input)
     }
+
+    pub fn request(&mut self, input: &str, request: &Request<'_>) -> Result<Response<'_>> {
+        let mut offset = 0;
+        let (status, url, header_len, body_len) = fetch_with(
+            self.headers,
+            input,
+            self.body.len(),
+            512 * 1024,
+            None,
+            Some(request),
+            |bytes| {
+                self.body[offset..offset + bytes.len()].copy_from_slice(bytes);
+                offset += bytes.len();
+                Ok(())
+            },
+        )?;
+        Ok(Response {
+            headers: self.headers,
+            body: self.body,
+            header_len,
+            body_len,
+            status,
+            url,
+        })
+    }
 }
 
 pub fn get(input: &str) -> Result<Response<'static>> {
@@ -527,12 +635,19 @@ pub fn get(input: &str) -> Result<Response<'static>> {
 
 fn fetch<'a>(headers: &'a mut [u8], body: &'a mut [u8], input: &str) -> Result<Response<'a>> {
     let mut offset = 0;
-    let (status, url, header_len, body_len) =
-        fetch_with(headers, input, body.len(), 512 * 1024, None, |bytes| {
+    let (status, url, header_len, body_len) = fetch_with(
+        headers,
+        input,
+        body.len(),
+        512 * 1024,
+        None,
+        None,
+        |bytes| {
             body[offset..offset + bytes.len()].copy_from_slice(bytes);
             offset += bytes.len();
             Ok(())
-        })?;
+        },
+    )?;
     Ok(Response {
         headers,
         body,
@@ -549,19 +664,29 @@ pub fn stream_get(
     limit: usize,
     sink: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<usize> {
+    stream_get_resolved(input, limit, sink).map(|(length, _)| length)
+}
+
+/// Successful bounded stream plus the final URL for safe relative references.
+pub fn stream_get_resolved(
+    input: &str,
+    limit: usize,
+    sink: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<(usize, Url)> {
     if limit > STREAM_LIMIT {
         return Err(Error::Limit);
     }
     let mut headers = [0; HEADER_LIMIT];
-    let (_, _, _, length) = fetch_with(
+    let (_, url, _, length) = fetch_with(
         &mut headers,
         input,
         limit,
         STREAM_LIMIT + 512 * 1024,
         Some(200),
+        None,
         sink,
     )?;
-    Ok(length)
+    Ok((length, url))
 }
 
 fn fetch_with(
@@ -570,9 +695,12 @@ fn fetch_with(
     limit: usize,
     receive_limit: usize,
     expected_status: Option<u16>,
+    api: Option<&Request<'_>>,
     mut sink: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<(u16, Url, usize, usize)> {
     let mut url = Url::parse(input)?;
+    let mut request = Buffer::<8192>::default();
+    request_head(&url, api, &mut request)?;
     for redirects in 0..=5 {
         let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
         let socket = Socket::new(TCP)?;
@@ -582,20 +710,15 @@ fn fetch_with(
         } else {
             None
         };
-        let mut request = Buffer::<1536>::default();
-        write!(
-            request,
-            "GET {} HTTP/1.1\r\nHost: {}",
-            url.target.text(),
-            url.host.text()
-        )?;
-        if url.port != url.default_port() {
-            write!(request, ":{}", url.port)?;
-        }
-        request.write_str("\r\nUser-Agent: Minik/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")?;
         match &mut tls {
             Some(tls) => tls.send_all(request.bytes())?,
             None => socket.send_all(request.bytes(), TIMEOUT)?,
+        }
+        if let Some(api) = api {
+            match &mut tls {
+                Some(tls) => tls.send_all(api.body)?,
+                None => socket.send_all(api.body, TIMEOUT)?,
+            }
         }
         let mut reader = Reader {
             socket: &socket,
@@ -619,6 +742,9 @@ fn fetch_with(
             head = parse_head(&headers[..header_len])?;
         }
         if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+            if api.is_some() {
+                return Err(Error::Status(head.status));
+            }
             if redirects == 5 {
                 return Err(Error::Redirects);
             }
@@ -632,6 +758,8 @@ fn fetch_with(
             drop(tls);
             socket.close()?;
             url = next;
+            request.clear();
+            request_head(&url, None, &mut request)?;
             continue;
         }
         let status = head.status;
