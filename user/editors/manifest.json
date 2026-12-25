@@ -1,0 +1,22 @@
+{
+  "kilo": {
+    "commit": "323d93b29bd89a2cb446de90c4ed4fea1764176e",
+    "source": "https://raw.githubusercontent.com/antirez/kilo/323d93b29bd89a2cb446de90c4ed4fea1764176e/kilo.c",
+    "sha256": "4a44dd0e41670a9e49ecccb338ee199334f0dd472fc7f86467569cf99c391abe",
+    "license": "BSD-2-Clause"
+  },
+  "nano": {
+    "version": "9.4",
+    "source": "https://www.nano-editor.org/dist/v9/nano-9.4.tar.xz",
+    "sha256": "f3b688f50d7458cd6cfcea1200a8dad7405fe92da7036200eb7ecf42480c99be",
+    "license": "GPL-3.0-or-later",
+    "configuration": "NANO_TINY, ASCII, literal search, Minik ANSI window backend"
+  },
+  "build": {
+    "image": "minik-storage-dev",
+    "architecture": "arm64",
+    "compiler": "x86_64-linux-gnu-gcc",
+    "link": "static freestanding Minik libc; no Linux interpreter",
+    "dependencies": ["make", "python3", "patch", "tar", "xz", "x86_64-linux-gnu-binutils"]
+  }
+}

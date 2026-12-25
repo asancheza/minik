@@ -1,0 +1,274 @@
+--- a/kilo.c
++++ b/kilo.c
+@@ -38,7 +38,7 @@
+ #define _POSIX_C_SOURCE 200809L
+ #endif
+ 
+-#include <termios.h>
++#include "platform.h"
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <stdint.h>
+@@ -47,13 +47,23 @@
+ #include <ctype.h>
+ #include <time.h>
+ #include <sys/types.h>
+-#include <sys/ioctl.h>
+-#include <sys/time.h>
+ #include <unistd.h>
+ #include <stdarg.h>
+ #include <fcntl.h>
+-#include <signal.h>
+ 
++static void *kilo_malloc(size_t size) {
++    void *result = malloc(size ? size : 1);
++    if (!result) { perror("Editor memory"); exit(1); }
++    return result;
++}
++static void *kilo_realloc(void *old, size_t size) {
++    void *result = realloc(old, size ? size : 1);
++    if (!result) { perror("Editor memory"); exit(1); }
++    return result;
++}
++#define malloc kilo_malloc
++#define realloc kilo_realloc
++
+ /* Syntax highlight types */
+ #define HL_NORMAL 0
+ #define HL_NONPRINT 1
+@@ -199,12 +209,11 @@
+ 
+ /* ======================= Low level terminal handling ====================== */
+ 
+-static struct termios orig_termios; /* In order to restore at exit.*/
+-
+ void disableRawMode(int fd) {
+-    /* Don't even check the return value as it's too late. */
++    (void)fd;
+     if (E.rawmode) {
+-        tcsetattr(fd,TCSAFLUSH,&orig_termios);
++        if (editor_terminal_leave() < 0)
++            perror("Restoring terminal");
+         E.rawmode = 0;
+     }
+ }
+@@ -216,30 +225,14 @@
+ 
+ /* Raw mode: 1960 magic shit. */
+ int enableRawMode(int fd) {
+-    struct termios raw;
+-
+     if (E.rawmode) return 0; /* Already enabled. */
+-    if (!isatty(STDIN_FILENO)) goto fatal;
+-    atexit(editorAtExit);
+-    if (tcgetattr(fd,&orig_termios) == -1) goto fatal;
+-
+-    raw = orig_termios;  /* modify the original mode */
+-    /* input modes: no break, no CR to NL, no parity check, no strip char,
+-     * no start/stop output control. */
+-    raw.c_iflag &= ~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+-    /* output modes - disable post processing */
+-    raw.c_oflag &= ~(OPOST);
+-    /* control modes - set 8 bit chars */
+-    raw.c_cflag |= (CS8);
+-    /* local modes - choing off, canonical off, no extended functions,
+-     * no signal chars (^Z,^C) */
+-    raw.c_lflag &= ~(ECHO | ICANON | IEXTEN | ISIG);
+-    /* control chars - set return condition: min number of bytes and timer. */
+-    raw.c_cc[VMIN] = 0; /* Return each byte, or zero for timeout. */
+-    raw.c_cc[VTIME] = 1; /* 100 ms timeout (unit is tens of second). */
+-
+-    /* put terminal in raw mode after flushing */
+-    if (tcsetattr(fd,TCSAFLUSH,&raw) < 0) goto fatal;
++    if (fd != STDIN_FILENO || !isatty(fd) || !isatty(STDOUT_FILENO))
++        goto fatal;
++    if (editor_terminal_enter() < 0) goto fatal;
++    if (atexit(editorAtExit) != 0) {
++        editor_terminal_leave();
++        goto fatal;
++    }
+     E.rawmode = 1;
+     return 0;
+ 
+@@ -253,21 +246,25 @@
+ int editorReadKey(int fd) {
+     int nread;
+     char c, seq[3];
+-    while ((nread = read(fd,&c,1)) == 0);
+-    if (nread == -1) exit(1);
++    (void)fd;
++    nread = editor_terminal_read((unsigned char *)&c, -1);
++    if (nread != 1) {
++        perror("Reading terminal");
++        exit(1);
++    }
+ 
+     while(1) {
+         switch(c) {
+         case ESC:    /* escape sequence */
+             /* If this is just an ESC, we'll timeout here. */
+-            if (read(fd,seq,1) == 0) return ESC;
+-            if (read(fd,seq+1,1) == 0) return ESC;
++            if (editor_terminal_read((unsigned char *)seq,100) != 1) return ESC;
++            if (editor_terminal_read((unsigned char *)seq+1,100) != 1) return ESC;
+ 
+             /* ESC [ sequences. */
+             if (seq[0] == '[') {
+                 if (seq[1] >= '0' && seq[1] <= '9') {
+                     /* Extended escape, read additional byte. */
+-                    if (read(fd,seq+2,1) == 0) return ESC;
++                    if (editor_terminal_read((unsigned char *)seq+2,100) != 1) return ESC;
+                     if (seq[2] == '~') {
+                         switch(seq[1]) {
+                         case '3': return DEL_KEY;
+@@ -296,7 +293,7 @@
+             }
+             break;
+         default:
+-            return c;
++            return (unsigned char)c;
+         }
+     }
+ }
+@@ -304,6 +301,7 @@
+ /* Use the ESC [6n escape sequence to query the horizontal cursor position
+  * and return it. On error -1 is returned, on success the position of the
+  * cursor is stored at *rows and *cols and 0 is returned. */
++#if 0 /* Minik has no POSIX ioctl or synthetic window-size state. */
+ int getCursorPosition(int ifd, int ofd, int *rows, int *cols) {
+     char buf[32];
+     unsigned int i = 0;
+@@ -360,7 +358,14 @@
+ failed:
+     return -1;
+ }
++#endif
+ 
++int getWindowSize(int ifd, int ofd, int *rows, int *cols) {
++    (void)ifd;
++    (void)ofd;
++    return editor_terminal_size(rows, cols);
++}
++
+ /* ====================== Syntax highlight color scheme  ==================== */
+ 
+ int is_separator(int c) {
+@@ -821,7 +826,15 @@
+         editorInsertRow(E.numrows,line,linelen);
+     }
+     free(line);
+-    fclose(fp);
++    if (ferror(fp)) {
++        perror("Reading file");
++        fclose(fp);
++        exit(1);
++    }
++    if (fclose(fp) != 0) {
++        perror("Closing file");
++        exit(1);
++    }
+     E.dirty = 0;
+     return 0;
+ }
+@@ -836,9 +849,13 @@
+     /* Use truncate + a single write(2) call in order to make saving
+      * a bit safer, under the limits of what we can do in a small editor. */
+     if (ftruncate(fd,len) == -1) goto writeerr;
+-    if (write(fd,buf,len) != len) goto writeerr;
++    if (editor_write_all(fd,buf,len) < 0) goto writeerr;
++    if (fsync(fd) < 0) goto writeerr;
+ 
+-    close(fd);
++    if (close(fd) < 0) {
++        fd = -1;
++        goto writeerr;
++    }
+     free(buf);
+     E.dirty = 0;
+     editorSetStatusMessage("%d bytes written on disk", len);
+@@ -867,7 +884,10 @@
+ void abAppend(struct abuf *ab, const char *s, int len) {
+     char *new = realloc(ab->b,ab->len+len);
+ 
+-    if (new == NULL) return;
++    if (new == NULL) {
++        perror("Growing screen buffer");
++        exit(1);
++    }
+     memcpy(new+ab->len,s,len);
+     ab->b = new;
+     ab->len += len;
+@@ -993,7 +1013,10 @@
+     snprintf(buf,sizeof(buf),"\x1b[%d;%dH",E.cy+1,cx);
+     abAppend(&ab,buf,strlen(buf));
+     abAppend(&ab,"\x1b[?25h",6); /* Show cursor. */
+-    write(STDOUT_FILENO,ab.b,ab.len);
++    if (editor_write_all(STDOUT_FILENO,ab.b,ab.len) < 0) {
++        perror("Writing screen");
++        exit(1);
++    }
+     abFree(&ab);
+ }
+ 
+@@ -1217,9 +1240,27 @@
+         break;
+     case BACKSPACE:     /* Backspace */
+     case CTRL_H:        /* Ctrl-h */
+-    case DEL_KEY:
+         editorDelChar();
+         break;
++    case DEL_KEY:
++        if (E.rowoff + E.cy < E.numrows) {
++            erow *row = &E.row[E.rowoff + E.cy];
++            if (E.coloff + E.cx < row->size || E.rowoff + E.cy + 1 < E.numrows) {
++                editorMoveCursor(ARROW_RIGHT);
++                editorDelChar();
++            }
++        }
++        break;
++    case HOME_KEY:
++        E.cx = E.coloff = 0;
++        break;
++    case END_KEY:
++        if (E.rowoff + E.cy < E.numrows) {
++            int end = E.row[E.rowoff + E.cy].size;
++            E.cx = end < E.screencols ? end : E.screencols - 1;
++            E.coloff = end - E.cx;
++        }
++        break;
+     case PAGE_UP:
+     case PAGE_DOWN:
+         if (c == PAGE_UP && E.cy != 0)
+@@ -1247,7 +1288,8 @@
+         /* Nothing to do for ESC in this mode. */
+         break;
+     default:
+-        editorInsertChar(c);
++        if (c == TAB || (c >= 32 && c <= 255))
++            editorInsertChar(c);
+         break;
+     }
+ 
+@@ -1285,7 +1327,6 @@
+     E.filename = NULL;
+     E.syntax = NULL;
+     updateWindowSize();
+-    signal(SIGWINCH, handleSigWinCh);
+ }
+ 
+ int main(int argc, char **argv) {
+@@ -1294,10 +1335,13 @@
+         exit(1);
+     }
+ 
++    if (enableRawMode(STDIN_FILENO) < 0) {
++        perror("Opening terminal");
++        return 1;
++    }
+     initEditor();
+     editorSelectSyntaxHighlight(argv[1]);
+     editorOpen(argv[1]);
+-    enableRawMode(STDIN_FILENO);
+     editorSetStatusMessage(
+         "HELP: Ctrl-S = save | Ctrl-Q = quit | Ctrl-F = find");
+     while(1) {

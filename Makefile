@@ -259,3 +259,5 @@ python:
 
 check-python: image
 	python3 tools/python-smoke.py
+
+include user/editors/editor.mk

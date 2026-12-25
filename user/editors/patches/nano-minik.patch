@@ -1,0 +1,462 @@
+--- a/src/definitions.h
++++ b/src/definitions.h
+@@ -59,9 +59,11 @@
+ #include <sys/param.h>
+ #endif
+ 
++#ifndef MINIK_EDITOR
+ #include <dirent.h>
+ #include <regex.h>
+ #include <signal.h>
++#endif
+ #include <stdlib.h>
+ #include <sys/stat.h>
+ 
+--- a/src/prototypes.h
++++ b/src/prototypes.h
+@@ -176,8 +176,10 @@
+ extern linestruct *executebot;
+ #endif
+ 
++#ifndef MINIK_EDITOR
+ extern regex_t search_regexp;
+ extern regmatch_t regmatches[10];
++#endif
+ 
+ extern int hilite_attribute;
+ #ifdef ENABLE_COLOR
+--- a/src/global.c
++++ b/src/global.c
+@@ -263,11 +263,13 @@
+ linestruct *executebot = NULL;
+ #endif
+ 
++#ifndef MINIK_EDITOR
+ regex_t search_regexp;
+ 		/* The compiled regular expression to use in searches. */
+ regmatch_t regmatches[10];
+ 		/* The match positions for parenthetical subexpressions, 10
+ 		 * maximum, used in regular expression searches. */
++#endif
+ 
+ int hilite_attribute = A_REVERSE;
+ 		/* The curses attribute we use to highlight something. */
+@@ -971,8 +973,10 @@
+ 	add_to_funcs(case_sens_void, MWHEREIS|MREPLACE,
+ 			/* TRANSLATORS: Try to keep the next four strings at most 16 characters. */
+ 			N_("Case sensitive"), WHENHELP(case_gist), TOGETHER);
++#ifndef MINIK_EDITOR
+ 	add_to_funcs(regexp_void, MWHEREIS|MREPLACE,
+ 			N_("Reg.expression"), WHENHELP(regexp_gist), TOGETHER);
++#endif
+ 	add_to_funcs(backwards_void, MWHEREIS|MREPLACE,
+ 			N_("Backwards"), WHENHELP(reverse_gist), BLANKAFTER);
+ 
+@@ -1531,7 +1535,9 @@
+ #endif /* !NANO_TINY */
+ 
+ 	add_to_sclist(MWHEREIS|MREPLACE, "M-C", 0, case_sens_void);
++#ifndef MINIK_EDITOR
+ 	add_to_sclist(MWHEREIS|MREPLACE, "M-R", 0, regexp_void);
++#endif
+ 	add_to_sclist(MWHEREIS|MREPLACE, "M-B", 0, backwards_void);
+ 	add_to_sclist(MWHEREIS|MREPLACE, "^R", 0, flip_replace);
+ 	/* Add this blind keystroke for long-time users. */
+--- a/src/utils.c
++++ b/src/utils.c
+@@ -216,6 +216,7 @@
+  * in the global variable regmatches with at most 9 subexpression matches. */
+ const char *strstrwrapper(const char *haystack, const char *needle, const char *start)
+ {
++#ifndef MINIK_EDITOR
+ 	if (ISSET(USE_REGEXP)) {
+ 		if (ISSET(BACKWARDS_SEARCH)) {
+ 			size_t last_find, ceiling, far_end;
+@@ -266,6 +267,7 @@
+ 			return haystack + regmatches[0].rm_so;
+ 	}
+ 
++#endif
+ 	if (ISSET(CASE_SENSITIVE)) {
+ 		if (ISSET(BACKWARDS_SEARCH))
+ 			return revstrstr(haystack, needle, start);
+--- a/src/search.c
++++ b/src/search.c
+@@ -26,6 +26,7 @@
+ 
+ static bool came_full_circle = FALSE;
+ 		/* Have we reached the starting line again while searching? */
++#ifndef MINIK_EDITOR
+ static bool have_compiled_regexp = FALSE;
+ 		/* Whether we have compiled a regular expression for the search. */
+ 
+@@ -52,15 +53,26 @@
+ 
+ 	return TRUE;
+ }
++#else
++bool regexp_init(const char *regexp)
++{
++	(void)regexp;
++	statusline(AHEM, _("Regular expressions are unavailable on Minik; use literal search"));
++	UNSET(USE_REGEXP);
++	return FALSE;
++}
++#endif
+ 
+ /* Free a compiled regular expression, if one was compiled; and schedule a
+  * full screen refresh when the mark is on, in case the cursor has moved. */
+ void tidy_up_after_search(void)
+ {
++#ifndef MINIK_EDITOR
+ 	if (have_compiled_regexp) {
+ 		regfree(&search_regexp);
+ 		have_compiled_regexp = FALSE;
+ 	}
++#endif
+ #ifndef NANO_TINY
+ 	if (openfile->mark)
+ 		refresh_needed = TRUE;
+@@ -211,8 +223,10 @@
+ 
+ 		if (found) {
+ 			/* When doing a regex search, compute the length of the match. */
++#ifndef MINIK_EDITOR
+ 			if (ISSET(USE_REGEXP))
+ 				found_len = regmatches[0].rm_eo - regmatches[0].rm_so;
++#endif
+ #ifdef ENABLE_SPELLER
+ 			/* When we're spell checking, a match should be a separate word;
+ 			 * if it's not, continue looking in the rest of the line. */
+@@ -452,6 +466,7 @@
+ /* Return the size of the replacement text for the found regex, taking
+  * any references to subexpressions (\1 to \9) into account.  Copy the
+  * replacement text into `string` when this parameter isn't NULL. */
++#ifndef MINIK_EDITOR
+ int replace_regexp(char *string)
+ {
+ 	size_t replacement_size = 0;
+@@ -484,6 +499,7 @@
+ 
+ 	return replacement_size;
+ }
++#endif
+ 
+ /* Return a copy of the current line with one needle replaced. */
+ char *replace_line(const char *needle)
+@@ -493,10 +509,13 @@
+ 	char *copy;
+ 
+ 	/* First adjust the size of the new line for the change. */
++#ifndef MINIK_EDITOR
+ 	if (ISSET(USE_REGEXP)) {
+ 		match_len = regmatches[0].rm_eo - regmatches[0].rm_so;
+ 		new_size += replace_regexp(NULL) - match_len;
+-	} else {
++	} else
++#endif
++	{
+ 		match_len = strlen(needle);
+ 		new_size += strlen(answer) - match_len;
+ 	}
+@@ -507,9 +526,11 @@
+ 	strncpy(copy, openfile->current->data, openfile->current_x);
+ 
+ 	/* Add the replacement text. */
++#ifndef MINIK_EDITOR
+ 	if (ISSET(USE_REGEXP))
+ 		replace_regexp(copy + openfile->current_x);
+ 	else
++#endif
+ 		strcpy(copy + openfile->current_x, answer);
+ 
+ 	/* Copy the tail of the original line. */
+--- a/src/nano.c
++++ b/src/nano.c
+@@ -38,6 +38,9 @@
+ #include <termios.h>
+ #endif
+ #include <unistd.h>
++#ifdef MINIK_EDITOR
++#include "platform.h"
++#endif
+ #ifdef __linux__
+ #include <sys/vt.h>
+ #endif
+@@ -55,13 +58,15 @@
+ #ifdef HAVE_TERMIOS_H
+ static struct termios original_state;
+ 		/* The original settings of the user's terminal. */
+-#else
++#elif !defined(MINIK_EDITOR)
+ # define tcsetattr(...)
+ # define tcgetattr(...)
+ #endif
+ 
++#ifndef MINIK_EDITOR
+ static struct sigaction oldaction, newaction;
+ 		/* Containers for the original and the temporary handler for SIGINT. */
++#endif
+ 
+ /* Create a new linestruct node.  Note that we do not set prevnode->next. */
+ linestruct *make_new_node(linestruct *prevnode)
+@@ -234,7 +239,12 @@
+ 	printf("\x1B[?2004l");
+ 	fflush(stdout);
+ #endif
++#ifdef MINIK_EDITOR
++	if (editor_terminal_leave() < 0)
++		perror("Restoring terminal");
++#else
+ 	tcsetattr(STDIN_FILENO, TCSANOW, &original_state);
++#endif
+ }
+ 
+ /* Exit normally: restore terminal state and report any startup errors. */
+@@ -426,6 +436,11 @@
+ 		footwin = newwin(bottomrows, COLS, LINES - bottomrows, 0);
+ 	}
+ 
++#ifdef MINIK_EDITOR
++	if (!midwin || !footwin || (LINES >= 3 && !ISSET(ZERO) &&
++					!ISSET(MINIBAR) && !topwin))
++		die(_("Cannot allocate editor windows\n"));
++#endif
+ 	/* In case the terminal shrunk, make sure the status line is clear. */
+ 	wnoutrefresh(footwin);
+ 
+@@ -816,6 +831,7 @@
+ 	control_C_was_pressed = TRUE;
+ }
+ 
++#ifndef MINIK_EDITOR
+ /* Make ^C interrupt a system call and set a flag. */
+ void install_handler_for_Ctrl_C(void)
+ {
+@@ -834,6 +850,7 @@
+ 	sigaction(SIGINT, &oldaction, NULL);
+ 	disable_kb_interrupt();
+ }
++#endif
+ 
+ #ifndef NANO_TINY
+ /* Reconnect standard input to the tty, and store its state. */
+@@ -904,6 +921,7 @@
+ }
+ #endif /* !NANO_TINY */
+ 
++#ifndef MINIK_EDITOR
+ /* Register five more signal handlers. */
+ void set_up_signal_handlers(void)
+ {
+@@ -953,6 +971,7 @@
+ {
+ 	die(_("Received SIGHUP or SIGTERM\n"));
+ }
++#endif
+ 
+ #if !defined(NANO_TINY) && !defined(DEBUG)
+ /* Handler for SIGSEGV (segfault) and SIGABRT (abort). */
+@@ -1219,6 +1238,10 @@
+  * control characters. */
+ void terminal_init(void)
+ {
++#ifdef MINIK_EDITOR
++	if (raw() < 0 || nonl() < 0 || noecho() < 0)
++		die(_("Cannot initialize Minik raw terminal\n"));
++#else
+ 	raw();
+ 	nonl();
+ 	noecho();
+@@ -1229,6 +1252,7 @@
+ 		enable_flow_control();
+ 
+ 	disable_kb_interrupt();
++#endif
+ 
+ #ifndef NANO_TINY
+ 	/* Tell the terminal to enable bracketed pastes. */
+@@ -1840,7 +1864,9 @@
+ #endif
+ 
+ 	/* Back up the terminal settings so that they can be restored. */
++#ifndef MINIK_EDITOR
+ 	tcgetattr(STDIN_FILENO, &original_state);
++#endif
+ 
+ #if defined(F_GETFL) && defined(F_SETFL)
+ 	/* Get the state of standard input and ensure it uses blocking mode. */
+@@ -2154,12 +2180,21 @@
+ 		die(_("Standard output is not a terminal\n"));
+ 
+ 	/* Curses needs TERM; if it is unset, try falling back to a VT220. */
++#ifndef MINIK_EDITOR
+ 	if (getenv("TERM") == NULL)
+ 		putenv("TERM=vt220");
++#endif
+ 
+ 	/* Enter into curses mode.  Abort if this fails. */
+-	if (initscr() == NULL)
++	if (initscr() == NULL) {
++#ifdef MINIK_EDITOR
++		perror("Minik terminal initialization (ANSI size reply required)");
++#endif
+ 		exit(1);
++	}
++#ifdef MINIK_EDITOR
++	SET(RAW_SEQUENCES);
++#endif
+ 
+ #ifdef ENABLE_COLOR
+ 	/* If the terminal can do colors, tell ncurses to switch them on. */
+@@ -2435,7 +2470,9 @@
+ #endif
+ 	editwincols = COLS - sidebar;
+ 
++#ifndef MINIK_EDITOR
+ 	set_up_signal_handlers();
++#endif
+ 
+ #ifdef ENABLE_MOUSE
+ 	/* Initialize mouse support. */
+@@ -2499,7 +2536,9 @@
+ 	operatorplus  = get_keycode("kpADD", ERR);
+ 
+ 	/* Disable the type-ahead checking that ncurses normally does. */
++#ifndef MINIK_EDITOR
+ 	typeahead(-1);
++#endif
+ 
+ #ifdef HAVE_SET_ESCDELAY
+ 	/* Tell ncurses to pass the Esc key quickly. */
+--- a/src/files.c
++++ b/src/files.c
+@@ -29,7 +29,9 @@
+ #endif
+ #include <string.h>
+ #include <unistd.h>
++#ifndef MINIK_EDITOR
+ #include <sys/wait.h>
++#endif
+ 
+ #define RW_FOR_ALL  (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH)
+ 
+@@ -403,8 +405,14 @@
+ 	if (*filename && stat(filename, &fileinfo) == 0) {
+ 		if (S_ISDIR(fileinfo.st_mode)) {
+ 			statusline(ALERT, _("'%s' is a directory"), filename);
++			return FALSE;
++		}
++#ifdef MINIK_EDITOR
++		if (!S_ISREG(fileinfo.st_mode)) {
++			statusline(ALERT, _("'%s' is not a regular Minik file"), filename);
+ 			return FALSE;
+ 		}
++#else
+ 		if (S_ISCHR(fileinfo.st_mode) || S_ISBLK(fileinfo.st_mode)) {
+ 			statusline(ALERT, _("'%s' is a device file"), filename);
+ 			return FALSE;
+@@ -418,6 +426,7 @@
+ 		if (new_one && !(fileinfo.st_mode & (S_IWUSR|S_IWGRP|S_IWOTH)) && geteuid() == ROOT_UID)
+ 			statusline(ALERT, _("'%s' is meant to be read-only"), filename);
+ #endif
++#endif /* MINIK_EDITOR */
+ 	} else if (*filename && filename[strlen(filename) - 1] == '/') {
+ 		statusline(ALERT, _("'%s' is an invalid filename"), filename);
+ 		return FALSE;
+@@ -452,11 +461,15 @@
+ 
+ 	/* If we've successfully opened an existing file, read it in. */
+ 	if (descriptor > 0) {
++#ifndef MINIK_EDITOR
+ 		install_handler_for_Ctrl_C();
++#endif
+ 
+ 		read_file(stream, descriptor, filename, !new_one);
+ 
++#ifndef MINIK_EDITOR
+ 		restore_handler_for_Ctrl_C();
++#endif
+ 	}
+ 
+ 	/* For a new buffer, store filename and put cursor at start of buffer. */
+@@ -825,6 +838,12 @@
+ 	int fd;
+ 
+ 	if (stat(filename, &fileinfo) < 0) {
++#ifdef MINIK_EDITOR
++		if (errno != ENOENT) {
++			statusline(ALERT, _("Error reading %s: %s"), filename, strerror(errno));
++			return -1;
++		}
++#endif
+ 		if (new_one) {
+ 			statusline(REMARK, _("New File"));
+ 			return 0;
+@@ -1398,6 +1417,7 @@
+ /* Create, safely, a temporary file in the standard temp directory.
+  * On success, return the malloc()ed filename, plus the corresponding
+  * file stream opened in read-write mode.  On error, return NULL. */
++#ifndef MINIK_EDITOR
+ char *safe_tempfile(FILE **stream)
+ {
+ 	const char *env_dir = getenv("TMPDIR");
+@@ -1439,6 +1459,7 @@
+ 
+ 	return tempfile_name;
+ }
++#endif
+ 
+ #ifdef ENABLE_OPERATINGDIR
+ /* Change to the specified operating directory, when it's valid. */
+@@ -1888,6 +1909,14 @@
+ 		}
+ #endif
+ 
++#ifdef MINIK_EDITOR
++	/* Tiny upstream omits fsync; Minik never reports an unflushed save. */
++	if (fflush(thefile) == EOF || fsync(fileno(thefile)) < 0) {
++		statusline(ALERT, _("Error writing %s: %s"), filename, strerror(errno));
++		fclose(thefile);
++		goto cleanup_and_exit;
++	}
++#endif
+ 	if (fclose(thefile) == EOF) {
+ 		statusline(ALERT, _("Error writing %s: %s"), filename, strerror(errno));
+ 
+--- a/src/winio.c
++++ b/src/winio.c
+@@ -23,6 +23,9 @@
+ #include "revision.h"
+ 
+ #include <ctype.h>
++#ifdef MINIK_EDITOR
++#include <errno.h>
++#endif
+ #ifdef __linux__
+ #include <sys/ioctl.h>
+ #endif
+@@ -196,7 +199,12 @@
+ #endif
+ 
+ 	/* Before reading the first keycode, display any pending screen updates. */
++#ifdef MINIK_EDITOR
++	if (doupdate() < 0)
++		die(_("Cannot write Minik terminal\n"));
++#else
+ 	doupdate();
++#endif
+ 
+ 	if (reveal_cursor && (!spotlighted || ISSET(SHOW_CURSOR) || currmenu == MSPELL) &&
+ 						(LINES > 1 || lastmessage <= HUSH))
+@@ -217,6 +225,10 @@
+ 	while (input == ERR) {
+ #ifdef NANO_TINY
+ 		input = wgetch(frame);
++#ifdef MINIK_EDITOR
++		if (input == ERR && errno != EAGAIN)
++			die(_("Minik terminal input ended or failed\n"));
++#endif
+ #else
+ 		if (!the_window_resized)
+ 			input = wgetch(frame);
