@@ -62,11 +62,11 @@ def resize_check(root, base, cpus, diagnostics_first, iso):
             assert time.monotonic() < deadline, "no actual virtio config-change ISR"
         if diagnostics_first:
             guest.command("disk")
-            assert entries(guest) == 0, "diagnostics-first device failure retained cache"
+            assert device_reads(guest) == reads, "storage snapshot submitted device reads"
         contains(guest.command("cat /data/old"), "storage I/O failed")
         assert entries(guest) == 0 and device_reads(guest) == reads
         guest.halt()
-        print(f"PASS cache/IRQ: real resize bit2, diagnostics-first={diagnostics_first}, no new reads/stale success")
+        print(f"PASS cache/IRQ: cpus={cpus}, real resize bit2, diagnostics-first={diagnostics_first}, no new reads/stale success")
     finally:
         if monitor:
             monitor.close()
@@ -160,8 +160,9 @@ def main():
             guest.close()
             (ROOT / "build/cache-timeout.log").write_bytes(guest.transcript)
         if args.irq:
-            for diagnostics_first in (False, True):
-                resize_check(root, base, args.cpus[-1], diagnostics_first, args.iso)
+            for cpus in args.cpus:
+                for diagnostics_first in (False, True):
+                    resize_check(root, base, cpus, diagnostics_first, args.iso)
 
 
 if __name__ == "__main__":

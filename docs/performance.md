@@ -102,8 +102,15 @@ Both warm-read-first and storage-diagnostics-first paths must clear the cache,
 return the device error and submit no additional device read. Block `info()`
 invalidates failed devices immediately; read hits always check `info()` before
 copying, without awaiting or reading/acknowledging the hardware ISR themselves.
+`disk` retains the existing completed-storage-snapshot contract: querying it
+does not consume pending IRQ status. In the diagnostics-first case, the
+following warm read must detect the error and clear the cache before copying.
 This optional proof requires the integrated IRQ implementation and is not
 claimed as passing in the cache-only branch.
+
+Guest drivers using `smoke.Minik` accept `MINIK_TEST_ISO` to select a private
+integrated ISO without replacing `build/minik.iso`; an explicit `iso` argument
+takes precedence. Without either, the existing default is unchanged.
 
 ## Branch-only measurements
 

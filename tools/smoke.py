@@ -50,7 +50,7 @@ class Minik:
                 *networking,
                 *storage,
                 "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
-                "-cdrom", str(iso or ROOT / "build/minik.iso"),
+                "-cdrom", str(iso or os.environ.get("MINIK_TEST_ISO") or ROOT / "build/minik.iso"),
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
