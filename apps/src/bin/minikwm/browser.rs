@@ -31,27 +31,93 @@ impl core::fmt::Display for Error {
         }
     }
 }
-fn arena<T: Copy>(count: usize, empty: T) -> Result<&'static mut [T], os::http::Error> {
-    let bytes = core::mem::size_of::<T>() * count;
-    let pointer = os::allocate_pages(bytes.div_ceil(os::PAGE_SIZE))
-        .map_err(|error| {
-            os::eprintln!(
-                "browser: arena {} ({} bytes): {} ({})",
-                core::any::type_name::<T>(),
-                bytes,
-                os::error_message(error),
+struct Arenas {
+    headers: [u8; os::http::HEADER_LIMIT],
+    body: [u8; os::http::BODY_LIMIT],
+    nodes: [engine::Node; engine::NODES],
+    rules: [engine::Rule; engine::RULES],
+    paints: [engine::Paint; engine::PAINTS],
+    strings: [u8; engine::STRINGS],
+    ast: [engine::js::Ast; engine::js::ASTS],
+    bindings: [engine::js::Binding; engine::js::BINDINGS],
+    objects: [engine::js::Object; engine::js::OBJECTS],
+    properties: [engine::js::Property; engine::js::PROPERTIES],
+    timers: [engine::js::Timer; engine::js::TIMERS],
+    listeners: [engine::js::Listener; engine::js::LISTENERS],
+    events: [(u16, engine::Span); engine::js::EVENTS],
+    actions: [engine::media::MediaAction; engine::media::ACTIONS],
+    history: [u8; HISTORY * URL],
+}
+impl Arenas {
+    #[inline(never)]
+    fn new() -> Result<&'static mut Self, os::http::Error> {
+        let bytes = core::mem::size_of::<Self>();
+        let pointer = os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)
+            .map_err(|error| {
+                os::eprintln!(
+                    "browser: arenas ({} bytes): {} ({})",
+                    bytes,
+                    os::error_message(error),
+                    error
+                );
                 error
-            );
-            error
-        })?
-        .cast::<T>();
-    // Initialize before forming references, including enum/Option discriminants.
-    for i in 0..count {
+            })? as *mut Self;
+        // VM_RESERVE supplies zero-filled demand pages, so byte buffers already
+        // contain valid zeros without eagerly charging their full capacities.
+        // Initialize enum-containing fields in place before creating references.
         unsafe {
-            pointer.add(i).write(empty);
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).nodes),
+                engine::Node::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).rules),
+                engine::Rule::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).paints),
+                engine::Paint::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).ast),
+                engine::js::Ast::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).bindings),
+                engine::js::Binding::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).objects),
+                engine::js::Object::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).properties),
+                engine::js::Property::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).timers),
+                engine::js::Timer::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).listeners),
+                engine::js::Listener::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).events),
+                (NONE, engine::Span::default()),
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).actions),
+                engine::media::MediaAction::EMPTY,
+            );
+            Ok(&mut *pointer)
         }
     }
-    Ok(unsafe { core::slice::from_raw_parts_mut(pointer, count) })
+}
+unsafe fn initialize<T: Copy, const N: usize>(array: *mut [T; N], empty: T) {
+    for index in 0..N {
+        unsafe { array.cast::<T>().add(index).write(empty) };
+    }
 }
 pub fn metrics() -> Metrics {
     Metrics {
@@ -86,24 +152,25 @@ pub struct Browser {
 }
 impl Browser {
     pub fn new() -> Result<Self, os::http::Error> {
+        let arenas = Arenas::new()?;
         let mut b = Self {
-            client: os::http::Client::new()?,
+            client: os::http::Client::with_buffers(&mut arenas.headers, &mut arenas.body)?,
             engine: Engine::new(
-                arena(engine::NODES, engine::Node::EMPTY)?,
-                arena(engine::RULES, engine::Rule::EMPTY)?,
-                arena(engine::PAINTS, engine::Paint::EMPTY)?,
-                arena(engine::STRINGS, 0u8)?,
+                &mut arenas.nodes,
+                &mut arenas.rules,
+                &mut arenas.paints,
+                &mut arenas.strings,
             ),
             vm: engine::js::Vm::new(
-                arena(engine::js::ASTS, engine::js::Ast::EMPTY)?,
-                arena(engine::js::BINDINGS, engine::js::Binding::EMPTY)?,
+                &mut arenas.ast,
+                &mut arenas.bindings,
                 engine::js::Storage::new(
-                    arena(engine::js::OBJECTS, engine::js::Object::EMPTY)?,
-                    arena(engine::js::PROPERTIES, engine::js::Property::EMPTY)?,
-                    arena(engine::js::TIMERS, engine::js::Timer::EMPTY)?,
-                    arena(engine::js::LISTENERS, engine::js::Listener::EMPTY)?,
-                    arena(engine::js::EVENTS, (NONE, engine::Span::default()))?,
-                    arena(engine::media::ACTIONS, engine::media::MediaAction::EMPTY)?,
+                    &mut arenas.objects,
+                    &mut arenas.properties,
+                    &mut arenas.timers,
+                    &mut arenas.listeners,
+                    &mut arenas.events,
+                    &mut arenas.actions,
                 )
                 .map_err(|_| os::http::Error::Limit)?,
             ),
@@ -114,7 +181,7 @@ impl Browser {
             scroll: 0,
             width: 480,
             viewport_height: 160,
-            history: arena(HISTORY * URL, 0u8)?,
+            history: &mut arenas.history,
             lengths: [0; HISTORY],
             scrolls: [0; HISTORY],
             selections: [0; HISTORY],

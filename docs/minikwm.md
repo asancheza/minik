@@ -1074,13 +1074,24 @@ record that optional proof; no Vim binary is silently substituted or downloaded.
 
 ## Next desktop layers
 
-These are follow-up work, not implemented applications: asynchronous browser
-loading and a bounded multi-client desktop protocol would let terminal and
-browser coexist without blocking input. A file manager and graphical text editor
-can then reuse native filesystem operations and the existing editors.
-A mail client needs IMAP/SMTP, MIME and authenticated account handling, not just
-the HTTP browser. An original coding agent needs authenticated HTTPS POST/JSON,
-a chosen model service and explicit approval for filesystem/command tools;
-the current shared HTTP client only implements GET. No mail account, API
-credentials, proprietary agent implementation or automatic command execution
-is supplied by this desktop.
+Asynchronous browser loading remains follow-up work: synchronous HTTP/TLS can
+still block desktop input. Files, Settings, Games, Mail drafts and the launcher
+are implemented above; live Mail requires provider configuration and consent.
+No mail account, API credentials, proprietary agent implementation or automatic
+command execution is supplied by this desktop.
+
+## Default Browser memory budget
+
+Browser HTTP, engine, JavaScript and history capacities share one typed
+`VM_RESERVE` arena instead of separately page-rounded allocations. The kernel
+provides zero-filled demand pages for byte buffers; enum-containing arrays are
+initialized individually in place before borrowing them. This avoids both large
+stack temporaries and eagerly charging unused HTTP body capacity. Capacities,
+the default 512-page process quota and the 64 KiB stack are unchanged.
+
+The combined launcher/own-engine default-profile HTTP redirect and hyperlink
+proof measured 421, 422 and 422 owned frames through syscall 193/top, with
+90 pages remaining and exact free-page restoration on exit. This is a measured
+fixture workload, not a guarantee that every maximum-capacity document fits.
+The separately requested `--desktop-profile` remains explicit; it is not used
+to make the default-budget proof pass.
