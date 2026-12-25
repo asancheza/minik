@@ -64,7 +64,9 @@ spell/formatter tools, history, help texts, mouse, UTF-8 and suspension.
 The Minik patch additionally removes regex and temporary-file integrations.
 It does not advertise ncurses capabilities or implement fake signal handlers.
 Permissions and jails are enforced by native open/save, not an unsupported
-POSIX access preflight. Changed-file warnings use real inode and size; same-size
+POSIX access preflight. Normal nano saves request Minik's actual fixed 0644
+creation mode; arbitrary atomic creation modes are not supported.
+Changed-file warnings use real inode and size; same-size
 in-place changes cannot be detected without timestamps. Emergency `.save`
 creation is unavailable until native atomic exclusive-create exists; failures
 are reported, never replaced by unsafe check-then-create. Append streams are

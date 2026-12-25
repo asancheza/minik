@@ -370,7 +370,7 @@
 +#endif
  
 +#ifdef MINIK_EDITOR
-+#define RW_FOR_ALL  0666
++#define RW_FOR_ALL  0644
 +#else
  #define RW_FOR_ALL  (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH)
 +#endif

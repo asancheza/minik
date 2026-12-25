@@ -29,6 +29,7 @@ class Editor:
         self.process = subprocess.Popen(
             [str(ROOT / "build/editors/host" / name), str(path)],
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+            preexec_fn=lambda: os.umask(0),
         )
         os.close(slave)
         self.output = bytearray()
@@ -148,6 +149,26 @@ def run():
                 editor.finish()
                 assert failure_path.is_dir() and list(failure_path.iterdir()) == []
                 print(f"{name}: real failed save does not claim success or mutate directory")
+            finally:
+                editor.close()
+            created = Path(directory) / (name + "-new.txt")
+            editor = Editor(name, created)
+            try:
+                editor.drain()
+                editor.key(b"X")
+                if name == "kilo":
+                    assert b"bytes written on disk" in editor.key(b"\x13")
+                    editor.key(b"\x11")
+                else:
+                    editor.key(b"\x0f")
+                    assert b"Wrote" in editor.key(b"\r")
+                    editor.key(b"\x18")
+                editor.finish()
+                assert created.read_bytes() == b"X\n"
+                # With umask zero, this checks the exact requested native
+                # creation mode, not a coincidental host umask conversion.
+                assert created.stat().st_mode & 0o777 == 0o644
+                print(f"{name}: real new-file save requests native fixed 0644 mode")
             finally:
                 editor.close()
             # Cancel a modified buffer without writing anything to disk.
