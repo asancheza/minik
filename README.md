@@ -139,7 +139,8 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 - This is not Linux and does not implement its binary format conventions or
   syscall ABI.
-- No USB, graphics, login/password database, supplementary groups, or jails.
+- No USB, graphics, login/password database, or supplementary groups.
+  [Bounded native jails](docs/jails.md) are available, not full containers.
   `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.
 - The filesystem has no links or deletion yet. Built-in executables remain
   embedded and read-only; native static ELF files can also run from `/data`.
@@ -201,7 +202,8 @@ directory proxy. It has 32 nodes including its root (31 usable files/directories
 47-byte UTF-8 component names, 128-byte absolute paths including `/data`, and
 2 MiB per v3 file. Every node has a fixed extent; directories consume a
 node too. There is no deletion, resize, journal, recovery tool, timestamps,
-disk-space quotas, or jails. Numeric ownership and modes persist in v2/v3.
+disk-space quotas. [Bounded native jails](docs/jails.md) restrict access to a
+rooted tree. Numeric ownership and modes persist in v2/v3.
 More image space does not raise these fixed limits. Full directories/filesystems return errors without modifying
 existing files; existing files can still be replaced when all nodes are used.
 
@@ -350,8 +352,9 @@ create/remove groups, halt, or globally flush storage.
 An already-open descriptor is a capability: chmod/chown or credential drops
 do not revoke its checked read/write flags, shared offset, or inheritance.
 `fstat` reports current metadata through that capability. Pipes/consoles are
-not filesystem nodes and return `INVALID` from fstat. Future jail entry must
-sanitize inherited capabilities; permissions alone are **not a jail**.
+not filesystem nodes and return `INVALID` from fstat. [Jail entry](docs/jails.md)
+closes all inherited descriptors and installs fresh console stdio; permissions
+alone are **not a jail**.
 
 ```text
 minik> control id
@@ -441,7 +444,8 @@ thread/mutex/futex/join exercise and checks unsupported-topology diagnostics.
 
 The existing 62 syscall numbers/layouts and native ABI 1 are unchanged;
 **67 CPU_INFO** and **68 CPU_CURRENT** are additive diagnostics. `FileStat`
-remains 40 bytes and IDs 160-191 remain reserved for future jails.
+remains 40 bytes. [Bounded jails](docs/jails.md) add IDs 160-161;
+IDs 162-191 remain reserved.
 [SMP contracts and limitations](docs/smp.md) document CPU ownership, entry/
 iret windows, rendezvous, reclamation, accounting and the still-global I/O gate.
 NUMA-aware placement/allocation is not implemented.
@@ -1189,7 +1193,9 @@ Redistributed images and packages must retain the applicable third-party notices
 ## Next milestones
 
 Numeric credentials/DAC, memory/task/CPU resource groups, and native executable
-loading from persistent disk are implemented. Minik jails remain future work.
+loading from persistent disk are implemented. [Bounded native jails](docs/jails.md)
+add a rooted filesystem, non-root identity, sanitized descriptors, scoped
+process views and a no-network policy. They are not production containers.
 
 The initial compatibility target is a bounded POSIX subset for cross-compiled
 static C programs, not a Linux binary ABI or full POSIX implementation.

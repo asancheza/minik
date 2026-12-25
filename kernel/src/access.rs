@@ -3,7 +3,7 @@ use minik_abi::{FileStat, Identity, INVALID, PERMISSION};
 pub const ROOT: Identity = Identity { uid: 0, gid: 0 };
 
 pub fn admin() -> Result<(), i64> {
-    if crate::process::identity().uid == 0 {
+    if crate::process::identity().uid == 0 && !crate::process::jailed() {
         Ok(())
     } else {
         Err(PERMISSION)

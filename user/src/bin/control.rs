@@ -13,6 +13,11 @@ fn main() -> i32 {
     let args = os::require(os::args(&mut buffer), "control: args");
     let mut words = args.split_whitespace().skip(1);
     let result = match words.next() {
+        Some("jail-info") => {
+            let info = os::require(os::jail_info(), "control: jail info");
+            os::println!("jail={} network={}", info.handle, info.network);
+            Ok(())
+        }
         Some("id") => {
             let id = os::require(ctl::identity(), "control: identity");
             let g = os::require(ctl::group_info(0), "control: group");
@@ -87,8 +92,27 @@ fn main() -> i32 {
             let pid = os::require(os::spawn(command), "control: spawn");
             return os::require(os::wait(pid), "control: wait");
         }
+        Some("jail") => {
+            let mut fields = args.splitn(7, ' ').skip(2);
+            let root = fields.next().unwrap_or("");
+            let uid = u32::try_from(number(fields.next(), 10))
+                .unwrap_or_else(|_| os::fail("control: uid", os::INVALID));
+            let gid = u32::try_from(number(fields.next(), 10))
+                .unwrap_or_else(|_| os::fail("control: gid", os::INVALID));
+            let group = number(fields.next(), 10);
+            let command = fields.next().unwrap_or("");
+            if command.is_empty() {
+                os::fail("control: command", os::INVALID);
+            }
+            if group != 0 {
+                os::require(ctl::group_attach(0, group), "control: attach");
+            }
+            os::require(os::jail_enter(root, uid, gid), "control: jail");
+            let pid = os::require(os::spawn(command), "control: spawn");
+            return os::require(os::wait(pid), "control: wait");
+        }
         _ => {
-            os::println!("control id | stat PATH | chmod OCTAL PATH | chown UID GID PATH\ncontrol create PARENT | remove GROUP | limit GROUP PAGES TASKS CPU_MS\ncontrol attach PID GROUP | group [GROUP] | run UID GID GROUP COMMAND\nZero limits mean unlimited; CPU period is 100 ms. Run group 0 keeps membership.");
+            os::println!("control id | stat PATH | chmod OCTAL PATH | chown UID GID PATH\ncontrol create PARENT | remove GROUP | limit GROUP PAGES TASKS CPU_MS\ncontrol attach PID GROUP | group [GROUP] | run UID GID GROUP COMMAND\ncontrol jail ROOT UID GID GROUP COMMAND | jail-info\nJail: nonzero UID/GID, fresh console FDs, no network, irreversible.\nZero limits mean unlimited; CPU period is 100 ms. Run/jail group 0 keeps membership.");
             Ok(())
         }
     };

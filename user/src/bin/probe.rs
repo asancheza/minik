@@ -10,6 +10,8 @@ mod disk_tests;
 mod fs_tests;
 #[path = "../ioprobe.rs"]
 mod io_tests;
+#[path = "../jailprobe.rs"]
+mod jail_tests;
 #[path = "../lockprobe.rs"]
 mod lock_tests;
 #[path = "../runtimeprobe.rs"]
@@ -22,6 +24,13 @@ mod thread_tests;
 fn main() -> i32 {
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut buffer), "probe: args");
+    if args
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|mode| mode.starts_with("jail"))
+    {
+        return jail_tests::run(args);
+    }
     if args
         .split_whitespace()
         .nth(1)

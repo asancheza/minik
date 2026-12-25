@@ -138,6 +138,16 @@ pub const UNLINK: u64 = 144;
 pub const RENAME: u64 = 145;
 pub const CHDIR: u64 = 146;
 pub const GETCWD: u64 = 147;
+pub const JAIL_ENTER: u64 = 160;
+pub const JAIL_INFO: u64 = 161;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct JailInfo {
+    // Zero outside a jail; otherwise the entering process's immutable PID.
+    pub handle: u64,
+    pub network: u64,
+}
 pub const NOT_EMPTY: i64 = -144;
 pub const CROSS_DEVICE: i64 = -145;
 pub const PERMISSION: i64 = -140;

@@ -49,6 +49,8 @@ struct Process {
     space: AddressSpace,
     fds: descriptor::Table,
     cwd: usize,
+    root: usize,
+    jail: u64,
     identity: Identity,
     job: u64,
     pending_exit: Option<i64>,
@@ -71,6 +73,8 @@ impl Process {
         space: AddressSpace::EMPTY,
         fds: descriptor::EMPTY,
         cwd: 0,
+        root: 0,
+        jail: 0,
         identity: crate::access::ROOT,
         job: 0,
         pending_exit: None,
@@ -218,6 +222,9 @@ fn kill(pid: u64) -> Result<i64, i64> {
         if target == caller {
             return Err(PERMISSION);
         }
+        if !visible(&PROCESSES[target]) {
+            return Err(PERMISSION);
+        }
         if identity().uid != 0 && identity().uid != PROCESSES[target].identity.uid {
             return Err(PERMISSION);
         }
@@ -253,6 +260,48 @@ fn cwd() -> usize {
     }
 }
 
+fn root() -> usize {
+    if current() == MAX_PROCESSES {
+        0
+    } else {
+        unsafe { PROCESSES[current()].root }
+    }
+}
+
+pub fn jailed() -> bool {
+    current() != MAX_PROCESSES && unsafe { PROCESSES[current()].jail != 0 }
+}
+
+fn visible(process: &Process) -> bool {
+    !jailed() || unsafe { process.jail == PROCESSES[current()].jail }
+}
+
+fn visible_parent(process: &Process) -> u64 {
+    if !jailed() {
+        return process.parent;
+    }
+    unsafe {
+        if PROCESSES
+            .iter()
+            .any(|p| p.pid == process.parent && visible(p))
+        {
+            process.parent
+        } else {
+            0
+        }
+    }
+}
+
+async fn path_namespace(path: &str) -> Result<Option<crate::storage::Lease>, i64> {
+    // Root/cwd paths can move on the persistent mount. Keep reconstruction and
+    // resolution under its existing reentrant namespace lease.
+    if jailed() {
+        Ok(Some(crate::storage::lease().await))
+    } else {
+        fs::namespace(path, cwd()).await
+    }
+}
+
 async fn read_path(
     address: u64,
     length: u64,
@@ -260,8 +309,8 @@ async fn read_path(
 ) -> Result<(&str, Option<crate::storage::Lease>), i64> {
     let mut input = [0; MAX_PATH];
     let path = read_text(address, length, &mut input)?;
-    let namespace = fs::namespace(path, cwd()).await?;
-    let len = fs::resolve(path, cwd(), output).await?;
+    let namespace = path_namespace(path).await?;
+    let len = fs::resolve(path, cwd(), root(), output).await?;
     Ok((
         str::from_utf8(&output[..len]).map_err(|_| INVALID)?,
         namespace,
@@ -383,20 +432,33 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
     }
     let program = command.split_whitespace().next().ok_or(INVALID)?;
     let mut path = [0u8; MAX_PATH];
-    let _namespace = if program.contains('/') {
-        fs::namespace(program, cwd()).await?
+    let _namespace = if program.contains('/') || jailed() {
+        path_namespace(program).await?
     } else {
         None
     };
     let path_len = if program.contains('/') {
-        fs::resolve(program, cwd(), &mut path).await?
+        fs::resolve(program, cwd(), root(), &mut path).await?
     } else {
         if program.len() + 5 > path.len() {
             return Err(TOO_LARGE);
         }
         path[..5].copy_from_slice(b"/bin/");
         path[5..5 + program.len()].copy_from_slice(program.as_bytes());
-        program.len() + 5
+        let len = program.len() + 5;
+        if jailed() {
+            let mut input = [0; MAX_PATH];
+            input[..len].copy_from_slice(&path[..len]);
+            fs::resolve(
+                str::from_utf8(&input[..len]).map_err(|_| INVALID)?,
+                cwd(),
+                root(),
+                &mut path,
+            )
+            .await?
+        } else {
+            len
+        }
     };
     let path = str::from_utf8(&path[..path_len]).map_err(|_| INVALID)?;
     let executable = fs::executable(path).await?;
@@ -467,7 +529,14 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
         process.args_len = command.len();
         process.fds = fds;
         process.cwd = if parent == 0 { 0 } else { cwd() };
+        process.root = if parent == 0 { 0 } else { root() };
+        process.jail = if parent == 0 {
+            0
+        } else {
+            PROCESSES[current()].jail
+        };
         fs::retain(process.cwd);
+        fs::retain(process.root);
         process.state = State::Ready;
         let pid = process.pid;
         PROCESSES[index] = process;
@@ -554,6 +623,7 @@ fn finish_process(owner: usize, code: i64) {
         }
         descriptor::release(&mut PROCESSES[owner].fds);
         fs::release(PROCESSES[owner].cwd);
+        fs::release(PROCESSES[owner].root);
         PROCESSES[owner].code = code;
         PROCESSES[owner].state = State::Zombie;
         let now = crate::clock::micros();
@@ -773,7 +843,99 @@ fn futex_address(address: u64) -> Result<u32, i64> {
 async fn syscall(frame: Frame) -> Result<i64, i64> {
     let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
     let mut path_buffer = [0; MAX_PATH];
+    if jailed()
+        && matches!(
+            frame.rax,
+            CONSOLE_OWNER
+                | MEMORY_INFO
+                | CPU_INFO
+                | RUNTIME_CPU_INFO
+                | RUNTIME_MEMORY_INFO
+                | STORAGE_INFO
+                | GROUP_INFO
+                | NETWORK_INFO
+                | NETWORK_CONFIG
+                | NETWORK_LEASE
+                | ARP_INFO
+                | PING
+                | SOCKET
+                | SOCKET_BIND
+                | SOCKET_CONNECT
+                | SOCKET_SEND
+                | SOCKET_RECV
+                | SOCKET_CLOSE
+                | SOCKET_LISTEN
+                | SOCKET_ACCEPT
+                | SOCKET_LOCAL
+                | SOCKET_DIAGNOSTICS
+        )
+    {
+        return Err(PERMISSION);
+    }
     match frame.rax {
+        JAIL_ENTER => {
+            crate::access::admin()?;
+            let next = Identity {
+                uid: u32::try_from(c).map_err(|_| INVALID)?,
+                gid: u32::try_from(d).map_err(|_| INVALID)?,
+            };
+            if next.uid == 0 || next.gid == 0 {
+                return Err(INVALID);
+            }
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
+            let stat = fs::stat(path).await?;
+            if stat.kind != 1 {
+                return Err(NOT_DIR);
+            }
+            unsafe {
+                let index = current();
+                let pid = PROCESSES[index].pid;
+                if pid == 1
+                    || TASKS
+                        .iter()
+                        .filter(|t| t.state != State::Free && t.owner == index)
+                        .count()
+                        != 1
+                    || PROCESSES
+                        .iter()
+                        .any(|p| p.state != State::Free && p.parent == pid)
+                {
+                    return Err(BUSY);
+                }
+                // Allocate before changing anything: failure leaves the caller intact.
+                let fds = descriptor::initial()?;
+                let node = stat.node as usize;
+                fs::retain(node);
+                fs::retain(node);
+                socket::release(pid);
+                descriptor::release(&mut PROCESSES[index].fds);
+                fs::release(PROCESSES[index].cwd);
+                fs::release(PROCESSES[index].root);
+                PROCESSES[index].fds = fds;
+                PROCESSES[index].cwd = node;
+                PROCESSES[index].root = node;
+                PROCESSES[index].identity = next;
+                PROCESSES[index].jail = pid;
+                if CONSOLE_CONTROLLER == pid {
+                    CONSOLE_CONTROLLER = 0;
+                    CONSOLE_PID = 0;
+                }
+            }
+            Ok(0)
+        }
+        JAIL_INFO => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            write_value(
+                a,
+                &JailInfo {
+                    handle: unsafe { PROCESSES[current()].jail },
+                    network: u64::from(!jailed()),
+                },
+            )?;
+            Ok(0)
+        }
         CONSOLE_OWNER => unsafe {
             if b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
@@ -830,12 +992,12 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             account_all();
             if let Some(p) = PROCESSES
                 .iter()
-                .filter(|p| p.pid != 0 && p.state != State::Free)
+                .filter(|p| p.pid != 0 && p.state != State::Free && visible(p))
                 .nth(a as usize)
             {
                 let mut info = p.metrics;
                 info.pid = p.pid;
-                info.parent = p.parent;
+                info.parent = visible_parent(p);
                 info.uid = p.identity.uid as u64;
                 info.state = if p.state == State::Zombie {
                     2
@@ -1262,6 +1424,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         UNLINK | CHDIR => {
             let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             if frame.rax == UNLINK {
+                if jailed() && fs::stat(path).await?.node as usize == root() {
+                    return Err(BUSY);
+                }
                 fs::unlink(path).await?;
             } else {
                 let stat = fs::stat(path).await?;
@@ -1282,16 +1447,43 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let (old, _old_namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut new_buffer = [0; MAX_PATH];
             let (new, _new_namespace) = read_path(c, d, &mut new_buffer).await?;
+            if jailed() {
+                if fs::stat(old).await?.node as usize == root() {
+                    return Err(BUSY);
+                }
+                match fs::stat(new).await {
+                    Ok(stat) if stat.node as usize == root() => return Err(BUSY),
+                    Ok(_) | Err(NOT_FOUND) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             fs::rename(old, new).await?;
             Ok(0)
         }
         GETCWD => {
-            let _namespace = if cwd() >= 64 {
+            let _namespace = if cwd() >= 64 || jailed() {
                 Some(crate::storage::lease().await)
             } else {
                 None
             };
-            let len = fs::node_path(cwd(), &mut path_buffer).await?;
+            let mut len = fs::node_path(cwd(), &mut path_buffer).await?;
+            if jailed() {
+                let mut root_buffer = [0; MAX_PATH];
+                let root_len = fs::node_path(root(), &mut root_buffer).await?;
+                if len < root_len
+                    || path_buffer[..root_len] != root_buffer[..root_len]
+                    || len > root_len && root_len != 1 && path_buffer[root_len] != b'/'
+                {
+                    return Err(PERMISSION);
+                }
+                if len == root_len {
+                    path_buffer[0] = b'/';
+                    len = 1;
+                } else if root_len != 1 {
+                    path_buffer.copy_within(root_len..len, 0);
+                    len -= root_len;
+                }
+            }
             if b < len as u64 {
                 return Err(TOO_LARGE);
             }
@@ -1301,12 +1493,14 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         PROCESS_INFO => unsafe {
             let process = PROCESSES
                 .iter()
-                .filter(|process| !matches!(process.state, State::Free | State::Reserved))
+                .filter(|process| {
+                    !matches!(process.state, State::Free | State::Reserved) && visible(process)
+                })
                 .nth(a as usize);
             if let Some(process) = process {
                 let info = ProcessInfo {
                     pid: process.pid,
-                    parent: process.parent,
+                    parent: visible_parent(process),
                     state: if process.state == State::Zombie {
                         4
                     } else if TASKS.iter().any(|t| {

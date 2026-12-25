@@ -161,8 +161,8 @@ including ancestor budgets and period replenishment.
 ## Native CPU diagnostics
 
 The 62 pre-existing calls and layouts remain unchanged. Two additive
-calls bring the total to 64; ABI 1, 40-byte `FileStat`, and reserved jail
-IDs 160-191 remain unchanged.
+CPU calls brought the total to 64; ABI 1 and 40-byte `FileStat` remain unchanged.
+[Bounded jails](jails.md) subsequently add IDs 160-161; IDs 162-191 stay reserved.
 
 | Call | Arguments | Result |
 |---|---|---|

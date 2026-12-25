@@ -1,6 +1,7 @@
 # Native runtime control and diagnostics
 
-The original ABI is unchanged. IDs 160–191 remain reserved for future jails.
+The original ABI is unchanged. [Bounded jails](jails.md) use IDs 160-161;
+IDs 162-191 remain reserved.
 Runtime adds IDs 192–197; 198–207 remain unused. All calls use `int 0x80`.
 `user::runtime` provides typed wrappers; the embedded `top` prints cumulative counters,
 and `kill PID` requests native cancellation, not POSIX signals.

@@ -79,6 +79,25 @@ pub fn chdir(path: &str) -> Result<()> {
     result(unsafe { raw_syscall(CHDIR, path.as_ptr() as u64, path.len() as u64, 0, 0) }).map(|_| ())
 }
 
+pub fn jail_enter(root: &str, uid: u32, gid: u32) -> Result<()> {
+    result(unsafe {
+        raw_syscall(
+            JAIL_ENTER,
+            root.as_ptr() as u64,
+            root.len() as u64,
+            uid as u64,
+            gid as u64,
+        )
+    })
+    .map(|_| ())
+}
+
+pub fn jail_info() -> Result<JailInfo> {
+    let mut info = JailInfo::default();
+    result(unsafe { raw_syscall(JAIL_INFO, &mut info as *mut _ as u64, 0, 0, 0) })?;
+    Ok(info)
+}
+
 pub fn getcwd(buffer: &mut [u8]) -> Result<&str> {
     let len = result(unsafe {
         raw_syscall(

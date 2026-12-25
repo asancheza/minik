@@ -95,19 +95,33 @@ pub async fn node_path(index: usize, output: &mut [u8; MAX_PATH]) -> Result<usiz
     Err(INVALID)
 }
 
-pub async fn resolve(path: &str, cwd: usize, output: &mut [u8; MAX_PATH]) -> Result<usize, i64> {
+pub async fn resolve(
+    path: &str,
+    cwd: usize,
+    root: usize,
+    output: &mut [u8; MAX_PATH],
+) -> Result<usize, i64> {
     if path.is_empty() || path.len() > MAX_PATH || path.as_bytes().contains(&0) {
         return Err(INVALID);
     }
-    if path.starts_with('/') {
+    if path.starts_with('/') && !crate::process::jailed() {
         validate(path)?;
     }
+    let mut root_path = [0; MAX_PATH];
+    let root_len = node_path(root, &mut root_path).await?;
     let mut len = if path.starts_with('/') {
-        output[0] = b'/';
-        1
+        output[..root_len].copy_from_slice(&root_path[..root_len]);
+        root_len
     } else {
         node_path(cwd, output).await?
     };
+    if root != 0
+        && (len < root_len
+            || output[..root_len] != root_path[..root_len]
+            || len > root_len && output[root_len] != b'/')
+    {
+        return Err(minik_abi::PERMISSION);
+    }
     for part in path.split('/').filter(|p| !p.is_empty()) {
         let parent = core::str::from_utf8(&output[..len]).map_err(|_| INVALID)?;
         let metadata = stat(parent).await?;
@@ -115,7 +129,9 @@ pub async fn resolve(path: &str, cwd: usize, output: &mut [u8; MAX_PATH]) -> Res
             return Err(NOT_DIR);
         }
         crate::access::check(&metadata, 1)?;
-        advance(output, &mut len, part)?;
+        if part != ".." || len > root_len {
+            advance(output, &mut len, part)?;
+        }
     }
     if path.ends_with('/') {
         let target = stat(core::str::from_utf8(&output[..len]).map_err(|_| INVALID)?).await?;

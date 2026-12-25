@@ -124,6 +124,7 @@ check: image optional-apps
 	python3 tools/filesystem.py
 	python3 tools/test-filesystem-build.py
 	python3 tools/groups.py
+	python3 tools/jails.py --cpus $(CPUS)
 	python3 tools/disk-exec.py
 	$(MAKE) check-c
 	cargo test --offline -p minik-json -p minik-pkg
