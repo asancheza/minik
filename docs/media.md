@@ -1,0 +1,82 @@
+# Native video backend
+
+Minik's own software player decodes real MPEG-1 video, not MP4/H.264,
+WebM, YouTube, Netflix or DRM. Maximum dimensions are 320x240, complete
+compressed inputs/segments are limited to 1 MiB, and at most 1800 pictures
+are accepted. MPEG-1 program streams and elementary streams are supported.
+MPEG audio is not presented: `audio_supported()` is false. No audio device,
+PCM syscall or physical-speaker proof is implemented.
+
+`apps::media::Player` owns 497 mapped 4-KiB pages, including a fixed decoder
+arena and two RGB24 buffers. `frame()` borrows the displayed buffer; decoding
+a future frame never changes that buffer before presentation. `tick(now_ms)`
+uses the caller's monotonic clock and decodes at most eight frames. Pause,
+resume, bounded rewind-and-decode seek, end/error states and actual
+decoded/presented/dropped/late-frame counters are exposed. Duration is zero
+(unknown) until EOF. Decoder calls are serialized by an atomic guard; a
+concurrent attempt returns `Busy` rather than sharing allocator state.
+
+The native loader reuses Minik HTTP/TLS, permits HTTPS only, and releases its
+256-page compressed-input scratch mapping. Local file access must come from
+an explicitly trusted UI file-open decision; remote HTML must not construct
+`Source::TrustedFile`. Loading is blocking and bounded by the existing HTTP
+limits/timeouts. A browser must dispatch it through its network owner, never
+from a WM paint/tick callback. No worker or concurrent TLS context is created
+by this module. Drop releases player mappings; kernel process exit/kill also
+reclaims mappings and the existing exclusive Display lease.
+
+The standalone optional `mediaprobe /data/clip.mpg [--loop]` uses the existing
+native Display/PS2 interface: Space pauses/resumes, R seeks to zero and Escape
+closes. This private opt-in demo requests a 2048-page *process* limit before
+allocation; it does not change kernel/global defaults or the 64-KiB stack.
+The standalone process footprint must be measured from guest `mem`/process
+information; 497 pages is the media mapping, not total app ownership.
+
+## Adaptive streaming subset
+
+`media::hls` parses HLS master/media playlists and `Adaptive::next_segment`
+fetches the selected real playlist/segment through a caller-owned `Transport`.
+It decodes each download before accounting it. Actual byte counts and elapsed
+download time feed a throughput EWMA; 25% headroom and low-buffer fallback
+select the next rendition. Stats include downloaded bytes/time, bandwidth,
+switches and underruns. The network owner supplies real playable buffer time.
+Fetching is separate from frame ticks. This is a bounded VOD subset, not a
+complete HLS implementation:
+
+* At most four variants, 32 segments and 8 KiB per playlist.
+* `EXT-X-INDEPENDENT-SEGMENTS` on the master and VOD/endlist on media playlists.
+* Clear 188-byte MPEG-TS with repeated single-packet PAT/PMT (CRC checked),
+  one MPEG-1 video PID (`stream_type=0x01`), continuous packet counters and
+  independent initial I pictures.
+* Renditions have identical segment sequence/count/durations, but may differ
+  in resolution. HTTPS or relative references only.
+* Encryption, DRM, live/event playlists, byte ranges, discontinuities, fMP4,
+  MPEG-2 video, AAC and other codecs/features are explicitly rejected.
+
+## Reproduction and provenance
+
+`python3 tools/media-fixtures.py` generates original FFmpeg test-pattern clips
+and independent RGB reference output. FFmpeg's TS muxer incorrectly marks
+MPEG-1 as stream type 2; the fixture generator corrects PMT type/CRC without
+changing any elementary video bytes. `cargo test --offline -p minik-apps --lib`
+checks reference decoding, changing frames, pause/seek/end, TS rejection,
+strict playlists and real throttled loopback downloads/resolution changes.
+
+Build the optional native binary using the existing offline target flags.
+Inside the cached `minik-storage-dev` image, run
+`python3 tools/media-native.py --iso /baseline.iso --cpus 2`
+(also 4). The script copies a read-only stopped production ISO, provisions
+only private disks, captures genuine guest framebuffers, verifies PS2 controls
+and exact normal/kill reclamation, and leaves a stopped reusable demo pair.
+No host player renders the video.
+
+The vendored decoder is **pl_mpeg**, MIT licensed, upstream
+<https://github.com/phoboslab/pl_mpeg>, pinned commit
+`c871f2be022ece7ef4f64230b4fb8e1fb9eb6023`. Its full license is retained in
+`apps/media/pl_mpeg.h`. Local modifications check the three allocation sites
+used by the elementary-video wrapper, reject oversized/invalid-rate sequences,
+and preserve fixed-memory buffers instead of discarding them (necessary for
+bounded rewind and correct EOF). Custom allocation is confined to the supplied
+fixed arena; no libc allocation, global heap or user MMIO/DMA is exposed.
+The build requires a host C compiler/archiver, or the existing native
+`x86_64-linux-gnu-gcc/ar`; no Cargo network dependency was added.
