@@ -221,6 +221,15 @@ STOPPED-v4.img --source-stopped --evidence PRIVATE-DIRECTORY`. It tests absent
 configuration, a quoted executable, oversized/malformed/multiline/non-UTF-8
 input, empty commands, relative paths and missing executables, with a real
 interactive recovery shell in every case.
+`tools/desktop-coldboot.py --iso PRIVATE.iso --source STOPPED-DESKTOP.img
+--source-stopped --command 'EXACT STARTUP COMMAND' --cpus 2
+--evidence PRIVATE-DIRECTORY` copies the stopped source and cold-boots that
+same private copy twice. It checks the exact init command, real 1280x800
+framebuffer capture, F10 shell recovery, retained startup file and equal free
+pages after both exits; repeat with `--cpus 4`. The source hash must stay
+unchanged. This startup proof does not replace application-click or video
+performance proofs.
+
 Two additional private 2-CPU/128-MiB boots automatically displayed the installed
 1280x800 Video desktop without a serial launch command. Actual CPU frames
 changed 672,597 and 674,709 RGB bytes over 0.7 seconds; relative PS/2 moved the
