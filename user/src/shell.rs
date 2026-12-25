@@ -264,10 +264,10 @@ impl Pipeline {
     }
 
     pub fn wait(&mut self) -> Result<i64> {
-        while !self.done() {
-            self.poll()?;
-            if !self.done() {
-                os::thread::sleep_ms(10)?;
+        for index in 0..self.count {
+            if self.pids[index] != 0 {
+                self.statuses[index] = i64::from(os::wait(self.pids[index])?);
+                self.pids[index] = 0;
             }
         }
         self.report();

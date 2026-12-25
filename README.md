@@ -16,6 +16,19 @@ Detailed implementation notes explain each subsystem and its source files:
 The static site has no JavaScript dependencies or external runtime requests;
 Inter is bundled under the SIL Open Font License in `docs/Inter-LICENSE.txt`.
 
+The [home benchmarks](https://asancheza.github.io/minik/#benchmarks) compare
+measured image sizes and seven offline QEMU boots of Minik, Alpine virtual and
+CorePure64 with one vCPU and 128 MiB each. KolibriOS is size-only; Menuet64's
+diskette size is explicitly upstream-reported. Raw samples, image hashes and
+console evidence are published in [the comparison JSON](docs/os-comparison.json).
+[Reproduction and limitations](docs/performance.md#cross-os-image-and-boot-comparison)
+distinguish assigned RAM from usage, serial latency from CPU speed, and the
+separate Minik-only native CPU/I/O results. This is not a fastest/lightest claim.
+Memory diagnostics and lowest successful tested RAM are visible on the home.
+Shell-builtin echo and explicit external `/bin/echo` are measured separately;
+normal child-wait optimization and the private O3 compiler experiment retain
+their original before/after evidence.
+
 To preview it locally:
 
 ```sh

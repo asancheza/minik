@@ -9,7 +9,7 @@
   <title>Minik — Small kernel. Real foundations.</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="InterVariable.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="site.css?v=apps-tabs-2">
+  <link rel="stylesheet" href="site.css?v=benchmarks-1">
   <script src="site.js?v=apps-tabs-2" defer></script>
 </head>
 <body>
@@ -17,7 +17,7 @@
   <header class="header">
     <nav class="nav wrap" aria-label="Main navigation">
       <a class="brand" href="index.html" aria-label="Minik home"><img src="favicon.svg" width="30" height="30" alt="">minik<span class="version">0.1</span></a>
-      <div class="nav-links"><a href="index.html#foundations">Foundations</a><a href="index.html#inside">Inside Minik</a><a href="apps.html">Apps</a><a href="guide.html">Documentation</a></div>
+      <div class="nav-links"><a href="index.html#foundations">Foundations</a><a href="index.html#benchmarks">Benchmarks</a><a href="apps.html">Apps</a><a href="guide.html">Documentation</a></div>
       <div class="nav-actions"><button class="theme-toggle" type="button" aria-label="Switch color theme" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button><a class="button small" href="https://github.com/asancheza/minik">GitHub <span aria-hidden="true">↗</span></a></div>
     </nav>
   </header>
@@ -432,6 +432,46 @@ Native Connect4 | 7x6 board | 80x24 minimum</code></pre>
         <figcaption>Edited recordings from Minik in QEMU and explicitly labelled host-side checks, not an interactive browser emulator. Counts, boards, addresses, and timings vary by run. <a href="guide.html">Run the commands yourself →</a></figcaption>
       </figure>
     </section>
+
+    <!-- os-comparison:start -->
+    <section id="benchmarks" class="section wrap" aria-labelledby="benchmarks-title">
+      <div class="section-heading"><div><p class="eyebrow">Measured / 2026-12-25</p><h2 id="benchmarks-title">Small, measured.<br>Not assumed.</h2></div><p>Real offline guests, one CPU and 128 MiB each. 7 boots per OS, rotating run order. These are scoped measurements on a shared emulation host, not a claim to be the world's lightest or fastest OS.</p></div>
+      <div class="benchmark-stats">
+        <article><strong>10.66 MiB</strong><span>Current locally built ISO</span></article>
+        <article><strong>128 MiB</strong><span>Assigned guest RAM, not consumption</span></article>
+        <article><strong>1.31 s</strong><span>Median verified shell startup</span></article>
+        <article><strong>2.30 ms</strong><span>Median serial command burst round trip</span></article>
+        <article><strong>110.96 MiB</strong><span>Free managed RAM, not all guest RAM</span></article>
+        <article><strong>1.77 MiB</strong><span>Allocated managed pages; excludes static kernel</span></article>
+      </div>
+      <div class="benchmark-table" role="region" aria-label="Image size and serial-shell measurements" tabindex="0">
+        <table><caption>Bootable images and console measurements</caption><thead><tr><th scope="col">System / variant</th><th scope="col">Image size</th><th scope="col">Boot median</th><th scope="col">Boot p95</th><th scope="col">Shell echo median</th><th scope="col">External echo median</th></tr></thead><tbody>
+          <tr><th scope="row">Minik 0.1</th><td>10.66 MiB</td><td>1.31 s</td><td>1.61 s</td><td>2.30 ms</td><td>3.31 ms</td></tr><tr><th scope="row">CorePure64 17.1</th><td>25.08 MiB</td><td>13.31 s</td><td>15.63 s</td><td>1.47 ms</td><td>24.61 ms</td></tr><tr><th scope="row">Alpine 3.25.1 virtual</th><td>68.00 MiB</td><td>42.37 s</td><td>52.56 s</td><td>1.54 ms</td><td>10.84 ms</td></tr><tr><th scope="row">KolibriOS (32-bit floppy)</th><td>1.41 MiB</td><td colspan="4">Size only; graphical guest not timed</td></tr>
+        </tbody></table>
+      </div>
+
+      <div class="benchmark-table" role="region" aria-label="Minik before and after blocking child waits" tabindex="0"><table><caption>Minik before / after: blocking child completion instead of 10 ms polling</caption><thead><tr><th scope="col">Version measured</th><th scope="col">Boot median</th><th scope="col">Echo median</th><th scope="col">Echo p95</th></tr></thead><tbody>
+        <tr><th scope="row">Before</th><td>1.23 s</td><td>19.97 ms</td><td>22.79 ms</td></tr>
+        <tr><th scope="row">Blocking wait</th><td>1.31 s</td><td>2.30 ms</td><td>3.62 ms</td></tr>
+      </tbody></table></div>
+      <p class="section-note">The measured serial burst median decreased by 88.5%. Normal pipeline waits now block until the child exits, using the existing kernel WAIT syscall, instead of polling every 10 ms. Background jobs and cancellable foreground console ownership retain their existing polling behavior. Before and after are separate seven-boot runs on the same shared-host configuration, not an isolated hardware experiment. Both full reports remain in the raw evidence.</p>
+
+      <div class="benchmark-table" role="region" aria-label="Rust compiler optimization experiment" tabindex="0"><table><caption>Compiler experiment: O2 retained; O3 is not faster on every workload</caption><thead><tr><th scope="col">Release profile</th><th scope="col">CPU median</th><th scope="col">Hot read median</th><th scope="col">Stream median</th><th scope="col">Shell echo median</th></tr></thead><tbody>
+        <tr><th scope="row">O2 / current</th><td>66 ms</td><td>3 ms</td><td>38 ms</td><td>2.30 ms</td></tr>
+        <tr><th scope="row">O3 / candidate</th><td>65 ms</td><td>3 ms</td><td>46 ms</td><td>2.32 ms</td></tr>
+      </tbody></table></div>
+      <p class="section-note">Both use one codegen unit, panic=abort, generic x86_64 and no LTO. Each workload has seven verified batches; shell echo has seven boots. O3 was tested in a private ISO, not enabled globally. Runs are sequential on a shared host, not isolated compiler microbenchmarks. Thin LTO could not build because of conflicting LLVM Code Model flags with Rust's precompiled core; no model-of-code safety settings were changed to force it.</p>
+      <p class="section-note">Image sizes are measured bytes, not installed footprint; variants ship different features. Minik excludes disk-only apps. KolibriOS's smaller floppy is not its full LiveCD. <a href="https://menuetos.net/download.htm">Menuet64 1.65.00</a> also advertises a 1.44 MB diskette image: upstream-reported only, not downloaded or benchmarked here.</p>
+      <p class="section-note">Boot time runs from starting QEMU through a verified shell echo, including BIOS, bootloader, init and Linux login. Linux private copies use a 0.1-second menu timeout and serial console; Core uses serial autologin and base/norestore. Host image caches are not flushed. Shell echo uses a Linux shell builtin versus Minik's separate native process; external echo explicitly executes /bin/echo on every OS. Each sample ends on the matching output line, not the next prompt, then immediately sends the next command: this measures <strong>rapid serial burst responsiveness, not isolated CPU speed or syscall latency</strong>.</p>
+      <div class="benchmark-table" role="region" aria-label="Memory diagnostics with distinct accounting" tabindex="0"><table><caption>128 MiB assigned in the main comparison; memory accounting is not equivalent</caption><thead><tr><th scope="col">System</th><th scope="col">Reported memory total</th><th scope="col">Guest diagnostic</th><th scope="col">Median free / available</th><th scope="col">Whole QEMU RSS</th><th scope="col">Lowest successful RAM tested</th></tr></thead><tbody><tr><th scope="row">Minik 0.1</th><td>112.73 MiB</td><td>Free managed pages</td><td>110.96 MiB</td><td>70.72 MiB</td><td>32 MiB</td></tr><tr><th scope="row">CorePure64 17.1</th><td>105.85 MiB</td><td>Linux MemAvailable</td><td>40.63 MiB</td><td>593.32 MiB</td><td>128 MiB</td></tr><tr><th scope="row">Alpine 3.25.1 virtual</th><td>89.53 MiB</td><td>Linux MemAvailable</td><td>33.97 MiB</td><td>1055.99 MiB</td><td>128 MiB</td></tr></tbody></table></div>
+      <p class="section-note">Minik counts free pages in its managed allocator, excluding reserved/unmanaged RAM and static kernel storage, while the memory command runs. Linux MemAvailable estimates reclaimable memory during cat. Neither subtraction from 128 MiB is an equivalent OS working-set measurement. QEMU RSS includes the emulator, mapped RAM and images inside Docker, not just the guest OS. RAM probes try requested capacities once; the lowest success is not a proven minimum. Peak workload memory is not measured.</p>
+      <details class="benchmark-method"><summary>Memory diagnostics, native workloads and reproduction</summary>
+        <p>Minik's separate, checksum-verified native run: CPU median 66 ms / p95 68 ms; hot reads 3 ms / 18.23 MiB/s; streaming reads 38 ms / 13.06 MiB/s. Seven batches each, one vCPU. Hot reads verify four 16 KiB passes after warming; streaming verifies four 128 KiB passes. Guest timing resolution is 1 ms. These workloads were <strong>not run on the other OSes</strong>; no cross-OS CPU or disk winner is claimed.</p>
+        <p>QEMU emulator version 7.2.22 (Debian 1:7.2+dfsg-7+deb12u18+b3); qemu64 + NX/RDRAND, PC BIOS, single-thread TCG on a aarch64 Docker host; the comparison container is capped at 1 host CPU(s). No network or persistent disk in the boot comparison. Other host workloads remain active. Minimum RAM, physical-hardware results, security and feature parity are not established.</p>
+        <p><a href="os-comparison.json">Raw samples, checksums and console evidence</a> · <a href="https://github.com/asancheza/minik/blob/main/tools/os-comparison.py">Comparison runner</a> · <a href="performance.md#cross-os-image-and-boot-comparison">Sources and exact reproduction</a></p>
+      </details>
+    </section>
+    <!-- os-comparison:end -->
 
     <section id="foundations" class="section wrap" aria-labelledby="foundations-title">
       <div class="section-heading"><div><p class="eyebrow">01 / The foundations</p><h2 id="foundations-title">Not a Linux container.<br>An OS of its own.</h2></div><p>Our kernel, memory manager, scheduler, RAMFS, shell, and Rust commands. Reused infrastructure: Rust, Limine, QEMU, and the upstream MicroPython interpreter for Python.</p></div>

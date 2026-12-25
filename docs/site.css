@@ -68,6 +68,24 @@ h1 > span { color: var(--muted); }
 .cursor { color: var(--accent); }
 .console figcaption { margin: 0; border-top: 1px solid var(--line); padding: 11px 20px; color: var(--muted); font-size: 10px; }
 .section { padding-block: 96px; border-bottom: 1px solid var(--line); }
+.benchmark-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 28px; }
+.benchmark-stats article { min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.benchmark-stats strong { display: block; margin-bottom: 12px; font-size: 28px; font-weight: 550; letter-spacing: -.04em; }
+.benchmark-stats span { color: var(--muted); font-size: 11px; }
+.benchmark-table { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+.benchmark-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
+.benchmark-table caption { padding: 16px 20px; text-align: left; color: var(--muted); background: var(--panel); }
+.benchmark-table th, .benchmark-table td { padding: 16px 20px; border-top: 1px solid var(--line); }
+.benchmark-table thead { color: var(--muted); background: var(--panel); }
+.benchmark-table th { font-weight: 550; }
+.benchmark-table td { white-space: nowrap; }
+.benchmark-method { margin-top: 28px; padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.benchmark-method summary { cursor: pointer; font-size: 13px; font-weight: 550; }
+.benchmark-method[open] summary { margin-bottom: 24px; }
+.benchmark-method p { color: var(--muted); font-size: 12px; }
+#benchmarks a { color: var(--accent); text-decoration: underline; }
+@media (max-width: 900px) { .benchmark-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 450px) { .benchmark-stats article { padding: 16px; } .benchmark-stats strong { font-size: 23px; } .benchmark-method { padding: 16px; } }
 .apps-page { padding-bottom: 72px; }
 .apps-intro { padding-top: 64px; padding-bottom: 36px; }
 .apps-intro h1 { margin: 0 0 20px; font-size: clamp(36px, 5vw, 62px); letter-spacing: -.05em; }

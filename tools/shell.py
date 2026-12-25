@@ -81,6 +81,15 @@ def main():
         contains(guest.command("history"), "echo history-visible")
         for _ in range(12):
             assert guest.command("echo stable | cat | wc -c") == "7 -\nminik> "
+        for command in (
+            "python -c import sys; sys.exit(7) | cat",
+            "echo input | python -c import sys; sys.exit(7)",
+            "python -c import sys; sys.exit(-1) | cat | cat",
+        ):
+            output = guest.command(command)
+            status = 255 if "sys.exit(-1)" in command else 7
+            contains(output, f"sh: exit status {status}\n")
+            assert guest.command("echo after-wait") == "after-wait\nminik> "
         assert free_pages(guest.command("mem")) == baseline
         guest.halt()
         print("PASS: shell history, completion, bounded variables/scripts, raw Python, "
