@@ -59,7 +59,11 @@ and native tests unrun until measured in a real guest. Stripping is checked
 against the debug ELF's entry, permissions, addresses and every PT_LOAD byte.
 Do not treat these build results as native-runtime acceptance.
 
-The actual stripped native artifact is 700288 bytes and 171 load pages.
+The current stripped native artifact is 704384 bytes and 172 load pages after
+the exact-pow libc checkpoint. The earlier 700288-byte/171-page artifact and
+its digest are superseded. The libc includes selected MIT musl 1.2.5 math
+sources; their corresponding source remains under `user/c/upstream/musl-math`,
+and the build retains their COPYRIGHT and source manifest beside both binaries.
 V4 package artifacts now use bounded verified streaming up to 1 MiB, with
 independent readback and a 64 KiB workspace; buffered HTTP and v3 retain
 256 KiB limits. The 2 MiB disk-file capacity, 512 process-frame quota and

@@ -96,6 +96,8 @@ def checks(server, root, key, iso, cpus):
         contains(guest.command("pkg run jq -nc --arg word 'a b' '$word'"), '"a b"\n')
         contains(guest.command("pkg run jq -nc --arg word '' '$word'"), '""\n')
         contains(guest.command("pkg run jq -nc '0.1+0.2'"), "0.30000000000000004\n")
+        contains(guest.command("pkg run jq -nc 'pow(9.000000000000002;0.5)'"),
+                 "3.0000000000000004\n")
         saved = server.files
         server.files = {}
         try:

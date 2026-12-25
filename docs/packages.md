@@ -79,7 +79,8 @@ bound is 1 MiB and the HTTP wire budget is 1.5 MiB; TLS retains its existing
 1 MiB aggregate send/receive wire budget, so a full 1 MiB HTTPS body cannot fit
 after request, handshake and record overhead. The catalog/body limit is not a
 guarantee that every accepted size can be transported within the TLS budget.
-The measured jq ELF is 700288 bytes; its actual HTTPS installation and the
+The current measured jq ELF is 704384 bytes after the libc numeric update;
+its actual HTTPS installation and the
 exact-1-MiB rejection/failed-stage cleanup are covered by the readiness-gated
 `tools/pkg-jq-native.py` harness and remain unrun until native guests are released.
 Non-200 responses never reach the file sink. Signed expected length and digest

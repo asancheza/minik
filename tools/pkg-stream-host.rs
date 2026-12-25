@@ -92,7 +92,7 @@ fn fixed(data: &[u8]) -> Vec<u8> {
 
 #[test]
 fn streams_measured_size_in_bounded_blocks_and_preserves_buffered_limit() {
-    let data: Vec<u8> = (0..700288).map(|n| (n % 251) as u8).collect();
+    let data: Vec<u8> = (0..704384).map(|n| (n % 251) as u8).collect();
     responses(vec![fixed(&data)]);
     let mut actual = Vec::new();
     assert_eq!(

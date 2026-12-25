@@ -154,6 +154,8 @@ def build(args):
             "dtoa_context_sha256": digest(ROOT / "user/jq/dtoa-context.c"),
             "profile_source_sha256": digest(ROOT / "user/jq/profile.c") if args.profile else None,
             "linker_script_sha256": digest(ROOT / "user/linker.ld"),
+            "musl_math_manifest_sha256": digest(ROOT / "user/c/upstream/musl-math/MINIK.md"),
+            "musl_math_copyright_sha256": digest(ROOT / "user/c/upstream/musl-math/COPYRIGHT"),
             "patch_sha256": digest(ROOT / "user/jq/minik.patch"),
             "oniguruma_patch_sha256": digest(ROOT / "user/jq/oniguruma.patch"),
             "libminikc_sha256": digest(library), "crt0_sha256": digest(startup),
@@ -163,6 +165,9 @@ def build(args):
         for name in ("COPYING",):
             (published / f"jq-{name}").write_bytes((jq / name).read_bytes())
             (published / f"oniguruma-{name}").write_bytes((onig / name).read_bytes())
+        for name in ("COPYRIGHT", "MINIK.md"):
+            (published / f"musl-math-{name}").write_bytes(
+                (ROOT / "user/c/upstream/musl-math" / name).read_bytes())
         executable.replace(published / "jq.debug")
         stripped.replace(published / "jq")
         report["artifact_sha256"] = digest(published / "jq")

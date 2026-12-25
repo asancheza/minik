@@ -78,6 +78,7 @@ def run(cpus, iso):
             result(guest, "2", "-nc",
                    r'"\u03b1\u03b2"|match("(?<x>\\p{Greek}+)")|.captures[0].length')
             result(guest, "0.30000000000000004", "-nc", "0.1+0.2")
+            result(guest, "3.0000000000000004", "-nc", "pow(9.000000000000002;0.5)")
             result(guest, "123456789012345678901234567890", "-nc",
                    "123456789012345678901234567890")
             result(guest, "-2", "-nc", "--", "-1.3|floor")

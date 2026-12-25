@@ -132,13 +132,13 @@ fn rejects_non_native_or_unbounded_executables() {
 #[test]
 fn streamed_headers_use_the_same_large_artifact_layout_checks() {
     let mut data = elf();
-    data.resize(700288, 0);
+    data.resize(704384, 0);
     assert!(validate_elf(&data).is_ok());
     assert!(validate_elf_headers(&data[..64], &data[64..120], data.len()).is_ok());
     for (offset, bytes) in [
         (64, 3u32.to_le_bytes().to_vec()),
         (68, 7u32.to_le_bytes().to_vec()),
-        (72, 700288u64.to_le_bytes().to_vec()),
+        (72, 704384u64.to_le_bytes().to_vec()),
         (104, (481u64 * 4096).to_le_bytes().to_vec()),
     ] {
         let mut bad = data.clone();

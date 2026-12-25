@@ -20,10 +20,14 @@ long minik_tls_millis(void) { return 0; }
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    FILE *file = fopen(argv[1], "rb");
+    assert(file && fseek(file, 0, SEEK_END) == 0);
+    long size = ftell(file);
+    assert(size > 262144 && size <= 1048576 && fseek(file, 0, SEEK_SET) == 0);
     io_bytes = 4096;
     io_calls = 0;
     started = 0;
-    assert(budget(700288));
+    assert(budget((size_t)size));
     io_bytes = 4096;
     io_calls = 0;
     assert(!budget(1024 * 1024));
@@ -48,8 +52,6 @@ int main(int argc, char **argv) {
     assert(memcmp(digest, abc, sizeof abc) == 0);
     minik_crypto_sha256_free(context);
 
-    FILE *file = fopen(argv[1], "rb");
-    assert(file);
     assert(minik_crypto_sha256_start(context) == 0);
     size_t count;
     while ((count = fread(buffer, 1, sizeof buffer, file)) != 0)
