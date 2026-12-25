@@ -201,6 +201,120 @@ mouse settings are reset to standard defaults on acquisition, not restored as
 an arbitrary previous mouse driver's session. There is no other PS/2 consumer
 in the baseline kernel. This is intentionally separate from serial/PTY input.
 
+## Native graphical browser
+
+Run `/data/minikwm browser` as root. The third desktop window is a native
+504x300 browser client rendered directly through the existing display lease:
+it does **not** launch `browse` in a terminal or paint a simulated screenshot.
+The other two desktop windows and their pointer/title dragging remain available.
+`browser` and `term` are mutually exclusive; ordinary `/data/minikwm` and
+`/data/minikwm term` retain their original behavior.
+
+Only the focused browser receives the real PS/2 US-layout keyboard:
+
+| Input | Action |
+|---|---|
+| Ctrl-L | Clear and focus the URL entry; type an absolute HTTP(S) URL |
+| Enter / Backspace / Escape while editing | Fetch / delete last byte / cancel editing |
+| Up/Down or k/j | Select and reveal an actual supported link |
+| Enter outside URL editing | Fetch the selected link |
+| b or Backspace outside URL editing | Re-fetch the previous page and restore its scroll/selection |
+| r | Re-fetch the current page without adding history |
+| PageUp/PageDown; u/d | Scroll one 16-row page; one line |
+| F6 / mouse click | Cycle / select desktop focus |
+| F10 from any focus | Close the entire desktop, after any active fetch returns |
+
+An optional initial URL also works: `/data/minikwm browser http://HOST/PATH`.
+An empty initial view accepts typing immediately. Escape cancels URL entry,
+not the browser; use F10 to close. URL entry is append/backspace only, not a
+general text editor. It displays the tail of long addresses; the selected-link
+label is clipped with `...`, but navigation retains the full bounded URL.
+
+The browser reuses `minik_user::http::Client` and
+`minik_user::html::{Output, render_to}`, including real DNS/TCP, verified TLS,
+redirect resolution and HTTPS-to-HTTP downgrade rejection. Redirects update the
+address to the actual final URL. HTML becomes readable 76-column ASCII text,
+with numbered selectable link rows, highlight, visible HTTP status, viewport
+position and history depth. Script/style/head/comment contents are omitted;
+non-ASCII/control bytes use the existing visible escapes, not terminal commands.
+Unsupported URL schemes are visibly unresolved and are not selectable.
+
+The fixed budgets are **256 KiB buffered HTTP body**, **4 KiB HTTP headers**,
+**1024 rendered lines**, **64 selectable links**, **1100-byte URL storage**
+(the existing URL parser additionally limits host to 253 and target to 768
+bytes), and **16 previous pages**. Rendered-line/link overflow displays
+`TRUNCATED`; HTTP body/header/budget overflow is an error, not a partial success.
+Full history refuses navigation without silently discarding old entries.
+Back and reload fetch real content again; there is no cache or offline history.
+Transport, TLS, malformed/truncated response, unsupported encoding/type and
+invalid URL failures visibly retain the previous page with `ERROR (PAGE
+UNCHANGED)`. HTTP 4xx/5xx pages display their actual body and an `HTTP ERROR`
+label. There is no fabricated guest response or error-as-success fallback.
+
+This first browser is intentionally **synchronous**. Before fetching, it
+renders `LOADING: SYNCHRONOUS HTTP/TLS; INPUT/WM PAUSED UNTIL RETURN`.
+During DNS/connect/TLS/body processing the whole WM cannot process input,
+dragging or close requests; there is no cancellable background loader.
+Existing network per-operation timeouts and receive/read budgets apply, not
+a new total wall-clock deadline. Queued input may arrive afterward; PS/2 loss
+resets modifiers and shows a retry diagnostic. Do not type ahead during loading.
+This is a minimal text renderer, not full HTML/CSS layout: no JavaScript, CSS,
+images, forms, login, downloads, tabs, resizing, Unicode font or general GUI
+IPC. Explicit non-text MIME types are rejected. Missing MIME is interpreted
+as an HTML fragment; `text/plain` uses the same bounded ASCII text machinery
+without interpreting tags or entities.
+
+Large desktop/grid initialization is kept in non-inlined helpers so its
+temporary stack storage is not reserved throughout nested HTTP/TLS calls on
+the existing 64 KiB user stack. Terminal grid storage and behavior are unchanged.
+Browser storage and the reused HTTP client allocate fixed process-owned
+pages once and reuse them across navigation. Existing process exit/fault/kill
+reclamation retires those pages and the original display lease; no new kernel
+calls, networking/TLS implementation, virtual-console membership or lifecycle
+rules are introduced.
+
+### Offline native browser proof
+
+Use the cached image, a separate ISO and new private disks only:
+
+```sh
+docker run --rm --pull=never --network none -e CARGO_BUILD_JOBS=2 \
+  -v "$PWD:/work" minik-storage-dev bash -c '
+    cargo test --offline -p minik-apps --lib &&
+    python3 tools/test-browser-text.py &&
+    python3 tools/test-graphical-console.py &&
+    python3 tools/test-shell-terminal.py &&
+    make -j2 image ISO_ROOT=build/browser-iso ISO=build/browser.iso &&
+    CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="-C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes" \
+      cargo build --offline --release --target x86_64-unknown-none \
+        -p minik-apps --bin minikwm --examples &&
+    python3 tools/graphical-browser.py --iso build/browser.iso \
+      --out target/x86_64-unknown-none/release \
+      --evidence build/browser-evidence --cpus 2 --tls-test
+  '
+```
+
+Repeat with `--cpus 4`. The fixture uses actual HTTP/TLS sockets inside the
+externally disconnected container and QEMU's RTL8139/user networking.
+`--tls-test` generates a disposable CA in this checkout, builds a **separate**
+test-trust ISO/app under `build/browser-tls*` and `target/browser-tls`, and checks
+that the original ISO's hash is unchanged. Test trust is never production trust.
+All URL/link/back/scroll actions are genuine QMP-to-i8042 PS/2 events.
+The harness compares exact font pixels and highlight colors in unmodified QEMU
+framebuffer captures, not merely UART trace markers; checks server request
+paths, focus isolation, reload/refetch, actual 404 bodies, malformed/truncated
+and oversized responses, unsupported encoding/type/URL, redirect loops,
+rendered-line/link/history caps, TLS expiry and downgrade rejection, slow
+loading, back viewport restoration, kill/reopen and exact free-page/process recovery. `format.log`,
+`serial.log`, `requests.json`, `evidence.json`, packet capture and PPM/PNG
+screenshots remain under the reported private evidence directories.
+
+Existing `tools/minikwm.py`, `tools/graphical-terminal.py`, `tools/network.py`
+and `tools/commands.py` remain applicable regressions; set
+`MINIK_TEST_ISO=build/browser.iso` for the last two and pass the private ISO
+explicitly to the first two. This proof does not require, download or substitute
+Vim. It never opens the original data disk or a running user's VM.
+
 ## Native graphical terminal
 
 Run `/data/minikwm term` as root on the private disk. The third window becomes

@@ -165,6 +165,63 @@ pub fn render(body: &[u8], base: &Url) {
     render_to(body, base, &mut Dump);
 }
 
+pub fn render_text_to(body: &[u8], output: &mut impl Output) {
+    let mut text = Text {
+        line: Buffer::default(),
+        space: false,
+        output,
+    };
+    for line in body.split(|&byte| byte == b'\n') {
+        text.bytes(line);
+        text.newline();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Lines {
+        rows: [Buffer<76>; 8],
+        count: usize,
+    }
+
+    impl Output for Lines {
+        fn line(&mut self, line: &str) {
+            self.rows[self.count].write_str(line).unwrap();
+            self.count += 1;
+        }
+    }
+
+    #[test]
+    fn plain_text_does_not_interpret_tags_entities_or_controls() {
+        let mut output = Lines {
+            rows: core::array::from_fn(|_| Buffer::default()),
+            count: 0,
+        };
+        render_text_to(
+            b"<script>literal</script> &amp;\nnext \x1b\xff",
+            &mut output,
+        );
+        assert_eq!(output.count, 2);
+        assert_eq!(output.rows[0].text(), "<script>literal</script> &amp;");
+        assert_eq!(output.rows[1].text(), "next \\x1b\\xff");
+    }
+
+    #[test]
+    fn plain_text_wraps_at_the_shared_render_width() {
+        let mut output = Lines {
+            rows: core::array::from_fn(|_| Buffer::default()),
+            count: 0,
+        };
+        render_text_to(&[b'x'; 155], &mut output);
+        assert_eq!(output.count, 3);
+        assert_eq!(output.rows[0].bytes().len(), 76);
+        assert_eq!(output.rows[1].bytes().len(), 76);
+        assert_eq!(output.rows[2].bytes(), b"xxx");
+    }
+}
+
 pub fn render_to(body: &[u8], base: &Url, output: &mut impl Output) {
     let mut text = Text {
         line: Buffer::default(),

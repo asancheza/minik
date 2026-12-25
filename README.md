@@ -95,7 +95,9 @@ automatically embedded in the ISO/kernel.
 separate disk-only Rust ELF: real PS/2 pointer/keyboard, focus and movable
 windows. `/data/minikwm term` adds a bounded native graphical console running
 the actual shell and children, with PS/2 input and ANSI/DSR rendering, including
-native nano editing. It is not X11 or a POSIX PTY. Original serial boots remain unchanged.
+native nano editing. `/data/minikwm browser` provides an own native graphical
+HTTP(S) text browser with focused PS/2 URL entry, real links, back/reload and
+scrolling. It is not Chromium, X11 or a POSIX PTY. Original serial boots remain unchanged.
 
 Small **single-threaded static C programs** can use the project's own
 freestanding `crt0`, headers and `libminikc.a`, translating a bounded

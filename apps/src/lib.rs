@@ -1,5 +1,6 @@
 #![no_std]
 
+pub mod browser;
 pub mod calculator;
 pub mod console;
 pub mod document;

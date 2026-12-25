@@ -5,6 +5,8 @@ use minik_apps::console::{Grid, Keyboard, COLORS, COLS, ROWS};
 use minik_apps::wm::{glyph, Desktop, Rect};
 use minik_user::{self as os, buffer::Buffer, display::Display};
 minik_user::entry!(main);
+#[path = "minikwm/browser.rs"]
+mod browser;
 
 struct Row<'a> {
     x: i32,
@@ -12,6 +14,27 @@ struct Row<'a> {
     pixels: &'a mut [u32],
 }
 impl Row<'_> {
+    fn small_text(&mut self, x: i32, y: i32, text: &str, color: u32) {
+        if self.y < y || self.y >= y + 7 {
+            return;
+        }
+        for (i, byte) in text.bytes().enumerate() {
+            let bits = glyph(byte)[(self.y - y) as usize];
+            for bit in 0..5 {
+                if bits & (16 >> bit) != 0 {
+                    self.rect(
+                        Rect {
+                            x: x + i as i32 * 6 + bit,
+                            y: self.y,
+                            w: 1,
+                            h: 1,
+                        },
+                        color,
+                    );
+                }
+            }
+        }
+    }
     fn rect(&mut self, r: Rect, color: u32) {
         if self.y < r.y || self.y >= r.y + r.h {
             return;
@@ -53,6 +76,7 @@ struct Content {
     file_count: usize,
     terminal: Option<Grid>,
     terminal_status: Buffer<64>,
+    browser: Option<browser::Browser>,
 }
 
 fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) -> os::Result<()> {
@@ -95,6 +119,8 @@ fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) 
                 height - 21,
                 if content.terminal.is_some() {
                     content.terminal_status.text()
+                } else if content.browser.is_some() {
+                    "F6: FOCUS  F10: CLOSE  /  NATIVE HTTP[S] BROWSER"
                 } else {
                     "PS/2 MOUSE + KEYBOARD    ESC: EXIT"
                 },
@@ -134,12 +160,18 @@ fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) 
                     r.y + 8,
                     if id == 2 && content.terminal.is_some() {
                         "TERMINAL / NATIVE SH"
+                    } else if id == 2 && content.browser.is_some() {
+                        "BROWSER / NATIVE HTTP[S]"
                     } else {
                         ["SYSTEM SNAPSHOT", "FILES /DATA SNAPSHOT", "WELCOME"][id]
                     },
                     0xffffff,
                 );
                 if id == 2 {
+                    if let Some(browser) = &content.browser {
+                        browser.draw(&mut row, r, active);
+                        continue;
+                    }
                     if let Some(grid) = &content.terminal {
                         let cy = y - r.y - 34;
                         if (0..ROWS as i32 * 9).contains(&cy) {
@@ -272,6 +304,8 @@ fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) 
     Ok(())
 }
 
+// Keep large grid initialization temporaries off the live HTTP/TLS call stack.
+#[inline(never)]
 fn content(display: &Display) -> os::Result<Content> {
     let mut c = Content {
         mode: Buffer::default(),
@@ -280,6 +314,7 @@ fn content(display: &Display) -> os::Result<Content> {
         file_count: 0,
         terminal: None,
         terminal_status: Buffer::default(),
+        browser: None,
     };
     let mem = os::memory_info()?;
     write!(
@@ -329,6 +364,20 @@ fn content(display: &Display) -> os::Result<Content> {
     Ok(c)
 }
 
+#[inline(never)]
+fn prepare_terminal(c: &mut Content, d: &mut Desktop) -> os::Result<()> {
+    c.terminal = Some(Grid::default());
+    write!(c.terminal_status, "F6: FOCUS  F10: CLOSE  /  80X24 ASCII")
+        .map_err(|_| os::TOO_LARGE)?;
+    d.windows[2] = Rect {
+        x: 64,
+        y: 180,
+        w: 504,
+        h: 258,
+    };
+    Ok(())
+}
+
 fn run() -> os::Result<()> {
     let display = Display::acquire()?;
     if display.info.width < 640
@@ -346,23 +395,32 @@ fn run() -> os::Result<()> {
     let mut args = [0; os::MAX_ARGS];
     let args = os::args(&mut args)?;
     let term = args.split_whitespace().any(|arg| arg == "term");
+    let browser_mode = args.split_whitespace().any(|arg| arg == "browser");
+    if term && browser_mode {
+        os::eprintln!("minikwm: choose term OR browser");
+        return Err(os::INVALID);
+    }
     let trace = args.split_whitespace().any(|arg| arg == "--trace");
     let mut c = content(&display)?;
     let mut d = Desktop::new(display.info.width as i32, display.info.height as i32);
     let console = if term {
-        c.terminal = Some(Grid::default());
-        write!(c.terminal_status, "F6: FOCUS  F10: CLOSE  /  80X24 ASCII")
-            .map_err(|_| os::TOO_LARGE)?;
-        d.windows[2] = Rect {
-            x: 64,
-            y: 180,
-            w: 504,
-            h: 258,
-        };
+        prepare_terminal(&mut c, &mut d)?;
         Some(os::graphical_console::Console::open()?)
     } else {
         None
     };
+    if browser_mode {
+        c.browser = Some(browser::Browser::new().map_err(|error| {
+            os::eprintln!("browser: initialization: {}", error);
+            os::UNAVAILABLE
+        })?);
+        d.windows[2] = Rect {
+            x: 64,
+            y: 128,
+            w: 504,
+            h: 300,
+        };
+    }
     let mut keyboard = Keyboard::default();
     let mut pending = [0u8; 4096];
     let mut pending_len = 0;
@@ -385,13 +443,31 @@ fn run() -> os::Result<()> {
         d.order[2],
         d.x,
         d.y,
-        if term { "F10 exits" } else { "ESC exits" }
+        if term || browser_mode {
+            "F10 exits"
+        } else {
+            "ESC exits"
+        }
     );
     if let Some(console) = &console {
         os::println!(
             "terminal: ready pid={} grid=80x24 F6 focus / F10 exit",
             console.pid
         );
+    }
+    if browser_mode {
+        os::println!("browser: ready Ctrl-L URL / F6 focus / F10 exit");
+        if let Some(url) = args
+            .split_whitespace()
+            .skip_while(|arg| *arg != "browser")
+            .nth(1)
+            .filter(|arg| *arg != "--trace")
+        {
+            c.browser.as_mut().expect("browser").loading();
+            render(&display, &d, &c, d.windows[2])?;
+            c.browser.as_mut().expect("browser").initial(url);
+            render(&display, &d, &c, d.windows[2])?;
+        }
     }
     loop {
         let mut dirty: Option<Rect> = None;
@@ -406,12 +482,22 @@ fn run() -> os::Result<()> {
             if event.kind == 1 {
                 let mut bytes = [0; 8];
                 let count = keyboard.key(event.key, &mut bytes);
-                if term && event.key == 68 {
+                if (term || browser_mode) && event.key == 68 {
                     return Ok(());
                 }
-                if term && event.key == 64 {
+                if (term || browser_mode) && event.key == 64 {
                     let next = d.order[0];
                     d.focus(next);
+                } else if browser_mode && d.order[2] == 2 {
+                    let bytes = &bytes[..count];
+                    if event.key & 128 == 0 && c.browser.as_ref().expect("browser").will_load(bytes)
+                    {
+                        c.browser.as_mut().expect("browser").loading();
+                        render(&display, &d, &c, d.windows[2])?;
+                    }
+                    if c.browser.as_mut().expect("browser").key(event.key, bytes) {
+                        dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                    }
                 } else if term && d.order[2] == 2 {
                     if !shell_exited && count != 0 {
                         if pending_len + count > pending.len() {
@@ -440,6 +526,10 @@ fn run() -> os::Result<()> {
                 d.drag = None;
                 d.buttons = 0;
                 keyboard = Keyboard::default();
+                if let Some(browser) = &mut c.browser {
+                    browser.input_loss();
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                }
                 os::eprintln!(
                     "minikwm: input loss count={} (drag cancelled)",
                     event.errors
