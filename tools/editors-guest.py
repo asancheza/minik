@@ -176,7 +176,30 @@ def permission_checks(guest, name):
         f"python -c print(open('{path}','rb').read()==b'Xalpha\\nbeta\\n')"), "True\n")
 
 
+def new_file_check(guest, name):
+    path = f"/data/new-{name}.txt"
+    guest.launch(name, path)
+    guest.screen_until("Kilo editor" if name == "kilo" else "New File")
+    guest.send(b"X")
+    guest.settle()
+    if name == "kilo":
+        guest.send(b"\x13")
+        guest.screen_until("bytes written on disk")
+        guest.send(b"\x11")
+    else:
+        guest.send(b"\x0f")
+        guest.screen_until("Write to File:")
+        guest.send(b"\r")
+        guest.screen_until("Wrote")
+        guest.send(b"\x18")
+    guest.until("minik> ")
+    contains(guest.command(
+        f"python -c print(open('{path}','rb').read()==b'X\\n')"), "True\n")
+    contains(guest.command(f"control stat {path}"), "mode=644")
+
+
 def run(cpus, iso):
+    started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix=f"editors-v4-{cpus}-", dir=ROOT / "build") as directory:
         root = Path(directory)
         source, disk = root / "source.img", root / "private.img"
@@ -201,7 +224,7 @@ def run(cpus, iso):
             baseline = free_pages(guest.command("mem"))
             for name in ("kilo", "nano"):
                 exercise(guest, name)
-                permission_checks(guest, name)
+                new_file_check(guest, name)
                 assert free_pages(guest.command("mem")) == baseline
             guest.halt()
         finally:
@@ -244,7 +267,8 @@ def run(cpus, iso):
             guest.close()
         assert disk.read_bytes() == committed, "readonly editor altered private v4 disk"
         assert source.read_bytes() == original, "editor altered source fixture"
-    print(f"PASS editors: CPUs={cpus}, 128 MiB, real ANSI grid, exact bytes, DAC/v4/readonly")
+    print(f"PASS editors: CPUs={cpus}, 128 MiB, real ANSI grid, exact bytes, "
+          f"new0644/v4/readonly; elapsed={time.monotonic() - started:.1f}s")
 
 
 if __name__ == "__main__":

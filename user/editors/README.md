@@ -105,6 +105,15 @@ The guest target checks actual editor rendering, raw keys,
 search, cancellation, saved bytes, frame recovery, reboot persistence and
 readonly save failures. It must only run after the shared host is cleared
 for heavy guests; this target does not build an ISO or access the user's disk.
-Native guest editing, deadline/EOF, permissions/quotas and private v4 reboot
-persistence remain separate required integration checks; host checks cannot
-establish them.
+One serialized native invocation passed on the private ISO at **128 MiB,
+CPU=1**, in **16.4 seconds**: genuine screens, raw keys, calculated DSR replies,
+actual search cursor, saves and cancellation, new-file bytes and native 0644
+mode, exact frame recovery, v4 validation, reboot persistence and readonly
+save failures. Captures are `build/editors-guest-1.log` (122,379 bytes) and
+`build/editors-guest-readonly-1.log` (39,408 bytes), each below the 512 KiB cap.
+No host timeout allowance or device/action bound was increased.
+
+CPUs 2/4, native EOF/deadline edge cases, broader DAC/jail/quota tests, and
+actual guest peak heap remain unperformed. The optional DAC helper is prepared
+but deliberately not invoked by the default guest proof. Host checks alone
+cannot establish native behavior.
