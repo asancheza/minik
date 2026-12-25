@@ -1,0 +1,89 @@
+# Bounded read cache and native benchmarks
+
+The block driver holds sixteen FIFO read entries: 65,536 payload bytes and
+65,888 static bytes including sector/length tags, cursor and counters on x86_64.
+There are no allocated frames, per-process copies, write buffering or new
+filesystem limits. A successful 512-byte-aligned request up to 4 KiB may populate
+an entry. A subsequent request entirely contained in that entry copies its
+bytes to the caller; larger/overlapping requests that are not contained miss.
+No mutable cache reference survives an await. Every read, including hits,
+charges the existing bounded poll budget. Hits check device health and bounds
+before copying. Filesystem DAC, jail, descriptor permissions and mount checks
+still run before block reads.
+
+Every submitted write invalidates all overlapping cached ranges before DMA;
+partial filesystem writes already use the existing sector read/modify/write
+helper. Writes never populate the cache. Any block read/write/flush error,
+storage unmount/error, or device initialization clears all entries, including
+undo/control/recovery sectors. A timeout permanently fails/quarantines the
+device as before; late DMA cannot revive entries. Read-only writes remain
+rejected. V4 undo publication, dirty header, data, metadata, clean header,
+control clear and all mandatory FLUSH operations retain their exact order.
+This is a small request cache, not an image/page cache or a durability redesign.
+
+## Additive diagnostics
+
+Syscall 82 `BLOCK_CACHE_INFO(record_ptr)` returns zero and copies
+`BlockCacheInfo`: eleven consecutive `u64` fields, in order `enabled`,
+`capacity_bytes`, `resident_bytes`, `entries`, `hits`, `misses`, `evictions`,
+`invalidations`, `device_reads`, `device_writes`, `device_flushes`.
+It requires the existing admin permission and is denied inside jails.
+`user::block_cache_info()` is the typed wrapper. It takes a gate-protected
+snapshot without entering the disk lease or borrowing in-flight storage.
+It works after device failure so invalidation can be observed. Existing
+StorageInfo and Runtime records are unchanged. Cache counters count requests;
+device counters count actual submissions, including requests that later fail,
+not invented successful completions.
+
+## Reproduction
+
+Use the existing ARM-native `minik-storage-dev` image, offline Rust 1.85.1,
+with `--pull=never`, `--network none`, `CARGO_BUILD_JOBS=2`, and `bash -c`.
+Run only in this checkout; guests have 128 MiB and private temporary disks.
+The validated existing v1-to-v4 migration seed avoids timing fresh-marker
+provisioning's full 64 MiB zero scan. Reads/writes still go through real
+MinikFS, virtio and QEMU, with no fabricated hardware results.
+
+```sh
+make image
+python3 tools/cache.py --cpus 1 2 4
+python3 tools/benchmark.py --cpus 1 2 4
+CARGO_TARGET_DIR=target/bench-uncached make image \
+  OUT=target/bench-uncached/x86_64-unknown-none/release \
+  ISO=build/bench-uncached.iso ISO_ROOT=build/bench-uncached-iso \
+  KERNEL_FEATURES=uncached
+python3 tools/benchmark.py --cpus 1 2 4 \
+  --uncached-iso build/bench-uncached.iso
+```
+
+The `uncached` feature disables lookup/insertion, retaining the same fixed
+static footprint and request counters; it is a comparison build, not a runtime
+cache-reset API. Make rejects uncached builds targeting the normal ISO or
+ISO_ROOT. Use the separate target directory and OUT shown above to preserve
+normal binary/embedded outputs too.
+
+`build/benchmark.json` records source revision/dirty state, ISO SHA-256,
+QEMU/model/RAM configuration, all seven raw samples and definitions.
+Adjacent logs retain native console evidence. Each sample asserts exact
+frame/task/process cleanup. Every I/O byte is checked against its deterministic
+pattern and host-computed FNV checksum. CPU workers execute eight million
+dependent black-box FNV iterations each; each checksum is independently
+verified by the host. CPU workloads use 1/2/4 independent processes; disk
+workloads intentionally use one reader at every CPU count.
+
+Hot I/O reads 16 KiB four times; streaming I/O reads 128 KiB four times, beyond
+the cache capacity. Both perform one untimed warm pass, then seven measured
+batches. File creation and unlink are excluded. CPU batch wall time includes
+spawn/wait/reclamation and checksum output. Guest monotonic time has 1 ms
+resolution and includes scheduling/host descheduling. Median and nearest-rank
+p95 describe **batch wall latency**, not individual syscalls or device latency;
+with seven samples p95 is the maximum. Throughput is total verified bytes
+(or CPU iterations) divided by summed batch elapsed time. No utilization or
+scaling percentage is inferred from cumulative boundary counters.
+
+`tools/cache.py` covers native hits/misses, FIFO eviction, partial-overlap
+writes, DAC denial after warming, rename/unlink, exact resource reclamation,
+read-only reboot, real backend write error, and timeout/late-DMA cache
+invalidation. Existing v4 SIGKILL recovery and held-I/O progress suites remain
+the durability/concurrency proofs. Measurements on this branch do not include
+separately developed IRQ, FPU or shell changes; rerun on the integrated kernel.

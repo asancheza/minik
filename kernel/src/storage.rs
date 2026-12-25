@@ -358,6 +358,7 @@ fn check() -> Result<(), i64> {
 }
 
 fn fail(error: i64) -> i64 {
+    block::invalidate();
     unsafe {
         MOUNTED = false;
         ERROR = error;

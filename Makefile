@@ -57,6 +57,10 @@ image:
 		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \
 		test "$(abspath $(ISO_ROOT))" != "$(abspath build/iso)" || \
 		{ echo "IRQ test harness requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
+	@if [ -n "$(findstring uncached,$(KERNEL_FEATURES))" ]; then \
+		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \
+		test "$(abspath $(ISO_ROOT))" != "$(abspath build/iso)" || \
+		{ echo "Uncached benchmarks require a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
 	@if [ -n "$(findstring guard-fault,$(KERNEL_FEATURES))" ]; then \
 		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \
 		test "$(abspath $(ISO_ROOT))" != "$(abspath build/iso)" || \
@@ -134,6 +138,7 @@ check: image optional-apps
 	python3 tools/tls.py
 	python3 tools/storage.py
 	python3 tools/filesystem.py
+	python3 tools/cache.py --cpus $(CPUS)
 	python3 tools/test-filesystem-build.py
 	python3 tools/groups.py
 	python3 tools/jails.py --cpus $(CPUS)

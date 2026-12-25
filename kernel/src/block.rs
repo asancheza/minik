@@ -30,6 +30,77 @@ struct Device {
 
 static mut DEVICE: Option<Device> = None;
 
+const CACHE_ENTRIES: usize = 16;
+#[derive(Clone, Copy)]
+struct Entry {
+    sector: u64,
+    length: usize,
+    bytes: [u8; 4096],
+}
+struct ReadCache {
+    entries: [Entry; CACHE_ENTRIES],
+    next: usize,
+    counters: minik_abi::BlockCacheInfo,
+}
+static mut CACHE: ReadCache = ReadCache {
+    entries: [Entry {
+        sector: 0,
+        length: 0,
+        bytes: [0; 4096],
+    }; CACHE_ENTRIES],
+    next: 0,
+    counters: minik_abi::BlockCacheInfo {
+        enabled: 0,
+        capacity_bytes: 0,
+        resident_bytes: 0,
+        entries: 0,
+        hits: 0,
+        misses: 0,
+        evictions: 0,
+        invalidations: 0,
+        device_reads: 0,
+        device_writes: 0,
+        device_flushes: 0,
+    },
+};
+
+pub fn invalidate() {
+    unsafe {
+        for entry in &mut CACHE.entries {
+            if entry.length != 0 {
+                CACHE.counters.invalidations += 1;
+                entry.length = 0;
+            }
+        }
+    }
+}
+
+pub fn cache_info() -> minik_abi::BlockCacheInfo {
+    unsafe {
+        let mut info = CACHE.counters;
+        info.enabled = u64::from(!cfg!(feature = "uncached"));
+        info.capacity_bytes = (CACHE_ENTRIES * 4096) as u64;
+        info.resident_bytes = core::mem::size_of::<ReadCache>() as u64;
+        info.entries = CACHE.entries.iter().filter(|e| e.length != 0).count() as u64;
+        info
+    }
+}
+
+fn validate(sector: u64, length: usize, write: bool) -> Result<(), i64> {
+    let (sectors, readonly) = info()?;
+    if length == 0
+        || length > 4096
+        || length % 512 != 0
+        || sector.checked_add((length / 512) as u64).ok_or(INVALID)? > sectors
+    {
+        return Err(INVALID);
+    }
+    if write && readonly {
+        return Err(READ_ONLY);
+    }
+    Ok(())
+}
+
 unsafe fn pci(slot: u8, function: u8, register: u8) -> u32 {
     outl(
         0xcf8,
@@ -42,6 +113,7 @@ unsafe fn pci(slot: u8, function: u8, register: u8) -> u32 {
 }
 
 pub fn init() -> Result<(), i64> {
+    invalidate();
     unsafe {
         let mut found = None;
         for slot in 0..32 {
@@ -142,7 +214,9 @@ unsafe fn descriptor(
 }
 
 async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
-    crate::jobs::bounded_step().await;
+    if kind != 4 {
+        validate(sector, bytes.len(), kind == 1)?;
+    }
     let (used_address, expected, started) = unsafe {
         let device = DEVICE.as_mut().ok_or(DISK_MISSING)?;
         if crate::irq::take(crate::irq::DISK) & 2 != 0 {
@@ -151,20 +225,6 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         }
         if device.failed {
             return Err(DISK_IO);
-        }
-        if kind != 4
-            && (bytes.is_empty()
-                || bytes.len() > 4096
-                || bytes.len() % 512 != 0
-                || sector
-                    .checked_add((bytes.len() / 512) as u64)
-                    .ok_or(INVALID)?
-                    > device.sectors)
-        {
-            return Err(INVALID);
-        }
-        if kind == 1 && device.readonly {
-            return Err(READ_ONLY);
         }
         let header = memory::direct(device.dma + HEADER);
         (header as *mut u32).write_volatile(kind);
@@ -205,6 +265,11 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
         (available.add(2) as *mut u16).write_volatile(device.available);
         fence(Ordering::SeqCst);
         outw(device.port + 16, 0);
+        match kind {
+            0 => CACHE.counters.device_reads += 1,
+            1 => CACHE.counters.device_writes += 1,
+            _ => CACHE.counters.device_flushes += 1,
+        }
         (
             device.dma + device.used_offset,
             device.used,
@@ -270,11 +335,79 @@ async fn request(kind: u32, sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
 }
 
 pub async fn read(sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
-    request(0, sector, bytes).await
+    crate::jobs::bounded_step().await;
+    if let Err(error) = validate(sector, bytes.len(), false) {
+        invalidate();
+        return Err(error);
+    }
+    if !cfg!(feature = "uncached") {
+        unsafe {
+            for entry in &CACHE.entries {
+                if entry.length != 0 && sector >= entry.sector {
+                    let offset = (sector - entry.sector).saturating_mul(512);
+                    if offset <= entry.length as u64
+                        && bytes.len() as u64 <= entry.length as u64 - offset
+                    {
+                        bytes.copy_from_slice(
+                            &entry.bytes[offset as usize..offset as usize + bytes.len()],
+                        );
+                        CACHE.counters.hits += 1;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    unsafe {
+        CACHE.counters.misses += 1;
+    }
+    if let Err(error) = request(0, sector, bytes).await {
+        invalidate();
+        return Err(error);
+    }
+    if !cfg!(feature = "uncached") {
+        unsafe {
+            let entry = &mut CACHE.entries[CACHE.next];
+            if entry.length != 0 {
+                CACHE.counters.evictions += 1;
+            }
+            entry.sector = sector;
+            entry.length = bytes.len();
+            entry.bytes[..bytes.len()].copy_from_slice(bytes);
+            CACHE.next = (CACHE.next + 1) % CACHE_ENTRIES;
+        }
+    }
+    Ok(())
 }
 pub async fn write(sector: u64, bytes: &mut [u8]) -> Result<(), i64> {
-    request(1, sector, bytes).await
+    crate::jobs::bounded_step().await;
+    unsafe {
+        let end = sector.saturating_add((bytes.len().saturating_add(511) / 512) as u64);
+        for entry in &mut CACHE.entries {
+            if entry.length != 0
+                && sector < entry.sector + (entry.length / 512) as u64
+                && entry.sector < end
+            {
+                entry.length = 0;
+                CACHE.counters.invalidations += 1;
+            }
+        }
+    }
+    if let Err(error) = validate(sector, bytes.len(), true) {
+        invalidate();
+        return Err(error);
+    }
+    let result = request(1, sector, bytes).await;
+    if result.is_err() {
+        invalidate();
+    }
+    result
 }
 pub async fn flush() -> Result<(), i64> {
-    request(4, 0, &mut []).await
+    crate::jobs::bounded_step().await;
+    let result = request(4, 0, &mut []).await;
+    if result.is_err() {
+        invalidate();
+    }
+    result
 }

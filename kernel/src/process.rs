@@ -945,6 +945,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 | RUNTIME_MEMORY_INFO
                 | DEVICE_IRQ_INFO
                 | STORAGE_INFO
+                | BLOCK_CACHE_INFO
                 | GROUP_INFO
                 | NETWORK_INFO
                 | NETWORK_CONFIG
@@ -1620,6 +1621,11 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         }
         STORAGE_INFO => {
             write_value(a, &crate::storage::info())?;
+            Ok(0)
+        }
+        BLOCK_CACHE_INFO => {
+            crate::access::admin()?;
+            write_value(a, &crate::block::cache_info())?;
             Ok(0)
         }
         STORAGE_FLUSH => {

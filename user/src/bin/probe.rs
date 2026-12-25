@@ -2,6 +2,8 @@
 #![no_main]
 use minik_user as os;
 os::entry!(main);
+#[path = "../benchprobe.rs"]
+mod bench_tests;
 #[path = "../controlprobe.rs"]
 mod control_tests;
 #[path = "../diskprobe.rs"]
@@ -43,6 +45,13 @@ fn main() -> i32 {
         .is_some_and(|mode| mode.starts_with("fpu"))
     {
         return fpu_tests::run(args);
+    }
+    if args
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|mode| mode.starts_with("bench-"))
+    {
+        return bench_tests::run(args);
     }
     if args
         .split_whitespace()

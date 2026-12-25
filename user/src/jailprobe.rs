@@ -428,6 +428,7 @@ pub fn run(args: &str) -> i32 {
         os::RUNTIME_CPU_INFO,
         os::RUNTIME_MEMORY_INFO,
         os::STORAGE_INFO,
+        os::BLOCK_CACHE_INFO,
         os::CONSOLE_OWNER,
         os::NETWORK_INFO,
         os::NETWORK_CONFIG,

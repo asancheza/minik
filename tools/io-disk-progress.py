@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import runpy
+import shutil
 import socket
 import struct
 import tempfile
@@ -48,12 +49,15 @@ class Monitor:
         self.socket.close()
 
 
-def run(cpus, timeout=False, event="pwritev"):
+def run(cpus, timeout=False, event="pwritev", initialized_image=None):
     provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
     with tempfile.TemporaryDirectory(prefix="io-disk-", dir=ROOT / "build") as directory:
         root = Path(directory)
         image = root / "data.img"
-        provision(image)
+        if initialized_image is None:
+            provision(image)
+        else:
+            shutil.copyfile(initialized_image, image)
         guest = Minik(cpus=cpus, network=False, disk=f"blkdebug::{image}", qmp=root / "qmp.sock")
         monitor = None
         try:

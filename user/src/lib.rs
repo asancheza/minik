@@ -353,6 +353,12 @@ pub fn ping(destination: [u8; 4], sequence: u16, timeout_ms: u64) -> Result<Ping
     Ok(reply)
 }
 
+pub fn block_cache_info() -> Result<BlockCacheInfo> {
+    let mut info = BlockCacheInfo::default();
+    result(unsafe { raw_syscall(BLOCK_CACHE_INFO, &mut info as *mut _ as u64, 0, 0, 0) })?;
+    Ok(info)
+}
+
 pub struct Socket {
     handle: u64,
 }

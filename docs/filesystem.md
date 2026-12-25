@@ -60,6 +60,11 @@ sectors total. Resident recovery buffers are bounded to 4KiB, not an image-sized
 allocation. File data checksums remain in each record; metadata checksum and
 generation remain in the header.
 
+The [bounded block read cache](performance.md) also covers undo/recovery reads.
+Every overlapping main/undo/control write invalidates its cached range before
+DMA, and every storage/device error clears all entries. It does not cache writes
+or replace any recovery validation or mandatory FLUSH.
+
 ## Undo and flush contract
 
 Each v4 mutation saves the durable pre-operation metadata, plus the sector-aligned

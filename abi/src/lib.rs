@@ -124,6 +124,23 @@ pub const BROKEN_PIPE: i64 = -25;
 pub const NO_FDS: i64 = -26;
 pub const STORAGE_INFO: u64 = 80;
 pub const STORAGE_FLUSH: u64 = 81;
+pub const BLOCK_CACHE_INFO: u64 = 82;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct BlockCacheInfo {
+    pub enabled: u64,
+    pub capacity_bytes: u64,
+    pub resident_bytes: u64,
+    pub entries: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub invalidations: u64,
+    pub device_reads: u64,
+    pub device_writes: u64,
+    pub device_flushes: u64,
+}
 pub const FILE_LIMIT: u64 = 112;
 pub const FD_LOCK: u64 = 113;
 pub const LOCK_UNLOCK: u64 = 0;

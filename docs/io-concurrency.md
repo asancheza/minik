@@ -60,8 +60,8 @@ streamed extents, and the original dirty-header/FLUSH, changed data/metadata/
 FLUSH, clean-header/FLUSH sequence. Only this domain retains references into
 its permanently allocated IMAGE across awaits; no other reader/writer enters
 until its lease is released. Storage diagnostics return the last completed
-outer-lease snapshot, never borrow an in-flight IMAGE. There is no new large
-extent cache. DMA requests copy submission metadata out of the device
+outer-lease snapshot, never borrow an in-flight IMAGE. The [bounded read cache](performance.md) adds sixteen FIFO block-read entries,
+not a large extent cache. DMA requests copy submission metadata out of the device
 reference, yield, and inspect completion in subsequent bounded polls. The
 single request order, status/ring/fence checks, mandatory FLUSH and permanent
 DMA quarantine/device failure after ambiguous timeout remain intact.
