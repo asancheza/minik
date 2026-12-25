@@ -12,6 +12,18 @@ diff --git a/src/jv.c b/src/jv.c
  #include "jv_thread.h"
 +#endif
  #ifdef WIN32
+@@ -476,8 +476,12 @@
+ }
+ #else
++#ifndef MINIK
+ #include <pthread.h>
++#endif
+ #endif
+ #else
++#ifndef MINIK
+ #include <pthread.h>
++#endif
+ #endif
 @@ -484,1 +484,24 @@
 +#ifdef MINIK
 +/* The Minik jq executable has one thread per address space, not POSIX TLS. */

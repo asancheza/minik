@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -85,6 +86,25 @@ class UpstreamAdaptation(unittest.TestCase):
             subprocess.run(["git", "apply", "--check", "--recount",
                             str(ROOT / "user/jq/minik.patch")],
                            cwd=output / source["root"], check=True)
+
+    def test_build_source_lists_match_upstream(self):
+        config = json.loads((ROOT / "user/jq/build.json").read_text())
+        manifest = json.loads((ROOT / "user/jq/sources.json").read_text())
+        for source in manifest["sources"]:
+            with tarfile.open(ROOT / "build/ports-jq/downloads" /
+                              source["url"].rsplit("/", 1)[1], "r:gz") as archive:
+                if source["name"] == "jq":
+                    text = archive.extractfile(source["root"] + "/Makefile.am").read().decode()
+                    section = text.split("LIBJQ_SRC =", 1)[1].split("\n\n", 1)[0]
+                    upstream = set(re.findall(r"(?:src|vendor)/[A-Za-z0-9_/]+\.c", section))
+                    upstream.remove("src/jv_dtoa_tsd.c")
+                    upstream.add("src/main.c")
+                    self.assertEqual(set(config["jq_sources"]), upstream)
+                else:
+                    text = archive.extractfile(source["root"] + "/src/Makefile.am").read().decode()
+                    section = text.split("libonig_la_SOURCES =", 1)[1].split("EXTRA_DIST", 1)[0]
+                    upstream = set(re.findall(r"\b[A-Za-z0-9_]+\.c\b", section))
+                    self.assertEqual(set(config["oniguruma_sources"]), upstream)
 
 
 if __name__ == "__main__":

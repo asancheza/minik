@@ -59,3 +59,9 @@ artifact that exceeds package limits needs a coordinated verified-streaming
 implementation; raising a constant or calling the build dependencies runtime
 programs is not a solution. Native acceptance and disk-only installation are
 pending the merged libc, argv/env shell startup and per-task FPU foundations.
+`tools/jq-native.py --iso <private-built-iso> --foundations-ready --cpus 1 2 4`
+is the explicit native acceptance harness. It creates private v4 fixtures and
+disks only, checks Unicode captures/backreferences, decimal/float behavior,
+argv/files/stdin/pipelines, exact reported exit statuses, malformed input,
+bounded OOM/frame recovery and durable redirected output after a read-only reboot.
+Do not supply the readiness flag until the coordinator permits heavy guests.

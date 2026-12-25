@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -20,7 +21,8 @@ spec.loader.exec_module(sources)
 
 
 def run(command, **kwargs):
-    return subprocess.run(command, check=True, cwd=ROOT, **kwargs)
+    kwargs.setdefault("cwd", ROOT)
+    return subprocess.run(command, check=True, **kwargs)
 
 
 def digest(path):
@@ -46,8 +48,6 @@ def build(args):
     run(["make", "-j2", "c-library", f"MINIK_CC={args.cc}", f"MINIK_AR={args.ar}"])
     symbols = set(run([args.nm, "--defined-only", str(library)],
                       capture_output=True, text=True).stdout.split())
-    if "getentropy" not in symbols:
-        raise ValueError("Minik libc prerequisite missing: getentropy (no fake hash entropy)")
     gcc_include = run([args.cc, "-print-file-name=include"],
                       capture_output=True, text=True).stdout.strip()
     flags = config["cflags"] + ["-Iuser/c/include", "-isystem", gcc_include]
@@ -56,8 +56,8 @@ def build(args):
         trees = {source["name"]: extract(source, work, output / "downloads")
                  for source in manifest["sources"]}
         jq, onig = trees["jq"], trees["oniguruma"]
-        run(["git", "apply", "--recount", "--directory=" + str(jq.relative_to(ROOT)),
-             str(ROOT / "user/jq/minik.patch")])
+        run(["git", "apply", "--recount", str(ROOT / "user/jq/minik.patch")],
+            cwd=jq, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(ROOT)})
         generated = work / "config"
         generated.mkdir()
         common = {
@@ -103,6 +103,8 @@ def build(args):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(compile_unit, zip(units, objects)))
+        if "getentropy" not in symbols:
+            raise ValueError("Minik libc prerequisite missing: getentropy (no fake hash entropy)")
         executable = work / "jq.debug"
         run([args.cc, *config["ldflags"], str(startup), *map(str, objects),
              str(library), "-lgcc", "-Wl,-Map," + str(output / "jq.map"),
