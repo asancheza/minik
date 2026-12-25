@@ -144,9 +144,9 @@ impl Task {
 static mut STACK_TOPS: [u64; MAX_TASKS] = [0; MAX_TASKS];
 
 pub fn init_stacks() {
-    for index in 0..MAX_TASKS {
-        unsafe { STACK_TOPS[index] = memory::kernel_stack(index + 4, KERNEL_STACK / PAGE_SIZE) };
-    }
+    let tops =
+        core::array::from_fn(|index| memory::kernel_stack(index + 4, KERNEL_STACK / PAGE_SIZE));
+    unsafe { STACK_TOPS = tops };
 }
 static mut PROCESSES: [Process; MAX_PROCESSES] = [const { Process::EMPTY }; MAX_PROCESSES];
 static mut TASKS: [Task; MAX_TASKS] = [const { Task::EMPTY }; MAX_TASKS];

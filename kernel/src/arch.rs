@@ -125,12 +125,10 @@ pub fn init() {
         if cpu == 0 {
             crate::io::outb(0x21, 0xff);
             crate::io::outb(0xa1, 0xff);
-            for owner in 0..crate::smp::MAX_CPUS {
-                for index in 0..2 {
-                    EMERGENCY[owner][index] =
-                        crate::memory::kernel_stack(36 + owner * 2 + index, 4);
-                }
-            }
+            let emergency = core::array::from_fn(|owner| {
+                core::array::from_fn(|index| crate::memory::kernel_stack(36 + owner * 2 + index, 4))
+            });
+            EMERGENCY = emergency;
         }
 
         let tss = ptr::addr_of_mut!(TSS[cpu].0) as *mut u8;

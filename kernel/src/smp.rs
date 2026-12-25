@@ -48,9 +48,10 @@ fn check_stack(index: usize) {
 
 pub fn report_stacks() {
     stop_others();
-    for index in 0..count() {
+    let tops = unsafe { STACKS };
+    for (index, top) in tops.into_iter().enumerate().take(count()) {
         check_stack(index);
-        let stack = unsafe { (STACKS[index] - STACK_SIZE as u64) as *const u8 };
+        let stack = (top - STACK_SIZE as u64) as *const u8;
         let unused = (256..STACK_SIZE)
             .find(|&offset| unsafe { stack.add(offset).read_volatile() != STACK_FILL })
             .unwrap_or(STACK_SIZE);
@@ -90,16 +91,18 @@ unsafe fn write(offset: usize, value: u32) {
 }
 
 pub fn init() {
-    for index in 0..MAX_CPUS {
+    let tops = core::array::from_fn(|index| {
+        let top = crate::memory::kernel_stack(index, STACK_SIZE / 4096);
         unsafe {
-            STACKS[index] = crate::memory::kernel_stack(index, STACK_SIZE / 4096);
-            let stack = (STACKS[index] - STACK_SIZE as u64) as *mut u8;
+            let stack = (top - STACK_SIZE as u64) as *mut u8;
             ptr::write_bytes(stack, STACK_FILL, STACK_SIZE);
             for word in 0..32 {
                 stack.cast::<u64>().add(word).write(STACK_CANARY);
             }
         }
-    }
+        top
+    });
+    unsafe { STACKS = tops };
     let topology = crate::boot::multiprocessors();
     assert!(
         (1..=MAX_CPUS as u64).contains(&topology.count),
