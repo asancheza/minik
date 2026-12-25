@@ -25,11 +25,30 @@ fn footprint() -> Result<(), i64> {
     Err(os::NO_PROCESS)
 }
 
+fn profile_memory(label: &str) -> Result<(), i64> {
+    footprint()?;
+    let mut info = os::MemoryInfo::default();
+    let result = unsafe { os::raw_syscall(os::MEMORY_INFO, &mut info as *mut _ as u64, 0, 0, 0) };
+    if result < 0 {
+        return Err(result);
+    }
+    os::println!("media: memory phase={label} free={}", info.free_pages);
+    Ok(())
+}
+
+#[derive(Default)]
+struct DisplayProfile {
+    packing_ticks: u64,
+    span_ticks: u64,
+    spans: u64,
+}
+
 fn present(
     display: &Display,
     frame: minik_apps::media::Frame<'_>,
     centered: bool,
     row: &mut [u32; 960],
+    mut profile: Option<&mut DisplayProfile>,
 ) -> Result<(), i64> {
     let scale = if centered {
         4.min(display.info.width / frame.width as u64)
@@ -81,18 +100,35 @@ fn present(
     for y in 0..frame.height as usize {
         for start in (0..width).step_by(chunk) {
             let count = chunk.min(width - start);
+            let packing_start = if profile.is_some() {
+                minik_apps::media::profile_ticks()
+            } else {
+                0
+            };
             for (x, pixel) in row[..count].iter_mut().enumerate() {
                 let at = y * frame.stride + ((start + x) / scale as usize) * 3;
                 *pixel = (frame.rgb[at] as u32) << 16
                     | (frame.rgb[at + 1] as u32) << 8
                     | frame.rgb[at + 2] as u32;
             }
+            if let Some(profile) = profile.as_deref_mut() {
+                profile.packing_ticks += minik_apps::media::profile_ticks() - packing_start;
+            }
             for repeat in 0..scale {
+                let span_start = if profile.is_some() {
+                    minik_apps::media::profile_ticks()
+                } else {
+                    0
+                };
                 display.span(
                     left + start as u64,
                     top + y as u64 * scale + repeat,
                     &row[..count],
                 )?;
+                if let Some(profile) = profile.as_deref_mut() {
+                    profile.span_ticks += minik_apps::media::profile_ticks() - span_start;
+                    profile.spans += 1;
+                }
             }
         }
     }
@@ -106,8 +142,16 @@ fn run() -> Result<(), i64> {
     let looping = args.split_whitespace().any(|arg| arg == "--loop");
     let adaptive = args.split_whitespace().any(|arg| arg == "--hls");
     let centered = args.split_whitespace().any(|arg| arg == "--scale4");
+    let profiling = args.split_whitespace().any(|arg| arg == "--profile");
+    let headless = args.split_whitespace().any(|arg| arg == "--headless");
+    if headless && !profiling {
+        return Err(os::INVALID);
+    }
     // Private opt-in media proof, not a change to the kernel's default quota.
     os::memory::limit(2048)?;
+    if profiling {
+        profile_memory("before_load")?;
+    }
     let mut stream = if adaptive {
         Some(native::Hls::open(source).map_err(|error| {
             os::eprintln!("media HLS open: {error:?}");
@@ -143,8 +187,27 @@ fn run() -> Result<(), i64> {
     } else {
         None
     };
-    let display = Display::acquire()?;
+    let display = if headless {
+        None
+    } else {
+        Some(Display::acquire()?)
+    };
     let mut row = [0u32; 960];
+    let mut display_ticks = 0u64;
+    let mut display_profile = DisplayProfile::default();
+    let mut display_calls = 0u64;
+    let mut max_tick_ms = 0u64;
+    let mut max_display_ms = 0u64;
+    if profiling {
+        profile_memory("paused_loaded")?;
+        let start_ms = os::monotonic_ms()?;
+        let start_ticks = minik_apps::media::profile_ticks();
+        os::thread::sleep_ms(250)?;
+        let elapsed_ms = os::monotonic_ms()? - start_ms;
+        let elapsed_ticks = minik_apps::media::profile_ticks() - start_ticks;
+        os::println!("media: calibration ticks={elapsed_ticks} ms={elapsed_ms}");
+        player.begin_profile().map_err(|_| os::INVALID)?;
+    }
     let now = os::monotonic_ms()?;
     player.play(now).map_err(|_| os::INVALID)?;
     os::println!("media: ready pages={OWNED_PAGES} audio=unsupported");
@@ -156,7 +219,12 @@ fn run() -> Result<(), i64> {
     let mut paused = false;
     loop {
         let now = os::monotonic_ms()?;
-        if let Some(event) = display.input()? {
+        let event = if let Some(display) = &display {
+            display.input()?
+        } else {
+            None
+        };
+        if let Some(event) = event {
             if event.kind == 1 && event.key & 128 == 0 {
                 match event.key {
                     1 => break,
@@ -178,12 +246,36 @@ fn run() -> Result<(), i64> {
                 }
             }
         }
-        if player.tick(now).map_err(|error| {
+        let tick_start = if profiling { os::monotonic_ms()? } else { 0 };
+        let changed = player.tick(now).map_err(|error| {
             os::eprintln!("media decode: {error:?}");
             os::INVALID
-        })? {
-            let frame = player.frame().ok_or(os::INVALID)?;
-            present(&display, frame, centered, &mut row)?;
+        })?;
+        if profiling {
+            max_tick_ms = max_tick_ms.max(os::monotonic_ms()? - tick_start);
+        }
+        if changed {
+            if let Some(display) = &display {
+                let frame = player.frame().ok_or(os::INVALID)?;
+                let start_ms = if profiling { os::monotonic_ms()? } else { 0 };
+                let start_ticks = if profiling {
+                    minik_apps::media::profile_ticks()
+                } else {
+                    0
+                };
+                present(
+                    display,
+                    frame,
+                    centered,
+                    &mut row,
+                    profiling.then_some(&mut display_profile),
+                )?;
+                if profiling {
+                    display_ticks += minik_apps::media::profile_ticks() - start_ticks;
+                    display_calls += 1;
+                    max_display_ms = max_display_ms.max(os::monotonic_ms()? - start_ms);
+                }
+            }
         }
         if player.state() == State::Ended {
             os::println!(
@@ -192,6 +284,26 @@ fn run() -> Result<(), i64> {
                 player.current_time_ms(),
                 player.stats()
             );
+            if profiling {
+                os::println!(
+                    "media: profile {:?}",
+                    player.profile().map_err(|_| os::INVALID)?
+                );
+                os::println!("media: display ticks={display_ticks} calls={display_calls} max_ms={max_display_ms} tick_max_ms={max_tick_ms}");
+                os::println!(
+                    "media: rows packing_ticks={} span_ticks={} spans={}",
+                    display_profile.packing_ticks,
+                    display_profile.span_ticks,
+                    display_profile.spans
+                );
+                profile_memory("played_end")?;
+                drop(display);
+                drop(queued);
+                drop(player);
+                drop(stream);
+                profile_memory("closed")?;
+                return Ok(());
+            }
             if let Some(stream) = &mut stream {
                 if let Some(next) = queued.take() {
                     player = next;

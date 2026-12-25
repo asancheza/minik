@@ -31,6 +31,7 @@ pub enum Error {
     Clock,
     Network,
     System(i64),
+    ProfileDisabled,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -54,6 +55,27 @@ pub struct Frame<'a> {
     pub stride: usize,
 }
 
+/// Opt-in native guest TSC intervals, including preemption; not physical CPU cycles.
+#[cfg(target_os = "none")]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Profile {
+    pub decode_ticks: u64,
+    pub rgb_ticks: u64,
+    pub decoded: u64,
+    pub converted: u64,
+    pub copy_ticks: u64,
+    pub copied: u64,
+}
+#[cfg(target_os = "none")]
+pub fn profile_ticks() -> u64 {
+    let (low, high): (u32, u32);
+    unsafe {
+        core::arch::asm!("lfence", "rdtsc", out("eax") low, out("edx") high,
+            options(nostack, preserves_flags));
+    }
+    (high as u64) << 32 | low as u64
+}
+
 unsafe extern "C" {
     fn minik_media_open(
         arena: *mut u8,
@@ -66,6 +88,8 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn minik_media_next(handle: *mut c_void, rgb: *mut u8, capacity: usize, time: *mut f64) -> i32;
     fn minik_media_rewind(handle: *mut c_void);
+    #[cfg(target_os = "none")]
+    fn minik_media_profile(handle: *mut c_void, values: *mut u64, reset: i32);
 }
 static DECODER_LOCK: AtomicBool = AtomicBool::new(false);
 struct Guard;
@@ -143,6 +167,12 @@ pub struct Player {
     has_frame: bool,
     pending: bool,
     pending_ms: u64,
+    #[cfg(target_os = "none")]
+    profiling: bool,
+    #[cfg(target_os = "none")]
+    copy_ticks: u64,
+    #[cfg(target_os = "none")]
+    copied: u64,
 }
 impl Player {
     /// Copies and demultiplexes a complete short PS or TS clip, or an elementary stream.
@@ -193,6 +223,39 @@ impl Player {
             has_frame: false,
             pending: false,
             pending_ms: 0,
+            #[cfg(target_os = "none")]
+            profiling: false,
+            #[cfg(target_os = "none")]
+            copy_ticks: 0,
+            #[cfg(target_os = "none")]
+            copied: 0,
+        })
+    }
+    #[cfg(target_os = "none")]
+    pub fn begin_profile(&mut self) -> Result<(), Error> {
+        let _guard = Guard::enter()?;
+        let mut values = [0u64; 4];
+        unsafe { minik_media_profile(self.decoder.as_ptr(), values.as_mut_ptr(), 1) };
+        self.profiling = true;
+        self.copy_ticks = 0;
+        self.copied = 0;
+        Ok(())
+    }
+    #[cfg(target_os = "none")]
+    pub fn profile(&self) -> Result<Profile, Error> {
+        if !self.profiling {
+            return Err(Error::ProfileDisabled);
+        }
+        let _guard = Guard::enter()?;
+        let mut values = [0u64; 4];
+        unsafe { minik_media_profile(self.decoder.as_ptr(), values.as_mut_ptr(), 0) };
+        Ok(Profile {
+            decode_ticks: values[0],
+            rgb_ticks: values[1],
+            decoded: values[2],
+            converted: values[3],
+            copy_ticks: self.copy_ticks,
+            copied: self.copied,
         })
     }
     pub fn state(&self) -> State {
@@ -322,12 +385,19 @@ impl Player {
                 self.stats.dropped += 1;
             }
             self.current_ms = self.pending_ms;
+            #[cfg(target_os = "none")]
+            let copy_start = if self.profiling { profile_ticks() } else { 0 };
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     self.memory.pointer(INPUT_LIMIT + ARENA_SIZE),
                     self.memory.pointer(INPUT_LIMIT + ARENA_SIZE + RGB_SIZE),
                     self.width as usize * self.height as usize * 3,
                 );
+            }
+            #[cfg(target_os = "none")]
+            if self.profiling {
+                self.copy_ticks += profile_ticks() - copy_start;
+                self.copied += 1;
             }
             self.pending = false;
             self.has_frame = true;

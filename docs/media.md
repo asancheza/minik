@@ -129,3 +129,34 @@ run on parent-authorized NASA/JSC ISS footage, including the textured
 native proof accepts `--clip`, `--reference`, `--width`, `--height` and
 `--scale4` for the same footage. The authorized assets and disposable private
 proof images/disks are not committed.
+
+## Native performance measurements
+
+The optional native `Player::begin_profile()` / `profile()` API measures MPEG
+decode and YUV-to-RGB work separately from `tick()`'s displayed-frame copies.
+Profiling is disabled by default; reading a profile before starting it returns
+`ProfileDisabled`. Counters use fenced guest TSC intervals, include preemption,
+and are **not physical CPU-cycle or GPU-acceleration measurements**.
+
+`mediaprobe /data/earth.mpg --profile` additionally records RGB row packing,
+scanline submission, maximum tick/presentation delays, and exact owned/free
+pages before load, while paused, after playback and after closing. Add
+`--headless` for real-clock codec-only playback without acquiring Display,
+or `--scale4` for the centered CPU presentation. No synthetic playback clock
+or host decoder is used. `tools/media-profile.py --iso /baseline.iso
+--clip /work/build/media-scenic/earth-views.mpg --fast-clip /fast.mpg
+--cpus 4 --evidence /work/build/NEW-PROFILE` stages private footage/binary/notice
+and compares codec-only, 1x and 4x paths on the same guest (also run with 2).
+
+For the authorized 200-frame, 25-fps Earth Views clip, a quieter-host 4-CPU
+measurement presented every frame codec-only, but only 31 at 4x: decode
+approximately 615 ms, RGB conversion 246 ms and frame copies 25 ms total,
+versus 7297 ms of display work. Scanline submission accounted for 7072 ms
+of that display total, compared with 133 ms of row packing. These are
+calibrated guest-TSC elapsed estimates, not a promised playback rate.
+The dominant cost is synchronous scaled presentation, not the decoder or
+RAM. No speculative catch-up/codec rewrite was made from these results.
+Owned pages rose from 251 before loading to 388 paused and 541 after
+playback, then returned to 251 on close; whole-process exit restored the
+exact 28334-page free baseline. Compare changes under the same host load;
+pausing other VMs is not evidence of a code optimization.
