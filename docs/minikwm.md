@@ -568,6 +568,54 @@ active QEMU GL does not provide a CPU screendump, so it does not fake a GPU
 screenshot. The post-close CPU screenshot is real. Historical pre-client
 snapshot/polish harnesses below are not evidence for these new app interfaces.
 
+## Actual CPU framebuffer resolution
+
+An opt-in `make image FRAMEBUFFER=2560x1600` adds the published Limine v8
+`resolution: 2560x1600x32` entry option plus a separate 1280x800 CPU fallback
+boot entry. `FRAMEBUFFER=1280x800` requests that mode directly; an empty value
+preserves the original boot configuration. Only these two values are
+accepted. Limine automatically chooses another available mode if a requested
+mode is unavailable. No boot-protocol structure or display ABI was changed.
+
+Use separate `ISO` and `ISO_ROOT` paths in the existing private build
+container, for example:
+
+```sh
+make image FRAMEBUFFER=2560x1600 \
+  ISO=build/cpu-hidpi.iso ISO_ROOT=build/cpu-hidpi-iso
+python3 tools/minikwm.py --iso build/cpu-hidpi.iso \
+  --out target/x86_64-unknown-none/release --cpus 2 \
+  --resolution 2560x1600 --vga-ram 32
+```
+
+The proof requires the **actual Limine framebuffer and native WM dimensions**,
+then compares real QEMU pixels and exercises real PS/2 focus/drag/keyboard
+input, page staging, ownership/error cleanup and FPU/IRQ isolation. The
+optional `--vga-ram` provisions only this disposable standard-VGA test
+device; guest RAM remains 128 MiB and all default process limits remain
+unchanged. Default proof invocation retains the original QEMU device setup.
+
+Both 2- and 4-CPU software-QEMU proofs passed at actual 2560x1600, initial
+cursor 1280,800 and complete free-page restoration (28293/28261).
+Explicitly selecting the same ISO's second boot entry also passed the full
+proof at 1280x800 on 2 and 4 CPUs (28292/28260 free pages restored). Artifacts:
+`build/gpu/cpu-hidpi-proof-2/native-644ru3_z`,
+`cpu-hidpi-proof-4/native-7lu38q8u`,
+`cpu-fallback-proof-2/native-aurdwc4z`, and
+`cpu-fallback-proof-4/native-lgfizj9j`.
+`build/gpu/cpu-hidpi-make.iso` contains the byte-identical tested kernel and
+boot configuration; `cpu-fallback-8893445.iso` selects the fallback entry.
+
+This proves genuine CPU framebuffer resolution, **not scale2 typography,
+native UTM high-resolution presentation or physical GPU acceleration**.
+The current stopped C309 UTM guest was not changed. UTM's green fullscreen
+button can enlarge its resizable host window, but aspect-fit viewport scaling
+of the existing 1280x800 guest does not create a 2560x1600 framebuffer or
+HiDPI fonts. A later verified native bundle must combine its own frontend's
+logical/physical scale contract with the requested mode and adequate VGA
+memory; do not replace the first functional all-app release with an
+unverified high-resolution image.
+
 ## Isolated build and historical native proof
 
 Use the existing ARM-native `minik-storage-dev` image. From this checkout only:
