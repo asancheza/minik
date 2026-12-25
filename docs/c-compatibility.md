@@ -2,8 +2,9 @@
 
 `user/c` is an original MIT-licensed, freestanding **single-threaded** C
 library for Minik x86_64 LP64, with selected pinned MIT-licensed math code,
-not Linux libc, a full POSIX implementation or
-a new kernel ABI. It uses the existing `int 0x80` native IDs and layouts.
+not Linux libc, a full POSIX implementation or a replacement kernel ABI.
+It uses the existing `int 0x80` mechanism and layouts, with additive native
+descriptor resize/sync and self-PID operations (232–234).
 The compiler is hosted on the development machine; the resulting executable
 runs in Minik. Selected genuine sbase tools are included; no nano, jq,
 rustc or Go port is claimed by this foundation.
@@ -55,9 +56,10 @@ preserves the original exact C compatibility tests. New `c-program` and selected
 upstream tools use the structured startup; `C_STARTUP` selects an explicit
 startup object when required.
 
-The additive Rust argv/environment API does not change this original C startup
-contract. C native spawns inherit the kernel's bounded environment snapshot, but
-this C library still provides no `environ`/`getenv` or structured-spawn wrapper.
+The additive argv/environment API preserves the explicit legacy C startup
+contract. C native spawns inherit the kernel's bounded environment snapshot;
+`environ`/`getenv` expose that snapshot without a POSIX initial-stack contract.
+Raw-command spawn wrappers remain available; no fork/exec semantics are implied.
 Console FD reads remain raw by default; explicitly selecting `terminal cooked`
 in the launching shell adds bounded line input/EOF and native foreground
 cancellation without inventing POSIX termios, PTYs or signal delivery.
@@ -159,7 +161,7 @@ use native SSE2's correctly-rounded operation. Provenance and exact adaptations
 are recorded in `user/c/upstream/musl-math/MINIK.md`; no other musl libc surface
 is used. Twelve fixed exact-result cases cover adjacent inputs around sqrt(9),
 near-one large powers, large and subnormal inputs/results in both the host-x86
-suite and prepared native guest tests. They are not a universal rounding claim.
+suite and the native foundation guest. They are not a universal rounding claim.
 Do not assume programs written for a general POSIX libc can be recompiled
 unchanged against this surface.
 
@@ -179,8 +181,7 @@ allocation alignment, splitting/coalescing/reuse, realloc preservation on OOM,
 overflow, short I/O, EOF/error/pushback, formatting/truncation and conversions.
 It also executes the real selected upstream code for UTF-8 wc, numeric/reverse/
 key/unique/check/output-file sort and missing-file failures.
-These tests are not native-kernel or guest evidence. Guest execution of new
-SSE2 C builds is deferred until the merged per-task FPU foundation is ready.
+These host tests alone are not native-kernel or guest evidence.
 The optional host-only x86-64 execution mode also tests the actual x87/SSE2 math
 implementation under qemu-user (included in the toolchain manifest):
 
@@ -192,6 +193,21 @@ HOST_CC=x86_64-linux-gnu-gcc HOST_OBJCOPY=x86_64-linux-gnu-objcopy \
 
 This mode links the explicitly renamed **test-only shim** against host Linux
 libc; guest `c-library`/`c-tools` builds never do so.
+
+`tools/c-foundation.py --cpus 1` passed on source revision
+`85e00d4eff8424b4e4e8f561b37b2e5603b76d21` with the merged argv/environment and
+per-task FPU foundations, using only serialized private 128 MiB v4 disks.
+It checked native allocation/stdio/environment, twelve exact pow cases,
+resize/sync, actual PID/entropy, reverse exit handlers, packed argv, original C
+checks/legacy quotes/copy, genuine wc/sort UTF/options/pipes/files/OOM and frame
+recovery. A read-only reboot checked rejection and byte-identical disk contents.
+The initializer/writable/readonly first prompts took 3.03/1.29/1.46 seconds;
+writable checks took 27.76 seconds. Only first-prompt host waits allowed
+120 seconds; all were below the ordinary 30 seconds, and action/device/
+retirement deadlines were unchanged.
+This is not CPU2/4 or full DAC/jail/quota/failed-or-late-DMA certification;
+additional dup/shared-offset resize cases and broader regression drivers remain
+unperformed on this combined revision.
 
 `tools/c-compat.py` checks linked ELFs for unresolved symbols, absence of
 dynamic/interpreter segments and the three non-WX LOAD segments. It executes
