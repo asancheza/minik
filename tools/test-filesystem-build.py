@@ -28,19 +28,23 @@ def main():
     before = snapshot()
     with tempfile.TemporaryDirectory(prefix="filesystem-build-", dir=ROOT / "build") as temporary:
         directory = Path(temporary)
-        for iso, iso_root in (
-            ("build/minik.iso", str(directory / "iso-root")),
-            (str(directory / "private.iso"), "build/iso"),
-            ("./build/minik.iso", str(directory / "iso-root")),
-            (str(directory / "private.iso"), str(ROOT / "build/iso")),
+        for overrides, message in (
+            ({"MINIK_FS_CRASH_PHASE": "main-dirty"}, b"Filesystem crash tests require a separate ISO and ISO_ROOT"),
+            ({"KERNEL_FEATURES": "guard-fault"}, b"Guard fault harness requires a separate ISO and ISO_ROOT"),
         ):
-            result = subprocess.run(
-                ["make", "image", f"ISO={iso}", f"ISO_ROOT={iso_root}"],
-                cwd=ROOT, env=dict(os.environ, MINIK_FS_CRASH_PHASE="main-dirty"),
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15,
-            )
-            assert result.returncode != 0, "crash build accepted default output"
-            assert b"Filesystem crash tests require a separate ISO and ISO_ROOT" in result.stdout, result.stdout
+            for iso, iso_root in (
+                ("build/minik.iso", str(directory / "iso-root")),
+                (str(directory / "private.iso"), "build/iso"),
+                ("./build/minik.iso", str(directory / "iso-root")),
+                (str(directory / "private.iso"), str(ROOT / "build/iso")),
+            ):
+                result = subprocess.run(
+                    ["make", "image", f"ISO={iso}", f"ISO_ROOT={iso_root}"],
+                    cwd=ROOT, env=dict(os.environ, **overrides),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15,
+                )
+                assert result.returncode != 0, "fault build accepted default output"
+                assert message in result.stdout, result.stdout
         assert snapshot() == before, "guard changed default build artifacts"
         diagnostics = io.StringIO()
         failure = subprocess.CalledProcessError(73, ["make", "image"])

@@ -27,12 +27,13 @@
       <h1 id="hero-title">Small kernel.<br><span>Real foundations.</span></h1>
       <p class="hero-copy">An operating system, built to be understood.<br>A Rust kernel, isolated processes, your own shell.<br>From a bootable image to a real packet on the wire.</p>
       <div class="hero-actions"><a class="button primary" href="#start">Boot Minik <span aria-hidden="true">→</span></a><a class="text-link" href="guide.html">Explore the architecture <span aria-hidden="true">↗</span></a></div>
-      <div class="hero-meta"><span>Rust / no_std</span><span>x86_64 / SMP</span><span>64 system calls</span><span>Zero external Rust crates</span></div>
+      <div class="hero-meta"><span>Rust / no_std</span><span>x86_64 / SMP</span><span>79 system calls</span><span>Zero external Rust crates</span></div>
       <figure class="console">
         <div class="console-bar"><div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div><span>minik / serial console</span><span class="console-tag">QEMU</span></div>
         <div class="console-tabs" role="tablist" aria-label="Recorded terminal output">
           <button role="tab" id="tab-boot" aria-controls="panel-boot" aria-selected="true" tabindex="0">Boot</button>
           <button role="tab" id="tab-smp" aria-controls="panel-smp" aria-selected="false" tabindex="-1">SMP &amp; I/O</button>
+          <button role="tab" id="tab-foundations" aria-controls="panel-foundations" aria-selected="false" tabindex="-1">Tools &amp; recovery</button>
           <button role="tab" id="tab-processes" aria-controls="panel-processes" aria-selected="false" tabindex="-1">Processes</button>
           <button role="tab" id="tab-shell" aria-controls="panel-shell" aria-selected="false" tabindex="-1">Shell &amp; pipes</button>
           <button role="tab" id="tab-disk" aria-controls="panel-disk" aria-selected="false" tabindex="-1">Persistent disk</button>
@@ -91,6 +92,57 @@ PASS: CPUs=4 4 disk jobs, real pwritev suspension; independent progress 0.002s; 
 PASS: CPUs=4 4 disk jobs, real flush_to_disk suspension; independent progress 0.002s; ordered exact completion
 PASS: CPUs=4 4 disk jobs, real pwritev suspension; independent progress 0.002s; timeout, slot reuse and late DMA quarantined</code></pre>
             <p class="console-note">Bounded polls still share a global kernel gate. Sibling syscalls queue behind one active operation per process; disk transactions serialize. Public 0.1.0 packages remain unchanged and were installed over production HTTPS, then reused after reboot from two to four CPUs. No NUMA, hotplug or fully preemptible-kernel claim.</p>
+          </div>
+          <div id="panel-foundations" role="tabpanel" aria-labelledby="tab-foundations" tabindex="0" hidden>
+            <p class="console-note">New native shell commands in a real two-core, 128 MiB guest. Background cancellation returns native exit 137; this is not a POSIX signal or PTY. <a href="guide.html#terminal-foundations">All ten foundations and limits →</a></p>
+            <pre><code><span class="prompt">minik&gt;</span> cd /tmp
+<span class="prompt">minik&gt;</span> pwd
+/tmp
+<span class="prompt">minik&gt;</span> set MESSAGE=native
+<span class="prompt">minik&gt;</span> echo ${MESSAGE} | cat
+native
+<span class="prompt">minik&gt;</span> cat &amp;
+[1] 5
+<span class="prompt">minik&gt;</span> jobs
+[1] running 5 cat
+<span class="prompt">minik&gt;</span> kill %1
+
+[1] done 137 cat
+sh: exit status 137
+<span class="prompt">minik&gt;</span> jobs
+[1] done 137 cat
+<span class="prompt">minik&gt;</span> echo foreground | cat
+foreground</code></pre>
+            <p class="console-note">Actual cumulative boundary counters, not percentages or device benchmarks. Values and PIDs vary by run.</p>
+            <pre><code><span class="prompt">minik&gt;</span> top
+Cumulative boundary intervals, not calibrated utilization or device latency.
+frames total=29164 free=28710 process-owned=93 (includes page tables)
+cpu=0 user-us=7304 attributed-kernel-us=14884 sample-us=47156
+cpu=1 user-us=0 attributed-kernel-us=0 sample-us=47817
+PID user-us kernel-us frames wait-us io-count io-total-us io-max-us name
+1 393 4740 26 0 1 684 684 init
+2 5167 9013 39 0 252 3588 217 sh
+8 780 2892 28 0 63 1681 580 top</code></pre>
+            <p class="console-note">Opt-in DHCP on QEMU's virtual network, with no live sockets. Renewal is explicit, not automatic.</p>
+            <pre><code><span class="prompt">minik&gt;</span> ip dhcp
+eth0: RTL8139 mtu 1500
+  ether 52:54:00:12:34:56
+  inet 10.0.2.15/24 netmask 255.255.255.0
+  gateway 10.0.2.2
+  dns 10.0.2.3
+  configuration=bound server=10.0.2.2 renew=43200057 rebind=75600057 expires=86400057 error=0
+  RX packets=2 TX packets=2 dropped=0
+<span class="prompt">minik&gt;</span> ip sockets --all
+PID HANDLE PROTO LOCAL PEER STATE RX UDPQ UNACK ERROR</code></pre>
+            <p class="console-note">Host-side checks of actual native guests and private disposable v4 disks; these lines are not commands executed by Minik.</p>
+            <pre><code><span class="prompt">$</span> python3 tools/filesystem-crash.py
+Filesystem crash recovery: 94 v4 SIGKILL cuts plus v3 negative control, exact rollback, interrupted recovery, invalid/read-only undo OK
+<span class="prompt">$</span> python3 tools/pkg-lifecycle.py
+PASS: signed exact deps, installed reverse-deps, native upgrade/remove/reboot, 23 real package/catalog phase cuts, offline recovery, maximum 16-node graph, quota/DAC/full/RO/legacy/I/O
+<span class="prompt">$</span> python3 tools/c-compat.py --cpus 1 2 4
+PASS C compatibility: CPUs=1, 128MiB, static ELF, repeated exact-frame recovery, native ABI, v4 persistence/read-only, raw argv and explicit errors
+PASS C compatibility: CPUs=2, 128MiB, static ELF, repeated exact-frame recovery, native ABI, v4 persistence/read-only, raw argv and explicit errors
+PASS C compatibility: CPUs=4, 128MiB, static ELF, repeated exact-frame recovery, native ABI, v4 persistence/read-only, raw argv and explicit errors</code></pre>
           </div>
           <div id="panel-processes" role="tabpanel" aria-labelledby="tab-processes" tabindex="0" hidden>
             <p class="console-note">Isolated processes, 100 Hz user preemption, and shared-memory native threads. <a href="guide.html#processes">Meet the scheduler →</a></p>
@@ -386,9 +438,9 @@ Native Connect4 | 7x6 board | 80x24 minimum</code></pre>
       <div class="feature-grid">
         <article class="feature"><div class="feature-icon" aria-hidden="true">01</div><h3>Memory, mapped.</h3><p>Physical page allocation and per-process page tables. Supervisor-only kernel memory, read-only user code, and non-executable data.</p><a href="guide.html#memory">Explore memory <span aria-hidden="true">→</span></a></article>
         <article class="feature"><div class="feature-icon" aria-hidden="true">02</div><h3>Real cores. Real processes.</h3><p>Parallel ring-3 tasks on 1, 2 or 4 CPUs. Network and disk waits yield to other processes, with owned buffers and safe teardown.</p><a href="guide.html#smp">Meet the multicore scheduler <span aria-hidden="true">→</span></a></article>
-        <article class="feature"><div class="feature-icon" aria-hidden="true">03</div><h3>Your shell. Your commands.</h3><p>Independent ELF programs, from our Rust commands to real MicroPython. Run a Python REPL, import guest .py modules/packages, or write your own user-space command.</p><a href="guide.html#python">Try Python inside Minik <span aria-hidden="true">→</span></a></article>
-        <article class="feature"><div class="feature-icon" aria-hidden="true">04</div><h3>RAM and persistent files.</h3><p>Embedded executables and ephemeral RAMFS, plus our own MinikFS at /data through a real virtio block driver. Reboot and read the same bytes.</p><a href="guide.html#filesystem">Understand storage <span aria-hidden="true">→</span></a></article>
-        <article class="feature"><div class="feature-icon" aria-hidden="true">05</div><h3>Packets, not pretend.</h3><p>Our RTL8139 driver and IPv4 stack, UDP sockets, bounded TCP client/server streams, and DNS. Resolve a hostname, send real ICMP packets, or accept a TCP connection.</p><a href="guide.html#networking">Follow a packet <span aria-hidden="true">→</span></a></article>
+        <article class="feature"><div class="feature-icon" aria-hidden="true">03</div><h3>Your shell. Your commands.</h3><p>History, completion, variables, scripts and real background pipelines. Native cancellation, foreground console transfer, MicroPython and a bounded static-C library.</p><a href="guide.html#terminal-foundations">Explore the terminal foundations <span aria-hidden="true">→</span></a></article>
+        <article class="feature"><div class="feature-icon" aria-hidden="true">04</div><h3>RAM and recoverable files.</h3><p>Ephemeral RAMFS and MinikFS at /data. Explicit v4 adds atomic rename, unlink and bounded crash rollback; older images are never upgraded automatically.</p><a href="guide.html#filesystem">Understand storage <span aria-hidden="true">→</span></a></article>
+        <article class="feature"><div class="feature-icon" aria-hidden="true">05</div><h3>Packets, not pretend.</h3><p>RTL8139, IPv4, UDP/TCP and DNS, now with opt-in DHCP, manual lease renewal and owned socket diagnostics. Verified HTTP/HTTPS downloads share the existing client.</p><a href="guide.html#networking">Follow a packet <span aria-hidden="true">→</span></a></article>
         <article class="feature"><div class="feature-icon" aria-hidden="true">06</div><h3>Small enough to follow.</h3><p>Verified stripped copies keep debug symbols out of the boot image while retaining debug originals. Optional native apps stay on disk, not embedded in the kernel.</p><a href="guide.html#packages">Install signed applications <span aria-hidden="true">→</span></a></article>
       </div>
     </section>
@@ -421,10 +473,11 @@ ping 10.0.2.2 3</code></pre></div>
     <section id="status" class="section wrap" aria-labelledby="status-title">
       <div class="section-heading"><div><p class="eyebrow">04 / A work in progress, on purpose</p><h2 id="status-title">Know what's here.<br>And what isn't.</h2></div><p>This is an educational prototype, not a Linux replacement or a sandbox for untrusted code. The interesting part is understanding each layer as we build it.</p></div>
       <div class="status-grid"><article class="status-card"><span class="status-label"><span class="live-dot" aria-hidden="true"></span>Working now</span><h3>A bootable, usable foundation.</h3><ul><li>x86_64 kernel and isolated user programs</li><li>Page allocation, process lifecycle, and RAMFS</li><li>100 Hz user preemption, threads, and synchronization</li><li>Numeric identities and enforced filesystem permissions</li><li>Hierarchical physical-memory, task and CPU quotas</li><li>Persistent MinikFS v3 files up to 2 MiB, ownership and modes</li><li>Native executable loading directly from disk</li><li>Verified HTTPS packages with a pinned signed catalog</li><li>11 optional apps: editor, calculator, pager, monitor, HTTP server, JSON, notes, Markdown and games</li><li>Init, shell, Rust commands, and MicroPython source packages</li><li>Descriptors, blocking pipes, and redirections</li><li>ARP, IPv4/ICMP, UDP, TCP clients/servers, and DNS</li><li>Interactive verified HTTPS browsing and an ANSI explorer</li><li>Separate Snake, Minesweeper and two-player Connect4</li><li>Streaming wc, head, tail, literal grep, and free</li></ul></article>
-        <article class="status-card"><span class="status-label planned">Planned / not implemented</span><h3>The next layers.</h3><ul><li>Minik jails and namespace isolation</li><li>Python package expansion and a bounded static-C POSIX subset</li><li>Package upgrades, removal and dependency resolution</li><li>DHCP and IPv6</li><li>NUMA-aware allocation, CPU affinity and hotplug</li><li>Longer-term fork/exec and a fully preemptible kernel</li></ul></article></div>
+        <article class="status-card"><span class="status-label planned">Not implemented</span><h3>Still not Linux.</h3><ul><li>Full POSIX/libc, dynamic linking or Linux binaries</li><li>Fork/exec, POSIX signals, PTYs and stop/resume jobs</li><li>IPv6, automatic DHCP renewal and network namespaces</li><li>NUMA-aware allocation, CPU affinity and hotplug</li><li>FPU/SIMD context, USB and general hardware support</li><li>Production security isolation or a fully preemptible kernel</li></ul></article></div>
+      <p class="section-note"><strong>New terminal foundations:</strong> history/completion, bounded variables/scripts, cwd, four background jobs, <code>fg</code>/<code>kill</code>, seven disk-only file tools, signed exact package dependencies with upgrade/remove/offline recovery, opt-in DHCP, cumulative <code>top</code> diagnostics, unmapped kernel stack guards, rooted no-network jails and a single-threaded static-C library. <a href="guide.html#terminal-foundations">Commands, contracts and limits →</a></p>
       <p class="section-note"><a href="guide.html#web">Browse HTTP/verified HTTPS with arrows, Enter, Back and scrolling</a> or use <code>browse --dump URL</code> for noninteractive text (automatic for pipes/redirection). The text browser has visible 1024-line/64-link/16-history limits, not JavaScript, forms, or login. <a href="guide.html#explorer">Explore files and processes visually</a>. TLS runs inside the guest using Mbed TLS and Mozilla roots; concurrent TLS ownership is rejected explicitly.</p>
       <p class="section-note"><a href="guide.html#smp">SMP on 1/2/4 CPUs and cooperative network/disk waits</a> are implemented, alongside 100 Hz user preemption, threads, sleep, join, futexes and mutexes. Bounded kernel steps still share a global gate; one active syscall per process serializes siblings, and disk jobs share a storage lease. This is not a fully preemptible kernel or a promise of linear speedup. Only /data persists. <a href="implementation.html">Read how each part is implemented →</a></p>
-      <p class="section-note"><a href="guide.html#groups">Process-owned UID/GID, DAC and hierarchical frame/task/CPU accounting</a> are implemented, not a jail or hard real-time scheduler. Legacy v1 disks remain read-only and v2 writable, both limited to 4 KiB/file. The explicit offline upgrader writes a separate v3 image without modifying the source. Open descriptors retain capability access after privilege drops.</p>
+      <p class="section-note"><a href="guide.html#groups">Process-owned UID/GID, DAC and hierarchical frame/task/CPU accounting</a> remain bounded, not hard real-time guarantees. Rooted jails sanitize inherited descriptors and deny networking; they share the kernel and console and are not a production security boundary. Legacy v1/v2 and ordinary v3 writes retain their old limits and lack recovery. Upgrade offline to a separate v4 image for recoverable namespace/package operations; retain the source. Open descriptions survive unlink/replacement until final close.</p>
     </section>
     <section class="closing wrap"><p class="eyebrow">Build it. Boot it. Understand it.</p><h2>The next command<br>could be yours.</h2><div class="hero-actions"><a class="button primary" href="guide.html#add-command">Write your first command <span aria-hidden="true">→</span></a><a class="text-link" href="https://github.com/asancheza/minik">Read the source <span aria-hidden="true">↗</span></a></div></section>
   </main>

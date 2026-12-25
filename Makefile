@@ -54,7 +54,8 @@ fmt: docker-image
 
 image:
 	@if [ -n "$(findstring guard-fault,$(KERNEL_FEATURES))" ]; then \
-		test "$(ISO)" != build/minik.iso && test "$(ISO_ROOT)" != build/iso || \
+		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \
+		test "$(abspath $(ISO_ROOT))" != "$(abspath build/iso)" || \
 		{ echo "Guard fault harness requires a separate ISO and ISO_ROOT" >&2; exit 1; }; fi
 	@if [ -n "$(MINIK_FS_CRASH_PHASE)" ]; then \
 		test "$(abspath $(ISO))" != "$(abspath build/minik.iso)" && \

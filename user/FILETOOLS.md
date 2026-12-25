@@ -10,8 +10,8 @@ destination-directory expansion.
 All seven binaries are built by `make image` and stripped/verified by the existing
 `stage_user.py`; **none is registered in RAMFS or embedded into the kernel**.
 Invoke them as `/data/bin/cp`, `/data/bin/tar`, etc. Short names resolve only in
-`/bin` under the current ABI. This avoids seven extra RAMFS nodes: the base uses
-42/64 nodes and the unchanged explorer pagination fixture needs 21 more.
+`/bin` under the current ABI. This avoids seven extra RAMFS nodes: the integrated
+base uses 44/64 nodes and the explorer's 18-file pagination fixture needs 19 more.
 
 With a **stopped private v4 image** (boot a newly provisioned private image once
 and halt it to initialize), use the existing offline installer to create a
