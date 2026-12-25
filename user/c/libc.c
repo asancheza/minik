@@ -59,6 +59,11 @@ static long checked(long result) {
     return result < 0 ? fail(native_error(result)) : result;
 }
 
+void *minik_c_pages(size_t count) {
+    long result = checked(call(11, count, 0, 0, 0));
+    return result < 0 ? NULL : (void *)(u64)result;
+}
+
 static long text_length(const char *text, size_t maximum, int too_long) {
     if (!text) return fail(EFAULT);
     for (size_t n = 0; n <= maximum; ++n)
@@ -240,6 +245,19 @@ int minik_cancel(pid_t pid) {
     return (int)checked(call(192, (u64)pid, 0, 0, 0));
 }
 int minik_yield(void) { return (int)checked(call(6, 0, 0, 0, 0)); }
+int minik_terminal_get_mode(unsigned long *mode) {
+    if (!mode) return (int)fail(EFAULT);
+    return (int)checked(call(200, (u64)mode, 0, 0, 0));
+}
+int minik_terminal_set_mode(unsigned long mode) {
+    return (int)checked(call(198, mode, 0, 0, 0));
+}
+ssize_t minik_terminal_read(int fd, void *buffer, size_t size, unsigned timeout) {
+    if (!buffer && size) return fail(EFAULT);
+    if (size > __LONG_MAX__) return fail(EINVAL);
+    return checked(call(201, (u64)fd, (u64)buffer, size, timeout));
+}
+int minik_sleep_ms(unsigned ms) { return (int)checked(call(48, ms, 0, 0, 0)); }
 pid_t waitpid(pid_t pid, int *status, int options) {
     if (pid <= 0 || (options & ~WNOHANG)) return fail(ENOTSUP);
     for (;;) {
@@ -264,7 +282,19 @@ _Noreturn void _exit(int status) {
     call(3, (u64)(unsigned char)status, 0, 0, 0);
     for (;;) __asm__ volatile("pause");
 }
-_Noreturn void exit(int status) { _exit(status); }
+static void (*exit_functions[32])(void);
+static size_t exit_count;
+int atexit(void (*fn)(void)) {
+    if (!fn) return (int)fail(EINVAL);
+    if (exit_count == 32) return (int)fail(ENOMEM);
+    exit_functions[exit_count++] = fn;
+    return 0;
+}
+_Noreturn void exit(int status) {
+    while (exit_count) exit_functions[--exit_count]();
+    _exit(status);
+}
+_Noreturn void abort(void) { _exit(134); }
 
 const char *strerror(int error) {
     switch (error) {

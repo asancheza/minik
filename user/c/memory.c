@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: MIT */
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Native pages are retained until process exit, never claimed as unmapped.
+ * Reserve room inside the 512-owned-frame budget for ELF and stacks. */
+#define HEAP_PAGES 384
+#define PAGE_SIZE 4096
+typedef struct block {
+    size_t size;
+    struct block *next;
+    int available;
+    int padding[3];
+} block;
+_Static_assert(sizeof(block) % 16 == 0, "malloc alignment");
+static block *blocks;
+static size_t pages;
+extern void *minik_c_pages(size_t);
+
+static void merge(block *b) {
+    while (b->next && b->next->available &&
+           (char *)(b + 1) + b->size == (char *)b->next) {
+        b->size += sizeof(block) + b->next->size;
+        b->next = b->next->next;
+    }
+}
+static void split(block *b, size_t size) {
+    if (b->size - size < sizeof(block) + 16) return;
+    block *tail = (block *)((char *)(b + 1) + size);
+    tail->size = b->size - size - sizeof(block);
+    tail->next = b->next;
+    tail->available = 1;
+    memset(tail->padding, 0, sizeof(tail->padding));
+    b->next = tail;
+    b->size = size;
+    merge(tail);
+}
+void *malloc(size_t size) {
+    if (!size) size = 1;
+    if (size > SIZE_MAX - 15) { errno = ENOMEM; return NULL; }
+    size = (size + 15) & ~(size_t)15;
+    block **link = &blocks;
+    for (; *link; link = &(*link)->next) {
+        block *b = *link;
+        if (b->available) {
+            merge(b);
+            if (b->size >= size) {
+                split(b, size);
+                b->available = 0;
+                return b + 1;
+            }
+        }
+    }
+    if (size > HEAP_PAGES * PAGE_SIZE - sizeof(block)) {
+        errno = ENOMEM; return NULL;
+    }
+    size_t count = (size + sizeof(block) + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (count > HEAP_PAGES - pages) { errno = ENOMEM; return NULL; }
+    block *b = minik_c_pages(count);
+    if (!b) return NULL;
+    pages += count;
+    b->size = count * PAGE_SIZE - sizeof(block);
+    b->next = NULL;
+    b->available = 0;
+    memset(b->padding, 0, sizeof(b->padding));
+    *link = b;
+    split(b, size);
+    return b + 1;
+}
+void free(void *ptr) {
+    if (!ptr) return;
+    block *b = (block *)ptr - 1;
+    b->available = 1;
+    merge(b);
+    for (block *prev = blocks; prev && prev->next; prev = prev->next)
+        if (prev->next == b && prev->available) { merge(prev); break; }
+}
+void *realloc(void *ptr, size_t size) {
+    if (!ptr) return malloc(size);
+    if (!size) { free(ptr); return NULL; }
+    if (size > SIZE_MAX - 15) { errno = ENOMEM; return NULL; }
+    block *b = (block *)ptr - 1;
+    size_t aligned = (size + 15) & ~(size_t)15;
+    merge(b);
+    if (aligned <= b->size) { split(b, aligned); return ptr; }
+    void *out = malloc(size);
+    if (!out) return NULL;
+    memcpy(out, ptr, b->size);
+    free(ptr);
+    return out;
+}
+void *calloc(size_t count, size_t size) {
+    if (size && count > SIZE_MAX / size) { errno = ENOMEM; return NULL; }
+    size *= count;
+    void *out = malloc(size);
+    if (out) memset(out, 0, size);
+    return out;
+}
+void *reallocarray(void *ptr, size_t count, size_t size) {
+    if (size && count > SIZE_MAX / size) { errno = ENOMEM; return NULL; }
+    return realloc(ptr, count * size);
+}

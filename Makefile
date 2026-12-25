@@ -18,7 +18,7 @@ OBJCOPY ?= x86_64-linux-gnu-objcopy
 MINIK_CC ?= x86_64-linux-gnu-gcc
 MINIK_AR ?= x86_64-linux-gnu-ar
 MINIK_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
-	-fno-stack-protector -fno-pie -mno-red-zone -mgeneral-regs-only \
+	-fno-stack-protector -fno-pie -mno-red-zone -march=x86-64 -mno-avx -mno-avx2 \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-tree-loop-distribute-patterns \
 	-nostdinc -Iuser/c/include -isystem $(shell $(MINIK_CC) -print-file-name=include 2>/dev/null)
 MINIK_LDFLAGS := -nostdlib -static -no-pie -Wl,--build-id=none,-T,user/linker.ld
@@ -185,12 +185,15 @@ build/c/crt0.o: user/c/crt0.S
 	mkdir -p build/c
 	$(MINIK_CC) $(MINIK_CFLAGS) -c $< -o $@
 
-build/c/libc.o: user/c/libc.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
+C_RUNTIME := libc memory strings ctype stdio format convert
+C_OBJECTS := $(addprefix build/c/,$(addsuffix .o,$(C_RUNTIME)))
+
+build/c/%.o: user/c/%.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
 	mkdir -p build/c
 	$(MINIK_CC) $(MINIK_CFLAGS) -c $< -o $@
 
-build/c/libminikc.a: build/c/libc.o
-	$(MINIK_AR) rcs $@ $<
+build/c/libminikc.a: $(C_OBJECTS)
+	$(MINIK_AR) rcs $@ $^
 
 c-program: c-library
 	@test -n "$(C_SOURCE)" -a -n "$(C_OUTPUT)" || \
@@ -213,6 +216,25 @@ c-numeric: c-library
 
 check-fpu: c-numeric
 	python3 tools/fpu.py --disk --cpus 1 2 4
+
+SBASE := user/c/upstream/sbase
+SBASE_UTF := $(wildcard $(SBASE)/libutf/*.c)
+SBASE_UTIL := $(wildcard $(SBASE)/libutil/*.c)
+SBASE_OBJECTS := $(patsubst $(SBASE)/%.c,build/c/sbase/%.o,$(SBASE_UTF) $(SBASE_UTIL))
+
+.PHONY: c-tools
+c-tools: build/c/c-wc build/c/c-sort
+
+build/c/sbase/%.o: $(SBASE)/%.c $(wildcard $(SBASE)/*.h) $(wildcard user/c/include/*.h)
+	mkdir -p $(dir $@)
+	$(MINIK_CC) $(MINIK_CFLAGS) -Wno-error=sign-compare -c $< -o $@
+
+build/c/libsbase.a: $(SBASE_OBJECTS)
+	$(MINIK_AR) rcs $@ $^
+
+build/c/c-%: $(SBASE)/%.c build/c/libsbase.a c-library
+	$(MINIK_CC) $(MINIK_CFLAGS) -Wno-error=sign-compare $(MINIK_LDFLAGS) \
+		build/c/crt0.o $< build/c/libsbase.a build/c/libminikc.a -o $@
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(MICROPYTHON_BUILD) OUTPUT=$(CURDIR)/$(OUT)/python
