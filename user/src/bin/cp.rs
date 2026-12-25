@@ -37,9 +37,8 @@ fn recursive(source: &str, target: &str) -> os::Result<()> {
     Ok(())
 }
 fn main() -> i32 {
-    let mut buffer = [0; os::MAX_ARGS];
-    let args = os::require(os::args(&mut buffer), "cp: args");
-    let mut words = args.split_whitespace().skip(1);
+    let args = os::require(os::argv(), "cp: args");
+    let mut words = args.iter().skip(1);
     let first = words.next();
     let recursive_mode = first == Some("-r");
     let source = if recursive_mode { words.next() } else { first };

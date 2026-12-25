@@ -3,9 +3,8 @@
 use minik_user as os;
 os::entry!(main);
 fn main() -> i32 {
-    let mut buffer = [0; os::MAX_ARGS];
-    let args = os::require(os::args(&mut buffer), "rm: args");
-    let mut words = args.split_whitespace().skip(1);
+    let args = os::require(os::argv(), "rm: args");
+    let mut words = args.iter().skip(1);
     let first = words.next();
     let directory = first == Some("-d");
     let path = if directory { words.next() } else { first };

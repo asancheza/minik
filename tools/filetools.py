@@ -201,6 +201,42 @@ def expanded(guest):
     guest.halt()
 
 
+def quoted(guest):
+    contains(guest.until("minik> ", timeout=BOOT_TIMEOUT), "/data mounted (v4")
+    baseline = free_pages(guest.command("mem"))
+    command(guest, "python -c open('/tmp/space one','wb').write(b'hello\\n')")
+    command(guest, "cp '/tmp/space one' '/tmp/space two'")
+    command(guest, "diff '/tmp/space one' '/tmp/space two'")
+    command(guest, "diff -t '/tmp/space one' '/tmp/space two'")
+    contains(guest.command("hexdump '/tmp/space two'"), "68 65 6c 6c 6f 0a")
+    assert guest.command("find '/tmp/space two' -name 'space *' -type f") == "/tmp/space two\nminik> "
+    command(guest, "mv '/tmp/space two' '/tmp/space three'")
+    command(guest, "rm '/tmp/space three'")
+    command(guest, "mkdir /tmp/quoted")
+    command(guest, "python -c open('/tmp/quoted/raw','wb').write(b'quoted\\n')")
+    command(guest, "tar -cf '/tmp/space archive' /tmp/quoted")
+    contains(guest.command("tar -tf '/tmp/space archive'"), "quoted/raw 7")
+    command(guest, "cp -r /tmp/quoted '/tmp/space out'")
+    command(guest, "tar -xf '/tmp/space archive' -C '/tmp/space out'")
+    command(guest, "diff /tmp/quoted/raw '/tmp/space out/quoted/raw'")
+    command(guest, "cp -r /tmp/quoted '/tmp/space copy'")
+    command(guest, "diff /tmp/quoted/raw '/tmp/space copy/raw'")
+    contains(guest.command("cp /tmp/quoted/raw /tmp/new ''"), "usage:")
+    contains(guest.command("control stat /tmp/new"), "not found")
+    contains(guest.command("hexdump ''"), "invalid argument")
+    contains(guest.command("diff '' /tmp/quoted/raw"), "sh: exit status 2")
+    assert guest.command("find /tmp/quoted -name ''") == "minik> "
+    for root in ["/tmp/quoted", "/tmp/space out/quoted", "/tmp/space copy"]:
+        command(guest, f"rm '{root}/raw'")
+        command(guest, f"rm -d '{root}'")
+    command(guest, "rm '/tmp/space out/raw'")
+    command(guest, "rm -d '/tmp/space out'")
+    command(guest, "rm '/tmp/space archive'")
+    command(guest, "rm '/tmp/space one'")
+    assert free_pages(guest.command("mem")) == baseline
+    guest.halt()
+
+
 def exercise(guest):
     contains(guest.until("minik> ", timeout=BOOT_TIMEOUT), "/data mounted (v4")
     baseline = free_pages(guest.command("mem"))
@@ -399,6 +435,17 @@ def main():
             raise
         finally:
             guest.close()
+        quoted_disk = Path(directory) / "quoted.img"
+        upgrade(blank, quoted_disk, version=4,
+                additions=[f"/data/bin/{name}={USER_ELFS / name}" for name in TOOLS])
+        guest = FileGuest(network=False, disk=quoted_disk)
+        try:
+            quoted(guest)
+        except Exception:
+            sys.stderr.write(guest.transcript.decode(errors="replace"))
+            raise
+        finally:
+            guest.close()
         expanded_disk = Path(directory) / "expanded.img"
         upgrade(blank, expanded_disk, version=4,
                 additions=[f"/data/bin/{name}={USER_ELFS / name}" for name in TOOLS])
@@ -443,7 +490,7 @@ def main():
             guest.halt()
         finally:
             guest.close()
-    print("File tools: native binary streaming, archives, errors, permissions, relative paths, pipes, open FDs, resources and v4 reboot OK")
+    print("File tools: recursive copies, directory archives, text/filters, typed argv, original capacities, permissions/pipes/open FDs/resources and v4 reboots OK")
 
 
 if __name__ == "__main__":

@@ -33,9 +33,8 @@ impl Filters<'_> {
     }
 }
 fn main() -> i32 {
-    let mut buffer = [0; os::MAX_ARGS];
-    let args = os::require(os::args(&mut buffer), "find: args");
-    let mut words = args.split_whitespace().skip(1);
+    let args = os::require(os::argv(), "find: args");
+    let mut words = args.iter().skip(1);
     let mut words = words.by_ref().peekable();
     let path = if words.peek().is_some_and(|s| !s.starts_with('-')) {
         words.next().unwrap()

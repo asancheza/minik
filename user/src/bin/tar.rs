@@ -183,8 +183,7 @@ fn consume(archive: &str, directory: Option<&str>, preflight: bool) -> os::Resul
     Ok(())
 }
 
-fn run(args: &str) -> os::Result<()> {
-    let mut words = args.split_whitespace().skip(1);
+fn run<'a>(mut words: impl Iterator<Item = &'a str>) -> os::Result<()> {
     let mode = words.next().ok_or(os::INVALID)?;
     let archive = words.next().ok_or(os::INVALID)?;
     match mode {
@@ -218,9 +217,8 @@ fn run(args: &str) -> os::Result<()> {
     }
 }
 fn main() -> i32 {
-    let mut buffer = [0; os::MAX_ARGS];
-    let args = os::require(os::args(&mut buffer), "tar: args");
-    match run(args) {
+    let args = os::require(os::argv(), "tar: args");
+    match run(args.iter().skip(1)) {
         Ok(()) => 0,
         Err(e) => {
             os::eprintln!("tar: {}", os::error_message(e));

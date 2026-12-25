@@ -3,9 +3,8 @@
 use minik_user as os;
 os::entry!(main);
 fn main() -> i32 {
-    let mut args_buffer = [0; os::MAX_ARGS];
-    let args = os::require(os::args(&mut args_buffer), "hexdump: args");
-    let mut words = args.split_whitespace().skip(1);
+    let args = os::require(os::argv(), "hexdump: args");
+    let mut words = args.iter().skip(1);
     let path = words.next();
     if words.next().is_some() {
         os::eprintln!("usage: hexdump [FILE|-]");

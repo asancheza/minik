@@ -1,16 +1,18 @@
 # Native file utilities
 
 These are independent native binaries using existing descriptors, cwd, DAC and
-namespace syscalls, not POSIX/GNU emulations. Arguments are whitespace-separated
-under the existing shell rules. Paths may be relative. There is no implicit
-destination-directory expansion.
+namespace syscalls, not POSIX/GNU emulations. All seven tools consume the
+committed typed `argv()` vector, preserving quoted spaces and empty arguments
+decoded by the shell (128 entries/512 bytes including argv0 and terminators).
+Legacy raw `GET_ARGS` remains unchanged for older callers. Paths may be relative.
+There is no implicit destination-directory expansion.
 
 ## Disk-only installation
 
 All seven binaries are built by `make image` and stripped/verified by the existing
 `stage_user.py`; **none is registered in RAMFS or embedded into the kernel**.
-Invoke them as `/data/bin/cp`, `/data/bin/tar`, etc. Short names resolve only in
-`/bin` under the current ABI. This avoids seven extra RAMFS nodes: the integrated
+Invoke them as `/data/bin/cp`, `/data/bin/tar`, etc., or add `/data/bin` to the
+shell's `PATH`. This avoids seven extra RAMFS nodes: the integrated
 base uses 44/64 nodes and the explorer's 18-file pagination fixture needs 19 more.
 
 With a **stopped private v4 image** (boot a newly provisioned private image once

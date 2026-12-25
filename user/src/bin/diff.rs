@@ -101,9 +101,8 @@ fn compare(a: &str, b: &str) -> os::Result<bool> {
     Ok(false)
 }
 fn main() -> i32 {
-    let mut buffer = [0; os::MAX_ARGS];
-    let args = os::require(os::args(&mut buffer), "diff: args");
-    let mut words = args.split_whitespace().skip(1);
+    let args = os::require(os::argv(), "diff: args");
+    let mut words = args.iter().skip(1);
     let first = words.next();
     let text = first == Some("-t");
     let a = if text { words.next() } else { first };
