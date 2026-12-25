@@ -80,6 +80,7 @@ def run(cpus, timeout=False, event="pwritev"):
             guest.process.stdin.flush()
             progress = guest.until("probe: independent user/clock/cpu/memory/console progress", timeout=1.5)
             elapsed = time.monotonic() - start
+            assert "absolute RAMFS/open/read/write/stat/readdir/rename/unlink/spawn progress with disk cwd" in progress, progress
             assert "pending disk jobs drained" not in progress, progress
             if timeout:
                 finished = guest.until("minik> ", timeout=8)

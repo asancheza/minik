@@ -48,6 +48,7 @@ struct Process {
     heap: u64,
     space: AddressSpace,
     fds: descriptor::Table,
+    cwd: usize,
     identity: Identity,
     job: u64,
     pending_exit: Option<i64>,
@@ -68,6 +69,7 @@ impl Process {
         heap: HEAP_START,
         space: AddressSpace::EMPTY,
         fds: descriptor::EMPTY,
+        cwd: 0,
         identity: crate::access::ROOT,
         job: 0,
         pending_exit: None,
@@ -146,6 +148,28 @@ pub fn identity() -> Identity {
     }
 }
 
+fn cwd() -> usize {
+    if current() == MAX_PROCESSES {
+        0
+    } else {
+        unsafe { PROCESSES[current()].cwd }
+    }
+}
+
+async fn read_path(
+    address: u64,
+    length: u64,
+    output: &mut [u8; MAX_PATH],
+) -> Result<(&str, Option<crate::storage::Lease>), i64> {
+    let mut input = [0; MAX_PATH];
+    let path = read_text(address, length, &mut input)?;
+    let namespace = fs::namespace(path, cwd()).await?;
+    let len = fs::resolve(path, cwd(), output).await?;
+    Ok((
+        str::from_utf8(&output[..len]).map_err(|_| INVALID)?,
+        namespace,
+    ))
+}
 pub fn job_identity() -> u64 {
     if current_task() == NO_TASK_INDEX {
         u64::MAX
@@ -262,12 +286,13 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
     }
     let program = command.split_whitespace().next().ok_or(INVALID)?;
     let mut path = [0u8; MAX_PATH];
-    let path_len = if program.starts_with('/') {
-        if program.len() > path.len() {
-            return Err(TOO_LARGE);
-        }
-        path[..program.len()].copy_from_slice(program.as_bytes());
-        program.len()
+    let _namespace = if program.contains('/') {
+        fs::namespace(program, cwd()).await?
+    } else {
+        None
+    };
+    let path_len = if program.contains('/') {
+        fs::resolve(program, cwd(), &mut path).await?
     } else {
         if program.len() + 5 > path.len() {
             return Err(TOO_LARGE);
@@ -344,6 +369,8 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
         process.args[..command.len()].copy_from_slice(command.as_bytes());
         process.args_len = command.len();
         process.fds = fds;
+        process.cwd = if parent == 0 { 0 } else { cwd() };
+        fs::retain(process.cwd);
         process.state = State::Ready;
         let pid = process.pid;
         PROCESSES[index] = process;
@@ -419,6 +446,7 @@ fn finish(code: i64) {
         }
         socket::release(pid);
         descriptor::release(&mut PROCESSES[current()].fds);
+        fs::release(PROCESSES[current()].cwd);
         PROCESSES[current()].code = code;
         PROCESSES[current()].state = State::Zombie;
         for task in TASKS
@@ -666,7 +694,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
         }
         FD_OPEN => {
-            let path = read_text(a, b, &mut path_buffer)?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut fds = unsafe { PROCESSES[current()].fds };
             let result = descriptor::open(&mut fds, path, c).await;
             unsafe { PROCESSES[current()].fds = fds };
@@ -715,7 +743,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         STAT | CHMOD | CHOWN => {
-            let path = read_text(a, b, &mut path_buffer)?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             match frame.rax {
                 STAT => {
                     let stat = fs::stat(path).await?;
@@ -896,7 +924,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(length as i64)
         }
         READ_DIR => {
-            let path = read_text(a, b, &mut path_buffer)?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             if let Some(entry) = fs::read_dir(path, c as usize).await? {
                 write_value(d, &entry)?;
                 Ok(1)
@@ -905,7 +933,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
         }
         READ_FILE => {
-            let path = read_text(a, b, &mut path_buffer)?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut data = [0; FILE_CAPACITY];
             let capacity = data.len().min(d as usize);
             let length = fs::read(path, &mut data[..capacity]).await?;
@@ -959,7 +987,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(start as i64)
         },
         CREATE_FILE | MAKE_DIR => {
-            let path = read_text(a, b, &mut path_buffer)?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             fs::create(path, frame.rax == MAKE_DIR).await?;
             Ok(0)
         }
@@ -973,7 +1001,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             arch::poweroff()
         }
         FILE_LIMIT => {
-            let path = read_text(a, b, &mut path_buffer)?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             Ok(fs::path_capacity(path).await? as i64)
         }
         STORAGE_INFO => {
@@ -986,7 +1014,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         WRITE_FILE => {
-            let path = read_text(a, b, &mut path_buffer)?;
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut data = [0; FILE_CAPACITY];
             let length = usize::try_from(d).map_err(|_| TOO_LARGE)?;
             let data = data.get_mut(..length).ok_or(TOO_LARGE)?;
@@ -995,6 +1023,45 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             fs::write(path, data).await?;
             Ok(length as i64)
+        }
+        UNLINK | CHDIR => {
+            let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
+            if frame.rax == UNLINK {
+                fs::unlink(path).await?;
+            } else {
+                let stat = fs::stat(path).await?;
+                if stat.kind != 1 {
+                    return Err(NOT_DIR);
+                }
+                crate::access::check(&stat, 1)?;
+                let node = stat.node as usize;
+                fs::retain(node);
+                unsafe {
+                    fs::release(PROCESSES[current()].cwd);
+                    PROCESSES[current()].cwd = node;
+                }
+            }
+            Ok(0)
+        }
+        RENAME => {
+            let (old, _old_namespace) = read_path(a, b, &mut path_buffer).await?;
+            let mut new_buffer = [0; MAX_PATH];
+            let (new, _new_namespace) = read_path(c, d, &mut new_buffer).await?;
+            fs::rename(old, new).await?;
+            Ok(0)
+        }
+        GETCWD => {
+            let _namespace = if cwd() >= 64 {
+                Some(crate::storage::lease().await)
+            } else {
+                None
+            };
+            let len = fs::node_path(cwd(), &mut path_buffer).await?;
+            if b < len as u64 {
+                return Err(TOO_LARGE);
+            }
+            unsafe { PROCESSES[current()].space.write(a, &path_buffer[..len])? };
+            Ok(len as i64)
         }
         PROCESS_INFO => unsafe {
             let process = PROCESSES

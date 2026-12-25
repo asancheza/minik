@@ -74,6 +74,7 @@ fn pending_disk(args: &str) -> i32 {
         .unwrap();
     check((1..=4).contains(&count), "bounded disk concurrency");
     let timeout = args.split_whitespace().nth(3) == Some("timeout");
+    get(os::chdir("/data"));
     let fd = get(os::open("/data/io-pending", os::OPEN_READ | os::OPEN_WRITE));
     let mut children = [0; 4];
     for (index, child) in children[..count].iter_mut().enumerate() {
@@ -95,6 +96,7 @@ fn pending_disk(args: &str) -> i32 {
         get(os::read(0, &mut go)) == 1 && go == [b'G'],
         "host confirms real suspended I/O",
     );
+    super::fs_tests::progress();
     independent_progress();
     for child in &children[..count] {
         check(

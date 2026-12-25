@@ -56,6 +56,41 @@ pub fn file_limit(path: &str) -> Result<usize> {
     result(unsafe { raw_syscall(FILE_LIMIT, path.as_ptr() as u64, path.len() as u64, 0, 0) })
 }
 
+pub fn unlink(path: &str) -> Result<()> {
+    result(unsafe { raw_syscall(UNLINK, path.as_ptr() as u64, path.len() as u64, 0, 0) })
+        .map(|_| ())
+}
+
+pub fn rename(old: &str, new: &str) -> Result<()> {
+    result(unsafe {
+        raw_syscall(
+            RENAME,
+            old.as_ptr() as u64,
+            old.len() as u64,
+            new.as_ptr() as u64,
+            new.len() as u64,
+        )
+    })
+    .map(|_| ())
+}
+
+pub fn chdir(path: &str) -> Result<()> {
+    result(unsafe { raw_syscall(CHDIR, path.as_ptr() as u64, path.len() as u64, 0, 0) }).map(|_| ())
+}
+
+pub fn getcwd(buffer: &mut [u8]) -> Result<&str> {
+    let len = result(unsafe {
+        raw_syscall(
+            GETCWD,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+            0,
+            0,
+        )
+    })?;
+    str::from_utf8(&buffer[..len]).map_err(|_| INVALID)
+}
+
 pub fn read(fd: u64, bytes: &mut [u8]) -> Result<usize> {
     result(unsafe {
         raw_syscall(
@@ -571,6 +606,8 @@ pub fn error_message(error: i64) -> &'static str {
         DISK_IO => "storage I/O failed",
         FS_CORRUPT => "invalid, corrupt or unclean MinikFS image",
         FS_VERSION => "unsupported MinikFS version",
+        NOT_EMPTY => "directory not empty",
+        CROSS_DEVICE => "cross-filesystem rename",
         DISK_FULL => "persistent filesystem full",
         FS_UNMOUNTED => "persistent filesystem not mounted",
         NO_TASK => "no thread or task slots exhausted",

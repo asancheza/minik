@@ -160,6 +160,11 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 ## Persistent storage
 
+Opt-in MinikFS v4 adds atomic unlink/rename and bounded undo recovery; RAMFS
+supports the same namespace operations and processes have inherited cwd/relative
+paths. See [filesystem API and recovery contract](docs/filesystem.md) for safe
+separate-output migration, descriptor lifetimes and the additive ABI.
+
 `make run` preserves and attaches **`build/minik-data.img`**, an ordinary raw
 virtual-disk image, across boots. When that path does not exist, the host
 `tools/disk-image.py` tool exclusively creates a 67,111,936-byte (131,078-sector)

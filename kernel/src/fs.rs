@@ -7,6 +7,8 @@ const MAX_NODES: usize = 64;
 
 struct Node {
     used: bool,
+    linked: bool,
+    refs: usize,
     directory: bool,
     parent: usize,
     name: [u8; 48],
@@ -22,6 +24,8 @@ struct Node {
 impl Node {
     const EMPTY: Self = Self {
         used: false,
+        linked: false,
+        refs: 0,
         directory: false,
         parent: 0,
         name: [0; 48],
@@ -37,9 +41,269 @@ impl Node {
 
 static mut NODES: [Node; MAX_NODES] = [const { Node::EMPTY }; MAX_NODES];
 
+pub fn retain(index: usize) {
+    if index >= MAX_NODES {
+        crate::storage::retain(index - MAX_NODES);
+    } else {
+        unsafe {
+            assert!(NODES[index].used);
+            NODES[index].refs += 1;
+        }
+    }
+}
+
+pub fn release(index: usize) {
+    if index >= MAX_NODES {
+        crate::storage::release(index - MAX_NODES);
+    } else {
+        unsafe {
+            let node = &mut NODES[index];
+            assert!(node.refs != 0);
+            node.refs -= 1;
+            if node.refs == 0 && !node.linked {
+                *node = Node::EMPTY;
+            }
+        }
+    }
+}
+
+pub async fn node_path(index: usize, output: &mut [u8; MAX_PATH]) -> Result<usize, i64> {
+    if index >= MAX_NODES {
+        return crate::storage::node_path(index - MAX_NODES, output).await;
+    }
+    let mut start = MAX_PATH;
+    let mut current = index;
+    unsafe {
+        for _ in 0..MAX_NODES {
+            let node = NODES.get(current).filter(|n| n.linked).ok_or(NOT_FOUND)?;
+            if current == 0 {
+                if start == MAX_PATH {
+                    start -= 1;
+                    output[start] = b'/';
+                }
+                let len = MAX_PATH - start;
+                output.copy_within(start.., 0);
+                return Ok(len);
+            }
+            start = start.checked_sub(node.name_len + 1).ok_or(TOO_LARGE)?;
+            output[start] = b'/';
+            output[start + 1..start + 1 + node.name_len]
+                .copy_from_slice(&node.name[..node.name_len]);
+            current = node.parent;
+        }
+    }
+    Err(INVALID)
+}
+
+pub async fn resolve(path: &str, cwd: usize, output: &mut [u8; MAX_PATH]) -> Result<usize, i64> {
+    if path.is_empty() || path.len() > MAX_PATH || path.as_bytes().contains(&0) {
+        return Err(INVALID);
+    }
+    if path.starts_with('/') {
+        validate(path)?;
+    }
+    let mut len = if path.starts_with('/') {
+        output[0] = b'/';
+        1
+    } else {
+        node_path(cwd, output).await?
+    };
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        let parent = core::str::from_utf8(&output[..len]).map_err(|_| INVALID)?;
+        let metadata = stat(parent).await?;
+        if metadata.kind != 1 {
+            return Err(NOT_DIR);
+        }
+        crate::access::check(&metadata, 1)?;
+        advance(output, &mut len, part)?;
+    }
+    if path.ends_with('/') {
+        let target = stat(core::str::from_utf8(&output[..len]).map_err(|_| INVALID)?).await?;
+        if target.kind != 1 {
+            return Err(NOT_DIR);
+        }
+    }
+    Ok(len)
+}
+
+fn advance(output: &mut [u8; MAX_PATH], len: &mut usize, part: &str) -> Result<(), i64> {
+    match part {
+        "." => {}
+        ".." => {
+            *len = output[..*len]
+                .iter()
+                .rposition(|&b| b == b'/')
+                .unwrap_or(0)
+                .max(1);
+        }
+        _ => {
+            if part.len() >= 48 {
+                return Err(INVALID);
+            }
+            let separator = usize::from(*len != 1);
+            let end = *len + separator + part.len();
+            if end > MAX_PATH {
+                return Err(TOO_LARGE);
+            }
+            if separator != 0 {
+                output[*len] = b'/';
+            }
+            output[*len + separator..end].copy_from_slice(part.as_bytes());
+            *len = end;
+        }
+    }
+    Ok(())
+}
+
+pub async fn namespace(path: &str, cwd: usize) -> Result<Option<crate::storage::Lease>, i64> {
+    if path.is_empty() || path.len() > MAX_PATH || path.as_bytes().contains(&0) {
+        return Err(INVALID);
+    }
+    if path.starts_with('/') {
+        validate(path)?;
+        return Ok(if path == "/data" || path.starts_with("/data/") {
+            Some(crate::storage::lease().await)
+        } else {
+            None
+        });
+    }
+    if cwd >= MAX_NODES {
+        return Ok(Some(crate::storage::lease().await));
+    }
+    // RAM cwd reconstruction and this lexical preview never suspend. Acquire the
+    // disk lease only if actual resolution traverses the persistent mount.
+    let mut output = [0; MAX_PATH];
+    let mut len = node_path(cwd, &mut output).await?;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        advance(&mut output, &mut len, part)?;
+        if &output[..len] == b"/data" || output[..len].starts_with(b"/data/") {
+            return Ok(Some(crate::storage::lease().await));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn unlink(path: &str) -> Result<(), i64> {
+    use minik_abi::{BUSY, NOT_EMPTY};
+    validate(path)?;
+    if path == "/" || path == "/data" {
+        return Err(BUSY);
+    }
+    if path.starts_with("/data/") {
+        let _lease = crate::storage::lease().await;
+        crate::access::check(&stat_node(0).await?, 1)?;
+        return crate::storage::unlink(path).await;
+    }
+    let index = lookup(path).await?;
+    unsafe {
+        crate::access::check(&stat_node(NODES[index].parent).await?, 3)?;
+        if NODES[index].directory {
+            if NODES.iter().any(|n| n.linked && n.parent == index) {
+                return Err(NOT_EMPTY);
+            }
+            if NODES[index].refs != 0 {
+                return Err(BUSY);
+            }
+        }
+        NODES[index].linked = false;
+        if NODES[index].refs == 0 {
+            NODES[index] = Node::EMPTY;
+        }
+    }
+    Ok(())
+}
+
+pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
+    use minik_abi::{BUSY, CROSS_DEVICE, NOT_EMPTY};
+    validate(old)?;
+    validate(new)?;
+    if old == "/" || new == "/" || old == "/data" || new == "/data" {
+        return Err(BUSY);
+    }
+    if old.starts_with("/data/") != new.starts_with("/data/") {
+        return Err(CROSS_DEVICE);
+    }
+    if old.starts_with("/data/") {
+        let _lease = crate::storage::lease().await;
+        crate::access::check(&stat_node(0).await?, 1)?;
+        return crate::storage::rename(old, new).await;
+    }
+    let source = lookup(old).await?;
+    let (parent, name) = new.rsplit_once('/').ok_or(INVALID)?;
+    let parent = lookup(if parent.is_empty() { "/" } else { parent }).await?;
+    let target = match lookup(new).await {
+        Ok(index) => Some(index),
+        Err(NOT_FOUND) => None,
+        Err(error) => return Err(error),
+    };
+    unsafe {
+        if !NODES[parent].directory {
+            return Err(NOT_DIR);
+        }
+        crate::access::check(&stat_node(NODES[source].parent).await?, 3)?;
+        crate::access::check(&stat_node(parent).await?, 3)?;
+        if target == Some(source) {
+            return Ok(());
+        }
+        let mut ancestor = parent;
+        loop {
+            if ancestor == source {
+                return Err(INVALID);
+            }
+            if ancestor == 0 {
+                break;
+            }
+            ancestor = NODES[ancestor].parent;
+        }
+        // A moved subtree must remain representable, including descendants.
+        for index in 1..MAX_NODES {
+            if !NODES[index].linked {
+                continue;
+            }
+            let mut current = index;
+            let mut suffix = 0;
+            while current != 0 && current != source {
+                suffix += NODES[current].name_len + 1;
+                current = NODES[current].parent;
+            }
+            if current == source && new.len() + suffix > MAX_PATH {
+                return Err(TOO_LARGE);
+            }
+        }
+        if let Some(target) = target {
+            if NODES[source].directory != NODES[target].directory {
+                return Err(if NODES[target].directory {
+                    IS_DIR
+                } else {
+                    NOT_DIR
+                });
+            }
+            if NODES[target].directory {
+                if NODES.iter().any(|n| n.linked && n.parent == target) {
+                    return Err(NOT_EMPTY);
+                }
+                if NODES[target].refs != 0 {
+                    return Err(BUSY);
+                }
+            }
+            NODES[target].linked = false;
+            if NODES[target].refs == 0 {
+                NODES[target] = Node::EMPTY;
+            }
+        }
+        let node = &mut NODES[source];
+        node.parent = parent;
+        node.name.fill(0);
+        node.name[..name.len()].copy_from_slice(name.as_bytes());
+        node.name_len = name.len();
+    }
+    Ok(())
+}
+
 pub async fn init() {
     unsafe {
         NODES[0].used = true;
+        NODES[0].linked = true;
         NODES[0].directory = true;
         NODES[0].mode = 0o755;
     }
@@ -133,7 +397,7 @@ async fn lookup(path: &str) -> Result<usize, i64> {
             current = NODES
                 .iter()
                 .position(|node| {
-                    node.used
+                    node.linked
                         && node.parent == current
                         && &node.name[..node.name_len] == part.as_bytes()
                 })
@@ -165,7 +429,9 @@ pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
         crate::access::check(&stat_node(parent).await?, 3)?;
         let index = NODES.iter().position(|node| !node.used).ok_or(NO_MEMORY)?;
         let node = &mut NODES[index];
+        *node = Node::EMPTY;
         node.used = true;
+        node.linked = true;
         node.directory = directory;
         node.parent = parent;
         node.name[..name.len()].copy_from_slice(name.as_bytes());
@@ -193,7 +459,7 @@ pub async fn read_dir(path: &str, index: usize) -> Result<Option<DirectoryEntry>
         Ok(NODES
             .iter()
             .skip(1)
-            .filter(|node| node.used && node.parent == parent)
+            .filter(|node| node.linked && node.parent == parent)
             .nth(index)
             .map(|node| DirectoryEntry {
                 name: node.name,
