@@ -23,12 +23,13 @@ def main():
     parser.add_argument("--evidence",type=Path,required=True)
     parser.add_argument("--label",required=True)
     parser.add_argument("--tls",action="store_true")
+    parser.add_argument("--cpus",type=int,choices=(2,4),default=2)
     args=parser.parse_args()
     args.evidence.mkdir(parents=True,exist_ok=True)
     root=Path(tempfile.mkdtemp(prefix=f"budget-{args.label}-",dir=args.evidence)).resolve()
     blank,disk=root/"blank.img",root/"wm.img"
     provision(blank)
-    guest=Minik(iso=args.iso,disk=blank,network=False,cpus=2)
+    guest=Minik(iso=args.iso,disk=blank,network=False,cpus=args.cpus)
     try:
         guest.until("minik> ",timeout=90)
         guest.halt()
@@ -38,7 +39,7 @@ def main():
     subprocess.run(["x86_64-linux-gnu-objcopy","--strip-all",args.binary,stripped],check=True)
     upgrade(blank,disk,additions=[f"/data/minikwm={stripped}"])
     server=Fixture("valid" if args.tls else None)
-    guest=Minik(iso=args.iso,disk=disk,cpus=2,qmp=root/"qmp.sock",
+    guest=Minik(iso=args.iso,disk=disk,cpus=args.cpus,qmp=root/"qmp.sock",
                 capture=str(root.relative_to(ROOT/"build")/"network.pcap"))
     qmp=None
     try:
@@ -91,7 +92,7 @@ def main():
         drain(guest)
         assert free_pages(guest.command("mem"))==baseline
         assert server.requests==["/start","/dir/home","/dir/next?x=1&y=2"]
-        result=dict(label=args.label,tls=args.tls,own_frames_syscall193=samples,
+        result=dict(label=args.label,tls=args.tls,cpus=args.cpus,own_frames_syscall193=samples,
                     sampled_peak=max(samples),headroom=512-max(samples),elf_bytes=stripped.stat().st_size,
                     baseline_free=baseline,final_free=baseline,requests=server.requests)
         (root/"evidence.json").write_text(json.dumps(result,indent=2)+"\n")

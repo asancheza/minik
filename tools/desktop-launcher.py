@@ -65,6 +65,14 @@ def main():
         grid = screenshot(qmp, root / "00-application-grid.ppm")
         assert grid[:2] == (1280, 800)
         assert pixel(grid, 340, 300) == (60, 82, 96), pixel(grid, 340, 300)
+        if args.menus:
+            background = pixel(grid, 390, 726)
+            border = tuple((b * 75 + f * 180 + 127) // 255
+                           for b, f in zip(background, (138, 139, 154)))
+            translucent = tuple((b * 77 + f * 178 + 127) // 255
+                                for b, f in zip(border, (36, 38, 48)))
+            assert pixel(grid, 404, 726) == translucent, pixel(grid, 404, 726)
+            assert translucent != (36, 38, 48), "Dock must retain real background contribution"
         position = [640, 400]
         opened = []
 
@@ -208,10 +216,12 @@ def main():
         open_grid(4, existing=True)
         screenshot(qmp, root / "mines-close-reopen.ppm")
         if args.menus:
-            key(qmp, "f2")
+            point(35, 20)
+            click()
             guest.until("menu: open=Some(0)", timeout=120)
             guest.until("minikwm: repaint complete", timeout=120)
-            screenshot(qmp, root / "menu-system.ppm")
+            system = screenshot(qmp, root / "menu-system.ppm")
+            assert pixel(system, 24, 62) == (83, 125, 232), pixel(system, 24, 62)
             key(qmp, "right")
             key(qmp, "right")
             guest.until("menu: open=Some(2)", timeout=120)
@@ -242,11 +252,20 @@ def main():
             guest.until("minikwm: repaint complete", timeout=120)
             restored = screenshot(qmp, root / "menu-restores-fullscreen.ppm")
             assert pixel(restored, 600, 20) == (32, 33, 39), pixel(restored, 600, 20)
+            old_pointer = tuple(position)
             point(300, 320)
             click()
             guest.until("menu: open=None app=Minesweeper", timeout=120)
             guest.until("minikwm: repaint complete", timeout=120)
-            screenshot(qmp, root / "menu-outside-click-dismiss.ppm")
+            dismissed = screenshot(qmp, root / "menu-outside-click-dismiss.ppm")
+            # Compare the actual lower game board, excluding only old/new cursors.
+            for y in range(220, 430):
+                for x in range(25, 310):
+                    if any(px <= x < px + 20 and py <= y < py + 24
+                           for px, py in (old_pointer, (300, 320))):
+                        continue
+                    assert pixel(restored, x, y) == pixel(dismissed, x, y), \
+                        ("popup click changed underlying game", x, y)
             for cancel in (True, False):
                 key(qmp, "f2")
                 guest.until("menu: open=Some(0)", timeout=120)
