@@ -3,6 +3,7 @@ use core::fmt::{self, Write};
 
 pub const HEADER_LIMIT: usize = 4096;
 pub const BODY_LIMIT: usize = 256 * 1024;
+pub const STREAM_LIMIT: usize = 1024 * 1024;
 const TIMEOUT: u64 = 3000;
 
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +17,7 @@ pub enum Error {
     Response,
     Encoding,
     Redirects,
+    Status(u16),
 }
 
 impl From<i64> for Error {
@@ -43,11 +45,12 @@ impl fmt::Display for Error {
                 code.unsigned_abs(), flags),
             Self::TlsPlatform(service, code) => write!(out, "TLS {}: {} ({})", service, crate::error_message(*code), code),
             Self::Limit => {
-                out.write_str("HTTP size or receive budget exceeded (4 KiB headers, 256 KiB body)")
+                out.write_str("HTTP size or receive budget exceeded (4 KiB headers, buffered body 256 KiB, streamed body 1 MiB)")
             }
             Self::Response => out.write_str("malformed, unsupported or truncated HTTP response"),
             Self::Encoding => out.write_str("unsupported HTTP transfer/content encoding"),
             Self::Redirects => out.write_str("too many HTTP redirects (maximum 5)"),
+            Self::Status(status) => write!(out, "HTTP status rejected ({status})"),
         }
     }
 }
@@ -242,6 +245,7 @@ struct Reader<'a> {
     length: usize,
     received: usize,
     reads: usize,
+    receive_limit: usize,
 }
 
 impl Reader<'_> {
@@ -257,7 +261,7 @@ impl Reader<'_> {
             };
             self.offset = 0;
             self.received += self.length;
-            if self.received > 512 * 1024 {
+            if self.received > self.receive_limit {
                 return Err(Error::Limit);
             }
             if self.length == 0 {
@@ -378,11 +382,17 @@ fn read_head(reader: &mut Reader<'_>, output: &mut [u8]) -> Result<usize> {
     Err(Error::Limit)
 }
 
-fn read_body(reader: &mut Reader<'_>, head: &Head<'_>, body: &mut [u8]) -> Result<usize> {
+fn transfer_body(
+    reader: &mut Reader<'_>,
+    head: &Head<'_>,
+    limit: usize,
+    mut sink: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<usize> {
     if matches!(head.status, 204 | 304) {
         return Ok(0);
     }
     let mut length = 0;
+    let mut buffer = [0; 4096];
     if head.chunked {
         let mut line = [0; 512];
         loop {
@@ -418,8 +428,17 @@ fn read_body(reader: &mut Reader<'_>, head: &Head<'_>, body: &mut [u8]) -> Resul
                 }
             }
             let end = length.checked_add(size).ok_or(Error::Limit)?;
-            for byte in body.get_mut(length..end).ok_or(Error::Limit)? {
-                *byte = reader.required()?;
+            if end > limit {
+                return Err(Error::Limit);
+            }
+            let mut remaining = size;
+            while remaining != 0 {
+                let count = remaining.min(buffer.len());
+                for byte in &mut buffer[..count] {
+                    *byte = reader.required()?;
+                }
+                sink(&buffer[..count])?;
+                remaining -= count;
             }
             length = end;
             if reader.required()? != b'\r' || reader.required()? != b'\n' {
@@ -427,14 +446,35 @@ fn read_body(reader: &mut Reader<'_>, head: &Head<'_>, body: &mut [u8]) -> Resul
             }
         }
     } else if let Some(count) = head.length {
-        for byte in body.get_mut(..count).ok_or(Error::Limit)? {
-            *byte = reader.required()?;
+        if count > limit {
+            return Err(Error::Limit);
+        }
+        let mut remaining = count;
+        while remaining != 0 {
+            let count = remaining.min(buffer.len());
+            for byte in &mut buffer[..count] {
+                *byte = reader.required()?;
+            }
+            sink(&buffer[..count])?;
+            remaining -= count;
         }
         Ok(count)
     } else {
+        let mut used = 0;
         while let Some(byte) = reader.byte()? {
-            *body.get_mut(length).ok_or(Error::Limit)? = byte;
+            if length == limit {
+                return Err(Error::Limit);
+            }
+            buffer[used] = byte;
+            used += 1;
             length += 1;
+            if used == buffer.len() {
+                sink(&buffer)?;
+                used = 0;
+            }
+        }
+        if used != 0 {
+            sink(&buffer[..used])?;
         }
         Ok(length)
     }
@@ -486,6 +526,52 @@ pub fn get(input: &str) -> Result<Response<'static>> {
 }
 
 fn fetch<'a>(headers: &'a mut [u8], body: &'a mut [u8], input: &str) -> Result<Response<'a>> {
+    let mut offset = 0;
+    let (status, url, header_len, body_len) =
+        fetch_with(headers, input, body.len(), 512 * 1024, None, |bytes| {
+            body[offset..offset + bytes.len()].copy_from_slice(bytes);
+            offset += bytes.len();
+            Ok(())
+        })?;
+    Ok(Response {
+        headers,
+        body,
+        header_len,
+        body_len,
+        status,
+        url,
+    })
+}
+
+/// A bounded successful-response stream. The caller owns staging, hashing and cleanup.
+pub fn stream_get(
+    input: &str,
+    limit: usize,
+    sink: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<usize> {
+    if limit > STREAM_LIMIT {
+        return Err(Error::Limit);
+    }
+    let mut headers = [0; HEADER_LIMIT];
+    let (_, _, _, length) = fetch_with(
+        &mut headers,
+        input,
+        limit,
+        STREAM_LIMIT + 512 * 1024,
+        Some(200),
+        sink,
+    )?;
+    Ok(length)
+}
+
+fn fetch_with(
+    headers: &mut [u8],
+    input: &str,
+    limit: usize,
+    receive_limit: usize,
+    expected_status: Option<u16>,
+    mut sink: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<(u16, Url, usize, usize)> {
     let mut url = Url::parse(input)?;
     for redirects in 0..=5 {
         let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
@@ -519,6 +605,7 @@ fn fetch<'a>(headers: &'a mut [u8], body: &'a mut [u8], input: &str) -> Result<R
             length: 0,
             received: 0,
             reads: 0,
+            receive_limit,
         };
         let mut header_len = read_head(&mut reader, headers)?;
         let mut head = parse_head(&headers[..header_len])?;
@@ -548,20 +635,16 @@ fn fetch<'a>(headers: &'a mut [u8], body: &'a mut [u8], input: &str) -> Result<R
             continue;
         }
         let status = head.status;
-        let body_len = read_body(&mut reader, &head, body)?;
+        if expected_status.is_some_and(|expected| status != expected) {
+            return Err(Error::Status(status));
+        }
+        let body_len = transfer_body(&mut reader, &head, limit, &mut sink)?;
         if let Some(tls) = &mut tls {
             tls.close()?;
         }
         drop(tls);
         socket.close()?;
-        return Ok(Response {
-            headers,
-            body,
-            header_len,
-            body_len,
-            status,
-            url,
-        });
+        return Ok((status, url, header_len, body_len));
     }
     Err(Error::Redirects)
 }

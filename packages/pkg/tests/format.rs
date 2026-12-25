@@ -27,7 +27,7 @@ fn accepts_only_strict_compatible_catalogs() {
         ("x86_64", "aarch64"),
         ("\"abi\":1", "\"abi\":2"),
         ("\"format\":1", "\"format\":2"),
-        ("\"size\":100", "\"size\":262145"),
+        ("\"size\":100", "\"size\":1048577"),
         ("\"size\":100", "\"size\":-1"),
         ("\"size\":100", "\"size\":1e2"),
         ("\"expires\":1001", "\"expires\":999"),
@@ -127,6 +127,27 @@ fn rejects_non_native_or_unbounded_executables() {
         assert!(validate_elf(&data).is_err(), "offset {offset}");
     }
     assert!(validate_elf(&original[..127]).is_err());
+}
+
+#[test]
+fn streamed_headers_use_the_same_large_artifact_layout_checks() {
+    let mut data = elf();
+    data.resize(700288, 0);
+    assert!(validate_elf(&data).is_ok());
+    assert!(validate_elf_headers(&data[..64], &data[64..120], data.len()).is_ok());
+    for (offset, bytes) in [
+        (64, 3u32.to_le_bytes().to_vec()),
+        (68, 7u32.to_le_bytes().to_vec()),
+        (72, 700288u64.to_le_bytes().to_vec()),
+        (104, (481u64 * 4096).to_le_bytes().to_vec()),
+    ] {
+        let mut bad = data.clone();
+        bad[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        assert!(validate_elf(&bad).is_err());
+        assert!(validate_elf_headers(&bad[..64], &bad[64..120], bad.len()).is_err());
+    }
+    assert!(validate_elf_headers(&data[..64], &data[64..119], data.len()).is_err());
+    assert!(validate_elf_headers(&data[..64], &data[64..120], MAX_ARTIFACT + 1).is_err());
 }
 
 fn dependent(name: &str, requirements: &[(&str, &str)]) -> String {

@@ -3,7 +3,9 @@
 use minik_json::{Document, Kind, Limits, Token, Value};
 
 pub const MAX_PACKAGES: usize = 16;
-pub const MAX_ARTIFACT: usize = 256 * 1024;
+pub const MAX_ARTIFACT: usize = 1024 * 1024;
+pub const IO_WORKSPACE: usize = 64 * 1024;
+pub const LEGACY_ARTIFACT: usize = 256 * 1024;
 pub const MAX_CATALOG: usize = 16 * 1024;
 pub const MAX_STATE: usize = 8192;
 pub const TOKEN_COUNT: usize = 1536;
@@ -377,8 +379,20 @@ fn u64_at(data: &[u8], offset: usize) -> Result<u64> {
 /// Validate before creating an executable. The kernel independently validates
 /// again while loading; these are deliberately tighter bounded package limits.
 pub fn validate_elf(data: &[u8]) -> Result<()> {
-    if data.len() < 64
-        || data.len() > MAX_ARTIFACT
+    let offset = usize::try_from(u64_at(data, 32)?).map_err(|_| Error::Elf)?;
+    let count = usize::from(u16_at(data, 56)?);
+    let end = offset.checked_add(count * 56).ok_or(Error::Elf)?;
+    validate_elf_headers(
+        data.get(..64).ok_or(Error::Elf)?,
+        data.get(offset..end).ok_or(Error::Elf)?,
+        data.len(),
+    )
+}
+
+/// The same bounded layout checks for streamed artifacts, without their payload bytes.
+pub fn validate_elf_headers(data: &[u8], table: &[u8], length: usize) -> Result<()> {
+    if data.len() != 64
+        || !(64..=MAX_ARTIFACT).contains(&length)
         || data.get(..7) != Some(b"\x7fELF\x02\x01\x01")
         || u16_at(data, 16)? != 2
         || u16_at(data, 18)? != 62
@@ -393,9 +407,8 @@ pub fn validate_elf(data: &[u8]) -> Result<()> {
     let count = usize::from(u16_at(data, 56)?);
     if count == 0
         || count > 16
-        || offset
-            .checked_add(count * 56)
-            .is_none_or(|n| n > data.len())
+        || offset.checked_add(count * 56).is_none_or(|n| n > length)
+        || table.len() != count * 56
     {
         return Err(Error::Elf);
     }
@@ -403,22 +416,22 @@ pub fn validate_elf(data: &[u8]) -> Result<()> {
     let mut pages = 0;
     let mut ranges = [(0, 0); 16];
     for (index, range) in ranges.iter_mut().enumerate().take(count) {
-        let header = offset + index * 56;
-        let kind = u32_at(data, header)?;
+        let header = index * 56;
+        let kind = u32_at(table, header)?;
         if matches!(kind, 2 | 3) {
             return Err(Error::Elf);
         }
         if kind != 1 {
             continue;
         }
-        let flags = u32_at(data, header + 4)?;
-        let off = u64_at(data, header + 8)?;
-        let addr = u64_at(data, header + 16)?;
-        let file = u64_at(data, header + 32)?;
-        let memory = u64_at(data, header + 40)?;
-        let align = u64_at(data, header + 48)?;
+        let flags = u32_at(table, header + 4)?;
+        let off = u64_at(table, header + 8)?;
+        let addr = u64_at(table, header + 16)?;
+        let file = u64_at(table, header + 32)?;
+        let memory = u64_at(table, header + 40)?;
+        let align = u64_at(table, header + 48)?;
         if file > memory
-            || off.checked_add(file).is_none_or(|n| n > data.len() as u64)
+            || off.checked_add(file).is_none_or(|n| n > length as u64)
             || addr < 0x400000
             || addr.checked_add(memory).is_none_or(|n| n > 0x1000000)
             || flags & !7 != 0

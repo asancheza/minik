@@ -24,7 +24,7 @@ pub mod text;
 pub mod thread;
 mod tls;
 pub mod crypto {
-    pub use crate::tls::{sha256, verify_p256};
+    pub use crate::tls::{sha256, verify_p256, Sha256};
 }
 
 pub type Result<T> = core::result::Result<T, i64>;

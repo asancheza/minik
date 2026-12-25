@@ -30,6 +30,8 @@ The normal shell does not search `/data/apps`: use `pkg run NAME [ARGS]` or the
 absolute `/data/apps/NAME` path. `pkg run` checks the receipt, size, digest, ELF,
 and executable permissions again before spawning. Child applications receive only
 the three standard descriptors, not the package-manager lock.
+Decoded argv preserves quoted strings and empty arguments through `pkg run`;
+the original raw suffix is separately retained for existing GET_ARGS applications.
 
 The public 0.1.0 catalog contains `edit`, `calc`, `less`, `sysmon`, `httpd`,
 `json`, `notes`, `mdview`, `2048`, `tetris`, and `sudoku`. All are original
@@ -68,10 +70,20 @@ decimal components of 1..6 digits, without leading zeroes except `0`.
 Artifact paths must equal `NAME-VERSION.elf`. Catalogs are at most 16 KiB, 1536
 JSON tokens, depth 6, strings 96 bytes, and 16 packages. Catalog validity is at
 most 90 days ahead of the guest UTC clock. Keep that clock correct. Signatures
-are 8..72 bytes; each artifact is 64..262144 bytes. Existing HTTP bounds remain
-unchanged: 4 KiB headers, 256 KiB bodies, bounded receive calls/bytes and timeout,
-at most five redirects, no HTTPS downgrade. Pkg additionally checks HTTP 200.
-The signed expected payload length must match exactly.
+are 8..72 bytes; each artifact is 64..1048576 bytes. Buffered HTTP retains its
+256 KiB body bound. V4 artifacts stream through 4 KiB blocks to the private
+`.stage` file, with incremental SHA-256 and independent disk readback through
+a fixed 64 KiB verification workspace. Header bounds, receive-call/time budgets,
+five-redirect limit and HTTPS downgrade rejection remain. The streamed body
+bound is 1 MiB and the HTTP wire budget is 1.5 MiB; TLS retains its existing
+1 MiB wire budget, so TLS overhead can reject a near-boundary body explicitly.
+Non-200 responses never reach the file sink. Signed expected length and digest
+must match exactly, and ELF headers/load-page checks run before publication.
+Failed downloads remove their unpublished stage or report cleanup failure.
+V3 preserves pre-write in-memory verification up to 256 KiB; larger artifacts
+require v4 rather than writing unverified bytes to a live legacy executable.
+Health, run, recovery and cleanup use the same artifact bound without allocating
+a whole-artifact buffer. Kernel frame quotas and disk-file capacity are unchanged.
 
 ### Authenticated, bounded dependencies
 

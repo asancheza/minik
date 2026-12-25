@@ -14,7 +14,7 @@ import time
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,23}\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z")
-MAX_ARTIFACT = 256 * 1024
+MAX_ARTIFACT = 1024 * 1024
 MAX_CATALOG = 16 * 1024
 MAX_DEPENDENCIES = 4
 
@@ -192,7 +192,7 @@ def build(args):
                 run(args.strip, "--strip-debug", "--strip-unneeded", str(destination))
                 data = destination.read_bytes()
                 if not 64 <= len(data) <= MAX_ARTIFACT:
-                    raise ValueError(f"{name}: stripped ELF exceeds 256 KiB package limit")
+                    raise ValueError(f"{name}: stripped ELF exceeds 1 MiB package limit")
                 elf(data)
                 shutil.copyfile(license_path, output / f"{name}-LICENSE.txt")
                 packages.append(dict(name=name, version=version, path=artifact,

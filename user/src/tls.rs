@@ -10,6 +10,10 @@ extern "C" {
     fn minik_tls_free();
     fn minik_tls_test_trust() -> c_int;
     fn minik_crypto_sha256(data: *const u8, length: usize, output: *mut u8) -> c_int;
+    fn minik_crypto_sha256_start(context: *mut u64) -> c_int;
+    fn minik_crypto_sha256_update(context: *mut u64, data: *const u8, length: usize) -> c_int;
+    fn minik_crypto_sha256_finish(context: *mut u64, output: *mut u8) -> c_int;
+    fn minik_crypto_sha256_free(context: *mut u64);
     fn minik_crypto_verify(
         key: *const u8,
         key_length: usize,
@@ -29,6 +33,47 @@ pub fn sha256(data: &[u8]) -> Result<[u8; 32], Error> {
         return Err(Error::Tls(code, 0));
     }
     Ok(digest)
+}
+
+pub struct Sha256 {
+    context: [u64; 16],
+}
+
+impl Sha256 {
+    pub fn new() -> Result<Self, Error> {
+        let mut hash = Self { context: [0; 16] };
+        let code = unsafe { minik_crypto_sha256_start(hash.context.as_mut_ptr()) };
+        if code != 0 {
+            return Err(Error::Tls(code, 0));
+        }
+        Ok(hash)
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let code = unsafe {
+            minik_crypto_sha256_update(self.context.as_mut_ptr(), bytes.as_ptr(), bytes.len())
+        };
+        if code != 0 {
+            return Err(Error::Tls(code, 0));
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<[u8; 32], Error> {
+        let mut digest = [0; 32];
+        let code =
+            unsafe { minik_crypto_sha256_finish(self.context.as_mut_ptr(), digest.as_mut_ptr()) };
+        if code != 0 {
+            return Err(Error::Tls(code, 0));
+        }
+        Ok(digest)
+    }
+}
+
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        unsafe { minik_crypto_sha256_free(self.context.as_mut_ptr()) };
+    }
 }
 
 pub fn verify_p256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Error> {

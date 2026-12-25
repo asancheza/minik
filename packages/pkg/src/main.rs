@@ -4,8 +4,9 @@
 use core::fmt::{self, Write};
 use minik_json::Token;
 use minik_pkg::{
-    Catalog, Package, Receipt, State, Transaction, MAX_ARTIFACT, MAX_CATALOG, MAX_PACKAGES,
-    MAX_STATE, MAX_TRANSACTION, SNAPSHOT_MAGIC, STATE_MAGIC, TOKEN_COUNT, TRANSACTION_MAGIC,
+    Catalog, Package, Receipt, State, Transaction, IO_WORKSPACE, LEGACY_ARTIFACT, MAX_ARTIFACT,
+    MAX_CATALOG, MAX_PACKAGES, MAX_STATE, MAX_TRANSACTION, SNAPSHOT_MAGIC, STATE_MAGIC,
+    TOKEN_COUNT, TRANSACTION_MAGIC,
 };
 use minik_user::{self as os, buffer::Buffer};
 os::entry!(main);
@@ -413,6 +414,106 @@ fn verify(data: &[u8], size: usize, digest: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
+fn read_exact(fd: u64, bytes: &mut [u8]) -> Result<()> {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let count = os::read(fd, &mut bytes[offset..])?;
+        if count == 0 {
+            return Err(Error::Policy("truncated file"));
+        }
+        offset += count;
+    }
+    Ok(())
+}
+
+fn verify_file(path: &str, size: usize, digest: &[u8; 32], io: &mut [u8]) -> Result<()> {
+    if io.len() < 16 * 56 {
+        return Err(Error::Policy("verification workspace too small"));
+    }
+    let stat = safe(path, false, true)?;
+    if stat.size != size as u64 || !(64..=MAX_ARTIFACT).contains(&size) {
+        return Err(Error::Policy("payload size or SHA-256 mismatch"));
+    }
+    let file = File::open(path, os::OPEN_READ)?;
+    if os::control::fstat(file.0)?.node != stat.node {
+        return Err(Error::Policy("file changed while opening"));
+    }
+    let mut hash = os::crypto::Sha256::new()?;
+    let mut remaining = size;
+    while remaining != 0 {
+        let end = remaining.min(io.len());
+        let count = os::read(file.0, &mut io[..end])?;
+        if count == 0 {
+            return Err(Error::Policy("truncated file"));
+        }
+        hash.update(&io[..count])?;
+        remaining -= count;
+    }
+    let mut extra = [0; 1];
+    if os::read(file.0, &mut extra)? != 0 || &hash.finish()? != digest {
+        return Err(Error::Policy("payload size or SHA-256 mismatch"));
+    }
+    os::seek(file.0, 0, 0)?;
+    let mut header = [0; 64];
+    read_exact(file.0, &mut header)?;
+    let offset = u64::from_le_bytes(header[32..40].try_into().unwrap());
+    let count = usize::from(u16::from_le_bytes(header[56..58].try_into().unwrap()));
+    if count == 0
+        || count > 16
+        || offset
+            .checked_add((count * 56) as u64)
+            .is_none_or(|end| end > size as u64)
+    {
+        return Err(Error::Policy("invalid ELF header table"));
+    }
+    os::seek(file.0, offset as i64, 0)?;
+    let table = &mut io[..count * 56];
+    read_exact(file.0, table)?;
+    minik_pkg::validate_elf_headers(&header, table, size)?;
+    let after = safe(path, false, true)?;
+    let fd_stat = os::control::fstat(file.0)?;
+    if after.node != stat.node
+        || after.size != stat.size
+        || after.mode != stat.mode
+        || fd_stat.node != stat.node
+        || fd_stat.size != stat.size
+    {
+        return Err(Error::Policy("file changed while verifying"));
+    }
+    file.close()
+}
+
+fn download_stage(input: &str, size: usize, digest: &[u8; 32], io: &mut [u8]) -> Result<()> {
+    no_transaction()?;
+    if exists(STAGE)? {
+        safe(STAGE, false, true)?;
+        os::control::chmod(STAGE, 0o600)?;
+    } else {
+        create_private(STAGE)?;
+    }
+    let result = (|| {
+        let file = File::open(STAGE, os::OPEN_WRITE | os::OPEN_TRUNCATE)?;
+        let mut hash = os::crypto::Sha256::new()?;
+        let length = os::http::stream_get(input, size, |bytes| {
+            os::write_all(file.0, bytes)?;
+            hash.update(bytes)
+        })?;
+        file.close()?;
+        if length != size || &hash.finish()? != digest {
+            return Err(Error::Policy("payload size or SHA-256 mismatch"));
+        }
+        verify_file(STAGE, size, digest, io)?;
+        os::control::chmod(STAGE, 0o555)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        if let Err(error) = discard(STAGE, true) {
+            os::eprintln!("pkg: failed download cleanup: {error}");
+        }
+    }
+    result
+}
+
 fn legacy_install(name: &str) -> Result<i32> {
     let lock = setup(true)?;
     no_transaction()?;
@@ -423,6 +524,11 @@ fn legacy_install(name: &str) -> Result<i32> {
         .iter()
         .find(|p| p.name == name)
         .ok_or(Error::Policy("package not found; run pkg update/search"))?;
+    if package.size > LEGACY_ARTIFACT {
+        return Err(Error::Policy(
+            "large artifacts require MinikFSv4 verified staging",
+        ));
+    }
     if package.dependency_count != 0 {
         require_v4()?;
     }
@@ -434,7 +540,7 @@ fn legacy_install(name: &str) -> Result<i32> {
         .find(|r| r.name == name)
         .copied();
     let path = app_path(name)?;
-    let io = pages(MAX_ARTIFACT)?;
+    let io = pages(LEGACY_ARTIFACT)?;
     if let Some(old) = previous {
         if old.version != package.version
             || old.size != package.size
@@ -575,11 +681,7 @@ fn state_text(buffer: &mut [u8]) -> Result<&str> {
 
 fn verify_receipt(receipt: Receipt<'_>, io: &mut [u8]) -> Result<()> {
     let path = app_path(receipt.name)?;
-    verify(
-        read_file(path.text(), io, true)?,
-        receipt.size,
-        &receipt.digest,
-    )?;
+    verify_file(path.text(), receipt.size, &receipt.digest, io)?;
     if safe(path.text(), false, true)?.mode != 0o555 {
         return Err(Error::Policy("installed executable permissions changed"));
     }
@@ -612,7 +714,7 @@ impl Workspace {
             before: pages(MAX_STATE)?,
             after: pages(MAX_STATE)?,
             journal: pages(MAX_TRANSACTION)?,
-            io: pages(MAX_ARTIFACT)?,
+            io: pages(IO_WORKSPACE)?,
         })
     }
 
@@ -631,7 +733,7 @@ impl Workspace {
         let path = app_path(transaction.name)?;
         if let Some(new) = transaction.new {
             if current == transaction.before && exists(STAGE)? {
-                verify(read_file(STAGE, self.io, true)?, new.size, &new.digest)?;
+                verify_file(STAGE, new.size, &new.digest, self.io)?;
                 if safe(STAGE, false, true)?.mode != 0o555 {
                     return Err(Error::Policy("staged executable permissions changed"));
                 }
@@ -685,12 +787,7 @@ impl Workspace {
         Ok(true)
     }
 
-    fn commit(
-        &mut self,
-        name: &str,
-        next: Option<Receipt<'_>>,
-        payload: Option<&[u8]>,
-    ) -> Result<()> {
+    fn commit(&mut self, name: &str, next: Option<Receipt<'_>>) -> Result<()> {
         no_transaction()?;
         let before = state_text(self.before)?;
         let mut desired = State::parse(before)?;
@@ -715,15 +812,10 @@ impl Workspace {
         journal.write_str(text(&self.after[..length])?)?;
         Transaction::parse(text(&journal.bytes[..journal.length])?)?;
         if let Some(receipt) = next {
-            let payload = payload.ok_or(Error::Policy("missing verified payload"))?;
-            verify(payload, receipt.size, &receipt.digest)?;
-            replace_private(STAGE, payload, true)?;
-            verify(
-                read_file(STAGE, self.io, false)?,
-                receipt.size,
-                &receipt.digest,
-            )?;
-            os::control::chmod(STAGE, 0o555)?;
+            verify_file(STAGE, receipt.size, &receipt.digest, self.io)?;
+            if safe(STAGE, false, true)?.mode != 0o555 {
+                return Err(Error::Policy("staged executable permissions changed"));
+            }
         }
         phase("stage")?;
         replace_private(INTENT_NEW, &journal.bytes[..journal.length], false)?;
@@ -836,7 +928,6 @@ fn install(name: Option<&str>, upgrade: bool) -> Result<i32> {
     {
         verify_receipt(*receipt, work.io)?;
     }
-    let mut client = os::http::Client::new()?;
     for &index in &plan.indices[..plan.count] {
         let package = catalog.packages[index];
         let state = load_state(work.before)?;
@@ -850,14 +941,13 @@ fn install(name: Option<&str>, upgrade: bool) -> Result<i32> {
             );
             continue;
         }
-        let response = client.get(url(package.path)?.text())?;
-        if response.status != 200 {
-            return Err(Error::Policy(
-                "payload HTTP status rejected; earlier graph steps may be committed",
-            ));
-        }
-        verify(response.body(), package.size, &package.digest)?;
-        work.commit(package.name, Some(receipt), Some(response.body()))?;
+        download_stage(
+            url(package.path)?.text(),
+            package.size,
+            &package.digest,
+            work.io,
+        )?;
+        work.commit(package.name, Some(receipt))?;
         os::println!(
             "pkg: installed {} {} ({} bytes)",
             package.name,
@@ -896,7 +986,7 @@ fn remove(name: &str) -> Result<i32> {
     }
     change(&mut state, name, None)?;
     state.check_dependencies()?;
-    work.commit(name, None, None)?;
+    work.commit(name, None)?;
     lock.close()?;
     os::println!("pkg: removed {name}");
     Ok(0)
@@ -922,17 +1012,13 @@ fn search(query: &str) -> Result<i32> {
     Ok(0)
 }
 
-fn installed(
-    name: Option<&str>,
-    arguments: &str,
-    incoming: Option<&os::ArgVector>,
-) -> Result<i32> {
+fn installed(name: Option<&str>, arguments: &str, incoming: Option<&os::ArgVector>) -> Result<i32> {
     let lock = setup(false)?;
     no_transaction()?;
     let state_buffer = pages(MAX_STATE)?;
     let state = load_state(state_buffer)?;
     state.check_dependencies()?;
-    let io = pages(MAX_ARTIFACT)?;
+    let io = pages(IO_WORKSPACE)?;
     let mut selected: Option<Receipt<'_>> = None;
     for receipt in state.receipts[..state.count].iter().flatten() {
         if let Some(name) = name {
@@ -973,9 +1059,8 @@ fn installed(
             vector.push(argument, os::MAX_ARGC)?;
         }
         // Hold the cooperative lock through spawn, not through the app lifetime.
-        let pid = os::arguments::spawn_vector(
-            path.text(), command.text(), &vector, Some([0, 1, 2]),
-        )?;
+        let pid =
+            os::arguments::spawn_vector(path.text(), command.text(), &vector, Some([0, 1, 2]))?;
         lock.close()?;
         return Ok(os::wait(pid)?);
     }
@@ -1000,7 +1085,7 @@ fn health(name: Option<&str>, doctor: bool) -> Result<i32> {
     }
     let state_buffer = pages(MAX_STATE)?;
     let state = load_state(state_buffer)?;
-    let io = pages(MAX_ARTIFACT)?;
+    let io = pages(IO_WORKSPACE)?;
     let mut failed = false;
     let mut count = 0;
     os::println!("pkg: offline receipt verification; catalog not consulted");
@@ -1094,7 +1179,7 @@ fn clean() -> Result<i32> {
     let state_buffer = pages(MAX_STATE)?;
     let state = load_state(state_buffer)?;
     state.check_dependencies()?;
-    let io = pages(MAX_ARTIFACT)?;
+    let io = pages(IO_WORKSPACE)?;
     for receipt in state.receipts[..state.count].iter().flatten() {
         if !receipt.installed {
             return Err(Error::Policy(
@@ -1139,12 +1224,16 @@ fn execute() -> Result<i32> {
     let args = os::args(&mut buffer)?;
     let incoming = os::arguments::argv()?;
     if incoming.iter().nth(1) == Some("run") {
-        let name = incoming.iter().nth(2)
+        let name = incoming
+            .iter()
+            .nth(2)
             .filter(|name| minik_pkg::valid_name(name))
             .ok_or(Error::Policy("usage: pkg run NAME [ARGS]"))?;
         // Package names contain no whitespace. Preserve the original raw suffix
         // for legacy GET_ARGS consumers, independently of the decoded argv.
-        let raw_name = args.split_whitespace().nth(2)
+        let raw_name = args
+            .split_whitespace()
+            .nth(2)
             .ok_or(Error::Policy("missing raw package command"))?;
         let start = raw_name.as_ptr() as usize - args.as_ptr() as usize + raw_name.len();
         return installed(Some(name), &args[start..], Some(&incoming));

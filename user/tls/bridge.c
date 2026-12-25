@@ -28,6 +28,26 @@ int minik_crypto_sha256(const unsigned char *data, size_t length,
     return mbedtls_sha256(data, length, output, 0);
 }
 
+_Static_assert(sizeof(mbedtls_sha256_context) <= 128, "Rust SHA context capacity");
+_Static_assert(_Alignof(mbedtls_sha256_context) <= 8, "Rust SHA context alignment");
+
+int minik_crypto_sha256_start(void *context) {
+    mbedtls_sha256_init(context);
+    return mbedtls_sha256_starts(context, 0);
+}
+
+int minik_crypto_sha256_update(void *context, const unsigned char *data, size_t length) {
+    return mbedtls_sha256_update(context, data, length);
+}
+
+int minik_crypto_sha256_finish(void *context, unsigned char output[32]) {
+    return mbedtls_sha256_finish(context, output);
+}
+
+void minik_crypto_sha256_free(void *context) {
+    mbedtls_sha256_free(context);
+}
+
 int minik_crypto_verify(const unsigned char *key, size_t key_length,
                         const unsigned char digest[32],
                         const unsigned char *signature, size_t signature_length) {
