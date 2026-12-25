@@ -277,8 +277,8 @@ pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
             ancestor = NODES[ancestor].parent;
         }
         // A moved subtree must remain representable, including descendants.
-        for index in 1..MAX_NODES {
-            if !NODES[index].linked {
+        for (index, node) in NODES.iter().enumerate().skip(1) {
+            if !node.linked {
                 continue;
             }
             let mut current = index;
