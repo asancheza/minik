@@ -113,3 +113,74 @@ pub fn run() -> i32 {
     os::println!("probe: native tools open-FD/capacity/resources OK");
     0
 }
+
+fn broken_output(command: &str, expected: i32) {
+    let pipe = get(os::pipe());
+    let child = get(os::spawn_io(command, [0, pipe[1], 2]));
+    get(os::close(pipe[1]));
+    get(os::close(pipe[0]));
+    check(
+        get(os::wait(child)) == expected,
+        "closed-pipe utility status",
+    );
+}
+
+fn short_writes(fd: u64, bytes: &[u8]) {
+    for chunk in bytes.chunks(7) {
+        get(os::write_all(fd, chunk));
+        os::yield_now();
+    }
+}
+
+pub fn expanded() -> i32 {
+    let baseline = get(os::memory_info()).free_pages;
+    for (path, byte) in [("/data/ft-pipe-a", b'a'), ("/data/ft-pipe-b", b'b')] {
+        let fd = get(os::open(path, os::OPEN_WRITE | os::OPEN_CREATE));
+        let mut bytes = [byte; 4096];
+        for i in (1..bytes.len()).step_by(2) {
+            bytes[i] = b'\n';
+        }
+        for _ in 0..16 {
+            get(os::write_all(fd, &bytes));
+        }
+        get(os::close(fd));
+    }
+    broken_output("/data/bin/tar -cf - /data/ft-pipe-a", 2);
+    broken_output("/data/bin/diff -t /data/ft-pipe-a /data/ft-pipe-b", 2);
+    broken_output("/data/bin/hexdump /data/ft-pipe-a", 1);
+    get(os::create("/tmp/ft-short", true));
+    let pipe = get(os::pipe());
+    let child = get(os::spawn_io(
+        "/data/bin/tar -xf - -C /tmp/ft-short",
+        [pipe[0], 1, 2],
+    ));
+    get(os::close(pipe[0]));
+    short_writes(pipe[1], &get(os::filetools::header("p", 3)));
+    short_writes(pipe[1], b"abc");
+    short_writes(pipe[1], &[0; 509]);
+    short_writes(pipe[1], &[0; 1024]);
+    get(os::close(pipe[1]));
+    check(get(os::wait(child)) == 0, "short-read archive extraction");
+    let fd = get(os::open("/tmp/ft-short/p", os::OPEN_READ));
+    let mut bytes = [0; 4];
+    check(
+        get(os::read(fd, &mut bytes)) == 3 && &bytes[..3] == b"abc",
+        "short-read extracted bytes",
+    );
+    get(os::close(fd));
+    get(os::unlink("/tmp/ft-short/p"));
+    get(os::unlink("/tmp/ft-short"));
+    run_command("cp -r /data/ft-pipe-a /tmp/ft-pipe-copy", 1);
+    check(
+        matches!(os::control::stat("/tmp/ft-pipe-copy"), Err(os::NOT_FOUND)),
+        "recursive capacity preflight",
+    );
+    get(os::unlink("/data/ft-pipe-a"));
+    get(os::unlink("/data/ft-pipe-b"));
+    check(
+        get(os::memory_info()).free_pages == baseline,
+        "expanded tool process reclamation",
+    );
+    os::println!("probe: expanded tools closed-pipe/capacity/resources OK");
+    0
+}

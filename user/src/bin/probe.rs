@@ -138,6 +138,7 @@ fn main() -> i32 {
             return 0;
         }
         Some("filetools") => return filetools_tests::run(),
+        Some("filetools-expanded") => return filetools_tests::expanded(),
         Some("games") => return os::games::probe::run(),
         Some("child") => return 37,
         Some("orphan") => {

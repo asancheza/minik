@@ -32,32 +32,49 @@ Installation uses eight persistent nodes including the `bin` directory and
 requires v3/v4 file capacities for these ELFs. Never modify a running/production
 image. `tools/filetools.py` performs this on disposable private v4 images only,
 then boots, exercises and reboots the real binaries.
+The host harness permits 120 seconds only to observe startup: a private 128 MiB
+v4 boot measured 44.7 seconds on the shared ARM host, exceeding the original
+30-second host allowance. Tool actions, halt waits, kernel/device deadlines and
+resource budgets are unchanged; this is not evidence of a 30-second boot.
 
 | Command | Supported behavior |
 | --- | --- |
-| `cp SOURCE NEW_DEST` | Regular-file byte-exact streaming with a 4 KiB buffer. Refuses every existing destination, including the same inode; checks capacity before creating. |
+| `cp [-r] SOURCE NEW_DEST` | Regular-file byte-exact streaming with a 4 KiB buffer. `-r` copies a complete directory tree, including empty directories, to a new root; no merging or overwrite. Preflights sources, paths and per-file capacity. Rejects destination within the source, including relative/dot aliases. |
 | `mv SOURCE DEST` | Existing atomic rename, including replacement and same-node no-op. Cross-backend moves fail explicitly; no copy/delete fallback. |
 | `rm [-d] PATH` | One file, or an empty directory with `-d`. No recursion or force. Kernel protects root, `/data`, nonempty and referenced directories. |
-| `find [PATH]` | Prints the starting path and every descendant in directory order. Iterative traversal, maximum depth 16 and 128 visited nodes; path, permission and resource failures are errors, not omitted subtrees. |
+| `find [PATH] [FILTERS]` | Iterative traversal, maximum depth 16 and 128 visited nodes. Filters combine with AND: `-name GLOB` (bytewise basename, `*` and `?`), `-type f\|d`, `-size BYTES` (exact), `-size +BYTES` (greater), `-size -BYTES` (less), `-mindepth N`, `-maxdepth N` (0..16). Filtering never skips inaccessible subtrees; explicit maxdepth prunes traversal. |
 | `diff FILE FILE` | Streaming binary comparison. Reports the first differing one-based byte, left-file line and hex values, or differing EOF/sizes. Exit 0 identical, 1 different, 2 error; not a line-edit/unified patch generator. |
+| `diff -t FILE FILE` | Compares paired line numbers and prints each changed or extra line with `< ` / `> `, including missing-final-newline notices. A line is at most 4096 bytes including newline; NUL input and oversized lines are explicit errors, not equality. Nonprintable bytes are hex-escaped. This is not edit alignment or a unified patch. |
 | `hexdump [FILE\|-]` | Streams stdin or a file as 16-byte hex rows plus the final byte offset, including empty input and short pipe reads. No repeated-line compression. |
-| `tar -cf ARCHIVE FILE...` | Creates standard uncompressed POSIX ustar, zero or more flat regular members, mode 0644, uid/gid/time zero. Input paths become basenames; duplicate names rejected. Existing archives refused. |
+| `tar -cf ARCHIVE PATH...` | Creates standard uncompressed ustar, regular files and recursive directories (including empty ones), modes 0644/0755, uid/gid/time zero. Input roots become basenames; nested names retain their tree structure. Duplicate names/identities rejected. Existing archives refused. |
 | `tar -tf ARCHIVE` | Validates and lists member names and byte sizes. |
-| `tar -xf ARCHIVE -C DIR` | Extracts flat regular members into an existing directory without overwriting. |
+| `tar -xf ARCHIVE -C DIR` | Extracts regular files and explicitly archived directories into an existing directory without overwriting or merging. Every nested member must follow its directory member. |
 
 `tar` accepts `-` as archive for stdin/stdout and can be piped. Archives are capped
 at 2 MiB **including** headers, padding and two end blocks; at most 32 members.
-Member names are 1..47 ASCII letters, digits, dots, underscores or hyphens,
-excluding `.` and `..`. Directories, nested paths, absolute/traversal paths,
+Member paths are at most 99 bytes in the ustar name field, with 1..47-byte
+components of ASCII letters, digits, dots, underscores or hyphens, excluding
+`.` and `..`. Directory headers may have one trailing slash and must have size
+zero. Absolute/traversal paths, missing directory members, duplicate paths,
 links, devices, GNU/PAX extensions, nonzero prefixes, base-256 sizes,
 invalid checksums, incomplete payloads and trailing nonzero data are rejected.
 Additional standard zero record padding is accepted within the byte cap.
 Creation preflights all sources, names, sizes and destination capacity.
-Extraction checks each header, duplicate name and destination capacity before
-creating its member; it is streaming, **not transactional**. A later malformed
-member, input/output failure or full filesystem can leave earlier/partial files.
+Extraction of archive files validates the entire archive and known destination
+conflicts before a second streaming pass creates members. Stdin extraction
+checks each header, parent, duplicate name and destination capacity before
+creating its member. Both are **not transactional**: concurrent modifications,
+a later stdin malformation, input/output failure or full filesystem can leave
+earlier/partial files and directories.
 Errors are always reported; no truncation is presented as success. No metadata
-restoration, compression, recursive archiving or automatic directory creation.
+restoration, compression, links or implicit creation of unarchived parents.
+
+Recursive copy and archive creation preflight at most 32 total nodes (directories
+count), with depth at most 16 and the unchanged 128-byte syscall path limit.
+Directory copies preserve contents and structure, not owners/modes/timestamps.
+Free-node and write permissions are still enforced by the kernel during creation;
+the ABI exposes no reservation or multi-node transaction. A capacity or permission
+failure during creation can leave an explicitly reported partial tree.
 
 Copy/archive commands do not provide exclusive creation or a snapshot against
 concurrent namespace/content writers (the ABI has no exclusive-create operation).

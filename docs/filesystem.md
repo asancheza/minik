@@ -111,3 +111,13 @@ Crash-checkpoint builds must use both a separate ISO and ISO_ROOT; the image
 target rejects default outputs (including equivalent absolute/relative paths)
 before building. Compiler failures print their flushed build log before
 temporary cleanup and propagate the original error, without retries.
+
+Disk-only native file utilities are documented in `user/FILETOOLS.md`.
+`cp -r` and directory-capable `tar` use bounded 32-node/16-depth preflight,
+without changing syscall numbers, RAMFS nodes or persistent capacities.
+Archive-file extraction validates before mutation; stdin extraction is streaming.
+Neither recursive copy nor multi-member extraction reserves nodes or provides
+atomic rollback, and neither merges or overwrites existing destinations.
+`tools/filetools.py` checks nested copies/archive roundtrips, malformed trees,
+permissions, text differences and filters on disposable 128MiB guests, including
+read-only/reboot checks and the original exact-capacity/resource tests.
