@@ -1106,19 +1106,26 @@ disk readback before executable activation and an installed receipt.
 pkg update
 pkg search
 pkg install calc
+pkg upgrade calc
+pkg remove calc
 pkg list
 pkg run calc 6 * 7
 ```
 
-Update/install require uid 0 and a writable MinikFSv3 disk. Packages live in
+Mutations require uid 0 and writable storage. Legacy update/install still support
+MinikFSv3; upgrades, removal and dependency transactions require explicitly
+provisioned MinikFSv4, never an automatic migration. Packages live in
 `/data/apps`; use `pkg run NAME [ARGS]` rather than expecting the shell to search
 that directory. Limits are 16 packages, 256 KiB per artifact, and a 16 KiB strict
 signed catalog. A generic nonblocking advisory `FD_LOCK(113)` coordinates package
 processes and releases through final descriptor close/exit/fault. No unsigned
-fallback, insecure mode, hooks, upgrade/remove/dependency support, atomic rename
-or crash-journal guarantees are provided. Interrupted metadata writes fail
-explicitly and may require offline recovery. See [the package guide](docs/packages.md)
-for exact formats, bounds, pending retry semantics, offline signing/publication,
+fallback, insecure mode or hooks are provided. Signed format-2 catalogs add bounded
+exact-version dependencies; legacy format 1 remains accepted unchanged. V4 stages
+verified payloads and uses a recoverable per-package intent/receipt protocol with
+atomic namespace operations; `pkg recover` rolls forward offline after interruption.
+Graphs are not atomic, and legacy v3 interrupted metadata writes can still require
+offline inspection. See [the package guide](docs/packages.md)
+for exact formats, bounds, recovery semantics, offline signing/publication,
 third-party notices and disposable test trust. Private signing keys never belong
 in Git or the public repository.
 
