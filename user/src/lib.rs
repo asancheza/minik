@@ -200,6 +200,11 @@ pub fn monotonic_ms() -> Result<u64> {
     result(unsafe { raw_syscall(MONOTONIC_MS, 0, 0, 0, 0) }).map(|value| value as u64)
 }
 
+/// Unix epoch seconds from the RTC; returns an error if its date is unavailable.
+pub fn unix_time() -> Result<u64> {
+    result(unsafe { raw_syscall(UNIX_TIME, 0, 0, 0, 0) }).map(|value| value as u64)
+}
+
 pub fn cpu_current() -> Result<usize> {
     result(unsafe { raw_syscall(CPU_CURRENT, 0, 0, 0, 0) })
 }

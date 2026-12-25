@@ -461,6 +461,19 @@ also pass on 2 and 4 CPUs. Artifacts:
 `build/gpu/span-validation-4/native-fgtyeva7`.
 No source disk, existing UTM guest or global host setting was changed.
 
+## Existing RTC clock API
+
+For subsequent real clock/calendar widgets, the existing `UNIX_TIME` syscall
+64 is exposed as typed `minik_user::unix_time() -> Result<u64>`, returning Unix
+epoch seconds. It does not reserve another syscall after audio 267..271.
+The kernel already validates two matching bounded CMOS snapshots, update
+state, battery validity, BCD/binary and 12/24-hour encoding, complete leap-year
+dates and the supported 2000..2099 century. Invalid/unavailable RTC data
+returns `UNAVAILABLE`; show that state rather than inventing a date.
+QEMU `-rtc base=utc` and native UTM `RTCLocalTime=false` give UTC, not a guessed
+Mac local timezone. This additive user API does not alter the frozen first
+all-app bundle or imply weather, battery or host Wi-Fi APIs.
+
 ## Functional Files and Settings
 
 Launch `/data/minikwm files` or `/data/minikwm settings` to focus that client.
