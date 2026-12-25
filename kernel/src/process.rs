@@ -1244,7 +1244,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     let mut pixels = [0; 4096];
                     let pixels = &mut pixels[..request.count as usize * 4];
                     unsafe {
-                        PROCESSES[current()].space.read(request.pixels, pixels)?;
+                        PROCESSES[current()]
+                            .space
+                            .read_pages(request.pixels, pixels)?;
                     }
                     crate::display::write(request, pixels);
                     Ok(0)

@@ -132,6 +132,17 @@ def main():
             assert free_pages(guest.command("mem")) == baseline, output
         contains(guest.command("control run 1001 1001 0 /data/display-probe denied"), "display-probe: denied")
         contains(guest.command("control jail /data 1001 1001 0 /display-probe denied"), "display-probe: denied")
+        qmp = Monitor(root / "qmp.sock")
+        send(guest, "/data/display-probe pages")
+        guest.until("display-probe: cross-page/readonly/zero/invalid checked; pixels ready")
+        copied = screenshot(qmp, root / "00-page-copy.ppm")
+        for x, rgb in [(0, (255, 0, 0)), (1, (0, 255, 0)), (2, (0, 0, 255)),
+                       (4, (0x12, 0x34, 0x56)), (5, (0xab, 0xcd, 0xef)),
+                       (8, (0, 0, 0)), (9, (0, 0, 0))]:
+            assert pixel(copied, x, 0) == rgb, (x, pixel(copied, x, 0), rgb)
+        guest.until("minik> ")
+        assert free_pages(guest.command("mem")) == baseline
+        results["page_staging"] = "readonly cross-page RGB/ignored alpha, zero-page read, atomic invalid-span rejection"
         # A separate live owner denies another process, then native kill retires it.
         send(guest, "/data/display-probe hold &")
         output = guest.until("display-probe: holding pid=") + guest.until("\n")
@@ -141,7 +152,6 @@ def main():
         guest.command(f"kill {pid}")
         contains(guest.command("/data/display-probe"), "bounds/copies/ownership/release OK")
         assert free_pages(guest.command("mem")) == baseline
-        qmp = Monitor(root / "qmp.sock")
         send(guest, "/data/minikwm")
         ready = guest.until("(ESC exits)", timeout=90)
         dimensions = re.search(r"ready (\d+)x(\d+) focus=2 pointer=(\d+),(\d+)", ready)

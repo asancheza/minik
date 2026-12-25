@@ -501,6 +501,23 @@ impl AddressSpace {
         Ok(())
     }
 
+    pub fn read_pages(&mut self, address: u64, output: &mut [u8]) -> Result<(), i64> {
+        self.prepare(address, output.len(), false)?;
+        // The kernel gate keeps mappings stable throughout this prepared copy.
+        let mut copied = 0;
+        while copied < output.len() {
+            let source = address + copied as u64;
+            let length =
+                (PAGE_SIZE - (source % PAGE_SIZE as u64) as usize).min(output.len() - copied);
+            let physical = self.translate(source, false)?;
+            unsafe {
+                ptr::copy_nonoverlapping(direct(physical), output.as_mut_ptr().add(copied), length);
+            }
+            copied += length;
+        }
+        Ok(())
+    }
+
     pub fn write(&mut self, address: u64, input: &[u8]) -> Result<(), i64> {
         self.prepare(address, input.len(), true)?;
         for (index, &byte) in input.iter().enumerate() {

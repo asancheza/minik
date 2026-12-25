@@ -283,6 +283,58 @@ DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+## Measured CPU span staging
+
+`DISPLAY_SPAN` now stages user pixels page-by-page, after the **same complete
+`UserSpace::prepare` range/permission/demand-page transaction**. Each source
+page is translated independently; physically adjacent pages are not assumed.
+The kernel gate prevents remapping during the copy. Only this syscall's pixel
+copy uses `read_pages`; general user reads/writes and the span header reader
+are unchanged. The existing 4096-byte staging buffer, span validation,
+kernel-only framebuffer and per-pixel volatile stores are unchanged. There
+are no new ABI operations, allocations, quotas, or alpha semantics.
+
+The original pixel-loop assembly already hoisted format shifts, pitch and
+destination row. The demonstrated bottleneck reduction instead removes a
+four-level page-table walk **for every input byte**. A separately measured
+common-RGB mask variant produced no demonstrated additional gain and was
+removed; other formats retain the original conversion.
+
+Identical quiet, sequential software-QEMU runs used the same native
+`mediaprobe`, both 320x180/200-frame/25-fps/8-second clips, 128 MiB, and scale4
+presentation at 1280x720. Times are fenced guest TSC intervals calibrated to
+guest monotonic time, including preemption, not physical CPU cycles.
+
+| CPUs / clip | Presented frames, before -> after | Mean display ms/frame, before -> after | Maximum display ms, before -> after |
+|---|---|---|---|
+| 2 / earth | 46 -> 118 | 157.30 -> 52.53 | 165 -> 61 |
+| 2 / fast | 45 -> 121 | 158.01 -> 52.85 | 174 -> 56 |
+| 4 / earth | 45 -> 117 | 157.94 -> 52.77 | 170 -> 58 |
+| 4 / fast | 45 -> 117 | 159.76 -> 52.45 | 175 -> 54 |
+
+This is about 3x lower mean presentation time, **not full 25-fps scale4 playback**
+or a native-Mac/GPU performance claim. Normalize by presented frames: total
+span time alone is misleading when the improved kernel presents more frames.
+Aggregate owned-page phases remain 251 -> 375 -> 529 -> 251, and each process
+returns to its exact free-page baseline. Normal limits remain 512 owned pages
+per process, 64-KiB user stacks, 16 processes and 32 tasks.
+
+Artifacts: `build/gpu/span-baseline-{2,4}/proof.json`,
+`span-copy-{2,4}/proof.json`, and rejected-mask `span-fast-{2,4}/proof.json`.
+The independent media unit's `tools/media-profile.py` reproduces these paired
+runs with the same binary/clips and distinct private evidence directories.
+The final page-copy-only image is `build/gpu/span-final.iso`.
+
+`tools/minikwm.py` additionally verifies exact real RGB/ignored-alpha pixels
+across physically noncontiguous readonly pages, demand-zero reads, an invalid
+next page without partial framebuffer changes, and the user-address upper
+bound. Existing root/jail denial, lease/fault/kill/identity cleanup, native
+CPU cursor/window movement, reacquisition, IRQ and x87/SSE2 isolation checks
+also pass on 2 and 4 CPUs. Artifacts:
+`build/gpu/span-validation-2/native-t7u8kscn` and
+`build/gpu/span-validation-4/native-fgtyeva7`.
+No source disk, existing UTM guest or global host setting was changed.
+
 ## Isolated build and native proof
 
 Use the existing ARM-native `minik-storage-dev` image. From this checkout only:
