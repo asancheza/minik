@@ -85,6 +85,9 @@ impl History {
             }
             self.cursor = self.cursor.saturating_sub(1);
         } else {
+            if self.cursor == self.count {
+                self.draft = current;
+            }
             self.cursor = (self.cursor + 1).min(self.count);
         }
         if self.cursor == self.count {
@@ -92,6 +95,11 @@ impl History {
         } else {
             self.lines[self.cursor]
         }
+    }
+
+    pub fn reset_navigation(&mut self) {
+        self.cursor = self.count;
+        self.draft = Line::EMPTY;
     }
 }
 
@@ -287,16 +295,22 @@ mod tests {
     #[test]
     fn history_eviction_duplicate_and_draft() {
         let mut h = History::new();
+        assert_eq!(h.navigate(line("fresh"), false).text(), "fresh");
         for i in 0..10 {
             h.push(line(&std::format!("echo {i}")));
         }
         h.push(line("echo 9"));
+        assert_eq!(h.navigate(line("kept"), false).text(), "kept");
         assert_eq!(h.count, 8);
         assert_eq!(h.lines[0].text(), "echo 2");
         assert_eq!(h.navigate(line("draft"), true).text(), "echo 9");
         assert_eq!(h.navigate(Line::EMPTY, true).text(), "echo 8");
         h.navigate(Line::EMPTY, false);
         assert_eq!(h.navigate(Line::EMPTY, false).text(), "draft");
+        h.navigate(Line::EMPTY, true);
+        h.navigate(Line::EMPTY, true);
+        h.reset_navigation();
+        assert_eq!(h.navigate(Line::EMPTY, true).text(), "echo 9");
     }
 
     #[test]

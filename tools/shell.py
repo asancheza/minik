@@ -10,6 +10,7 @@ def main():
     guest = Minik(network=False)
     try:
         guest.until("minik> ")
+        assert guest.command("echo fresh\x1b[B") == "fresh\nminik> "
         baseline = free_pages(guest.command("mem"))
         assert guest.command("set WORD=hello world") == "minik> "
         assert guest.command("echo ${WORD}") == "hello world\nminik> "
@@ -62,8 +63,14 @@ def main():
         contains(output, "/tmp/shell-script:1: exit status 7")
         assert "SHOULD_NOT_RUN" not in output
         guest.command("echo recalled")
+        assert guest.command("echo kept\x1b[B") == "kept\nminik> "
+        guest.command("echo recalled")
         assert guest.command("\x1b[A") == "recalled\nminik> "
         assert guest.command("echo draft\x1b[A\x1b[B") == "draft\nminik> "
+        guest.process.stdin.write(b"\x1b[A\x1b[A\x03")
+        guest.process.stdin.flush()
+        contains(guest.until("minik> "), "^C\nminik> ")
+        assert guest.command("\x1b[A") == "draft\nminik> "
         assert guest.command("ech\tcompleted") == "completed\nminik> "
         contains(guest.command("echo " + "x" * 252), "command too long")
         assert guest.command("echo " + "x" * 251) == "x" * 251 + "\nminik> "

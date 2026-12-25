@@ -154,6 +154,7 @@ fn main() -> i32 {
         variables: Variables::new(),
     };
     loop {
+        shell.history.reset_navigation();
         os::print!("minik> ");
         let mut input = Line::EMPTY;
         let mut keys = Keys::default();
