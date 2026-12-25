@@ -922,7 +922,11 @@ fn search(query: &str) -> Result<i32> {
     Ok(0)
 }
 
-fn installed(name: Option<&str>, arguments: &str) -> Result<i32> {
+fn installed(
+    name: Option<&str>,
+    arguments: &str,
+    incoming: Option<&os::ArgVector>,
+) -> Result<i32> {
     let lock = setup(false)?;
     no_transaction()?;
     let state_buffer = pages(MAX_STATE)?;
@@ -956,10 +960,22 @@ fn installed(name: Option<&str>, arguments: &str) -> Result<i32> {
     }
     if name.is_some() {
         let receipt = selected.ok_or(Error::Policy("package is not installed"))?;
+        let path = app_path(receipt.name)?;
         let mut command = Buffer::<{ os::MAX_ARGS }>::default();
-        write!(command, "{}{arguments}", app_path(receipt.name)?.text())?;
+        write!(command, "{}{arguments}", path.text())?;
+        let mut vector = os::ArgVector::EMPTY;
+        vector.push(path.text(), os::MAX_ARGC)?;
+        for argument in incoming
+            .ok_or(Error::Policy("missing structured package arguments"))?
+            .iter()
+            .skip(3)
+        {
+            vector.push(argument, os::MAX_ARGC)?;
+        }
         // Hold the cooperative lock through spawn, not through the app lifetime.
-        let pid = os::spawn_io(command.text(), [0, 1, 2])?;
+        let pid = os::arguments::spawn_vector(
+            path.text(), command.text(), &vector, Some([0, 1, 2]),
+        )?;
         lock.close()?;
         return Ok(os::wait(pid)?);
     }
@@ -1121,12 +1137,24 @@ fn execute() -> Result<i32> {
     }
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::args(&mut buffer)?;
+    let incoming = os::arguments::argv()?;
+    if incoming.iter().nth(1) == Some("run") {
+        let name = incoming.iter().nth(2)
+            .filter(|name| minik_pkg::valid_name(name))
+            .ok_or(Error::Policy("usage: pkg run NAME [ARGS]"))?;
+        // Package names contain no whitespace. Preserve the original raw suffix
+        // for legacy GET_ARGS consumers, independently of the decoded argv.
+        let raw_name = args.split_whitespace().nth(2)
+            .ok_or(Error::Policy("missing raw package command"))?;
+        let start = raw_name.as_ptr() as usize - args.as_ptr() as usize + raw_name.len();
+        return installed(Some(name), &args[start..], Some(&incoming));
+    }
     let mut parts = args.split_whitespace();
     parts.next();
     let command = parts.next();
     match command {
         Some("update") if parts.next().is_none() => update(),
-        Some("list") if parts.next().is_none() => installed(None, ""),
+        Some("list") if parts.next().is_none() => installed(None, "", None),
         Some("doctor") if parts.next().is_none() => health(None, true),
         Some("clean") if parts.next().is_none() => clean(),
         Some("verify") => {
@@ -1169,14 +1197,6 @@ fn execute() -> Result<i32> {
             remove(name)
         }
         Some("recover") if parts.next().is_none() => recover(),
-        Some("run") => {
-            let name = parts
-                .next()
-                .filter(|n| minik_pkg::valid_name(n))
-                .ok_or(Error::Policy("usage: pkg run NAME [ARGS]"))?;
-            let start = name.as_ptr() as usize - args.as_ptr() as usize + name.len();
-            installed(Some(name), &args[start..])
-        }
         _ => Err(Error::Policy(
             "usage: pkg update | search [QUERY] | install NAME | upgrade [NAME] | remove NAME | recover | list | verify [NAME] | doctor | clean | run NAME [ARGS]",
         )),
