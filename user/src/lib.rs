@@ -16,6 +16,7 @@ pub mod filetools;
 pub mod games;
 pub mod gameterminal;
 pub mod graphical_console;
+pub mod graphics;
 pub mod html;
 pub mod http;
 pub mod memory;
