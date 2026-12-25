@@ -13,6 +13,7 @@ endif
 TARGET := x86_64-unknown-none
 OUT := target/$(TARGET)/release
 EMBEDDED_USER_DIR ?= $(OUT)/embedded
+MICROPYTHON_BUILD ?= $(CURDIR)/build/micropython-port
 OBJCOPY ?= x86_64-linux-gnu-objcopy
 MINIK_CC ?= x86_64-linux-gnu-gcc
 MINIK_AR ?= x86_64-linux-gnu-ar
@@ -214,7 +215,7 @@ check-fpu: c-numeric
 	python3 tools/fpu.py --disk --cpus 1 2 4
 
 python:
-	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python
+	$(MAKE) -C user/micropython BUILD=$(MICROPYTHON_BUILD) OUTPUT=$(CURDIR)/$(OUT)/python
 
 check-python: image
 	python3 tools/python-smoke.py

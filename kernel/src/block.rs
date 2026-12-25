@@ -192,6 +192,7 @@ pub fn info() -> Result<(u64, bool), i64> {
             outb(device.port + 18, 0x87);
         }
         if device.failed {
+            invalidate();
             return Err(DISK_IO);
         }
         Ok((device.sectors, device.readonly))

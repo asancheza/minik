@@ -163,6 +163,12 @@ pub fn run(args: &str) -> i32 {
                 info.resident_bytes,
                 info.entries
             );
+            os::println!(
+                "BENCH_DEVICE {} {} {}",
+                info.device_reads,
+                info.device_writes,
+                info.device_flushes
+            );
         }
         Some(mode @ ("bench-cpu" | "bench-hot" | "bench-scan")) => {
             let workers: usize = args.next().and_then(|v| v.parse().ok()).unwrap_or(1);

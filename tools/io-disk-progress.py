@@ -49,7 +49,7 @@ class Monitor:
         self.socket.close()
 
 
-def run(cpus, timeout=False, event="pwritev", initialized_image=None):
+def run(cpus, timeout=False, event="pwritev", initialized_image=None, iso=None):
     provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
     with tempfile.TemporaryDirectory(prefix="io-disk-", dir=ROOT / "build") as directory:
         root = Path(directory)
@@ -58,7 +58,7 @@ def run(cpus, timeout=False, event="pwritev", initialized_image=None):
             provision(image)
         else:
             shutil.copyfile(initialized_image, image)
-        guest = Minik(cpus=cpus, network=False, disk=f"blkdebug::{image}", qmp=root / "qmp.sock")
+        guest = Minik(cpus=cpus, network=False, disk=f"blkdebug::{image}", qmp=root / "qmp.sock", iso=iso)
         monitor = None
         try:
             guest.until("minik> ")

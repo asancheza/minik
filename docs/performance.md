@@ -50,6 +50,7 @@ python3 tools/cache.py --cpus 1 2 4
 python3 tools/benchmark.py --cpus 1 2 4
 CARGO_TARGET_DIR=target/bench-uncached make image \
   OUT=target/bench-uncached/x86_64-unknown-none/release \
+  MICROPYTHON_BUILD="$(pwd)/build/bench-uncached-micropython" \
   ISO=build/bench-uncached.iso ISO_ROOT=build/bench-uncached-iso \
   KERNEL_FEATURES=uncached
 python3 tools/benchmark.py --cpus 1 2 4 \
@@ -94,6 +95,16 @@ invalidation. Existing v4 SIGKILL recovery and held-I/O progress suites remain
 the durability/concurrency proofs. Measurements on this branch do not include
 separately developed IRQ, FPU or shell changes; rerun on the integrated kernel.
 
+After integrating device interrupts, `tools/cache.py --irq --cpus 1 2 4`
+additionally warms a real file, resizes its private QEMU disk and requires
+actual virtio ISR bit2/count evidence from the IRQ owner's `probe irq`.
+Both warm-read-first and storage-diagnostics-first paths must clear the cache,
+return the device error and submit no additional device read. Block `info()`
+invalidates failed devices immediately; read hits always check `info()` before
+copying, without awaiting or reading/acknowledging the hardware ISR themselves.
+This optional proof requires the integrated IRQ implementation and is not
+claimed as passing in the cache-only branch.
+
 ## Branch-only measurements
 
 Source `114e30c10e67e12b5d57613c69f37c0a0d29030e`, clean worktree,
@@ -121,3 +132,17 @@ Both builds report the same 65,888-byte static cache storage; disabling lookup
 does not reclaim its reserved footprint. CPU total work increases with worker
 count, and host scheduling is uncontrolled: these are not isolated instruction
 timings, calibrated utilization or a claim of multicore scaling.
+
+Validation on the cache branch passed the focused cache suite and real held
+disk-I/O progress at 1/2/4 CPUs, the RAM jail suite at 1/2/4 CPUs, strict
+Clippy with actual native user/kernel flags, and the existing complete
+94-cut v4 SIGKILL recovery suite including interrupted recovery,
+invalid/read-only undo and the v3 negative control. A separate baseline build
+also verified unchanged normal ISO, Python and embedded probe SHA-256 values.
+The optional integrated IRQ resize proof remains for the coordinator.
+
+Fresh-marker v4 initialization took 76.8 seconds on this shared ARM/QEMU host
+and exceeded the original 30-second boot deadline in the full filesystem/jail
+runners. The large `probe fs-disk` run also exceeded its unchanged 30-second
+command deadline. These full runners are not claimed as passing here; no
+timeouts or guest resource budgets were raised to hide those limits.

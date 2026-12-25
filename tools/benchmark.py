@@ -89,7 +89,7 @@ def main():
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         source_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT))
     else:
-        if revision is None or not re.fullmatch(r"[0-9a-f]{40,64}", revision) or dirty not in ("0", "1"):
+        if revision is None or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", revision) or dirty not in ("0", "1"):
             raise ValueError("Provide both MINIK_SOURCE_REVISION (full Git SHA) and MINIK_SOURCE_DIRTY (0/1)")
         source_dirty = dirty == "1"
     expected_cpu = cpu_checksum()
