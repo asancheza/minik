@@ -8,6 +8,7 @@ pub mod markdown;
 pub mod sudoku;
 pub mod tetris;
 pub mod web;
+pub mod wm;
 
 #[cfg(target_os = "none")]
 pub mod runtime;

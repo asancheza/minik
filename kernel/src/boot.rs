@@ -86,6 +86,50 @@ static DIRECT: Request<DirectMap> = Request {
 };
 
 #[repr(C)]
+pub struct Framebuffer {
+    pub address: u64,
+    pub width: u64,
+    pub height: u64,
+    pub pitch: u64,
+    pub bpp: u16,
+    pub model: u8,
+    pub red_size: u8,
+    pub red_shift: u8,
+    pub green_size: u8,
+    pub green_shift: u8,
+    pub blue_size: u8,
+    pub blue_shift: u8,
+    pub reserved: [u8; 7],
+    pub edid_size: u64,
+    pub edid: u64,
+}
+
+#[repr(C)]
+struct Framebuffers {
+    revision: u64,
+    count: u64,
+    buffers: *const *const Framebuffer,
+}
+
+#[used]
+#[link_section = ".limine_requests"]
+static FRAMEBUFFER: Request<Framebuffers> = Request {
+    id: [MAGIC[0], MAGIC[1], 0x9d5827dcd881dd75, 0xa3148604f6fab11b],
+    revision: 0,
+    response: UnsafeCell::new(ptr::null()),
+};
+
+pub fn framebuffer() -> Option<&'static Framebuffer> {
+    unsafe {
+        let response = ptr::read_volatile(FRAMEBUFFER.response.get());
+        if response.is_null() || (*response).count == 0 || (*response).buffers.is_null() {
+            return None;
+        }
+        (*(*response).buffers).as_ref()
+    }
+}
+
+#[repr(C)]
 pub struct Cpu {
     pub processor_id: u32,
     pub lapic_id: u32,

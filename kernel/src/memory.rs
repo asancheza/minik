@@ -152,6 +152,58 @@ pub fn map_device(physical: u64) -> *mut u8 {
     }
 }
 
+/// Bootstrap only. Reuse Limine's supervisor direct mapping, with no second
+/// differently cached alias and no framebuffer frames in the owned-RAM pool.
+pub fn map_framebuffer(physical: u64, length: u64) -> Option<*mut u8> {
+    let start = unsafe { DIRECT.checked_add(physical)? };
+    start.checked_add(length.checked_add(4095)? & !4095)?;
+    if start < 0xffff_8000_0000_0000 {
+        return None;
+    }
+    // Validate the entire inherited mapping before changing any leaf.
+    for update in [false, true] {
+        for offset in (0..length.next_multiple_of(4096)).step_by(4096) {
+            let address = start + offset;
+            let mut table = unsafe { KERNEL_ROOT };
+            for shift in [39, 30, 21, 12] {
+                unsafe {
+                    let entry =
+                        (direct(table) as *mut u64).add(((address >> shift) & 511) as usize);
+                    let value = *entry;
+                    if value & (PRESENT | WRITABLE) != PRESENT | WRITABLE {
+                        crate::log!(
+                            "display: rejected mapping at shift={} entry={:#x} address={:#x}\n",
+                            shift,
+                            value,
+                            address
+                        );
+                        return None;
+                    }
+                    let huge = shift != 12 && value & (1 << 7) != 0;
+                    if huge && shift == 39 {
+                        return None;
+                    }
+                    if huge || shift == 12 {
+                        let mask = (1u64 << shift) - 1;
+                        if (value & ADDRESS_MASK & !mask) | (address & mask) != physical + offset {
+                            crate::log!("display: physical mismatch shift={} entry={:#x} address={:#x} expected={:#x}\n",
+                                shift, value, address, physical + offset);
+                            return None;
+                        }
+                        if update {
+                            *entry = (value & !USER) | NX;
+                        }
+                        break;
+                    }
+                    table = value & ADDRESS_MASK;
+                }
+            }
+        }
+    }
+    activate_kernel();
+    Some(start as *mut u8)
+}
+
 fn allocate_frame() -> Result<u64, i64> {
     unsafe {
         for offset in 0..MAX_FRAMES {

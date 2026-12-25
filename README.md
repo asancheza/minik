@@ -91,6 +91,11 @@ are documented in [the optional application guide](apps/README.md).
 They build with `make optional-apps` inside the toolchain and are not
 automatically embedded in the ISO/kernel.
 
+[MinikWM](docs/minikwm.md) adds an opt-in native framebuffer desktop as a
+separate disk-only Rust ELF: real PS/2 pointer/keyboard, focus and movable
+windows. It uses its own small display protocol, not X11, and does not yet
+provide a graphical terminal or PTYs. Original serial boots remain unchanged.
+
 Small **single-threaded static C programs** can use the project's own
 freestanding `crt0`, headers and `libminikc.a`, translating a bounded
 POSIX-style subset to the original Minik ABI. `make c-examples` builds a
@@ -139,7 +144,7 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 - This is not Linux and does not implement its binary format conventions or
   syscall ABI.
-- No USB, graphics, login/password database, or supplementary groups.
+- No USB, GPU acceleration, login/password database, or supplementary groups.
   [Bounded native jails](docs/jails.md) are available, not full containers.
   `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.
 - The filesystem has no links or deletion yet. Built-in executables remain
@@ -974,7 +979,8 @@ Page Up/Down scroll; r refreshes the directory/process snapshot; q or Ctrl-C
 exits. It restores the cursor and alternate screen on normal/error returns.
 Preview/control bytes are replaced by dots. No automatic refresh, terminal
 size discovery, resize handling, file editing, or CPU-time accounting yet.
-The host terminal renders ANSI; Minik still has no framebuffer UI or PTYs.
+The host terminal renders ANSI; the separate [MinikWM](docs/minikwm.md)
+framebuffer desktop does not yet provide a graphical terminal or PTYs.
 
 ## Native terminal games
 

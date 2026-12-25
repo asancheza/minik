@@ -710,6 +710,7 @@ fn finish_process(owner: usize, code: i64) {
             }
         }
         socket::release(pid);
+        crate::display::retire(pid);
         if CONSOLE_CONTROLLER == pid {
             CONSOLE_CONTROLLER = 0;
             CONSOLE_PID = 0;
@@ -1005,6 +1006,56 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             Ok(0)
         }
+        DISPLAY_ACQUIRE | DISPLAY_SPAN | DISPLAY_INPUT | DISPLAY_RELEASE => {
+            crate::access::admin()?;
+            let pid = unsafe { PROCESSES[current()].pid };
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            match frame.rax {
+                DISPLAY_ACQUIRE => {
+                    unsafe {
+                        PROCESSES[current()]
+                            .space
+                            .check_write(a, size_of::<DisplayInfo>())?;
+                    }
+                    let info = crate::display::acquire(pid)?;
+                    write_value(a, &info)?;
+                    Ok(0)
+                }
+                DISPLAY_SPAN => {
+                    let request = read_value::<DisplaySpan>(a)?;
+                    crate::display::validate_span(pid, request)?;
+                    let mut pixels = [0; 4096];
+                    let pixels = &mut pixels[..request.count as usize * 4];
+                    unsafe {
+                        PROCESSES[current()].space.read(request.pixels, pixels)?;
+                    }
+                    crate::display::write(request, pixels);
+                    Ok(0)
+                }
+                DISPLAY_INPUT => {
+                    unsafe {
+                        PROCESSES[current()]
+                            .space
+                            .check_write(a, size_of::<DisplayInput>())?;
+                    }
+                    if let Some(event) = crate::display::input(pid)? {
+                        write_value(a, &event)?;
+                        Ok(1)
+                    } else {
+                        Ok(0)
+                    }
+                }
+                _ => {
+                    if a != 0 {
+                        return Err(INVALID);
+                    }
+                    crate::display::release(pid)?;
+                    Ok(0)
+                }
+            }
+        }
         JAIL_ENTER => {
             crate::access::admin()?;
             let next = Identity {
@@ -1040,6 +1091,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 fs::retain(node);
                 fs::retain(node);
                 socket::release(pid);
+                crate::display::retire(pid);
                 descriptor::release(&mut PROCESSES[index].fds);
                 fs::release(PROCESSES[index].cwd);
                 fs::release(PROCESSES[index].root);
@@ -1370,6 +1422,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             };
             if identity().uid != 0 && identity() != next {
                 return Err(PERMISSION);
+            }
+            if next.uid != 0 {
+                crate::display::retire(unsafe { PROCESSES[current()].pid });
             }
             unsafe { PROCESSES[current()].identity = next };
             Ok(0)

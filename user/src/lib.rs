@@ -10,6 +10,7 @@ pub mod arguments;
 pub use arguments::{argv, env_set, env_unset, environment, spawn_vector};
 pub mod buffer;
 pub mod control;
+pub mod display;
 pub mod dns;
 pub mod filetools;
 pub mod games;

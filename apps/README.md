@@ -1,12 +1,18 @@
 # Optional native applications
 
-These eleven separate static x86_64 Minik-ABI ELF applications live in `apps/`,
+These eleven packaged static x86_64 Minik-ABI ELF applications live in `apps/`,
 not in the kernel or the built-in `/bin` image. They need no Linux ABI, allocator,
 external game assets, or additional Rust crates from the network. The package
 manager installs each optional executable at `/data/apps/NAME`; run it with
 `pkg run NAME [ARGUMENTS]`. Installing applications requires a compatible
 MinikFS v3 data disk and the signed package catalog. They are not aliases for
 embedded shell commands and are not installed merely by building the ISO.
+
+The additional [MinikWM native desktop](../docs/minikwm.md) builds as the
+disk-only `minikwm` binary in this crate, outside the existing signed catalog.
+It uses the actual Limine framebuffer and PS/2 devices, not the serial ANSI
+application model below. Its native proof fixture is the `display-probe`
+example; neither executable is embedded in RAMFS.
 
 Build using the existing toolchain:
 
