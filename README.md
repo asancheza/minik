@@ -93,8 +93,9 @@ automatically embedded in the ISO/kernel.
 
 [MinikWM](docs/minikwm.md) adds an opt-in native framebuffer desktop as a
 separate disk-only Rust ELF: real PS/2 pointer/keyboard, focus and movable
-windows. It uses its own small display protocol, not X11, and does not yet
-provide a graphical terminal or PTYs. Original serial boots remain unchanged.
+windows. `/data/minikwm term` adds a bounded native graphical console running
+the actual shell and children, with PS/2 input and ANSI/DSR rendering, including
+native nano editing. It is not X11 or a POSIX PTY. Original serial boots remain unchanged.
 
 Small **single-threaded static C programs** can use the project's own
 freestanding `crt0`, headers and `libminikc.a`, translating a bounded
@@ -992,7 +993,8 @@ exits. It restores the cursor and alternate screen on normal/error returns.
 Preview/control bytes are replaced by dots. No automatic refresh, terminal
 size discovery, resize handling, file editing, or CPU-time accounting yet.
 The host terminal renders ANSI; the separate [MinikWM](docs/minikwm.md)
-framebuffer desktop does not yet provide a graphical terminal or PTYs.
+framebuffer desktop also provides an opt-in native graphical terminal (`term`),
+without claiming POSIX PTY compatibility.
 
 ## Native terminal games
 

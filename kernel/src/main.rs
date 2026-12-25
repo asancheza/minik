@@ -16,6 +16,7 @@ mod display;
 mod display_format;
 mod fpu;
 mod fs;
+mod graphical_console;
 mod groups;
 mod io;
 mod irq;

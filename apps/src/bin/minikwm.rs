@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 use core::fmt::Write;
+use minik_apps::console::{Grid, Keyboard, COLORS, COLS, ROWS};
 use minik_apps::wm::{glyph, Desktop, Rect};
 use minik_user::{self as os, buffer::Buffer, display::Display};
 minik_user::entry!(main);
@@ -50,6 +51,8 @@ struct Content {
     memory: Buffer<64>,
     files: [Buffer<64>; 7],
     file_count: usize,
+    terminal: Option<Grid>,
+    terminal_status: Buffer<64>,
 }
 
 fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) -> os::Result<()> {
@@ -90,7 +93,11 @@ fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) 
             row.text(
                 16,
                 height - 21,
-                "PS/2 MOUSE + KEYBOARD    ESC: EXIT",
+                if content.terminal.is_some() {
+                    content.terminal_status.text()
+                } else {
+                    "PS/2 MOUSE + KEYBOARD    ESC: EXIT"
+                },
                 0xb8cdda,
             );
             for id in desktop.order {
@@ -111,7 +118,11 @@ fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) 
                         w: r.w - 4,
                         h: r.h - 30,
                     },
-                    0xe7eef1,
+                    if id == 2 && content.terminal.is_some() {
+                        COLORS[0]
+                    } else {
+                        0xe7eef1
+                    },
                 );
                 let active = desktop.order[2] == id;
                 row.rect(
@@ -121,9 +132,69 @@ fn render(display: &Display, desktop: &Desktop, content: &Content, dirty: Rect) 
                 row.text(
                     r.x + 12,
                     r.y + 8,
-                    ["SYSTEM SNAPSHOT", "FILES /DATA SNAPSHOT", "WELCOME"][id],
+                    if id == 2 && content.terminal.is_some() {
+                        "TERMINAL / NATIVE SH"
+                    } else {
+                        ["SYSTEM SNAPSHOT", "FILES /DATA SNAPSHOT", "WELCOME"][id]
+                    },
                     0xffffff,
                 );
+                if id == 2 {
+                    if let Some(grid) = &content.terminal {
+                        let cy = y - r.y - 34;
+                        if (0..ROWS as i32 * 9).contains(&cy) {
+                            let line = cy as usize / 9;
+                            for col in 0..COLS {
+                                let cell = grid.cells[line * COLS + col];
+                                let cx = r.x + 10 + col as i32 * 6;
+                                row.rect(
+                                    Rect {
+                                        x: cx,
+                                        y,
+                                        w: 6,
+                                        h: 1,
+                                    },
+                                    COLORS[cell.bg as usize],
+                                );
+                                let bits = if cy % 9 < 7 {
+                                    glyph(cell.byte)[cy as usize % 9]
+                                } else {
+                                    0
+                                };
+                                for bit in 0..5 {
+                                    if bits & (16 >> bit) != 0 {
+                                        row.rect(
+                                            Rect {
+                                                x: cx + bit,
+                                                y,
+                                                w: 1,
+                                                h: 1,
+                                            },
+                                            COLORS[cell.fg as usize],
+                                        );
+                                    }
+                                }
+                                if active
+                                    && grid.visible
+                                    && grid.x == col
+                                    && grid.y == line
+                                    && cy % 9 == 8
+                                {
+                                    row.rect(
+                                        Rect {
+                                            x: cx,
+                                            y,
+                                            w: 5,
+                                            h: 1,
+                                        },
+                                        COLORS[7],
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let lines: [&str; 7] = match id {
                     0 => [
                         "LIMINE FRAMEBUFFER",
@@ -207,6 +278,8 @@ fn content(display: &Display) -> os::Result<Content> {
         memory: Buffer::default(),
         files: core::array::from_fn(|_| Buffer::default()),
         file_count: 0,
+        terminal: None,
+        terminal_status: Buffer::default(),
     };
     let mem = os::memory_info()?;
     write!(
@@ -270,8 +343,30 @@ fn run() -> os::Result<()> {
         );
         return Err(os::UNAVAILABLE);
     }
-    let c = content(&display)?;
+    let mut args = [0; os::MAX_ARGS];
+    let args = os::args(&mut args)?;
+    let term = args.split_whitespace().any(|arg| arg == "term");
+    let trace = args.split_whitespace().any(|arg| arg == "--trace");
+    let mut c = content(&display)?;
     let mut d = Desktop::new(display.info.width as i32, display.info.height as i32);
+    let console = if term {
+        c.terminal = Some(Grid::default());
+        write!(c.terminal_status, "F6: FOCUS  F10: CLOSE  /  80X24 ASCII")
+            .map_err(|_| os::TOO_LARGE)?;
+        d.windows[2] = Rect {
+            x: 64,
+            y: 180,
+            w: 504,
+            h: 258,
+        };
+        Some(os::graphical_console::Console::open()?)
+    } else {
+        None
+    };
+    let mut keyboard = Keyboard::default();
+    let mut pending = [0u8; 4096];
+    let mut pending_len = 0;
+    let mut shell_exited = false;
     render(
         &display,
         &d,
@@ -284,13 +379,20 @@ fn run() -> os::Result<()> {
         },
     )?;
     os::println!(
-        "minikwm: ready {}x{} focus={} pointer={},{} (ESC exits)",
+        "minikwm: ready {}x{} focus={} pointer={},{} ({})",
         display.info.width,
         display.info.height,
         d.order[2],
         d.x,
-        d.y
+        d.y,
+        if term { "F10 exits" } else { "ESC exits" }
     );
+    if let Some(console) = &console {
+        os::println!(
+            "terminal: ready pid={} grid=80x24 F6 focus / F10 exit",
+            console.pid
+        );
+    }
     loop {
         let mut dirty: Option<Rect> = None;
         for _ in 0..32 {
@@ -302,23 +404,42 @@ fn run() -> os::Result<()> {
             let focus = d.order[2];
             let buttons = d.buttons;
             if event.kind == 1 {
-                match event.key {
-                    1 => return Ok(()),
-                    15 => {
-                        let next = d.order[0];
-                        d.focus(next);
+                let mut bytes = [0; 8];
+                let count = keyboard.key(event.key, &mut bytes);
+                if term && event.key == 68 {
+                    return Ok(());
+                }
+                if term && event.key == 64 {
+                    let next = d.order[0];
+                    d.focus(next);
+                } else if term && d.order[2] == 2 {
+                    if !shell_exited && count != 0 {
+                        if pending_len + count > pending.len() {
+                            return Err(os::TOO_LARGE);
+                        }
+                        pending[pending_len..pending_len + count].copy_from_slice(&bytes[..count]);
+                        pending_len += count;
                     }
-                    0x14b => d.move_window(d.order[2], -12, 0),
-                    0x14d => d.move_window(d.order[2], 12, 0),
-                    0x148 => d.move_window(d.order[2], 0, -12),
-                    0x150 => d.move_window(d.order[2], 0, 12),
-                    _ => {}
+                } else {
+                    match event.key {
+                        1 => return Ok(()),
+                        15 => {
+                            let next = d.order[0];
+                            d.focus(next);
+                        }
+                        0x14b => d.move_window(d.order[2], -12, 0),
+                        0x14d => d.move_window(d.order[2], 12, 0),
+                        0x148 => d.move_window(d.order[2], 0, -12),
+                        0x150 => d.move_window(d.order[2], 0, 12),
+                        _ => {}
+                    }
                 }
             } else if event.kind == 2 {
                 d.pointer(event.dx, event.dy, event.buttons);
             } else if event.kind == 3 {
                 d.drag = None;
                 d.buttons = 0;
+                keyboard = Keyboard::default();
                 os::eprintln!(
                     "minikwm: input loss count={} (drag cancelled)",
                     event.errors
@@ -351,6 +472,88 @@ fn run() -> os::Result<()> {
                     d.buttons,
                     event.errors
                 );
+            }
+        }
+        if let Some(console) = &console {
+            if pending_len != 0 {
+                match console.input(&pending[..pending_len]) {
+                    Ok(count) => {
+                        pending.copy_within(count..pending_len, 0);
+                        pending_len -= count;
+                    }
+                    Err(os::WOULD_BLOCK) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            let mut bytes = [0; 1024];
+            let count = console.output(&mut bytes)?;
+            if count != 0 {
+                if trace {
+                    os::write_all(2, &bytes[..count])?;
+                }
+                let grid = c.terminal.as_mut().expect("terminal grid");
+                let unsupported = grid.unsupported;
+                let mut overflow = false;
+                for &byte in &bytes[..count] {
+                    grid.feed(byte, |reply| {
+                        if pending_len + reply.len() <= pending.len() {
+                            pending[pending_len..pending_len + reply.len()].copy_from_slice(reply);
+                            pending_len += reply.len();
+                        } else {
+                            overflow = true;
+                        }
+                    });
+                }
+                if overflow {
+                    return Err(os::TOO_LARGE);
+                }
+                if grid.unsupported != unsupported {
+                    c.terminal_status = Buffer::default();
+                    write!(
+                        c.terminal_status,
+                        "UNSUPPORTED ANSI: {} / F10: CLOSE",
+                        grid.unsupported
+                    )
+                    .map_err(|_| os::TOO_LARGE)?;
+                    os::eprintln!("terminal: unsupported ANSI count={}", grid.unsupported);
+                    let footer = Rect {
+                        x: 0,
+                        y: display.info.height as i32 - 28,
+                        w: display.info.width as i32,
+                        h: 28,
+                    };
+                    dirty = Some(dirty.map_or(footer, |r| r.union(footer)));
+                }
+                dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+            }
+            if !shell_exited {
+                if let Some(status) = os::runtime::wait_poll(console.pid)? {
+                    shell_exited = true;
+                    c.terminal_status = Buffer::default();
+                    write!(c.terminal_status, "SHELL EXIT {} / F10: CLOSE", status)
+                        .map_err(|_| os::TOO_LARGE)?;
+                    dirty = Some(dirty.map_or(
+                        Rect {
+                            x: 0,
+                            y: display.info.height as i32 - 28,
+                            w: display.info.width as i32,
+                            h: 28,
+                        },
+                        |r| {
+                            r.union(Rect {
+                                x: 0,
+                                y: display.info.height as i32 - 28,
+                                w: display.info.width as i32,
+                                h: 28,
+                            })
+                        },
+                    ));
+                    os::println!(
+                        "terminal: shell exited status={} unsupported={}",
+                        status,
+                        c.terminal.as_ref().expect("grid").unsupported
+                    );
+                }
             }
         }
         if let Some(dirty) = dirty {

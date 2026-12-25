@@ -16,8 +16,9 @@ appear as `?` in the original ASCII bitmap font. Errors reading the directory
 or system information abort visibly; there is no invented file listing.
 The third window documents the actual controls.
 
-There is **no graphical terminal, ANSI renderer, PTY, GUI application protocol,
-Vim/nano GUI integration, GPU acceleration, USB input, Unicode font, clipboard,
+The optional `term` mode below adds a genuine graphical shell and native nano.
+There is **no POSIX PTY, GUI application protocol,
+GPU acceleration, USB input, Unicode font, clipboard,
 window resizing or display-mode switching**. No signed package artifacts or
 publisher keys are modified, and this executable is not in the existing signed
 package catalog. File snapshots require mounted `/data`; the initial desktop
@@ -199,3 +200,108 @@ are logged/returned rather than hidden; lease state is still retired. Firmware
 mouse settings are reset to standard defaults on acquisition, not restored as
 an arbitrary previous mouse driver's session. There is no other PS/2 consumer
 in the baseline kernel. This is intentionally separate from serial/PTY input.
+
+## Native graphical terminal
+
+Run `/data/minikwm term` as root on the private disk. The third window becomes
+an **80-column, 24-row** ASCII terminal using the original bitmap font at 6x9
+cell pitch. It launches the real `/bin/sh`; builtins, pipelines, child programs,
+stdin/stdout/stderr and filesystem operations execute in the guest. Click or
+F6 changes focus; only the focused terminal receives text, Tab, Escape, arrows,
+Home/End, Insert/Delete, PageUp/PageDown and Ctrl-letter input. Shift and Caps
+Lock use a US set-1 layout. F10 closes the desktop from any focus. Mouse/title
+dragging remains available; arrows move windows only outside terminal focus.
+Exit status is shown in the desktop footer; F10 still closes after shell exit.
+Detected PS/2 loss resets modifier/drag state and reports the loss.
+
+ANSI support includes cursor positioning/movement, erase display/line,
+insert/delete/erase characters, insert/delete lines, scroll regions,
+save/restore cursor, basic 16-color SGR, cursor visibility, autowrap and
+`?1049` alternate-screen switching. `CSI 6 n` returns the **actual grid cursor**
+and `CSI 5 n` reports readiness; the existing editors' move-to-edge/DSR size
+discovery receives 24x80, not a fabricated host terminal response. Scroll
+discards the oldest visible row: there is no history/scrollback or resize.
+The parser persists across output chunks, caps parameters at 16 and values at
+9999, and never grows an escape-string buffer. Unsupported sequences and
+non-ASCII bytes are counted and reported in the footer/serial diagnostic.
+There is no UTF-8 font, full xterm/DEC compatibility, extended colors, origin
+mode, application keypad, bracketed paste, OSC effects or terminal mouse input.
+Underline/dim and other unsupported SGR attributes are not rendered.
+
+`/data/nano /data/note.txt` is genuine upstream native nano, not a simulated
+editor: PS/2 typing, Ctrl-O/Enter save, Ctrl-X exit and subsequent `cat` are
+verified on a private guest disk. Native Vim uses the same ANSI/DSR transport,
+but graphical Vim is **not verified** here: its pinned source archive is not
+available in this isolated checkout. Do not infer complete Vim compatibility
+from nano. See [Vim's existing contract](../user/editors/VIM-README.md).
+
+The transport is a single process-scoped virtual console, **not a Unix PTY**.
+The WM remains on UART; its shell and descendants inherit virtual-console
+membership. The new shell gets fresh console stdin/stdout/stderr, independent
+of the master's redirected descriptors; subsequent normal spawns retain their
+original descriptor-inheritance rules. Only console descriptors are redirected; pipe/file descriptors
+retain their original semantics, including redirections and pipelines.
+Original `WRITE`, `READ_KEY`, descriptor APIs and native C terminal calls
+therefore work without rebuilding old executables. Raw/cooked input,
+foreground controller transfer, Ctrl-D and cooked all-stage Ctrl-C use the
+existing native shell machinery, with separate virtual controller/input state.
+No UART bytes are fed to the graphical shell, and no guest output is invented.
+`--trace` optionally mirrors **already captured** terminal bytes to UART solely
+for evidence; ordinary terminal mode does not mirror them.
+
+### Additive virtual-console calls
+
+The original ABI is unchanged. Display 245..248 remains as documented above;
+249..254 remains reserved. Memory 235..238 is implemented independently and
+239..244 remains reserved. New calls use `int 0x80` with existing errors:
+
+| Number | Call | Arguments and result |
+|---|---|---|
+| 255 | `GRAPHICAL_CONSOLE_OPEN` | All arguments zero; root/no-jail/nonmember master acquires the single slot and spawns `/bin/sh`, returns its real PID; busy/error leaves no published lease |
+| 256 | `GRAPHICAL_CONSOLE_INPUT` | RDI readable bytes, RSI length 1..4096, RDX/R10 zero; owner/root/no-jail only; returns actual accepted count, `WOULD_BLOCK` when full |
+| 257 | `GRAPHICAL_CONSOLE_OUTPUT` | RDI writable bytes, RSI length 1..4096, RDX/R10 zero; owner/root/no-jail only; returns actual drained count, zero when empty |
+| 258 | `GRAPHICAL_CONSOLE_CLOSE` | All arguments zero; owner only, including after dropping root; cancels every attached descendant, cooperatively drains kernel I/O and waits for complete process/task/frame/descriptor reclamation, then releases the slot |
+
+Input/output each have a fixed 4096-byte kernel ring; cooked line/typeahead
+bounds remain 256 bytes each. Full output backpressures actual guest writes;
+cooked echo reserves output capacity rather than dropping bytes. User copies
+are validated before consuming/outputting data. The user master has a bounded
+4096-byte pending-input/reply buffer and handles partial writes; overflow is an
+explicit error with cleanup, not a silent truncation. Grid/alternate screen and
+scanline buffers use fixed stack storage, not an unbounded GUI heap.
+Owner exit, fault, kill, identity drop and jail entry initiate the same safe
+descendant retirement, including children published while a spawn drains.
+The original serial controller is untouched. CPU/IRQ behavior and all existing
+memory/process/task/I/O budgets remain unchanged.
+
+### Focused native evidence
+
+From this checkout, using the cached offline toolchain and private ISO/disks:
+
+```sh
+docker run --rm --pull=never --network none -e CARGO_BUILD_JOBS=2 \
+  -v "$PWD:/work" minik-storage-dev bash -c '
+    cargo test --offline -p minik-apps --lib &&
+    python3 tools/test-graphical-console.py &&
+    python3 tools/test-shell-terminal.py &&
+    make -j2 image ISO_ROOT=build/terminal-iso ISO=build/terminal.iso &&
+    make -j2 optional-apps &&
+    CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="-C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes" \
+      cargo build --offline --release --target x86_64-unknown-none -p minik-apps --examples &&
+    make -j2 c-editors &&
+    python3 tools/graphical-terminal.py --iso build/terminal.iso \
+      --out target/x86_64-unknown-none/release --evidence build/terminal-evidence \
+      --cpus 2 --nano target/x86_64-unknown-none/release/nano
+  '
+```
+
+Repeat the final proof with `--cpus 4`. The harness creates new blank/formatted
+and upgraded disks, uses actual QMP/PS2 events and captures unmodified QEMU
+framebuffer screenshots. It compares every glyph pixel of a child program's
+output against the real framebuffer, verifies focus isolation, native nano
+edit/save/readback, terminal dragging, raw/cooked input/cancel, shell exit,
+blocked-reader forced close, nested infinite output cancellation, master
+authorization, fault/exit/identity retirement, reacquisition and **exact**
+original free-page recovery. `format.log`, `serial.log`, `evidence.json` and
+PPM/PNG screenshots remain in the reported `build/terminal-evidence/terminal-*`
+directory. It never opens `build/minik-data.img` or any running user VM.

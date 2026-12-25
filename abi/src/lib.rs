@@ -222,6 +222,10 @@ pub const TERMINAL_INFO: u64 = 200;
 pub const TERMINAL_READ: u64 = 201;
 pub const TERMINAL_RAW: u64 = 0;
 pub const TERMINAL_COOKED: u64 = 1;
+pub const GRAPHICAL_CONSOLE_OPEN: u64 = 255;
+pub const GRAPHICAL_CONSOLE_INPUT: u64 = 256;
+pub const GRAPHICAL_CONSOLE_OUTPUT: u64 = 257;
+pub const GRAPHICAL_CONSOLE_CLOSE: u64 = 258;
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]

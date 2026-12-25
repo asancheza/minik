@@ -112,6 +112,10 @@ reader or hide Ctrl-C from a cooked infinite tail.
 Background completion polling resumes when foreground execution returns.
 There is no multi-shell terminal controller, PTY, stop/resume, signal delivery
 or POSIX session support.
+The optional [MinikWM graphical console](../docs/minikwm.md#native-graphical-terminal)
+now supplies one separately controlled native virtual console; this is not a
+POSIX PTY or an arbitrary multi-terminal session API. Original UART behavior
+and the raw/cooked shell contract below remain unchanged.
 The shell editor always stays raw. Default `terminal raw` preserves original
 native/immutable ABI-1 games, editors and Python REPL input: foreground Ctrl-C
 belongs to the program. `terminal` reports the mode; `terminal cooked` explicitly

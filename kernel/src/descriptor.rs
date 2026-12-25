@@ -62,6 +62,10 @@ static mut KEY: Option<u8> = None;
 static mut INPUT: crate::console::Input = crate::console::Input::EMPTY;
 
 pub fn reset_console() {
+    if crate::process::graphical_console() {
+        crate::graphical_console::reset();
+        return;
+    }
     unsafe {
         KEY = None;
         INPUT = crate::console::Input::EMPTY;
@@ -69,6 +73,9 @@ pub fn reset_console() {
 }
 
 pub fn switch_raw() -> Result<(), i64> {
+    if crate::process::graphical_console() {
+        return crate::graphical_console::switch_raw();
+    }
     unsafe {
         if INPUT.can_switch_raw() {
             Ok(())
@@ -79,6 +86,9 @@ pub fn switch_raw() -> Result<(), i64> {
 }
 
 pub fn poll_console() -> bool {
+    if crate::process::graphical_console() {
+        return crate::graphical_console::cancel();
+    }
     unsafe {
         if crate::process::terminal_cooked() {
             INPUT.poll(|| KEY.take().or_else(serial::read));
@@ -306,12 +316,13 @@ pub fn lock(table: &Table, fd: u64, operation: u64) -> Result<(), i64> {
     Ok(())
 }
 
-pub fn ready(table: &Table, fd: u64, writing: bool) -> bool {
+pub fn ready(table: &Table, fd: u64, writing: bool, graphical: bool) -> bool {
     let Ok(id) = id(table, fd) else {
         return true;
     };
     unsafe {
         match DESCRIPTIONS[id].kind {
+            Kind::Console if graphical => crate::graphical_console::ready(writing),
             Kind::Console if !writing => console_ready(),
             Kind::Pipe(index, _) => {
                 let p = &PIPES[index];
@@ -339,6 +350,9 @@ pub async fn read(table: Table, fd: u64, output: &mut [u8]) -> Result<usize, i64
         }
         match d.kind {
             Kind::Console => {
+                if crate::process::graphical_console() {
+                    return crate::graphical_console::read(output);
+                }
                 if !crate::process::console_input() {
                     return Err(WOULD_BLOCK);
                 }
@@ -389,6 +403,9 @@ pub async fn write(table: Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
         }
         match d.kind {
             Kind::Console => {
+                if crate::process::graphical_console() {
+                    return crate::graphical_console::write(bytes);
+                }
                 serial::write(bytes);
                 Ok(bytes.len())
             }

@@ -23,13 +23,17 @@ impl Input {
     };
 
     pub fn feed(&mut self, byte: u8) {
+        self.feed_with(byte, serial::write);
+    }
+
+    fn feed_with(&mut self, byte: u8, mut echo: impl FnMut(&[u8])) {
         // A complete unread line must not hide Ctrl-C from an infinite producer.
         if self.ready && byte != 3 {
             if self.queue_len < MAX_ARGS {
                 self.queued[self.queue_len] = byte;
                 self.queue_len += 1;
             } else {
-                serial::write(b"\x07");
+                echo(b"\x07");
             }
             return;
         }
@@ -37,25 +41,25 @@ impl Input {
             3 => {
                 *self = Self::EMPTY;
                 self.cancelled = true;
-                serial::write(b"^C\n");
+                echo(b"^C\n");
             }
             4 => self.ready = true,
             b'\r' | b'\n' => {
                 self.bytes[self.len] = b'\n';
                 self.len += 1;
                 self.ready = true;
-                serial::write(b"\n");
+                echo(b"\n");
             }
             8 | 127 if self.len != 0 => {
                 self.len -= 1;
-                serial::write(b"\x08 \x08");
+                echo(b"\x08 \x08");
             }
             b'\t' | 0x20..=0x7e | 0x80..=0xff if self.len < MAX_ARGS - 1 => {
                 self.bytes[self.len] = byte;
                 self.len += 1;
-                serial::write(&[byte]);
+                echo(&[byte]);
             }
-            b'\t' | 0x20..=0xff => serial::write(b"\x07"),
+            b'\t' | 0x20..=0xff => echo(b"\x07"),
             _ => {}
         }
     }
@@ -64,8 +68,17 @@ impl Input {
         self.ready
     }
 
-    pub fn poll(&mut self, mut next: impl FnMut() -> Option<u8>) {
-        for _ in 0..64 {
+    pub fn poll(&mut self, next: impl FnMut() -> Option<u8>) {
+        self.poll_with(next, serial::write, 64);
+    }
+
+    pub fn poll_with(
+        &mut self,
+        mut next: impl FnMut() -> Option<u8>,
+        mut echo: impl FnMut(&[u8]),
+        budget: usize,
+    ) {
+        for _ in 0..budget {
             if self.cancelled {
                 break;
             }
@@ -75,7 +88,7 @@ impl Input {
                 next()
             };
             let Some(byte) = byte else { break };
-            self.feed(byte);
+            self.feed_with(byte, &mut echo);
         }
     }
 

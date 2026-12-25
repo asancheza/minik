@@ -48,6 +48,7 @@ struct Process {
     argv: ArgVector,
     environment: EnvVector,
     terminal_mode: u64,
+    graphical_console: u64,
     heap: u64,
     space: AddressSpace,
     fds: descriptor::Table,
@@ -75,6 +76,7 @@ impl Process {
         argv: ArgVector::EMPTY,
         environment: EnvVector::EMPTY,
         terminal_mode: TERMINAL_RAW,
+        graphical_console: 0,
         heap: HEAP_START,
         space: AddressSpace::EMPTY,
         fds: descriptor::EMPTY,
@@ -175,14 +177,34 @@ pub fn console_input() -> bool {
     console_for(current())
 }
 
+pub fn graphical_console() -> bool {
+    current() != MAX_PROCESSES && unsafe { PROCESSES[current()].graphical_console != 0 }
+}
+
+fn console_context() -> (u64, u64) {
+    if graphical_console() {
+        crate::graphical_console::context()
+    } else {
+        unsafe { (CONSOLE_CONTROLLER, CONSOLE_PID) }
+    }
+}
+
 pub fn terminal_cooked() -> bool {
+    selected_cooked(console_context().1)
+}
+
+pub fn graphical_cooked() -> bool {
+    selected_cooked(crate::graphical_console::context().1)
+}
+
+fn selected_cooked(selected: u64) -> bool {
     unsafe {
-        if CONSOLE_PID == 0 {
+        if selected == 0 {
             return false;
         }
         let index = PROCESSES
             .iter()
-            .position(|p| p.pid == CONSOLE_PID && p.state != State::Free)
+            .position(|p| p.pid == selected && p.state != State::Free)
             .unwrap_or(MAX_PROCESSES);
         index != MAX_PROCESSES && PROCESSES[index].terminal_mode == TERMINAL_COOKED
     }
@@ -196,7 +218,8 @@ fn terminal_mode(mode: u64) -> Result<i64, i64> {
         if !descriptor::console(&PROCESSES[current()].fds, 0)? {
             return Err(BAD_FD);
         }
-        if mode == TERMINAL_COOKED && CONSOLE_CONTROLLER == 0 {
+        let (controller, selected) = console_context();
+        if mode == TERMINAL_COOKED && controller == 0 {
             return Err(PERMISSION);
         }
         if console_input() {
@@ -204,7 +227,7 @@ fn terminal_mode(mode: u64) -> Result<i64, i64> {
                 descriptor::switch_raw()?;
             }
             PROCESSES[current()].terminal_mode = mode;
-            if let Some(selected) = PROCESSES.iter_mut().find(|p| p.pid == CONSOLE_PID) {
+            if let Some(selected) = PROCESSES.iter_mut().find(|p| p.pid == selected) {
                 selected.terminal_mode = mode;
             }
         } else {
@@ -216,15 +239,20 @@ fn terminal_mode(mode: u64) -> Result<i64, i64> {
 
 fn console_for(mut index: usize) -> bool {
     unsafe {
-        if CONSOLE_PID == 0 {
+        let (controller, selected) = if PROCESSES[index].graphical_console != 0 {
+            crate::graphical_console::context()
+        } else {
+            (CONSOLE_CONTROLLER, CONSOLE_PID)
+        };
+        if selected == 0 {
             return true;
         }
-        if CONSOLE_PID == CONSOLE_CONTROLLER {
-            return PROCESSES[index].pid == CONSOLE_PID;
+        if selected == controller {
+            return PROCESSES[index].pid == selected;
         }
         for _ in 0..MAX_PROCESSES {
             let process = &PROCESSES[index];
-            if process.pid == CONSOLE_PID {
+            if process.pid == selected {
                 return process.pending_exit.is_none();
             }
             if process.pending_exit.is_some() {
@@ -499,7 +527,7 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
         argv.push(arg, MAX_ARGC)?;
     }
     let program = command.split_whitespace().next().ok_or(INVALID)?;
-    spawn_with(program, command, &argv, parent, stdio).await
+    spawn_with(program, command, &argv, parent, stdio, false).await
 }
 
 async fn spawn_with(
@@ -508,6 +536,7 @@ async fn spawn_with(
     argv: &ArgVector,
     parent: u64,
     stdio: Option<[u64; 3]>,
+    new_console: bool,
 ) -> Result<u64, i64> {
     if command.is_empty() || command.len() > MAX_ARGS || command.as_bytes().contains(&0) {
         return Err(INVALID);
@@ -567,7 +596,7 @@ async fn spawn_with(
             .iter()
             .position(|t| t.state == State::Free)
             .ok_or(NO_TASK)?;
-        let mut fds = if parent == 0 {
+        let mut fds = if parent == 0 || new_console {
             descriptor::initial()?
         } else {
             let source = PROCESSES
@@ -621,6 +650,10 @@ async fn spawn_with(
             let source = &PROCESSES[current()];
             process.environment = source.environment;
             process.terminal_mode = source.terminal_mode;
+            process.graphical_console = source.graphical_console;
+            if new_console {
+                process.graphical_console = parent;
+            }
         }
         process.fds = fds;
         process.cwd = if parent == 0 { 0 } else { cwd() };
@@ -711,6 +744,8 @@ fn finish_process(owner: usize, code: i64) {
         }
         socket::release(pid);
         crate::display::retire(pid);
+        retire_graphical_console(pid);
+        crate::graphical_console::retire(pid);
         if CONSOLE_CONTROLLER == pid {
             CONSOLE_CONTROLLER = 0;
             CONSOLE_PID = 0;
@@ -769,6 +804,25 @@ fn finish_process(owner: usize, code: i64) {
 
 fn begin_exit(code: i64) {
     begin_process_exit(current(), code);
+}
+
+fn retire_graphical_console(pid: u64) {
+    if crate::graphical_console::owner() != pid {
+        return;
+    }
+    crate::graphical_console::begin_close();
+    unsafe {
+        for index in 0..MAX_PROCESSES {
+            if PROCESSES[index].state != State::Free && PROCESSES[index].graphical_console == pid {
+                PROCESSES[index].orphan = true;
+                if PROCESSES[index].state == State::Zombie {
+                    PROCESSES[index].reap = true;
+                } else if PROCESSES[index].pending_exit.is_none() {
+                    begin_process_exit(index, 137);
+                }
+            }
+        }
+    }
 }
 
 fn begin_process_exit(owner: usize, code: i64) {
@@ -1006,6 +1060,64 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             Ok(0)
         }
+        GRAPHICAL_CONSOLE_OPEN => {
+            crate::access::admin()?;
+            if a != 0 || b != 0 || c != 0 || d != 0 || graphical_console() {
+                return Err(INVALID);
+            }
+            let pid = unsafe { PROCESSES[current()].pid };
+            let mut argv = ArgVector::EMPTY;
+            argv.push("sh", MAX_ARGC)?;
+            crate::graphical_console::open(pid)?;
+            match spawn_with("sh", "sh", &argv, pid, None, true).await {
+                Ok(child) => Ok(child as i64),
+                Err(error) => {
+                    crate::graphical_console::release();
+                    Err(error)
+                }
+            }
+        }
+        GRAPHICAL_CONSOLE_INPUT | GRAPHICAL_CONSOLE_OUTPUT => {
+            crate::access::admin()?;
+            crate::graphical_console::authorize(unsafe { PROCESSES[current()].pid })?;
+            if c != 0 || d != 0 || b == 0 || b > 4096 {
+                return Err(INVALID);
+            }
+            let mut bytes = [0u8; 4096];
+            let length = b as usize;
+            if frame.rax == GRAPHICAL_CONSOLE_INPUT {
+                unsafe {
+                    PROCESSES[current()].space.read(a, &mut bytes[..length])?;
+                }
+                Ok(crate::graphical_console::input(&bytes[..length])? as i64)
+            } else {
+                unsafe {
+                    PROCESSES[current()].space.check_write(a, length)?;
+                }
+                let count = crate::graphical_console::output(&mut bytes[..length]);
+                unsafe {
+                    PROCESSES[current()].space.write(a, &bytes[..count])?;
+                }
+                Ok(count as i64)
+            }
+        }
+        GRAPHICAL_CONSOLE_CLOSE => {
+            crate::graphical_console::authorize(unsafe { PROCESSES[current()].pid })?;
+            if a != 0 || b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let pid = unsafe { PROCESSES[current()].pid };
+            retire_graphical_console(pid);
+            while unsafe {
+                PROCESSES
+                    .iter()
+                    .any(|p| p.state != State::Free && p.graphical_console == pid)
+            } {
+                crate::jobs::cooperate().await;
+            }
+            crate::graphical_console::release();
+            Ok(0)
+        }
         DISPLAY_ACQUIRE | DISPLAY_SPAN | DISPLAY_INPUT | DISPLAY_RELEASE => {
             crate::access::admin()?;
             let pid = unsafe { PROCESSES[current()].pid };
@@ -1092,6 +1204,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 fs::retain(node);
                 socket::release(pid);
                 crate::display::retire(pid);
+                retire_graphical_console(pid);
                 descriptor::release(&mut PROCESSES[index].fds);
                 fs::release(PROCESSES[index].cwd);
                 fs::release(PROCESSES[index].root);
@@ -1127,7 +1240,8 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 return Err(INVALID);
             }
             let caller = PROCESSES[current()].pid;
-            if CONSOLE_CONTROLLER != 0 && CONSOLE_CONTROLLER != caller {
+            let (controller, selected) = console_context();
+            if controller != 0 && controller != caller {
                 return Err(PERMISSION);
             }
             let pid = if a == 0 { caller } else { a };
@@ -1137,12 +1251,17 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                         && p.parent == caller
                         && !matches!(p.state, State::Free | State::Zombie)
                         && p.pending_exit.is_none()
+                        && p.graphical_console == PROCESSES[current()].graphical_console
                 })
             {
                 return Err(NO_PROCESS);
             }
+            if graphical_console() {
+                crate::graphical_console::select(caller, pid);
+                return Ok(0);
+            }
             CONSOLE_CONTROLLER = caller;
-            if CONSOLE_PID != pid {
+            if selected != pid {
                 descriptor::reset_console();
             }
             CONSOLE_PID = pid;
@@ -1158,7 +1277,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             if a != 0 || b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
             }
-            if PROCESSES[current()].pid != CONSOLE_CONTROLLER {
+            if PROCESSES[current()].pid != console_context().0 {
                 return Err(PERMISSION);
             }
             Ok(i64::from(descriptor::poll_console()))
@@ -1425,6 +1544,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             if next.uid != 0 {
                 crate::display::retire(unsafe { PROCESSES[current()].pid });
+                retire_graphical_console(unsafe { PROCESSES[current()].pid });
             }
             unsafe { PROCESSES[current()].identity = next };
             Ok(0)
@@ -1522,7 +1642,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 Some(read_value::<[u64; 3]>(request.stdio)?)
             };
             let parent = unsafe { PROCESSES[current()].pid };
-            Ok(spawn_with(program, command, &argv, parent, stdio).await? as i64)
+            Ok(spawn_with(program, command, &argv, parent, stdio, false).await? as i64)
         }
         GET_ARGV | GET_ENV => unsafe {
             if b != 0 || c != 0 || d != 0 {
@@ -1994,10 +2114,16 @@ fn schedule() -> *const Frame {
             let now = crate::clock::millis();
             for task in TASKS.iter_mut() {
                 if task.state == State::Blocked
-                    && (console_for(task.owner)
+                    && (task.io_write
+                        || console_for(task.owner)
                         || !descriptor::console(&PROCESSES[task.owner].fds, task.io_fd)
                             .unwrap_or(false))
-                    && descriptor::ready(&PROCESSES[task.owner].fds, task.io_fd, task.io_write)
+                    && descriptor::ready(
+                        &PROCESSES[task.owner].fds,
+                        task.io_fd,
+                        task.io_write,
+                        PROCESSES[task.owner].graphical_console != 0,
+                    )
                 {
                     task.state = State::Ready;
                 }
@@ -2178,6 +2304,17 @@ unsafe fn reap() {
             groups::transfer(group, 0, 0, 0, 1).expect("release process quota");
             *process = Process::EMPTY;
         }
+    }
+    let owner = crate::graphical_console::owner();
+    if owner != 0 && crate::graphical_console::closing() {
+        retire_graphical_console(owner);
+    }
+    if owner != 0
+        && !PROCESSES
+            .iter()
+            .any(|p| p.state != State::Free && (p.pid == owner || p.graphical_console == owner))
+    {
+        crate::graphical_console::release();
     }
 }
 

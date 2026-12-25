@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod calculator;
+pub mod console;
 pub mod document;
 pub mod game2048;
 pub mod json;
