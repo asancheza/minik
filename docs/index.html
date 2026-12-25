@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Minik is a small x86_64 OS written in Rust. Explore multicore scheduling, cooperative network and disk I/O, signed app packages, Python, and native terminal games.">
+  <meta name="description" content="Minik is a small x86_64 OS written in Rust. Explore its native graphical desktop, terminal apps, multicore scheduling, network and disk I/O, signed packages, and Python.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08090a">
   <title>Minik — Small kernel. Real foundations.</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="InterVariable.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="site.css?v=benchmarks-1">
+  <link rel="stylesheet" href="site.css?v=desktop-captures-1">
   <script src="site.js?v=apps-tabs-2" defer></script>
 </head>
 <body>
@@ -17,7 +17,7 @@
   <header class="header">
     <nav class="nav wrap" aria-label="Main navigation">
       <a class="brand" href="index.html" aria-label="Minik home"><img src="favicon.svg" width="30" height="30" alt="">minik<span class="version">0.1</span></a>
-      <div class="nav-links"><a href="index.html#foundations">Foundations</a><a href="index.html#benchmarks">Benchmarks</a><a href="apps.html">Apps</a><a href="guide.html">Documentation</a></div>
+      <div class="nav-links"><a href="index.html#foundations">Foundations</a><a href="index.html#benchmarks">Benchmarks</a><a href="index.html#desktop">Desktop</a><a href="apps.html">Apps</a><a href="guide.html">Documentation</a></div>
       <div class="nav-actions"><button class="theme-toggle" type="button" aria-label="Switch color theme" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button><a class="button small" href="https://github.com/asancheza/minik">GitHub <span aria-hidden="true">↗</span></a></div>
     </nav>
   </header>
@@ -431,6 +431,15 @@ Native Connect4 | 7x6 board | 80x24 minimum</code></pre>
         </div>
         <figcaption>Edited recordings from Minik in QEMU and explicitly labelled host-side checks, not an interactive browser emulator. Counts, boards, addresses, and timings vary by run. <a href="guide.html">Run the commands yourself →</a></figcaption>
       </figure>
+    </section>
+
+    <section id="desktop" class="section wrap" aria-labelledby="desktop-title">
+      <div class="section-heading"><div><p class="eyebrow">NATIVE GRAPHICS / REAL GUEST CAPTURES</p><h2 id="desktop-title">Beyond the prompt.<br>A desktop of its own.</h2></div><p>MinikWM draws native windows, a Dock and an application launcher. Files, Settings, our own browser, Video, Minesweeper, Tetris, Mail and Terminal open inside the guest, not inside a web-page imitation.</p></div>
+      <figure class="app-capture">
+        <a href="screenshots/desktop-applications.png"><img src="screenshots/desktop-applications.png" width="1280" height="800" alt="Minik's eight-application grid above native Files and Settings windows, with six Dock shortcuts" loading="lazy"></a>
+        <figcaption><strong>The native application launcher.</strong> A real 1280 × 800 framebuffer capture from a two-CPU, 128 MiB QEMU development build. Software RGB composition and PS/2 input, not X11 or proof of GPU acceleration. <a href="apps.html#desktop-captures">See Files, games, Video, Browser and Terminal →</a></figcaption>
+      </figure>
+      <p class="section-note">These experimental desktop features are being integrated into the bootable image; they are not entries in the published signed-package catalog. Screenshots document actual native execution, not a claim that UTM is currently running. <a href="screenshots/desktop.json">Capture provenance and limits →</a></p>
     </section>
 
     <!-- os-comparison:start -->

@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Browse Minik's signed native app catalog, installation commands and real GNU nano, kilo and jq guest captures.">
+  <meta name="description" content="See real captures of Minik's native graphical desktop, launcher, Files, games, Video, Browser and Terminal, alongside its signed app catalog and upstream terminal tools.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08090a">
   <title>Apps — Minik</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="site.css?v=apps-tabs-2">
+  <link rel="stylesheet" href="site.css?v=desktop-captures-1">
   <script src="site.js?v=apps-tabs-2" defer></script>
   <script src="apps.js?v=apps-tabs-2" defer></script>
 </head>
@@ -23,12 +23,13 @@
   </header>
   <main id="main" class="wrap apps-page">
     <header class="apps-intro">
-      <p class="eyebrow">SIGNED NATIVE PACKAGES</p>
+      <p class="eyebrow">NATIVE APPLICATIONS</p>
       <h1 id="apps-title">Native apps.</h1>
-      <p>Real tools for a small OS. Browse the <a href="pkg/catalog.json">signed catalog</a> or see them running inside Minik.</p>
+      <p>Real tools for a small OS. Browse the <a href="pkg/catalog.json">signed catalog</a>, explore the <a href="#desktop-captures">graphical desktop</a>, or see the <a href="#captures">terminal tools</a> running inside Minik.</p>
     </header>
     <div class="app-view-tabs" role="tablist" aria-label="App views">
       <button role="tab" id="tab-catalog" aria-controls="catalog" aria-selected="true" tabindex="0">App catalog</button>
+      <button role="tab" id="tab-desktop-captures" aria-controls="desktop-captures" aria-selected="false" tabindex="-1">Desktop captures</button>
       <button role="tab" id="tab-captures" aria-controls="captures" aria-selected="false" tabindex="-1">Terminal captures</button>
     </div>
     <section id="catalog" class="app-view" role="tabpanel" aria-labelledby="tab-catalog" tabindex="0">
@@ -48,6 +49,22 @@ pkg run nano /data/prueba.txt</code></pre></div>
       </div>
       <div id="app-catalog" class="app-grid" aria-busy="true"></div>
       <noscript><p>JavaScript is disabled. Read <a href="pkg/catalog.json">the catalog JSON</a> and use <code>pkg search</code> inside Minik.</p></noscript>
+    </section>
+    <section id="desktop-captures" class="app-view" role="tabpanel" aria-labelledby="tab-desktop-captures" tabindex="0" hidden>
+      <p class="eyebrow">REAL NATIVE FRAMEBUFFER CAPTURES</p>
+      <h2>Inside the desktop.</h2>
+      <p class="app-view-intro">Our own MinikWM window manager and native applications, captured directly from a 1280 × 800 QEMU guest with 2 CPUs and 128 MiB RAM. This is software-rendered graphics, not X11, macOS, an interactive browser OS or a GPU demonstration. Select any image to see the original capture at full size.</p>
+      <div class="app-grid capture-grid">
+        <figure class="app-capture"><a href="screenshots/desktop-applications.png"><img src="screenshots/desktop-applications.png" width="1280" height="800" alt="Minik's application grid offering Files, Settings, Browser, Video, Minesweeper, Tetris, Mail and Terminal" loading="lazy"></a><figcaption><strong>Applications and Dock</strong> · Eight native applications, six Dock shortcuts, mouse selection and keyboard navigation.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/desktop-files.png"><img src="screenshots/desktop-files.png" width="1280" height="800" alt="Native Files window listing the real data directory alongside Minik Settings" loading="lazy"></a><figcaption><strong>Files and Settings</strong> · Real directory entries and native system information. The captured run also verified file copying and saved appearance preferences.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/desktop-minesweeper.png"><img src="screenshots/desktop-minesweeper.png" width="1280" height="800" alt="Minik's native Minesweeper window with a revealed numbered cell" loading="lazy"></a><figcaption><strong>Minesweeper</strong> · A real playable board with mouse reveal, flags, restart and keyboard controls.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/desktop-tetris.png"><img src="screenshots/desktop-tetris.png" width="1280" height="800" alt="Minik's native Tetris window showing an active piece and a score after a hard drop" loading="lazy"></a><figcaption><strong>Tetris</strong> · Native falling blocks, rotation, hard drop, scoring, pause and restart.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/desktop-video.png"><img src="screenshots/desktop-video.png" width="1280" height="800" alt="The Minik Video window showing an actual NASA Earth frame paused at 440 milliseconds" loading="lazy"></a><figcaption><strong>Video</strong> · Actual NASA Earth footage decoded from MPEG-1, with play, pause, seek and restart. This 12× source-motion clip is intentionally silent. Credit: NASA.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/desktop-terminal.png"><img src="screenshots/desktop-terminal.png" width="1280" height="800" alt="Minik's graphical Terminal running the actual native shell with an echo command being entered" loading="lazy"></a><figcaption><strong>Terminal</strong> · The actual Minik shell in an 80 × 24 graphical terminal, not simulated command output. Shell execution and close/restart were verified separately in the same captured run.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/desktop-browser.png"><img src="screenshots/desktop-browser.png" width="1280" height="800" alt="Minik's own graphical browser displaying an HTTP 200 test page and its compatibility diagnostics" loading="lazy"></a><figcaption><strong>Our own Browser</strong> · A real HTTP test page rendered by Minik's experimental DOM/CSS/JS engine, including visible compatibility errors. Not Chromium or WebKit; this is not an Adobe.com fidelity claim.</figcaption></figure>
+      </div>
+      <p>These development-build features are being integrated into the bootable desktop and are not part of the published signed-package catalog. GPU presentation, live service accounts and full modern-web compatibility are not established by these images.</p>
+      <p><a href="screenshots/desktop.json">Capture provenance and verified limits</a> · <a href="minikwm.md">Native desktop architecture</a> · <a href="https://images-assets.nasa.gov/video/NHQ_2020_1221_Earth%20Views/collection.json">NASA footage source</a></p>
     </section>
     <section id="captures" class="app-view" role="tabpanel" aria-labelledby="tab-captures" tabindex="0" hidden>
       <p class="eyebrow">REAL GUEST CAPTURES</p>

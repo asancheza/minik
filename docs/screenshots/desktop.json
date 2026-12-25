@@ -1,0 +1,44 @@
+{
+  "captured_on": "2026-12-25",
+  "capture_run": "launcher-6hxkoxth",
+  "capture_source": "QEMU native Minik framebuffer; original PNGs copied without retouching",
+  "guest": {
+    "architecture": "x86_64",
+    "cpus": 2,
+    "ram_mib": 128,
+    "framebuffer": [1280, 800],
+    "composition": "Software RGB",
+    "input": "PS/2"
+  },
+  "screenshots": [
+    {"file": "desktop-applications.png", "source": "00-application-grid.png"},
+    {"file": "desktop-files.png", "source": "01-files.png"},
+    {"file": "desktop-minesweeper.png", "source": "mines-revealed.png"},
+    {"file": "desktop-tetris.png", "source": "tetris-hard-drop.png"},
+    {"file": "desktop-video.png", "source": "video-real-frame.png"},
+    {"file": "desktop-terminal.png", "source": "terminal-real-shell.png"},
+    {"file": "desktop-browser.png", "source": "browser-real-http.png"}
+  ],
+  "verified_run": [
+    "Eight native applications opened through the launcher",
+    "Six functional Dock shortcuts",
+    "Files copy and persisted Settings",
+    "Actual HTTP test page and redirect",
+    "Actual MPEG-1 decoded RGB frame",
+    "Minesweeper reveal and Tetris hard drop",
+    "Unsent Mail compose; no live provider delivery claim",
+    "Actual shell execution and restart",
+    "Single Display lease and exact free-page reclamation"
+  ],
+  "limitations": [
+    "Experimental development build, not the published signed-package catalog",
+    "Not X11, macOS, a browser-rendered mockup or proof of GPU acceleration",
+    "Not proof that a native UTM guest is currently running",
+    "Browser image uses an HTTP test fixture; modern web compatibility remains incomplete",
+    "NASA Earth footage has accelerated source motion and intentionally no audio"
+  ],
+  "video_credit": {
+    "credit": "NASA; no endorsement implied",
+    "source": "https://images-assets.nasa.gov/video/NHQ_2020_1221_Earth%20Views/collection.json"
+  }
+}
