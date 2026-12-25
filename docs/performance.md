@@ -71,6 +71,12 @@ dependent black-box FNV iterations each; each checksum is independently
 verified by the host. CPU workloads use 1/2/4 independent processes; disk
 workloads intentionally use one reader at every CPU count.
 
+When a Docker bind mount cannot resolve this Git worktree's external `.git`
+directory, obtain `git rev-parse HEAD` and `git status --porcelain` on the host,
+then pass `MINIK_SOURCE_REVISION` and `MINIK_SOURCE_DIRTY=0|1` into Docker.
+Both must be present together; missing/invalid provenance fails before running
+workloads rather than inventing a revision or discarding completed samples.
+
 Hot I/O reads 16 KiB four times; streaming I/O reads 128 KiB four times, beyond
 the cache capacity. Both perform one untimed warm pass, then seven measured
 batches. File creation and unlink are excluded. CPU batch wall time includes

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import runpy
@@ -82,6 +83,15 @@ def main():
     parser.add_argument("--uncached-iso", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "build/benchmark.json")
     args = parser.parse_args()
+    revision = os.environ.get("MINIK_SOURCE_REVISION")
+    dirty = os.environ.get("MINIK_SOURCE_DIRTY")
+    if revision is None and dirty is None:
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        source_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT))
+    else:
+        if revision is None or not re.fullmatch(r"[0-9a-f]{40,64}", revision) or dirty not in ("0", "1"):
+            raise ValueError("Provide both MINIK_SOURCE_REVISION (full Git SHA) and MINIK_SOURCE_DIRTY (0/1)")
+        source_dirty = dirty == "1"
     expected_cpu = cpu_checksum()
     results, isos = [], {}
     with tempfile.TemporaryDirectory(prefix="benchmark-", dir=ROOT / "build") as temporary:
@@ -100,9 +110,8 @@ def main():
                     result = run(iso, cpus, mode, disk, log, expected_cpu)
                     assert result["cache_enabled"] == (label == "cached")
                     results.append(dict(build=label, **result))
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     report = dict(schema=1, source_revision=revision,
-                  source_dirty=bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)),
+                  source_dirty=source_dirty,
                   guest_ram_mib=128, qemu_version=subprocess.check_output(["qemu-system-x86_64", "--version"], text=True).splitlines()[0],
                   cpu_model="qemu64,+nx,+rdrand", isos=isos, cpu_checksum=expected_cpu,
                   definitions={"elapsed_ms": "Guest monotonic batch wall time, 1 ms resolution; includes scheduling and host descheduling, not CPU utilization.",
