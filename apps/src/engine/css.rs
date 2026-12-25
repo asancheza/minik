@@ -337,7 +337,11 @@ impl Engine<'_> {
             display: if block { 2 } else { 1 },
             ..Style::default()
         };
-        if ["head", "style", "script", "meta", "link", "title", "base"].contains(&tag) {
+        if [
+            "head", "style", "script", "meta", "link", "title", "base", "source",
+        ]
+        .contains(&tag)
+        {
             style.display = 0;
         }
         if tag == "body" {
@@ -362,6 +366,12 @@ impl Engine<'_> {
             style.padding = [4, 8, 4, 8];
             style.border = 1;
             style.border_color = 0x507080;
+        }
+        if tag == "video" {
+            style.display = 2;
+            style.width = Some(320);
+            style.height = Some(240);
+            style.background = Some(0);
         }
         let mut ranks = [0u64; 22];
         for i in 0..self.rule_count {

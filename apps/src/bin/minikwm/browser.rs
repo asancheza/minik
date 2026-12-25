@@ -86,6 +86,15 @@ impl Browser {
             vm: engine::js::Vm::new(
                 arena(engine::js::ASTS, engine::js::Ast::EMPTY)?,
                 arena(engine::js::BINDINGS, engine::js::Binding::EMPTY)?,
+                engine::js::Storage::new(
+                    arena(engine::js::OBJECTS, engine::js::Object::EMPTY)?,
+                    arena(engine::js::PROPERTIES, engine::js::Property::EMPTY)?,
+                    arena(engine::js::TIMERS, engine::js::Timer::EMPTY)?,
+                    arena(engine::js::LISTENERS, engine::js::Listener::EMPTY)?,
+                    arena(engine::js::EVENTS, (NONE, engine::Span::default()))?,
+                    arena(engine::media::ACTIONS, engine::media::MediaAction::EMPTY)?,
+                )
+                .map_err(|_| os::http::Error::Limit)?,
             ),
             link_lengths: [0; LINKS],
             link_nodes: [NONE; LINKS],

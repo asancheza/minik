@@ -2,6 +2,7 @@
 mod css;
 pub mod js;
 mod layout;
+pub mod media;
 mod parser;
 pub use layout::Metrics;
 #[cfg(test)]
@@ -67,6 +68,8 @@ pub struct Node {
     pub href: Span,
     pub handler: Span,
     pub callback: u16,
+    pub controls: bool,
+    pub muted: bool,
     pub parent: u16,
     pub first: u16,
     pub next: u16,
@@ -83,6 +86,8 @@ impl Node {
         href: Span { start: 0, len: 0 },
         handler: Span { start: 0, len: 0 },
         callback: NONE,
+        controls: false,
+        muted: false,
         parent: NONE,
         first: NONE,
         next: NONE,
@@ -257,6 +262,14 @@ impl<'a> Engine<'a> {
     pub fn set_text(&mut self, node: u16, text: Span) -> Result<(), Error> {
         if node as usize >= self.count {
             return Err(Error::Html);
+        }
+        let first = self.nodes[node as usize].first;
+        if first != NONE
+            && self.nodes[first as usize].tag.len == 0
+            && self.nodes[first as usize].next == NONE
+        {
+            self.nodes[first as usize].text = text;
+            return Ok(());
         }
         let child = self.element(Span::default())?;
         self.nodes[child as usize].text = text;

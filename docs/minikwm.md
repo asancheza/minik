@@ -531,7 +531,10 @@ HTML supports nested block and inline elements, headings, paragraphs, sections,
 lists, links, buttons, `br`, `pre`, IDs/classes, quoted/unquoted attributes,
 entities, inline style and style blocks. Common repeated `p`/`li` tags close
 implicitly. This is not the HTML5 tree-reconstruction algorithm: no table
-layout, forms, images/media, Unicode shaping, accessibility tree or iframe.
+layout, forms, images, Unicode shaping, accessibility tree or iframe.
+`video`/`source` retain source URLs, `controls`/`muted` and integer width/height.
+Video has a real document-pixel box (320x240 default) for native frame/control
+composition; source/fallback children are not painted as bogus video content.
 
 CSS supports tag/universal/ID/class compound selectors, descendant selectors
 and comma groups. Cascade is per property, specificity then source order;
@@ -552,32 +555,72 @@ integer/string/boolean/null/undefined literals, variables (`let`/`const`/`var`),
 lexical blocks, function declarations/expressions with captured environments,
 calls/parameters/return, if/else, while/for, assignments/+=/-=, postfix ++/--,
 arithmetic, comparisons, strict equality, boolean short-circuiting and
-string concatenation. Numbers are checked signed 32-bit integers; overflow,
-division by zero and nonintegral division are errors, not fake JS results.
-No floating point, arrays/objects, prototypes, classes, arrow functions,
+string concatenation, object/array literals, alias-preserving property/index
+reads and writes, array `length`/`push`/`pop`, and decimal literals. Integer-only
+arithmetic remains checked signed 32-bit: overflow, division by zero and
+nonintegral integer division are errors. Explicit decimal operands use finite
+floating-point arithmetic within the same numeric range; no NaN/infinity.
+Array numeric indices are nonnegative integers below 256; sparse reads return
+undefined. Array length assignment, prototypes, classes, arrow functions,
 exceptions, async/promises/modules, coercive equality, general automatic
 semicolon insertion, declaration hoisting/TDZ or per-iteration closure bindings.
 
 The DOM surface is document.body/getElementById/querySelector/createElement,
 element textContent/id/className/tagName/style, appendChild, onclick and
-addEventListener('click', function). Style mutation supports the listed
+addEventListener/removeEventListener for click and the media events below.
+Style mutation supports the listed
 properties, including camelCase backgroundColor/fontSize/borderColor.
 Text replacement detaches old children; creation/append and callback execution
 are actual DOM operations followed by recomputation/layout/paint. Callbacks
-receive the target element, not a standard browser Event object. No event
-bubbling, preventDefault, `this`, innerHTML, timers, cookies/storage, fetch/XHR,
+registered through `onclick` retain the legacy target-element argument;
+listeners receive an event with `target`/`type` (legacy target-property access
+also remains accepted). No event bubbling, preventDefault, `this`, innerHTML,
+cookies/storage, fetch/XHR,
 network/system/filesystem APIs, canvas/WebGL/WebGPU, modern frameworks or
 Safari/Chromium compatibility. External stylesheet/script URLs are **not
 fetched** and explicitly counted as `EXTERNAL NOT LOADED`; inline source is
 the supported path. TLS/network privileges are never exposed to page scripts.
 
+`setTimeout(function, nonnegative_integer_ms)`/`clearTimeout` and
+`requestAnimationFrame`/`cancelAnimationFrame` are actual bounded callback
+queues, not immediate calls. Native code must call `Vm::pump` with monotonic
+milliseconds regularly; each turn shares one operation budget and newly
+scheduled callbacks wait for another turn. RAF callbacks receive the native
+timestamp, with a minimum 16ms scheduling delay, not a guaranteed display rate.
+String timers and extra timer arguments are unsupported. Navigation reset
+cancels pending callbacks and retires document/source generations.
+
+The one-player media bridge provides `src`/`currentSrc`, `load`/`play`/`pause`,
+seek via `currentTime`, volume/mute actions, controls and actual backend
+`duration`/`paused`/`ended`/`readyState`/`error.code`. Time is decimal seconds with
+millisecond precision; submillisecond seeks and volume finer than 1/1000 fail
+explicitly rather than truncate. Unknown duration is undefined. State setters
+enqueue native actions; time/volume/playing state change only on backend
+snapshots. Play requires native user activation. `play()` returns **undefined
+in this subset**, not a Promise: `.then`/await/Promise APIs remain unsupported.
+Native completions queue loadedmetadata/play/pause/timeupdate/ended/error;
+no decoder, sound, network request or successful playback is invented by JS.
+The media backend and browser adapter must dispatch actions and render frames
+for `apps/examples/media.html` (serve beside a supported `clip.mpg`) to play.
+The host must copy/resolve/validate source spans before dispatch; an untrusted
+remote page must never authorize local-file reads. Reset/load/source replacement
+invalidate old completion generations. Native frame/control composition and
+codec/adaptive/audio capabilities are separate from this engine contract.
+
 Each script/event has 20,000 interpreter operations and 32 parser/execution
 nesting levels, with 2048 AST nodes, 128 bindings, 128 persistent scope records
-and 1024-byte intermediate strings. AST/bindings/scopes/string arena persist
+and 1024-byte intermediate strings, plus 64 objects, 256 shared properties,
+16 timers, 32 listeners, 32 queued media events and 16 host media actions.
+Additional arenas are caller-mapped, not large VM stack copies or global BSS.
+AST/objects/properties/string arena persist
 until navigation so closures remain valid; repeated mutations/calls can exhaust
-them and report an error. There is no garbage collector. Parse/runtime/API
+them and report an error. Call-local bindings/scopes are reclaimed only when
+no retained closure or DOM callback references them; escaped closures remain
+valid. There is no general garbage collector. Parse/runtime/API
 errors and exhausted budgets stop execution and appear as `JS ERROR` in the
 actual framebuffer; earlier runtime effects are retained, not rolled back.
+Text-only content replacements reuse the existing leaf node, so ordinary
+timeupdate labels do not allocate a new DOM node on every frame.
 
 `Engine::layout(width, Metrics { advance, height })` accepts shared
 `fn(u16)->i32` font metrics. Paint records expose pixel bounds, color, string
@@ -649,6 +692,10 @@ The current harness dispatches to `tools/native_engine.py` and additionally
 proves nested CSS background/border pixels, per-property specificity, JavaScript
 arithmetic/functions/loops, DOM creation, keyboard and mouse callback text/style
 mutation pixels, malformed-source nonexecution and infinite-loop diagnostics.
+`tools/js-engine-native.py` additionally checks object/array/decimal text pixels,
+real PS/2 array mutation, the unchanged 32-depth error on a 64 KiB native stack,
+malformed object syntax before any effects, and exact process page reclamation,
+on isolated 2/4-CPU disks. This is a JS proof, not a decoder/playback certificate.
 
 At base `2b1947bdfe6b28e91313259744e4532fb074466e`, the completed own-engine
 layer measured **405/512 owned pages, 107 pages headroom**, in both ready and

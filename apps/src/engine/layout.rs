@@ -63,6 +63,31 @@ impl Engine<'_> {
         if s.display == 0 {
             return Ok(());
         }
+        if self.text(node.tag) == "video" {
+            if flow.line > 0 {
+                flow.newline();
+            }
+            let rect = BoxRect {
+                x: flow.left + s.margin[3],
+                y: flow.y + s.margin[0],
+                w: s.width
+                    .unwrap_or(320)
+                    .clamp(1, (flow.right - flow.left).max(1)),
+                h: s.height.unwrap_or(240).clamp(1, 16384),
+            };
+            self.nodes[id as usize].bounds = rect;
+            self.paint(Paint {
+                rect,
+                color: s.background.unwrap_or(0),
+                node: id,
+                ..Paint::EMPTY
+            })?;
+            flow.y = rect.y + rect.h + s.margin[2];
+            flow.x = flow.left;
+            flow.line = 0;
+            flow.space = false;
+            return Ok(());
+        }
         let interactive = if node.href.len > 0
             || node.handler.len > 0
             || node.callback != NONE

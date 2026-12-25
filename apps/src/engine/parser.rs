@@ -164,6 +164,26 @@ impl Engine<'_> {
                     n.handler = s;
                 } else if key.eq_ignore_ascii_case(b"src") {
                     n.href = s;
+                } else if key.eq_ignore_ascii_case(b"controls") {
+                    n.controls = true;
+                } else if key.eq_ignore_ascii_case(b"muted") {
+                    n.muted = true;
+                } else if key.eq_ignore_ascii_case(b"width") || key.eq_ignore_ascii_case(b"height")
+                {
+                    if let Ok(size) = core::str::from_utf8(value).unwrap_or("").parse::<i32>() {
+                        if (1..=16384).contains(&size) {
+                            let key = if key.eq_ignore_ascii_case(b"width") {
+                                "width"
+                            } else {
+                                "height"
+                            };
+                            self.set_style(
+                                id,
+                                key,
+                                core::str::from_utf8(value).map_err(|_| Error::Html)?,
+                            )?;
+                        }
+                    }
                 }
                 Ok(())
             })?;
@@ -194,6 +214,7 @@ impl Engine<'_> {
                 b"meta",
                 b"link",
                 b"base",
+                b"source",
             ]
             .iter()
             .any(|n| name.eq_ignore_ascii_case(n))

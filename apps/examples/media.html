@@ -1,0 +1,46 @@
+<!doctype html>
+<style>
+body { background: #f4f7fb; color: #153448; }
+video { width: 320px; height: 240px; }
+button { padding: 8px; margin: 4px; }
+</style>
+<h2>Native video</h2>
+<video id="video" controls><source src="clip.mpg"></video>
+<p id="status">Loading metadata</p>
+<button id="play">Play</button>
+<button id="pause">Pause</button>
+<button id="seek">Seek to 1.25 seconds</button>
+<script>
+let video = document.getElementById('video');
+let status = document.getElementById('status');
+let state = { sources: ['clip.mpg'], updates: 0 };
+video.addEventListener('loadedmetadata', function(event) {
+    status.textContent = 'Duration ' + video.duration;
+});
+video.addEventListener('play', function(event) {
+    status.textContent = 'Playing';
+});
+video.addEventListener('pause', function(event) {
+    status.textContent = 'Paused';
+});
+video.addEventListener('timeupdate', function(event) {
+    state.updates++;
+    status.textContent = 'Time ' + video.currentTime;
+});
+video.addEventListener('ended', function(event) {
+    status.textContent = 'Ended';
+});
+video.addEventListener('error', function(event) {
+    status.textContent = 'Media error ' + video.error.code;
+});
+document.getElementById('play').addEventListener('click', function(event) {
+    video.play();
+});
+document.getElementById('pause').addEventListener('click', function(event) {
+    video.pause();
+});
+document.getElementById('seek').addEventListener('click', function(event) {
+    video.currentTime = 1.25;
+});
+video.load();
+</script>

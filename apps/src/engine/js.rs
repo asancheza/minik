@@ -1,8 +1,14 @@
 //! A source-parsed, bounded integer JavaScript/DOM subset, not a pattern evaluator.
+use super::media::{MediaAction, MediaActionKind, MediaEvent, MediaSnapshot, ACTIONS};
 use super::{Engine, Span, NONE};
 
 pub const ASTS: usize = 2048;
 pub const BINDINGS: usize = 128;
+pub const OBJECTS: usize = 64;
+pub const PROPERTIES: usize = 256;
+pub const TIMERS: usize = 16;
+pub const LISTENERS: usize = 32;
+pub const EVENTS: usize = 32;
 const OPS: usize = 20000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Error {
@@ -18,6 +24,13 @@ pub enum Error {
     Reference,
     Arithmetic,
     Dom,
+    Objects,
+    Properties,
+    Timers,
+    Listeners,
+    Events,
+    Media,
+    Gesture,
 }
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -34,6 +47,13 @@ impl core::fmt::Display for Error {
             Self::Reference => "unknown identifier",
             Self::Arithmetic => "integer arithmetic limit",
             Self::Dom => "DOM operation failed",
+            Self::Objects => "object budget exceeded",
+            Self::Properties => "property budget exceeded",
+            Self::Timers => "timer budget exceeded",
+            Self::Listeners => "listener budget exceeded",
+            Self::Events => "event queue budget exceeded",
+            Self::Media => "media action/state limit",
+            Self::Gesture => "media play requires user gesture",
         })
     }
 }
@@ -43,12 +63,16 @@ pub enum Value {
     Null,
     Bool(bool),
     Number(i32),
+    Decimal(f64),
     String(Span),
     Dom(u16),
     Document,
     Style(u16),
-    Function(u16, u16),
+    Function(u16, u16, u32),
     Builtin(u8, u16),
+    Object(u16),
+    Event(u16, Span),
+    MediaError(u8),
 }
 impl Value {
     fn truth(self) -> bool {
@@ -56,7 +80,13 @@ impl Value {
             self,
             Self::Undefined | Self::Null | Self::Bool(false) | Self::Number(0)
         ) && !matches!(self, Self::String(Span { len: 0, .. }))
+            && !matches!(self, Self::Decimal(n) if n == 0.0)
     }
+}
+#[derive(Clone, Copy)]
+enum Reference {
+    Binding(usize),
+    Member(Value, Value),
 }
 #[derive(Clone, Copy)]
 pub struct Ast {
@@ -114,6 +144,106 @@ const FOR: u8 = 14;
 const RETURN: u8 = 15;
 const EXPR: u8 = 16;
 const POST: u8 = 17;
+const OBJECT: u8 = 18;
+const ARRAY: u8 = 19;
+const PROPERTY: u8 = 20;
+const INDEX: u8 = 21;
+
+#[derive(Clone, Copy)]
+pub struct Object {
+    array: bool,
+    length: u16,
+}
+impl Object {
+    pub const EMPTY: Self = Self {
+        array: false,
+        length: 0,
+    };
+}
+#[derive(Clone, Copy)]
+pub struct Property {
+    owner: u16,
+    key: Value,
+    value: Value,
+}
+impl Property {
+    pub const EMPTY: Self = Self {
+        owner: NONE,
+        key: Value::Undefined,
+        value: Value::Undefined,
+    };
+}
+#[derive(Clone, Copy)]
+pub struct Timer {
+    id: u32,
+    due: u32,
+    callback: Value,
+    animation: bool,
+}
+impl Timer {
+    pub const EMPTY: Self = Self {
+        id: 0,
+        due: 0,
+        callback: Value::Undefined,
+        animation: false,
+    };
+}
+#[derive(Clone, Copy)]
+pub struct Listener {
+    node: u16,
+    name: Span,
+    callback: Value,
+}
+impl Listener {
+    pub const EMPTY: Self = Self {
+        node: NONE,
+        name: Span { start: 0, len: 0 },
+        callback: Value::Undefined,
+    };
+}
+/// Caller-owned arenas, never copied onto the native 64 KiB call stack.
+pub struct Storage<'a> {
+    objects: &'a mut [Object],
+    properties: &'a mut [Property],
+    timers: &'a mut [Timer],
+    listeners: &'a mut [Listener],
+    events: &'a mut [(u16, Span)],
+    actions: &'a mut [MediaAction],
+}
+impl<'a> Storage<'a> {
+    pub fn new(
+        objects: &'a mut [Object],
+        properties: &'a mut [Property],
+        timers: &'a mut [Timer],
+        listeners: &'a mut [Listener],
+        events: &'a mut [(u16, Span)],
+        actions: &'a mut [MediaAction],
+    ) -> Result<Self, Error> {
+        if objects.len() != OBJECTS
+            || properties.len() != PROPERTIES
+            || timers.len() != TIMERS
+            || listeners.len() != LISTENERS
+            || events.len() != EVENTS
+            || actions.len() != ACTIONS
+        {
+            return Err(Error::Bindings);
+        }
+        objects.fill(Object::EMPTY);
+        properties.fill(Property::EMPTY);
+        timers.fill(Timer::EMPTY);
+        listeners.fill(Listener::EMPTY);
+        events.fill((NONE, Span::default()));
+        actions.fill(MediaAction::EMPTY);
+        Ok(Self {
+            objects,
+            properties,
+            timers,
+            listeners,
+            events,
+            actions,
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Token {
@@ -167,6 +297,14 @@ impl Parser<'_> {
                 kind = 2;
                 while self.at < b.len() && b[self.at].is_ascii_digit() {
                     self.at += 1;
+                }
+                if b.get(self.at) == Some(&b'.')
+                    && b.get(self.at + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    self.at += 1;
+                    while self.at < b.len() && b[self.at].is_ascii_digit() {
+                        self.at += 1;
+                    }
                 }
             } else if c == b'\'' || c == b'"' {
                 kind = 3;
@@ -498,6 +636,55 @@ impl Parser<'_> {
             self.expect(")")?;
         } else if self.eat("function")? {
             left = self.function()?;
+        } else if self.value() == "{" || self.value() == "[" {
+            let array = self.eat("[")?;
+            if !array {
+                self.expect("{")?;
+            }
+            let close = if array { "]" } else { "}" };
+            let mut first = NONE;
+            let mut last = NONE;
+            while self.value() != close {
+                let id = if array {
+                    self.expression(1)?
+                } else {
+                    if self.token.kind != 1 && self.token.kind != 3 {
+                        return Err(Error::Syntax);
+                    }
+                    let key = self.token;
+                    self.advance()?;
+                    self.expect(":")?;
+                    let a = self.expression(1)?;
+                    self.add(Ast {
+                        kind: PROPERTY,
+                        text: if key.kind == 3 {
+                            Span {
+                                start: key.text.start + 1,
+                                len: key.text.len - 2,
+                            }
+                        } else {
+                            key.text
+                        },
+                        a,
+                        ..Ast::EMPTY
+                    })?
+                };
+                if first == NONE {
+                    first = id;
+                } else {
+                    self.ast[last as usize].next = id;
+                }
+                last = id;
+                if !self.eat(",")? {
+                    break;
+                }
+            }
+            self.expect(close)?;
+            left = self.add(Ast {
+                kind: if array { ARRAY } else { OBJECT },
+                a: first,
+                ..Ast::EMPTY
+            })?;
         } else {
             left = match token.kind {
                 1 => self.add(Ast {
@@ -507,7 +694,12 @@ impl Parser<'_> {
                 })?,
                 2 => self.add(Ast {
                     kind: NUM,
-                    number: self.value().parse().map_err(|_| Error::Arithmetic)?,
+                    number: if self.value().contains('.') {
+                        0
+                    } else {
+                        self.value().parse().map_err(|_| Error::Arithmetic)?
+                    },
+                    text: token.text,
                     ..Ast::EMPTY
                 })?,
                 3 => self.add(Ast {
@@ -523,6 +715,17 @@ impl Parser<'_> {
             self.advance()?;
         }
         loop {
+            if self.eat("[")? {
+                let b = self.expression(1)?;
+                self.expect("]")?;
+                left = self.add(Ast {
+                    kind: INDEX,
+                    a: left,
+                    b,
+                    ..Ast::EMPTY
+                })?;
+                continue;
+            }
             if self.eat(".")? {
                 if self.token.kind != 1 {
                     return Err(Error::Syntax);
@@ -622,9 +825,28 @@ pub struct Vm<'a> {
     function_scopes: [bool; 128],
     operations: usize,
     depth: usize,
+    objects: &'a mut [Object],
+    object_count: usize,
+    properties: &'a mut [Property],
+    timers: &'a mut [Timer],
+    next_timer: u32,
+    now: u32,
+    listeners: &'a mut [Listener],
+    events: &'a mut [(u16, Span)],
+    event_count: usize,
+    event_names: [Span; 7],
+    actions: &'a mut [MediaAction],
+    action_count: usize,
+    media: MediaSnapshot,
+    source: Span,
+    generation: u32,
+    gesture: bool,
+    next_function: u32,
+    requested_volume: u16,
+    requested_muted: bool,
 }
 impl<'a> Vm<'a> {
-    pub fn new(ast: &'a mut [Ast], bindings: &'a mut [Binding]) -> Self {
+    pub fn new(ast: &'a mut [Ast], bindings: &'a mut [Binding], storage: Storage<'a>) -> Self {
         let mut function_scopes = [false; 128];
         function_scopes[0] = true;
         Self {
@@ -638,6 +860,25 @@ impl<'a> Vm<'a> {
             function_scopes,
             operations: OPS,
             depth: 0,
+            objects: storage.objects,
+            object_count: 0,
+            properties: storage.properties,
+            timers: storage.timers,
+            next_timer: 1,
+            now: 0,
+            listeners: storage.listeners,
+            events: storage.events,
+            event_count: 0,
+            event_names: [Span::default(); 7],
+            actions: storage.actions,
+            action_count: 0,
+            media: MediaSnapshot::EMPTY,
+            source: Span::default(),
+            generation: 1,
+            gesture: false,
+            next_function: 1,
+            requested_volume: 1000,
+            requested_muted: false,
         }
     }
     pub fn reset(&mut self) {
@@ -650,12 +891,363 @@ impl<'a> Vm<'a> {
         self.depth = 0;
         self.function_scopes.fill(false);
         self.function_scopes[0] = true;
+        self.object_count = 0;
+        self.properties.fill(Property::EMPTY);
+        self.timers.fill(Timer::EMPTY);
+        self.listeners.fill(Listener::EMPTY);
+        self.event_count = 0;
+        self.event_names.fill(Span::default());
+        self.action_count = 0;
+        self.media = MediaSnapshot::EMPTY;
+        self.source = Span::default();
+        self.generation = self.generation.wrapping_add(1);
+        self.gesture = false;
+        self.next_function = 1;
+        self.requested_volume = 1000;
+        self.requested_muted = false;
     }
     fn tick(&mut self) -> Result<(), Error> {
         if self.operations == 0 {
             return Err(Error::Operations);
         }
         self.operations -= 1;
+        Ok(())
+    }
+    fn decimal(n: f64) -> Result<Value, Error> {
+        if !n.is_finite() || n < i32::MIN as f64 || n > i32::MAX as f64 {
+            Err(Error::Arithmetic)
+        } else {
+            Ok(Value::Decimal(n))
+        }
+    }
+    fn numeric(value: Value) -> Result<f64, Error> {
+        match value {
+            Value::Number(n) => Ok(n as f64),
+            Value::Decimal(n) => Ok(n),
+            _ => Err(Error::Type),
+        }
+    }
+    fn event_name(&mut self, e: &mut Engine<'_>, name: &str) -> Result<Span, Error> {
+        let names = [
+            "click",
+            "loadedmetadata",
+            "play",
+            "pause",
+            "timeupdate",
+            "ended",
+            "error",
+        ];
+        let i = names
+            .iter()
+            .position(|n| *n == name)
+            .ok_or(Error::Unsupported)?;
+        if self.event_names[i].len == 0 {
+            self.event_names[i] = e.store(name.as_bytes()).map_err(|_| Error::String)?;
+        }
+        Ok(self.event_names[i])
+    }
+    fn key_equal(e: &Engine<'_>, a: Value, b: Value) -> bool {
+        match (a, b) {
+            (Value::String(a), Value::String(b)) => e.text(a) == e.text(b),
+            (Value::String(s), Value::Number(n)) | (Value::Number(n), Value::String(s)) => {
+                n >= 0
+                    && n <= u16::MAX as i32
+                    && (s.len == 1 || !e.text(s).starts_with('0'))
+                    && e.text(s).parse::<u16>().ok() == Some(n as u16)
+            }
+            _ => a == b,
+        }
+    }
+    fn property(&self, e: &Engine<'_>, object: u16, key: Value) -> Option<usize> {
+        self.properties
+            .iter()
+            .position(|p| p.owner == object && Self::key_equal(e, p.key, key))
+    }
+    fn put(&mut self, e: &Engine<'_>, object: u16, key: Value, value: Value) -> Result<(), Error> {
+        if !matches!(key, Value::String(_) | Value::Number(_)) {
+            return Err(Error::Type);
+        }
+        if matches!(key, Value::Number(n) if n < 0) {
+            return Err(Error::Type);
+        }
+        let array = self.objects[object as usize].array;
+        let index = match key {
+            Value::Number(n) if n >= 0 => Some(n as usize),
+            Value::String(s) => {
+                if array && e.text(s) == "length" {
+                    return Err(Error::Unsupported);
+                }
+                if s.len == 1 || !e.text(s).starts_with('0') {
+                    e.text(s).parse::<usize>().ok()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if array && index.is_some_and(|i| i >= PROPERTIES) {
+            return Err(Error::Properties);
+        }
+        let slot = self
+            .property(e, object, key)
+            .or_else(|| self.properties.iter().position(|p| p.owner == NONE))
+            .ok_or(Error::Properties)?;
+        self.properties[slot] = Property {
+            owner: object,
+            key,
+            value,
+        };
+        if array {
+            if let Some(index) = index {
+                self.objects[object as usize].length =
+                    self.objects[object as usize].length.max(index as u16 + 1);
+            }
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    fn object_literal(&mut self, e: &mut Engine<'_>, n: Ast) -> Result<Value, Error> {
+        if self.object_count == OBJECTS {
+            return Err(Error::Objects);
+        }
+        let object = self.object_count as u16;
+        self.objects[self.object_count] = Object {
+            array: n.kind == ARRAY,
+            length: 0,
+        };
+        self.object_count += 1;
+        let mut item = n.a;
+        let mut index = 0;
+        while item != NONE {
+            let entry = self.ast[item as usize];
+            let key = if n.kind == ARRAY {
+                Value::Number(index)
+            } else {
+                self.literal(e, entry.text)?
+            };
+            let value = self.eval(e, if n.kind == ARRAY { item } else { entry.a })?;
+            self.put(e, object, key, value)?;
+            item = entry.next;
+            index += 1;
+        }
+        Ok(Value::Object(object))
+    }
+    #[inline(never)]
+    fn evaluate_call(&mut self, e: &mut Engine<'_>, n: Ast) -> Result<Value, Error> {
+        // Arguments are scratch for calls only, not a local in every recursive eval frame.
+        let function = self.eval(e, n.a)?;
+        let mut args = [Value::Undefined; 8];
+        let mut count = 0;
+        let mut arg = n.b;
+        while arg != NONE {
+            if count == args.len() {
+                return Err(Error::Type);
+            }
+            args[count] = self.eval(e, arg)?;
+            count += 1;
+            arg = self.ast[arg as usize].next;
+        }
+        self.call(e, function, &args[..count])
+    }
+    fn index(&mut self, e: &mut Engine<'_>, base: Value, key: Value) -> Result<Value, Error> {
+        if let Value::String(name) = key {
+            return self.member(e, base, name);
+        }
+        match (base, key) {
+            (Value::Object(id), Value::Number(_)) => Ok(self
+                .property(e, id, key)
+                .map(|i| self.properties[i].value)
+                .unwrap_or(Value::Undefined)),
+            (Value::String(s), Value::Number(n)) if n >= 0 => {
+                if n as u32 >= s.len {
+                    return Ok(Value::Undefined);
+                }
+                Ok(Value::String(Span {
+                    start: s.start + n as u32,
+                    len: 1,
+                }))
+            }
+            _ => Err(Error::Type),
+        }
+    }
+    /// Drain immediately and copy/authorize source spans at the host boundary.
+    pub fn take_media_action(&mut self) -> Option<MediaAction> {
+        if self.action_count == 0 {
+            return None;
+        }
+        let action = self.actions[0];
+        self.action_count -= 1;
+        self.actions.copy_within(1..self.action_count + 1, 0);
+        Some(action)
+    }
+    pub fn media_snapshot(&self) -> MediaSnapshot {
+        self.media
+    }
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+    fn select_media(&mut self, e: &Engine<'_>, node: u16) -> Result<(), Error> {
+        if node as usize >= e.count || e.text(e.nodes[node as usize].tag) != "video" {
+            return Err(Error::Type);
+        }
+        if self.media.node != NONE && self.media.node != node {
+            return Err(Error::Media);
+        }
+        if self.media.node == NONE {
+            self.media = MediaSnapshot {
+                generation: self.generation,
+                node,
+                muted: e.nodes[node as usize].muted,
+                ..MediaSnapshot::EMPTY
+            };
+            self.requested_volume = self.media.volume_milli;
+            self.requested_muted = self.media.muted;
+            self.source = e.nodes[node as usize].href;
+            if self.source.len == 0 {
+                let mut child = e.nodes[node as usize].first;
+                while child != NONE {
+                    let n = e.nodes[child as usize];
+                    if e.text(n.tag) == "source" && n.href.len > 0 {
+                        self.source = n.href;
+                        break;
+                    }
+                    child = n.next;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn enqueue_action(
+        &mut self,
+        kind: MediaActionKind,
+        time_ms: u32,
+        volume_milli: u16,
+        muted: bool,
+    ) -> Result<(), Error> {
+        if self.action_count == ACTIONS {
+            return Err(Error::Media);
+        }
+        self.actions[self.action_count] = MediaAction {
+            generation: self.generation,
+            node: self.media.node,
+            kind,
+            source: self.source,
+            time_ms,
+            volume_milli,
+            muted,
+        };
+        self.action_count += 1;
+        Ok(())
+    }
+    fn reload_media(&mut self) -> Result<(), Error> {
+        if self.source.len == 0 {
+            return Err(Error::Media);
+        }
+        // Retire queued commands and completions for the previous source.
+        self.generation = self.generation.wrapping_add(1);
+        self.action_count = 0;
+        self.event_count = 0;
+        self.media = MediaSnapshot {
+            generation: self.generation,
+            node: self.media.node,
+            volume_milli: self.media.volume_milli,
+            muted: self.media.muted,
+            ..MediaSnapshot::EMPTY
+        };
+        self.enqueue_action(
+            MediaActionKind::Load,
+            0,
+            self.requested_volume,
+            self.requested_muted,
+        )
+    }
+    /// For real native controls only. Page scripts cannot grant themselves a gesture.
+    pub fn media_control(
+        &mut self,
+        e: &Engine<'_>,
+        node: u16,
+        kind: MediaActionKind,
+        time_ms: u32,
+        volume_milli: u16,
+        muted: bool,
+    ) -> Result<(), Error> {
+        if volume_milli > 1000 {
+            return Err(Error::Media);
+        }
+        self.select_media(e, node)?;
+        if matches!(kind, MediaActionKind::Load | MediaActionKind::Play) && self.source.len == 0 {
+            return Err(Error::Media);
+        }
+        if kind == MediaActionKind::Load {
+            self.reload_media()
+        } else {
+            self.enqueue_action(kind, time_ms, volume_milli, muted)
+        }
+    }
+    /// False means a stale completion from a retired document/source was discarded.
+    pub fn update_media(
+        &mut self,
+        e: &mut Engine<'_>,
+        snapshot: MediaSnapshot,
+        event: MediaEvent,
+    ) -> Result<bool, Error> {
+        if snapshot.generation != self.generation || snapshot.node != self.media.node {
+            return Ok(false);
+        }
+        if snapshot.ready_state > 4 || snapshot.error > 4 || snapshot.volume_milli > 1000 {
+            return Err(Error::Media);
+        }
+        if self.event_count == EVENTS {
+            return Err(Error::Events);
+        }
+        let name = self.event_name(e, event.name())?;
+        self.media = snapshot;
+        self.events[self.event_count] = (snapshot.node, name);
+        self.event_count += 1;
+        Ok(true)
+    }
+    /// One bounded event-loop turn; callbacks scheduled during this turn wait for the next.
+    pub fn pump(&mut self, e: &mut Engine<'_>, now_ms: u32) -> Result<(), Error> {
+        if now_ms < self.now {
+            return Err(Error::Arithmetic);
+        }
+        self.now = now_ms;
+        self.operations = OPS;
+        self.depth = 0;
+        let events = self.event_count;
+        let cutoff = self.next_timer;
+        for _ in 0..events {
+            if self.event_count == 0 {
+                break;
+            }
+            let (node, name) = self.events[0];
+            self.event_count -= 1;
+            self.events.copy_within(1..self.event_count + 1, 0);
+            let generation = self.generation;
+            for i in 0..LISTENERS {
+                if self.generation != generation {
+                    break;
+                }
+                let listener = self.listeners[i];
+                if listener.node == node
+                    && e.text(listener.name) == e.text(name)
+                    && e.connected(node)
+                {
+                    self.call(e, listener.callback, &[Value::Event(node, name)])?;
+                }
+            }
+        }
+        for i in 0..TIMERS {
+            let timer = self.timers[i];
+            if timer.id > 0 && timer.id < cutoff && timer.due <= now_ms {
+                self.timers[i] = Timer::EMPTY;
+                if timer.animation {
+                    self.call(e, timer.callback, &[Self::decimal(now_ms as f64)?])?;
+                } else {
+                    self.call(e, timer.callback, &[])?;
+                }
+            }
+        }
         Ok(())
     }
     fn new_scope(&mut self, parent: u16, function: bool) -> Result<u16, Error> {
@@ -698,16 +1290,38 @@ impl<'a> Vm<'a> {
         }
         Ok(())
     }
+    /// Invoke an inline handler only after a native user-input activation.
+    pub fn run_user_script(&mut self, e: &mut Engine<'_>, source: Span) -> Result<(), Error> {
+        self.gesture = true;
+        let result = self.run(e, source);
+        self.gesture = false;
+        result
+    }
     pub fn callback(&mut self, e: &mut Engine<'_>, function: u16, node: u16) -> Result<(), Error> {
         self.operations = OPS;
         self.depth = 0;
-        let binding = self
-            .bindings
-            .get(function as usize)
-            .ok_or(Error::Reference)?
-            .value;
-        self.call(e, binding, &[Value::Dom(node)])?;
-        Ok(())
+        self.gesture = true;
+        let result = (|| {
+            if function != NONE - 1 {
+                let binding = self
+                    .bindings
+                    .get(function as usize)
+                    .filter(|_| (function as usize) < self.bound)
+                    .ok_or(Error::Reference)?
+                    .value;
+                self.call(e, binding, &[Value::Dom(node)])?;
+            }
+            let name = self.event_name(e, "click")?;
+            for i in 0..LISTENERS {
+                let listener = self.listeners[i];
+                if listener.node == node && e.text(listener.name) == "click" {
+                    self.call(e, listener.callback, &[Value::Event(node, name)])?;
+                }
+            }
+            Ok(())
+        })();
+        self.gesture = false;
+        result
     }
     fn bind(
         &mut self,
@@ -915,7 +1529,13 @@ impl<'a> Vm<'a> {
     fn eval_inner(&mut self, e: &mut Engine<'_>, id: u16) -> Result<Value, Error> {
         let n = self.ast[id as usize];
         match n.kind {
-            NUM => Ok(Value::Number(n.number)),
+            NUM => {
+                if e.text(n.text).contains('.') {
+                    Self::decimal(e.text(n.text).parse().map_err(|_| Error::Arithmetic)?)
+                } else {
+                    Ok(Value::Number(n.number))
+                }
+            }
             STR => self.literal(e, n.text),
             ID => match e.text(n.text) {
                 "true" => Ok(Value::Bool(true)),
@@ -923,40 +1543,44 @@ impl<'a> Vm<'a> {
                 "null" => Ok(Value::Null),
                 "undefined" => Ok(Value::Undefined),
                 "document" => Ok(Value::Document),
+                "setTimeout" => Ok(Value::Builtin(10, 0)),
+                "clearTimeout" => Ok(Value::Builtin(11, 0)),
+                "requestAnimationFrame" => Ok(Value::Builtin(12, 0)),
+                "cancelAnimationFrame" => Ok(Value::Builtin(11, 0)),
                 _ => self
                     .lookup(e, n.text)
                     .map(|i| self.bindings[i].value)
                     .ok_or(Error::Reference),
             },
-            FUNCTION => Ok(Value::Function(id, self.scope)),
+            FUNCTION => {
+                let identity = self.next_function;
+                self.next_function = identity.checked_add(1).ok_or(Error::Bindings)?;
+                Ok(Value::Function(id, self.scope, identity))
+            }
+            OBJECT | ARRAY => self.object_literal(e, n),
+            INDEX => {
+                let base = self.eval(e, n.a)?;
+                let key = self.eval(e, n.b)?;
+                self.index(e, base, key)
+            }
             MEMBER => {
                 let base = self.eval(e, n.a)?;
                 self.member(e, base, n.text)
             }
-            CALL => {
-                let function = self.eval(e, n.a)?;
-                let mut args = [Value::Undefined; 8];
-                let mut count = 0;
-                let mut arg = n.b;
-                while arg != NONE {
-                    args[count] = self.eval(e, arg)?;
-                    count += 1;
-                    arg = self.ast[arg as usize].next;
-                }
-                self.call(e, function, &args[..count])
-            }
+            CALL => self.evaluate_call(e, n),
             UNARY => {
                 let v = self.eval(e, n.a)?;
                 match e.text(n.text) {
                     "!" => Ok(Value::Bool(!v.truth())),
                     "+" => match v {
-                        Value::Number(_) => Ok(v),
+                        Value::Number(_) | Value::Decimal(_) => Ok(v),
                         _ => Err(Error::Type),
                     },
                     "-" => match v {
                         Value::Number(v) => {
                             v.checked_neg().map(Value::Number).ok_or(Error::Arithmetic)
                         }
+                        Value::Decimal(v) => Self::decimal(-v),
                         _ => Err(Error::Type),
                     },
                     _ => Err(Error::Unsupported),
@@ -970,30 +1594,8 @@ impl<'a> Vm<'a> {
                 let b = self.eval(e, n.b)?;
                 self.binary(e, n.text, a, b)
             }
-            ASSIGN => {
-                let mut v = self.eval(e, n.b)?;
-                if e.text(n.text) != "=" {
-                    let old = self.eval(e, n.a)?;
-                    v = self.binary(e, Span { len: 1, ..n.text }, old, v)?;
-                }
-                self.assign(e, n.a, v)?;
-                Ok(v)
-            }
-            POST => {
-                let old = self.eval(e, n.a)?;
-                if let Value::Number(v) = old {
-                    let v = if e.text(n.text) == "++" {
-                        v.checked_add(1)
-                    } else {
-                        v.checked_sub(1)
-                    }
-                    .ok_or(Error::Arithmetic)?;
-                    self.assign(e, n.a, Value::Number(v))?;
-                    Ok(old)
-                } else {
-                    Err(Error::Type)
-                }
-            }
+            ASSIGN => self.evaluate_assignment(e, n),
+            POST => self.evaluate_post(e, n),
             _ => Err(Error::Syntax),
         }
     }
@@ -1006,6 +1608,9 @@ impl<'a> Vm<'a> {
         if matches!(text, "==" | "===" | "!=" | "!==") {
             let equal = match (a, b) {
                 (Value::String(a), Value::String(b)) => e.text(a) == e.text(b),
+                (Value::Number(a), Value::Decimal(b)) | (Value::Decimal(b), Value::Number(a)) => {
+                    a as f64 == b
+                }
                 _ => a == b,
             };
             return Ok(Value::Bool(if text.starts_with('!') {
@@ -1030,6 +1635,22 @@ impl<'a> Vm<'a> {
                 e.store(&bytes[..(a.len + b.len) as usize])
                     .map_err(|_| Error::String)?,
             ));
+        }
+        if matches!(a, Value::Decimal(_)) || matches!(b, Value::Decimal(_)) {
+            let a = Self::numeric(a)?;
+            let b = Self::numeric(b)?;
+            return match text {
+                "+" => Self::decimal(a + b),
+                "-" => Self::decimal(a - b),
+                "*" => Self::decimal(a * b),
+                "/" => Self::decimal(a / b),
+                "%" => Self::decimal(a % b),
+                "<" => Ok(Value::Bool(a < b)),
+                ">" => Ok(Value::Bool(a > b)),
+                "<=" => Ok(Value::Bool(a <= b)),
+                ">=" => Ok(Value::Bool(a >= b)),
+                _ => Err(Error::Unsupported),
+            };
         }
         if let (Value::Number(a), Value::Number(b)) = (a, b) {
             match text {
@@ -1079,6 +1700,7 @@ impl<'a> Vm<'a> {
         };
         match v {
             Value::Number(n) => write!(text, "{}", n).map_err(|_| Error::String)?,
+            Value::Decimal(n) => write!(text, "{}", n).map_err(|_| Error::String)?,
             Value::Bool(b) => text
                 .write_str(if b { "true" } else { "false" })
                 .map_err(|_| Error::String)?,
@@ -1089,9 +1711,31 @@ impl<'a> Vm<'a> {
         e.store(&text.bytes[..text.len]).map_err(|_| Error::String)
     }
     #[inline(never)]
-    fn member(&self, e: &mut Engine<'_>, base: Value, name: Span) -> Result<Value, Error> {
+    fn member(&mut self, e: &mut Engine<'_>, base: Value, name: Span) -> Result<Value, Error> {
         let key = e.text(name);
         match base {
+            Value::Object(id) => {
+                if let Some(i) = self.property(e, id, Value::String(name)) {
+                    return Ok(self.properties[i].value);
+                }
+                if self.objects[id as usize].array {
+                    match key {
+                        "length" => {
+                            return Ok(Value::Number(self.objects[id as usize].length as i32))
+                        }
+                        "push" => return Ok(Value::Builtin(30, id)),
+                        "pop" => return Ok(Value::Builtin(31, id)),
+                        _ => {}
+                    }
+                }
+                Ok(Value::Undefined)
+            }
+            Value::Event(node, event) => match key {
+                "target" => Ok(Value::Dom(node)),
+                "type" => Ok(Value::String(event)),
+                _ => self.member(e, Value::Dom(node), name),
+            },
+            Value::MediaError(code) if key == "code" => Ok(Value::Number(code as i32)),
             Value::Document => match key {
                 "getElementById" => Ok(Value::Builtin(1, 0)),
                 "querySelector" => Ok(Value::Builtin(2, 0)),
@@ -1101,6 +1745,56 @@ impl<'a> Vm<'a> {
             },
             Value::Dom(id) => {
                 let n = e.nodes[id as usize];
+                if e.text(n.tag) == "video"
+                    && matches!(
+                        key,
+                        "src"
+                            | "currentSrc"
+                            | "play"
+                            | "pause"
+                            | "load"
+                            | "currentTime"
+                            | "duration"
+                            | "volume"
+                            | "muted"
+                            | "paused"
+                            | "ended"
+                            | "readyState"
+                            | "error"
+                            | "controls"
+                    )
+                {
+                    self.select_media(e, id)?;
+                    return match e.text(name) {
+                        "src" => Ok(Value::String(n.href)),
+                        "currentSrc" => Ok(Value::String(self.source)),
+                        "play" => Ok(Value::Builtin(20, id)),
+                        "pause" => Ok(Value::Builtin(21, id)),
+                        "load" => Ok(Value::Builtin(22, id)),
+                        "currentTime" => Self::decimal(self.media.current_time_ms as f64 / 1000.0),
+                        "duration" => {
+                            if self.media.duration_ms == 0 {
+                                Ok(Value::Undefined)
+                            } else {
+                                Self::decimal(self.media.duration_ms as f64 / 1000.0)
+                            }
+                        }
+                        "volume" => Self::decimal(self.media.volume_milli as f64 / 1000.0),
+                        "muted" => Ok(Value::Bool(self.media.muted)),
+                        "paused" => Ok(Value::Bool(self.media.paused)),
+                        "ended" => Ok(Value::Bool(self.media.ended)),
+                        "readyState" => Ok(Value::Number(self.media.ready_state as i32)),
+                        "controls" => Ok(Value::Bool(n.controls)),
+                        "error" => {
+                            if self.media.error == 0 {
+                                Ok(Value::Null)
+                            } else {
+                                Ok(Value::MediaError(self.media.error))
+                            }
+                        }
+                        _ => Err(Error::Unsupported),
+                    };
+                }
                 match key {
                     "style" => Ok(Value::Style(id)),
                     "id" => Ok(Value::String(n.id)),
@@ -1108,6 +1802,7 @@ impl<'a> Vm<'a> {
                     "tagName" => Ok(Value::String(n.tag)),
                     "appendChild" => Ok(Value::Builtin(4, id)),
                     "addEventListener" => Ok(Value::Builtin(5, id)),
+                    "removeEventListener" => Ok(Value::Builtin(6, id)),
                     "textContent" => {
                         let mut bytes = [0u8; 1024];
                         let mut len = 0;
@@ -1151,20 +1846,93 @@ impl<'a> Vm<'a> {
         }
     }
     #[inline(never)]
-    fn assign(&mut self, e: &mut Engine<'_>, id: u16, value: Value) -> Result<(), Error> {
+    fn evaluate_assignment(&mut self, e: &mut Engine<'_>, n: Ast) -> Result<Value, Error> {
+        let target = self.reference(e, n.a)?;
+        let old = if e.text(n.text) != "=" {
+            Some(self.read_reference(e, target)?)
+        } else {
+            None
+        };
+        let mut value = self.eval(e, n.b)?;
+        if let Some(old) = old {
+            value = self.binary(e, Span { len: 1, ..n.text }, old, value)?;
+        }
+        self.assign(e, target, value)?;
+        Ok(value)
+    }
+    #[inline(never)]
+    fn evaluate_post(&mut self, e: &mut Engine<'_>, n: Ast) -> Result<Value, Error> {
+        let target = self.reference(e, n.a)?;
+        let old = self.read_reference(e, target)?;
+        let value = match old {
+            Value::Number(v) => Value::Number(
+                if e.text(n.text) == "++" {
+                    v.checked_add(1)
+                } else {
+                    v.checked_sub(1)
+                }
+                .ok_or(Error::Arithmetic)?,
+            ),
+            Value::Decimal(v) => {
+                Self::decimal(v + if e.text(n.text) == "++" { 1.0 } else { -1.0 })?
+            }
+            _ => return Err(Error::Type),
+        };
+        self.assign(e, target, value)?;
+        Ok(old)
+    }
+    fn reference(&mut self, e: &mut Engine<'_>, id: u16) -> Result<Reference, Error> {
         let n = self.ast[id as usize];
         if n.kind == ID {
-            let i = self.lookup(e, n.text).ok_or(Error::Reference)?;
+            return self
+                .lookup(e, n.text)
+                .map(Reference::Binding)
+                .ok_or(Error::Reference);
+        }
+        if n.kind != MEMBER && n.kind != INDEX {
+            return Err(Error::Type);
+        }
+        let base = self.eval(e, n.a)?;
+        let key = if n.kind == INDEX {
+            self.eval(e, n.b)?
+        } else {
+            Value::String(n.text)
+        };
+        Ok(Reference::Member(base, key))
+    }
+    fn read_reference(&mut self, e: &mut Engine<'_>, target: Reference) -> Result<Value, Error> {
+        match target {
+            Reference::Binding(i) => Ok(self.bindings[i].value),
+            Reference::Member(base, key) => self.index(e, base, key),
+        }
+    }
+    #[inline(never)]
+    fn assign(&mut self, e: &mut Engine<'_>, target: Reference, value: Value) -> Result<(), Error> {
+        if let Reference::Binding(i) = target {
             if self.bindings[i].constant {
                 return Err(Error::Type);
             }
             self.bindings[i].value = value;
             return Ok(());
         }
-        if n.kind != MEMBER {
+        let Reference::Member(base, key) = target else {
             return Err(Error::Type);
+        };
+        if let Value::Object(object) = base {
+            return self.put(e, object, key, value);
         }
-        let base = self.eval(e, n.a)?;
+        let Value::String(name) = key else {
+            return Err(Error::Type);
+        };
+        let n = Ast {
+            text: name,
+            ..Ast::EMPTY
+        };
+        let base = if let Value::Event(node, _) = base {
+            Value::Dom(node)
+        } else {
+            base
+        };
         if let Value::Style(id) = base {
             let key = match e.text(n.text) {
                 "backgroundColor" => "background-color",
@@ -1200,6 +1968,75 @@ impl<'a> Vm<'a> {
             return Ok(());
         }
         if let Value::Dom(id) = base {
+            if e.text(e.nodes[id as usize].tag) == "video" {
+                match e.text(n.text) {
+                    "src" => {
+                        let Value::String(source) = value else {
+                            return Err(Error::Type);
+                        };
+                        self.select_media(e, id)?;
+                        if source.len == 0 {
+                            return Err(Error::Media);
+                        }
+                        if self.action_count == ACTIONS {
+                            return Err(Error::Media);
+                        }
+                        e.nodes[id as usize].href = source;
+                        self.source = source;
+                        return self.reload_media();
+                    }
+                    "currentTime" => {
+                        self.select_media(e, id)?;
+                        let seconds = Self::numeric(value)?;
+                        let ms = seconds * 1000.0;
+                        let rounded = (ms + 0.5) as u32;
+                        if !ms.is_finite()
+                            || ms < 0.0
+                            || ms > u32::MAX as f64
+                            || (rounded as f64 - ms).abs() > f64::EPSILON * ms.abs().max(1.0) * 4.0
+                        {
+                            return Err(Error::Arithmetic);
+                        }
+                        return self.enqueue_action(
+                            MediaActionKind::Seek,
+                            rounded,
+                            self.requested_volume,
+                            self.requested_muted,
+                        );
+                    }
+                    "volume" | "muted" => {
+                        self.select_media(e, id)?;
+                        let (volume, muted) = if e.text(n.text) == "volume" {
+                            let n = Self::numeric(value)? * 1000.0;
+                            let rounded = (n + 0.5) as u16;
+                            if !(0.0..=1000.0).contains(&n)
+                                || (rounded as f64 - n).abs()
+                                    > f64::EPSILON * n.abs().max(1.0) * 4.0
+                            {
+                                return Err(Error::Arithmetic);
+                            }
+                            (rounded, self.requested_muted)
+                        } else {
+                            let Value::Bool(muted) = value else {
+                                return Err(Error::Type);
+                            };
+                            (self.requested_volume, muted)
+                        };
+                        self.enqueue_action(MediaActionKind::Volume, 0, volume, muted)?;
+                        self.requested_volume = volume;
+                        self.requested_muted = muted;
+                        return Ok(());
+                    }
+                    "controls" => {
+                        let Value::Bool(controls) = value else {
+                            return Err(Error::Type);
+                        };
+                        e.nodes[id as usize].controls = controls;
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
             match e.text(n.text) {
                 "textContent" => {
                     let s = self.string(e, value)?;
@@ -1237,11 +2074,45 @@ impl<'a> Vm<'a> {
         self.bound += 1;
         Ok(())
     }
+    fn reclaim_call(
+        &mut self,
+        e: &Engine<'_>,
+        scopes: usize,
+        bindings: usize,
+        result: &Result<Value, Error>,
+    ) {
+        let captures =
+            |value: Value| matches!(value, Value::Function(_, env, _) if env as usize >= scopes);
+        let escaped = result.as_ref().is_ok_and(|value| captures(*value))
+            || self.bindings[..bindings].iter().any(|b| captures(b.value))
+            || self
+                .properties
+                .iter()
+                .any(|p| p.owner != NONE && captures(p.value))
+            || self
+                .timers
+                .iter()
+                .any(|t| t.id != 0 && captures(t.callback))
+            || self
+                .listeners
+                .iter()
+                .any(|l| l.node != NONE && captures(l.callback))
+            || e.nodes[..e.count]
+                .iter()
+                .any(|n| n.callback as usize >= bindings && (n.callback as usize) < self.bound);
+        if !escaped {
+            // Only retire call-local records when no externally retained closure can reach them.
+            self.scope_count = scopes;
+            self.bound = bindings;
+        }
+    }
     fn call(&mut self, e: &mut Engine<'_>, value: Value, args: &[Value]) -> Result<Value, Error> {
         self.tick()?;
         match value {
-            Value::Function(id, env) => {
+            Value::Function(id, env, _) => {
                 let previous = self.scope;
+                let scopes = self.scope_count;
+                let bindings = self.bound;
                 self.scope = self.new_scope(env, true)?;
                 let result = (|| {
                     let n = self.ast[id as usize];
@@ -1260,6 +2131,7 @@ impl<'a> Vm<'a> {
                     Ok(self.statements(e, n.b)?.unwrap_or(Value::Undefined))
                 })();
                 self.scope = previous;
+                self.reclaim_call(e, scopes, bindings, &result);
                 result
             }
             Value::Builtin(method, node) => match method {
@@ -1294,16 +2166,153 @@ impl<'a> Vm<'a> {
                         Err(Error::Type)
                     }
                 }
-                5 => {
+                5 | 6 => {
                     if let [Value::String(name), callback] = args {
-                        if e.text(*name) != "click" {
+                        if !matches!(
+                            e.text(*name),
+                            "click"
+                                | "loadedmetadata"
+                                | "play"
+                                | "pause"
+                                | "timeupdate"
+                                | "ended"
+                                | "error"
+                        ) {
                             return Err(Error::Unsupported);
                         }
-                        self.register(e, node, *callback)?;
+                        if !matches!(callback, Value::Function(..)) {
+                            return Err(Error::Type);
+                        }
+                        let existing = self.listeners.iter().position(|l| {
+                            l.node == node
+                                && e.text(l.name) == e.text(*name)
+                                && l.callback == *callback
+                        });
+                        if method == 6 {
+                            if let Some(i) = existing {
+                                self.listeners[i] = Listener::EMPTY;
+                            }
+                        } else if existing.is_none() {
+                            let i = self
+                                .listeners
+                                .iter()
+                                .position(|l| l.node == NONE)
+                                .ok_or(Error::Listeners)?;
+                            self.listeners[i] = Listener {
+                                node,
+                                name: *name,
+                                callback: *callback,
+                            };
+                            if e.text(*name) == "click" && e.nodes[node as usize].callback == NONE {
+                                e.nodes[node as usize].callback = NONE - 1;
+                            }
+                        }
                         Ok(Value::Undefined)
                     } else {
                         Err(Error::Type)
                     }
+                }
+                10 | 12 => {
+                    let (callback, delay) = match (method, args) {
+                        (10, [callback, Value::Number(delay)]) if *delay >= 0 => {
+                            (*callback, *delay as u32)
+                        }
+                        (10, [callback]) => (*callback, 0),
+                        (12, [callback]) => (*callback, 16),
+                        _ => return Err(Error::Type),
+                    };
+                    if !matches!(callback, Value::Function(..)) {
+                        return Err(Error::Type);
+                    }
+                    let slot = self
+                        .timers
+                        .iter()
+                        .position(|t| t.id == 0)
+                        .ok_or(Error::Timers)?;
+                    let due = self.now.checked_add(delay).ok_or(Error::Arithmetic)?;
+                    if self.next_timer > i32::MAX as u32 {
+                        return Err(Error::Timers);
+                    }
+                    let id = self.next_timer;
+                    self.next_timer += 1;
+                    self.timers[slot] = Timer {
+                        id,
+                        due,
+                        callback,
+                        animation: method == 12,
+                    };
+                    Ok(Value::Number(id as i32))
+                }
+                11 => {
+                    let [Value::Number(id)] = args else {
+                        return Err(Error::Type);
+                    };
+                    if let Some(timer) = self
+                        .timers
+                        .iter_mut()
+                        .find(|t| t.id > 0 && t.id as i32 == *id)
+                    {
+                        *timer = Timer::EMPTY;
+                    }
+                    Ok(Value::Undefined)
+                }
+                20 | 21 | 22 => {
+                    if !args.is_empty() {
+                        return Err(Error::Type);
+                    }
+                    self.select_media(e, node)?;
+                    if method == 20 && !self.gesture {
+                        return Err(Error::Gesture);
+                    }
+                    if matches!(method, 20 | 22) && self.source.len == 0 {
+                        return Err(Error::Media);
+                    }
+                    if method == 22 {
+                        self.reload_media()?;
+                    } else {
+                        self.enqueue_action(
+                            if method == 20 {
+                                MediaActionKind::Play
+                            } else {
+                                MediaActionKind::Pause
+                            },
+                            0,
+                            self.requested_volume,
+                            self.requested_muted,
+                        )?;
+                    }
+                    Ok(Value::Undefined)
+                }
+                30 => {
+                    let length = self.objects[node as usize].length as usize;
+                    if length + args.len() > PROPERTIES
+                        || args.len() > self.properties.iter().filter(|p| p.owner == NONE).count()
+                    {
+                        return Err(Error::Properties);
+                    }
+                    for (i, value) in args.iter().enumerate() {
+                        self.put(e, node, Value::Number((length + i) as i32), *value)?;
+                    }
+                    Ok(Value::Number(self.objects[node as usize].length as i32))
+                }
+                31 => {
+                    if !args.is_empty() {
+                        return Err(Error::Type);
+                    }
+                    let length = self.objects[node as usize].length;
+                    if length == 0 {
+                        return Ok(Value::Undefined);
+                    }
+                    let key = Value::Number(length as i32 - 1);
+                    let value = if let Some(i) = self.property(e, node, key) {
+                        let value = self.properties[i].value;
+                        self.properties[i] = Property::EMPTY;
+                        value
+                    } else {
+                        Value::Undefined
+                    };
+                    self.objects[node as usize].length -= 1;
+                    Ok(value)
                 }
                 _ => Err(Error::Unsupported),
             },
