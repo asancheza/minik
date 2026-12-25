@@ -267,7 +267,7 @@ impl Pipeline {
         while !self.done() {
             self.poll()?;
             if !self.done() {
-                os::yield_now();
+                os::thread::sleep_ms(10)?;
             }
         }
         self.report();
@@ -298,6 +298,9 @@ impl Pipeline {
                                 // A completed first stage must not strand later readers/loops.
                                 self.poll()?;
                                 selected = None;
+                                if !self.done() {
+                                    os::thread::sleep_ms(10)?;
+                                }
                                 continue;
                             }
                             Err(error) => return Err(error),
@@ -312,7 +315,7 @@ impl Pipeline {
                 }
                 self.poll()?;
                 if !self.done() {
-                    os::yield_now();
+                    os::thread::sleep_ms(10)?;
                 }
             }
             self.report();

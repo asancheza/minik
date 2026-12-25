@@ -112,6 +112,11 @@ Guest drivers using `smoke.Minik` accept `MINIK_TEST_ISO` to select a private
 integrated ISO without replacing `build/minik.iso`; an explicit `iso` argument
 takes precedence. Without either, the existing default is unchanged.
 
+Shell pipeline waiters sleep for 10 ms between unfinished polls, including
+console-owner retirement races. Merely yielding leaves the shell runnable and
+prevents a single-CPU guest from idling while a child awaits device I/O.
+Foreground cancellation and console-owner selection remain polled.
+
 ## Branch-only measurements
 
 Source `114e30c10e67e12b5d57613c69f37c0a0d29030e`, clean worktree,
