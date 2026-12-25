@@ -93,3 +93,31 @@ read-only reboot, real backend write error, and timeout/late-DMA cache
 invalidation. Existing v4 SIGKILL recovery and held-I/O progress suites remain
 the durability/concurrency proofs. Measurements on this branch do not include
 separately developed IRQ, FPU or shell changes; rerun on the integrated kernel.
+
+## Branch-only measurements
+
+Source `114e30c10e67e12b5d57613c69f37c0a0d29030e`, clean worktree,
+QEMU 7.2.22, ARM-native development container, 128 MiB, qemu64 TCG.
+Seven samples per configuration; values below are batch milliseconds.
+The full raw data, build hashes and definitions are in `build/benchmark.json`;
+adjacent `build/benchmark-*.log` files contain the checksums and guest output.
+
+| Workload | CPUs | Cached median / p95 | Uncached median / p95 |
+| --- | --- | --- | --- |
+| CPU, 8M iterations per worker | 1 | 83 / 98 | 73 / 83 |
+| CPU, 8M iterations per worker | 2 | 205 / 236 | 215 / 961 |
+| CPU, 8M iterations per worker | 4 | 360 / 412 | 408 / 659 |
+| Hot, 64 KiB verified per batch | 1 | 8 / 10 | 55 / 133 |
+| Hot, 64 KiB verified per batch | 2 | 6 / 8 | 53 / 116 |
+| Hot, 64 KiB verified per batch | 4 | 6 / 8 | 51 / 64 |
+| Scan, 512 KiB verified per batch | 1 | 528 / 696 | 610 / 734 |
+| Scan, 512 KiB verified per batch | 2 | 556 / 640 | 832 / 969 |
+| Scan, 512 KiB verified per batch | 4 | 506 / 712 | 500 / 712 |
+
+Hot batches submitted **zero** device reads with caching versus **sixteen**
+without, at every CPU count. Scan batches submitted **128** device reads in
+both builds: their timing variation is not evidence of a cache improvement.
+Both builds report the same 65,888-byte static cache storage; disabling lookup
+does not reclaim its reserved footprint. CPU total work increases with worker
+count, and host scheduling is uncontrolled: these are not isolated instruction
+timings, calibrated utilization or a claim of multicore scaling.
