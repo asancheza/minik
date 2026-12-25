@@ -113,6 +113,175 @@ This evidence is not a claim about transient socket/kernel memory or an unlimite
 future browser-engine budget. Combining another engine must remeasure its own
 quota, especially before enabling the additional disk override.
 
+Each proof exclusively provisions new `build/gpu/native-*/blank.img` and
+`proof.img`, strips probe/WM copies, stops every guest in `finally`, and writes
+`format.log`, `serial.log`, `evidence.json`. No default/live disk, viewer,
+publisher key or sibling fixture is used. Focused encoder tests:
+
+```sh
+rustc --edition 2021 --test kernel/src/gpu_protocol.rs -o /tmp/gpu-protocol
+/tmp/gpu-protocol
+```
+
+Measured states must be kept distinct:
+
+| State | Evidence |
+|---|---|
+| Virtual 2D transport | Native PCI negotiation/queue replies, explicit no-VirGL error, CPU fallback and exact free-page baselines |
+| Real 3D execution, software host | Native shader draws, scaled red quad, blue clear, `7f8000` alpha overlap, real `TRANSFER_FROM_HOST_3D` readback; not a generated image |
+| Native 2560x1600 scanout | Explicit GPU mode, actual far-corner readback `(2559,1599)`, WM desktop/window/pointer readback and reported physical dimensions |
+| Lifecycle/CPU recovery | Normal/fault/exit/kill/identity/jail cleanup and unchanged free pages; real QMP CPU framebuffer pixels after GPU close |
+| Ownership/FPU preservation | Another root process is denied every leased operation; stale handles remain invalid after reopen; existing native FPU isolation probe passes after GPU teardown |
+| Native Mac renderer | Private signed UTM 5.0.9-2 / QEMU 10.0.12 reports `ANGLE Metal Renderer: Apple M5 Max`; native shader/alpha/2560x1600 resource readback passes |
+| End-to-end GPU display | **Unverified**. The user reported inactive UTM output; active-GL QMP dumps are entirely black CPU shadow surfaces, not valid GPU frame captures |
+
+Final software-host evidence is retained in `build/gpu/native-cdyyapzv` (CPU2)
+and `build/gpu/native-kajeogn3` (CPU4). Both contain actual 2560x1600 pixel
+readback, ownership/FPU/lifecycle results and CPU-restoration captures. The
+2D-only fallback is in `build/gpu/native-o9a8xauk`; unchanged CPU focus/drag
+regression evidence is in `build/gpu/cpu-final/native-foiqsjna`.
+
+QEMU 7.2 GTK GL exposes no CPU surface for QMP `screendump` while 3D is active.
+That limitation is recorded, not replaced with a mock screenshot. Actual
+compositor pixels are read back through the native GPU protocol. CPU screenshots
+after reset are real QMP captures. No measured performance/FPS improvement or
+physical-host acceleration is claimed from this llvmpipe proof.
+
+### Native UTM runtime and usable CPU fallback
+
+The normal signed main app successfully launched the new private
+`build/gpu/MinikGpuNative-de977eb3.utm` package. Direct helper invocation was not
+used: it requires the app's inherited sandbox. No app signature, entitlements,
+global security settings or user VM was changed. `utmctl` AppleEvents were denied
+with OSStatus `-1743`; that permission was not bypassed or modified.
+
+An initial serial `WaitForConnection=true` blocked QEMU before SPICE startup.
+A second start then failed because the first experiment already owned port
+49182. Only the UUID-verified experiment was stopped. Serial wait is now false;
+normal startup was verified **before** any serial client connected.
+
+Native GL logs identify OpenGL ES 3.0 / ANGLE Metal on Apple M5 Max. Real GPU
+shader, alpha and 2560x1600 far-corner readback passed, and SPICE logged GL
+scanout/draw delivery. Nevertheless, the user's inactive-output report was not
+resolved by those facts. Both 2560x1600 QMP dumps contained exactly 12,288,000
+zero RGB bytes and were rejected. Neither a working GPU desktop nor improved
+performance is claimed from that capture.
+
+For a usable display, the **same** experimental UUID
+`D7AA7735-C099-4B63-BA2D-6EA51DCFB3E4` now uses standard VGA, 128 MiB / CPU2,
+and is labeled `MinikGpuNative-de977eb3 (CPU fallback)`. It uses new copies of a
+separately verified native multimedia ISO/disk, not new multimedia code in this
+GPU commit. `/data/mediaprobe /data/clip.mpg --loop` plays a small native MPEG
+test pattern without audio. Actual 1280x800 CPU frames differ by 37,722 RGB
+bytes over one second; native PS/2 Space freezes the frame and resumes motion.
+The SPICE display, input and cursor channels are connected. This is explicitly
+CPU-only video, not GPU decoding.
+
+Runtime evidence remains in that package: `native-metal-debug.log`,
+`native-serial.log`, `native-evidence.json`, `startup-no-serial-client.json`,
+`cpu-visible-evidence.json`, `cpu-visible-serial.log`, and `cpu-video-01.png` /
+`cpu-video-02.png`. The current private serial/QMP listeners are loopback-only
+49212/49213. The original GPU ISO/disk and all software-host proofs are retained;
+no source multimedia disk or live Docker/VNC copy was altered.
+
+### Opt-in desktop autoboot and native input
+
+PID 1 optionally reads `/data/desktop-startup` once per boot. The whole file
+must fit in 256 bytes, including a trailing newline; it must contain one
+nonempty UTF-8 command with an absolute executable path. Existing bounded
+argument parsing and `SPAWN_VECTOR` handle quoting. This is not a shell script:
+there is no command substitution, pipeline, or interpreter added to init.
+No file means the original `/bin/sh` startup/restart loop. Invalid/read/spawn/
+wait errors are explicitly reported; exiting the startup app also returns to
+the console shell, rather than creating an automatic desktop restart loop.
+Remove the file from that recovery shell to disable autostart on the next boot.
+No process quota or kernel resource limit is changed.
+
+For the separately installed modern desktop/video binary, the private demo
+file contains:
+
+```text
+/data/minikwm --desktop-profile --loop --media-credit NASA-12x video /data/earth-fast.mpg
+```
+
+`--desktop-profile` is that app's explicit 2048-page self-quota opt-in, not a
+change to the normal 512-page process default. Its decoder and scanout remain
+CPU-only, with audio unsupported; GPU resource readback is not GPU video
+decoding or a verified GPU GUI.
+
+The focused guest test is `tools/startup.py --iso PRIVATE.iso --source
+STOPPED-v4.img --source-stopped --evidence PRIVATE-DIRECTORY`. It tests absent
+configuration, a quoted executable, oversized/malformed/multiline input and
+missing executables, with a real interactive recovery shell in every case.
+Two additional private 2-CPU/128-MiB boots automatically displayed the installed
+1280x800 Video desktop without a serial launch command. Actual CPU frames
+changed 672,597 and 674,709 RGB bytes over 0.7 seconds; relative PS/2 moved the
+cursor from (640,400) to (720,424), and F10 returned to the recovery shell.
+Artifacts are under `build/gpu/startup-proof/startup-h2z4c4zf` and
+`build/gpu/desktop-autoboot-bpe9m6j8`. These are software-QEMU boot/input proofs,
+not a claim of smooth native-Mac playback or physical GPU presentation.
+
+The new `MinikDesktopDirect-de977eb3.utm` package, UUID
+`C309D1F3-AE2D-4773-A732-0E765A97F8DE`, received this proved pair only while
+stopped. Its former files are retained as `Data/desktop-before-autoboot.iso`
+and `.img`; the older D7AA7735 experiment was not changed. Native UTM's saved
+`screenshot.png` after deployment shows the real Video desktop at 5440/8000ms
+and the new 90-byte startup file in Files. This is a recorded native frame,
+not current live-state evidence: helper 15041 subsequently exited, its ports
+disappeared, and no new crash report identified the cause. Unified app logs
+mask their QEMU messages as private, so deliberate Stop versus failure is
+unknown. No automatic relaunch, RAM increase, or security setting change was
+used to obscure that uncertainty. This package's loopback serial port is
+49312; 49313 is a standard **HMP** monitor, not QMP.
+
+UTM's native view must capture input for this PS/2-only guest. Its default
+capture/release shortcut is **Control+Option**; the alternate/VoiceOver setting
+uses Command+Option. The toolbar's Capture Input action is another option.
+The official `VMMetalView.swift` sends relative motion only when captured;
+uncaptured motion is absolute. No global UTM setting or macOS permission is
+changed. A guest-injected PS/2 test does not establish real host mouse capture.
+
+### Published wire definitions and notices
+
+Definitions were verified against [Linux v6.12 `virtio_gpu.h`](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/virtio_gpu.h)
+and [UTM virglrenderer revision `9fbc538ac6441fb305d5963e09c70890fec0216b`](https://github.com/utmapp/virglrenderer/tree/9fbc538ac6441fb305d5963e09c70890fec0216b)
+(`virgl_protocol.h`, `virgl_hw.h`, `gallium/include/pipe/p_defines.h`).
+Kernel encoder/shaders are authored here, not a Mesa/renderer implementation port.
+
+VirtIO definitions: Copyright Red Hat, Inc. 2013-2014. Authors Dave Airlie and
+Gerd Hoffmann. Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that source redistributions retain
+this copyright notice, conditions and disclaimer; binary redistributions
+reproduce them in documentation/materials; and neither the name of IBM nor
+contributors' names endorse/promote derived products without prior written
+permission. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL IBM OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+OF THE POSSIBILITY OF SUCH DAMAGE.
+
+VirGL definitions: Copyright 2014, 2015 Red Hat. Gallium definitions:
+Copyright 2007 VMware, Inc. All Rights Reserved. Permission is hereby granted,
+free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify,
+merge, publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to
+the following conditions: The above copyright notice and this permission
+notice shall be included in all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
 ## Isolated build and native proof
 
 Use the existing ARM-native `minik-storage-dev` image. From this checkout only:
