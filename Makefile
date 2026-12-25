@@ -185,7 +185,7 @@ build/c/crt0.o: user/c/crt0.S
 	mkdir -p build/c
 	$(MINIK_CC) $(MINIK_CFLAGS) -c $< -o $@
 
-C_RUNTIME := libc memory strings ctype stdio format convert
+C_RUNTIME := libc memory strings ctype stdio format convert environment time paths getopt math
 C_OBJECTS := $(addprefix build/c/,$(addsuffix .o,$(C_RUNTIME)))
 
 build/c/%.o: user/c/%.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)

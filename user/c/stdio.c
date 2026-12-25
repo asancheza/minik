@@ -66,7 +66,7 @@ FILE *fdopen(int fd, const char *mode) {
     if (flags < 0) return NULL;
     /* No descriptor flag query exists yet: don't silently fabricate append. */
     if (flags & O_APPEND) { errno = ENOTSUP; return NULL; }
-    if (fd < 0) { errno = EBADF; return NULL; }
+    if (fd < 0 || dup2(fd, fd) < 0) { errno = EBADF; return NULL; }
     return new_stream(fd, flags);
 }
 int fflush(FILE *f) {

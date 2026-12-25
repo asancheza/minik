@@ -2,10 +2,15 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
+#include <libgen.h>
+#include <minik.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <time.h>
 #include <unistd.h>
 extern size_t test_page_count;
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
@@ -22,10 +27,12 @@ int main(void) {
         char *p = calloc(64, 8); CHECK(p && !p[511]); free(p);
     }
     CHECK(test_page_count == before);
+    CHECK(minik_heap_live_bytes() == 0);
     a = malloc(32); CHECK(a); a[0] = 17;
     CHECK(!realloc(a, SIZE_MAX) && errno == ENOMEM && a[0] == 17);
     CHECK(!calloc(SIZE_MAX, 2) && errno == ENOMEM);
     free(a);
+    CHECK(minik_heap_live_bytes() == 0 && minik_heap_peak_bytes() >= 512);
     char buf[128], *end;
     CHECK(snprintf(buf, 5, "%s", "abcdef") == 6 && !strcmp(buf, "abcd"));
     CHECK(snprintf(NULL, 0, "%lld", (-9223372036854775807LL - 1)) == 20);
@@ -44,6 +51,29 @@ int main(void) {
     CHECK(values[0] == -2 && values[4] == 8 && values[2] == 3);
     int key = 3; CHECK(bsearch(&key, values, 5, sizeof(int), cmp));
     CHECK(isspace('\t') && !isspace(0x85) && tolower('Q') == 'q' && isprint('~'));
+    CHECK(!strcasecmp("HeLLo", "hello") && strcasestr("aBCde", "bcd"));
+    CHECK(!strcmp(getenv("PATH"), "/bin") && !strcmp(getenv("EMPTY"), ""));
+    CHECK(!setenv("PATH", "/data", 0) && !strcmp(getenv("PATH"), "/bin"));
+    CHECK(!setenv("PATH", "/data", 1) && !strcmp(getenv("PATH"), "/data"));
+    CHECK(!unsetenv("PATH") && !getenv("PATH"));
+    CHECK(setenv("bad=name", "x", 1) == -1 && errno == EINVAL);
+    unsigned char entropy[16];
+    CHECK(!getentropy(entropy, sizeof(entropy)));
+    CHECK(getentropy(entropy, 257) == -1 && errno == EIO);
+    time_t clock = time(NULL);
+    struct tm date;
+    CHECK(clock == 1735689600 && gmtime_r(&clock, &date) == &date);
+    CHECK(date.tm_year == 125 && date.tm_mon == 0 && date.tm_mday == 1 && date.tm_wday == 3);
+    CHECK(!localtime_r(&clock, &date) && errno == ENOTSUP);
+    char name[] = "/foo/bar///", dir[] = "/foo/bar///";
+    CHECK(!strcmp(basename(name), "bar") && !strcmp(dirname(dir), "/foo"));
+    char *args[] = {"tool", "-abvalue", "--alpha=17", "file", NULL};
+    struct option options[] = {{"alpha", required_argument, NULL, 100}, {NULL, 0, NULL, 0}};
+    optind = 0; opterr = 0;
+    CHECK(getopt_long(4, args, "ab:", options, NULL) == 'a');
+    CHECK(getopt_long(4, args, "ab:", options, NULL) == 'b' && !strcmp(optarg, "value"));
+    CHECK(getopt_long(4, args, "ab:", options, NULL) == 100 && !strcmp(optarg, "17"));
+    CHECK(getopt_long(4, args, "ab:", options, NULL) == -1 && optind == 3);
     FILE *f = fopen("build/c/host-stream", "w+"); CHECK(f);
     CHECK(fwrite("one\ntwo", 1, 7, f) == 7 && !fflush(f));
     CHECK(!fseek(f, 0, SEEK_SET));
@@ -55,6 +85,9 @@ int main(void) {
     CHECK(!fseek(f, 0, SEEK_SET));
     CHECK(fread(buf, 2, 4, f) == 3 && feof(f) && !memcmp(buf, "one\ntwo", 7));
     free(line); CHECK(!fclose(f));
+    char absolute[129];
+    CHECK(realpath("build/c/../c/host-stream", absolute) == absolute);
+    CHECK(strstr(absolute, "/build/c/host-stream"));
     f = fdopen(-1, "r"); CHECK(!f && errno == EBADF);
     f = fopen("build/c/host-stream", "r"); CHECK(f);
     CHECK(fputc('x', f) == EOF && ferror(f) && errno == EBADF);

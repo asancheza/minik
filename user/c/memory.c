@@ -17,7 +17,15 @@ typedef struct block {
 _Static_assert(sizeof(block) % 16 == 0, "malloc alignment");
 static block *blocks;
 static size_t pages;
+static size_t live_bytes, peak_bytes;
 extern void *minik_c_pages(size_t);
+size_t minik_heap_pages(void) { return pages; }
+size_t minik_heap_live_bytes(void) { return live_bytes; }
+size_t minik_heap_peak_bytes(void) { return peak_bytes; }
+static void account(size_t size) {
+    live_bytes += size;
+    if (live_bytes > peak_bytes) peak_bytes = live_bytes;
+}
 
 static void merge(block *b) {
     while (b->next && b->next->available &&
@@ -49,6 +57,7 @@ void *malloc(size_t size) {
             if (b->size >= size) {
                 split(b, size);
                 b->available = 0;
+                account(b->size);
                 return b + 1;
             }
         }
@@ -67,11 +76,13 @@ void *malloc(size_t size) {
     memset(b->padding, 0, sizeof(b->padding));
     *link = b;
     split(b, size);
+    account(b->size);
     return b + 1;
 }
 void free(void *ptr) {
     if (!ptr) return;
     block *b = (block *)ptr - 1;
+    live_bytes -= b->size;
     b->available = 1;
     merge(b);
     for (block *prev = blocks; prev && prev->next; prev = prev->next)
@@ -82,12 +93,25 @@ void *realloc(void *ptr, size_t size) {
     if (!size) { free(ptr); return NULL; }
     if (size > SIZE_MAX - 15) { errno = ENOMEM; return NULL; }
     block *b = (block *)ptr - 1;
+    size_t old_size = b->size;
     size_t aligned = (size + 15) & ~(size_t)15;
-    merge(b);
-    if (aligned <= b->size) { split(b, aligned); return ptr; }
+    size_t possible = b->size;
+    block *tail = b;
+    while (tail->next && tail->next->available &&
+           (char *)(tail + 1) + tail->size == (char *)tail->next) {
+        tail = tail->next;
+        possible += sizeof(block) + tail->size;
+    }
+    if (aligned <= possible) merge(b);
+    if (aligned <= b->size) {
+        split(b, aligned);
+        live_bytes -= old_size;
+        account(b->size);
+        return ptr;
+    }
     void *out = malloc(size);
     if (!out) return NULL;
-    memcpy(out, ptr, b->size);
+    memcpy(out, ptr, old_size);
     free(ptr);
     return out;
 }

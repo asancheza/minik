@@ -34,13 +34,17 @@ the rest of the header surface is provided here. The archive also supplies
 compiler-required `memcpy`, `memmove`, `memset` and `memcmp`.
 
 `crt0` aligns the stack and clears the direction flag before calling C.
-It fetches the complete native raw command string (at most 256 bytes),
+It first fetches the native packed argv vector (148), preserving empty arguments,
+spaces and literal bytes, and initializes the native environment snapshot (149).
+Malformed successful records fail explicitly. On immutable older kernels where
+148 returns unknown-syscall `INVALID` or `UNAVAILABLE`, it falls back to the
+complete native raw command string (at most 256 bytes), and
 splits **ASCII whitespace** into at most 128 pointers, appends `argv[argc] =
 NULL`, and calls `main(argc, argv)`. `argv[0]` is the command's first token,
 not a synthesized basename. Quotes and backslashes are literal bytes:
 `/data/c-check args 'a b'` passes four tokens, including `'a` and `b'`.
-There is no environment vector, POSIX initial stack, Unicode whitespace
-tokenization, shell quoting, argument escaping or constructor/destructor run.
+The legacy fallback has no environment vector, POSIX initial stack, Unicode
+whitespace tokenization, shell quoting, argument escaping or constructor run.
 Startup failure reports an error and exits 126; returning from main exits
 with the low eight bits of its result.
 
@@ -88,6 +92,9 @@ also included in `make check`.
 | Formatting | Integer/string/pointer `printf` family, width/precision and LP64 length modifiers; unsupported conversions including floats and `%n` return `-1`/`ENOTSUP` |
 | Strings, ctype, conversion | Byte strings, ASCII C-locale ctype, checked integer conversions, binary64 decimal/hex `strtod` (not correctly rounded), allocation-free heapsort and bsearch |
 | Terminal wrappers | Native mode get/set and timed console reads (198/200/201), bounded sleep (48); requires merged shell checkpoint |
+| Environment | Native eight-entry/16-byte-name/128-byte-value snapshot; setenv/unsetenv update native inheritance (149–151), no pretend TLS |
+| Time and entropy | `time` uses native UTC CMOS seconds (64), `getentropy` uses checked hardware entropy (65), at most256 bytes; no fallback randomness |
+| Paths and getopt | Checked native-stat canonical paths (no symlinks), basename/dirname, POSIX-order getopt/long options (no argv permutation) |
 
 Successful wrappers leave `errno` unchanged, as ordinary C callers expect.
 Failures return `-1` (or NULL/false for pointer/predicate APIs) and map native
@@ -129,9 +136,15 @@ errno nor pthread safety is claimed.
 an unrelated process or report success. `O_EXCL`, `O_NONBLOCK`, `O_CLOEXEC`,
 unsupported modes and flag combinations are rejected before mutation.
 There is no full `fcntl`, `select`/`poll`, signals, pthreads, TLS,
-FILE/stdio buffering, locale, time API, sockets
+FILE/stdio buffering, non-C locale, local timezone conversion, microsecond wall
+time, general strftime, sockets
 compatibility layer, links, timestamps, mmap, dynamic linking or Linux ABI.
 Unavailable functions are not declared/implemented and will not link.
+The explicitly declared timezone/gettimeofday/strftime and mkstemp paths reject
+unsupported operations with `ENOTSUP`; UTC `gmtime` is implemented.
+Access mode checks other than existence reject `ENOTSUP`, rather than inventing
+DAC results. Math uses binary64 and genuine x87/SSE2, not AVX; it is not a full
+libm or a correctly-rounded transcendental implementation.
 Do not assume programs written for a general POSIX libc can be recompiled
 unchanged against this surface.
 

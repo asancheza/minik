@@ -14,4 +14,7 @@ int minik_terminal_get_mode(unsigned long *);
 int minik_terminal_set_mode(unsigned long);
 ssize_t minik_terminal_read(int, void *, size_t, unsigned);
 int minik_sleep_ms(unsigned);
+size_t minik_heap_pages(void);
+size_t minik_heap_live_bytes(void);
+size_t minik_heap_peak_bytes(void);
 #endif

@@ -58,6 +58,9 @@ static int native_error(long result) {
 static long checked(long result) {
     return result < 0 ? fail(native_error(result)) : result;
 }
+long minik_c_syscall(u64 number, u64 a, u64 b, u64 c, u64 d) {
+    return checked(call(number, a, b, c, d));
+}
 
 void *minik_c_pages(size_t count) {
     long result = checked(call(11, count, 0, 0, 0));
@@ -315,6 +318,8 @@ const char *strerror(int error) {
     case ENOTDIR: return "Not a directory";
     case EEXIST: return "File exists";
     case ERANGE: return "Buffer too small";
+    case EDOM: return "Math domain error";
+    case EOVERFLOW: return "Value overflow";
     case EBUSY: return "Resource busy";
     case EMFILE: return "Too many open files";
     case ENOTTY: return "Not a console";
@@ -355,9 +360,31 @@ void perror(const char *label) {
 }
 
 extern int main(int argc, char **argv);
+extern int minik_c_environment(void);
 _Noreturn void minik_c_start(void) {
+    struct { u64 count, used; char bytes[512]; } vector;
     char raw[MINIK_ARGS_MAX + 1];
     char *argv[MINIK_ARGC_MAX + 1];
+    long result = call(148, (u64)&vector, 0, 0, 0);
+    if (result >= 0) {
+        if (result != 0 || vector.count > MINIK_ARGC_MAX || vector.used > sizeof(vector.bytes))
+            goto malformed;
+        size_t offset = 0;
+        for (size_t n = 0; n < vector.count; ++n) {
+            size_t len = strnlen(vector.bytes + offset, vector.used - offset);
+            if (len == vector.used - offset) goto malformed;
+            argv[n] = vector.bytes + offset;
+            offset += len + 1;
+        }
+        if (offset != vector.used) goto malformed;
+        argv[vector.count] = NULL;
+        if (minik_c_environment() < 0) { perror("crt0 environment"); _exit(126); }
+        exit(main((int)vector.count, argv));
+    }
+    /* Immutable older kernels return INVALID for an unknown syscall. */
+    if (result != -1 && result != -23) {
+        checked(result); perror("crt0 arguments"); _exit(126);
+    }
     long length = checked(call(9, (u64)raw, MINIK_ARGS_MAX, 0, 0));
     if (length < 0) { perror("crt0 arguments"); _exit(126); }
     raw[length] = 0;
@@ -376,4 +403,6 @@ _Noreturn void minik_c_start(void) {
     }
     argv[argc] = NULL;
     exit(main(argc, argv));
+malformed:
+    errno = EIO; perror("crt0 argument vector"); _exit(126);
 }

@@ -25,9 +25,10 @@ def run(*args, **kwargs):
 flags = ["-std=c11", "-O2", "-g", "-fno-builtin", "-ffreestanding",
          "-nostdinc", "-Iuser/c/include", "-isystem",
          subprocess.check_output([CC, "-print-file-name=include"], text=True).strip()]
-modules = ["memory", "strings", "ctype", "stdio", "format", "convert"]
+modules = ["memory", "strings", "ctype", "stdio", "format", "convert",
+           "environment", "time", "paths", "getopt"]
 objects = []
-symbols = {"errno", "open", "close", "read", "write", "lseek", "perror"}
+symbols = {"errno", "open", "close", "read", "write", "lseek", "perror", "stat", "getcwd", "dup2"}
 for module in modules:
     obj = OUT / f"{module}.o"
     run(CC, *flags, "-c", f"user/c/{module}.c", "-o", str(obj))

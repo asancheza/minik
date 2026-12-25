@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
 size_t strnlen(const char *s, size_t n) {
     size_t i = 0; while (i < n && s[i]) ++i; return i;
 }
@@ -59,5 +61,20 @@ void *memchr(const void *s, int c, size_t n) {
     const unsigned char *p = s;
     for (size_t i = 0; i < n; ++i)
         if (p[i] == (unsigned char)c) return (void *)(p + i);
+    return NULL;
+}
+int strncasecmp(const char *a, const char *b, size_t n) {
+    while (n) {
+        int x = tolower((unsigned char)*a++), y = tolower((unsigned char)*b++);
+        if (x != y || !x) return x - y;
+        --n;
+    }
+    return 0;
+}
+int strcasecmp(const char *a, const char *b) { return strncasecmp(a, b, (size_t)-1); }
+char *strcasestr(const char *s, const char *needle) {
+    size_t n = strlen(needle);
+    if (!n) return (char *)s;
+    for (; *s; ++s) if (!strncasecmp(s, needle, n)) return (char *)s;
     return NULL;
 }
