@@ -187,7 +187,7 @@ pub struct AdaptiveStats {
     pub download_ms: u64,
     pub bandwidth_bps: u64,
     pub switches: u64,
-    pub underruns: u64,
+    pub buffer_budget_overruns: u64,
     pub variant: usize,
     pub segments: u64,
 }
@@ -218,6 +218,13 @@ impl Adaptive {
     }
     pub fn stats(&self) -> AdaptiveStats {
         self.stats
+    }
+    pub fn last_duration_ms(&self) -> u64 {
+        if self.next == 0 {
+            0
+        } else {
+            self.durations[self.next - 1]
+        }
     }
     /// Uses measured throughput with 25% headroom; low buffer forces lowest quality.
     pub fn choose(&mut self, buffer_ms: u64) -> usize {
@@ -260,8 +267,8 @@ impl Adaptive {
         self.stats.downloaded_bytes += bytes.len() as u64;
         self.stats.download_ms += elapsed_ms;
         self.stats.segments += 1;
-        if elapsed_ms > buffer_ms {
-            self.stats.underruns += 1;
+        if self.stats.segments > 1 && elapsed_ms > buffer_ms {
+            self.stats.buffer_budget_overruns += 1;
         }
         Ok(player)
     }
@@ -329,6 +336,11 @@ impl Adaptive {
         let downloaded = transport.fetch(segment_url.text(), segment_buffer)?;
         let bytes = segment_buffer.get(..downloaded.bytes).ok_or(Error::Limit)?;
         let player = self.downloaded(bytes, downloaded.elapsed_ms, buffer_ms)?;
+        let duration = playlist.segments[self.next].duration_ms;
+        let actual_rate = (downloaded.bytes as u64)
+            .saturating_mul(8000)
+            .div_ceil(duration);
+        self.bandwidths[variant] = self.bandwidths[variant].max(actual_rate);
         self.next += 1;
         Ok(Some(player))
     }

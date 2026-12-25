@@ -114,6 +114,11 @@ native nano editing. `/data/minikwm browser` provides an own native graphical
 HTTP(S) text browser with focused PS/2 URL entry, real links, back/reload and
 scrolling. It is not Chromium, X11 or a POSIX PTY. Original serial boots remain unchanged.
 
+[Native video](docs/media.md) adds a bounded MPEG-1 software player, trusted
+local/HTTPS clip loading, and a clear MPEG-TS HLS VOD subset with measured
+adaptive downloads. The optional `mediaprobe` provides genuine native display
+and PS/2 proofs; audio, DRM and modern codecs remain unsupported.
+
 Small **single-threaded static C programs** can use the project's own
 freestanding `crt0`, headers and `libminikc.a`, translating a bounded
 POSIX-style subset to the original Minik ABI. `make c-examples` builds a

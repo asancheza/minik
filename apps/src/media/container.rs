@@ -18,7 +18,13 @@ pub fn validate_sequence(bytes: &[u8]) -> Result<(), Error> {
             continue;
         }
         if bytes[i + 3] == 0 {
+            if !(1..=3).contains(&(bytes[i + 5] >> 3 & 7)) {
+                return Err(Error::Format);
+            }
             pictures += 1;
+        }
+        if bytes[i + 3] == 0xb5 {
+            return Err(Error::Format);
         }
         if bytes[i + 3] != 0xb3 {
             continue;
@@ -29,10 +35,10 @@ pub fn validate_sequence(bytes: &[u8]) -> Result<(), Error> {
         if w == 0 || h == 0 || w > 320 || h > 240 || !(1..=8).contains(&rate) {
             return Err(Error::Format);
         }
-        if dimensions.is_some_and(|d| d != (w, h)) {
+        if dimensions.is_some_and(|d| d != (w, h, rate)) {
             return Err(Error::Format);
         }
-        dimensions = Some((w, h));
+        dimensions = Some((w, h, rate));
     }
     if dimensions.is_none() || pictures == 0 || pictures > 1800 {
         return Err(Error::Format);
@@ -132,6 +138,7 @@ fn transport(bytes: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     }
     let (mut pmt, mut video_pid, mut continuity, mut used) = (None, None, None, 0);
     let mut remaining = None;
+    let mut started = false;
     for packet in bytes.chunks_exact(188) {
         if packet[0] != 0x47 || packet[1] & 0x80 != 0 || packet[3] & 0xc0 != 0 {
             return Err(Error::Format);
@@ -144,6 +151,9 @@ fn transport(bytes: &[u8], output: &mut [u8]) -> Result<usize, Error> {
         }
         let mut offset = 4;
         if control & 2 != 0 {
+            if packet[4] != 0 && packet[5] & 0x80 != 0 {
+                return Err(Error::Format);
+            }
             offset += 1 + packet[4] as usize;
         }
         if offset > 188 {
@@ -204,6 +214,9 @@ fn transport(bytes: &[u8], output: &mut [u8]) -> Result<usize, Error> {
             }
             continuity = Some(cc);
             let data = if start {
+                if payload.len() < 7 {
+                    return Err(Error::Format);
+                }
                 if remaining.is_some_and(|left| left != 0) {
                     return Err(Error::Format);
                 }
@@ -212,6 +225,7 @@ fn transport(bytes: &[u8], output: &mut [u8]) -> Result<usize, Error> {
                 }
                 let len = u16::from_be_bytes([payload[4], payload[5]]) as usize;
                 let data = pes_payload(payload)?;
+                started = true;
                 let header = payload.len() - data.len() - 6;
                 remaining = if len == 0 {
                     None
@@ -220,7 +234,7 @@ fn transport(bytes: &[u8], output: &mut [u8]) -> Result<usize, Error> {
                 };
                 data
             } else {
-                if continuity.is_none() {
+                if !started {
                     return Err(Error::Format);
                 }
                 payload

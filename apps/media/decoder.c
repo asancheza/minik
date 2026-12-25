@@ -61,7 +61,7 @@ typedef struct {
 } decoder;
 
 void *minik_media_open(uint8_t *memory, size_t capacity, uint8_t *input,
-                      size_t length, uint32_t *width, uint32_t *height) {
+                      size_t length, uint32_t *width, uint32_t *height, double *rate) {
     if (capacity < sizeof(decoder) + 16 || !length) return NULL;
     decoder *d = (decoder *)memory;
     media_zero(d, 0, sizeof(*d));
@@ -76,6 +76,7 @@ void *minik_media_open(uint8_t *memory, size_t capacity, uint8_t *input,
     d->height = (uint32_t)plm_video_get_height(d->video);
     if (!d->width || !d->height || d->width > 320 || d->height > 240) return NULL;
     *width = d->width; *height = d->height;
+    *rate = plm_video_get_framerate(d->video);
     return d;
 }
 

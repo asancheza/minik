@@ -12,8 +12,10 @@ arena and two RGB24 buffers. `frame()` borrows the displayed buffer; decoding
 a future frame never changes that buffer before presentation. `tick(now_ms)`
 uses the caller's monotonic clock and decodes at most eight frames. Pause,
 resume, bounded rewind-and-decode seek, end/error states and actual
-decoded/presented/dropped/late-frame counters are exposed. Duration is zero
-(unknown) until EOF. Decoder calls are serialized by an atomic guard; a
+decoded/presented/dropped/late-frame counters are exposed. Nominal duration is
+computed from validated picture count and constant sequence rate at open;
+malformed pictures/decoding errors are still reported, not concealed.
+Decoder calls are serialized by an atomic guard; a
 concurrent attempt returns `Busy` rather than sharing allocator state.
 
 The native loader reuses Minik HTTP/TLS, permits HTTPS only, and releases its
@@ -27,10 +29,15 @@ reclaims mappings and the existing exclusive Display lease.
 
 The standalone optional `mediaprobe /data/clip.mpg [--loop]` uses the existing
 native Display/PS2 interface: Space pauses/resumes, R seeks to zero and Escape
-closes. This private opt-in demo requests a 2048-page *process* limit before
+closes. `--scale4` adds a centered nearest-neighbor view (up to 4x, bounded
+to the display) and a small help/audio-status label, retaining the original
+codec pixels and bounded scanline uploads. Default 1x coordinates stay unchanged.
+This private opt-in demo requests a 2048-page *process* limit before
 allocation; it does not change kernel/global defaults or the 64-KiB stack.
 The standalone process footprint must be measured from guest `mem`/process
 information; 497 pages is the media mapping, not total app ownership.
+The probe prints actual `owned_pages` from the kernel runtime process metric,
+including its executable, page tables, stack and touched media pages.
 
 ## Adaptive streaming subset
 
@@ -39,7 +46,9 @@ fetches the selected real playlist/segment through a caller-owned `Transport`.
 It decodes each download before accounting it. Actual byte counts and elapsed
 download time feed a throughput EWMA; 25% headroom and low-buffer fallback
 select the next rendition. Stats include downloaded bytes/time, bandwidth,
-switches and underruns. The network owner supplies real playable buffer time.
+switches and buffer-budget overruns. These overruns compare download time with
+the caller-supplied playable buffer; they are not hardware/audio underruns.
+The network owner supplies real playable buffer time.
 Fetching is separate from frame ticks. This is a bounded VOD subset, not a
 complete HLS implementation:
 
@@ -52,6 +61,15 @@ complete HLS implementation:
   in resolution. HTTPS or relative references only.
 * Encryption, DRM, live/event playlists, byte ranges, discontinuities, fMP4,
   MPEG-2 video, AAC and other codecs/features are explicitly rejected.
+
+`media::native::Hls` is a sequential HTTPS network owner using the shared
+`http::stream_get_resolved` helper. Relative paths resolve against the final
+redirected manifest URL; HTTPS downgrade remains forbidden. It retains a
+260-page scratch mapping and returns independent owned players. The standalone
+probe accepts `mediaprobe https://HOST/master.m3u8 --hls` and holds at most two
+players. Its private sequential prefetch deliberately blocks between network
+operations; measured late frames/buffer-budget overruns expose that limitation. Do not reuse
+this proof loop as the integrated WM's network architecture.
 
 ## Reproduction and provenance
 
@@ -69,6 +87,12 @@ Inside the cached `minik-storage-dev` image, run
 only private disks, captures genuine guest framebuffers, verifies PS2 controls
 and exact normal/kill reclamation, and leaves a stopped reusable demo pair.
 No host player renders the video.
+`python3 tools/media-https.py --iso /baseline.iso --cpus 2` (also 4)
+builds an isolated additive-test-CA executable and proves actual guest HTTPS
+moving frames, redirected HLS relative paths, downloaded/presented 160x120
+versus 320x240 TS renditions selected by real slow/fast fixture throughput,
+certificate rejection and exact resource reclamation. Its ISO/disk/CA and
+packet capture are private; production trust roots are not replaced.
 
 The vendored decoder is **pl_mpeg**, MIT licensed, upstream
 <https://github.com/phoboslab/pl_mpeg>, pinned commit
@@ -80,3 +104,12 @@ bounded rewind and correct EOF). Custom allocation is confined to the supplied
 fixed arena; no libc allocation, global heap or user MMIO/DMA is exposed.
 The build requires a host C compiler/archiver, or the existing native
 `x86_64-linux-gnu-gcc/ar`; no Cargo network dependency was added.
+
+An additional ignored host test, `media::tests::authorized_footage`, takes
+`MINIK_MEDIA_SCENIC` and `MINIK_MEDIA_SCENIC_REFERENCE` paths and verifies
+complete decoding against independently generated FFmpeg RGB output. It was
+run on parent-authorized NASA/JSC ISS footage, including the textured
+320x180 Earth Views clip, not just the generated regression pattern. The
+native proof accepts `--clip`, `--reference`, `--width`, `--height` and
+`--scale4` for the same footage. The authorized assets and disposable private
+proof images/disks are not committed.

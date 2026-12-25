@@ -19,6 +19,7 @@ fn reference_play_pause_seek_and_end() {
     let reference = fixture("reference.rgb");
     let mut player = Player::open_bytes(&clip).unwrap();
     assert_eq!(player.dimensions(), (160, 120));
+    assert_eq!(player.duration_ms(), 2000);
     player.seek_ms(0, 0).unwrap();
     let first = player.frame().unwrap().rgb.to_vec();
     let difference: u64 = first
@@ -85,6 +86,31 @@ fn transport_profiles_and_real_decodes() {
     clip.truncate(clip.len() / 2 + 1);
     assert!(container::video(&clip, &mut out).is_err());
     assert!(Player::open_bytes(&vec![0; 1024 * 1024 + 1]).is_err());
+    let mut elementary = vec![0; 1024 * 1024];
+    let length = container::video(&fixture("clip.mpg"), &mut elementary).unwrap();
+    let mut oversized = elementary[..length].to_vec();
+    oversized[4] = 0x40;
+    oversized[5] = 0;
+    assert!(Player::open_bytes(&oversized).is_err());
+    let mut invalid_rate = elementary[..length].to_vec();
+    invalid_rate[7] &= 0xf0;
+    assert!(Player::open_bytes(&invalid_rate).is_err());
+    // The actual FFI allocation boundary must fail without dereferencing null.
+    let mut arena = [0u128; 8];
+    let (mut width, mut height, mut rate) = (0, 0, 0.0);
+    let _guard = super::Guard::enter().unwrap();
+    let handle = unsafe {
+        super::minik_media_open(
+            arena.as_mut_ptr().cast(),
+            128,
+            elementary.as_mut_ptr(),
+            length,
+            &mut width,
+            &mut height,
+            &mut rate,
+        )
+    };
+    assert!(handle.is_null());
 }
 #[test]
 fn adaptive_downloads_change_real_resolution() {
@@ -112,7 +138,9 @@ fn adaptive_downloads_change_real_resolution() {
         worker.join().unwrap();
         (data, start.elapsed().as_millis().max(1) as u64)
     }
-    let master = Master::parse("#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH=160000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=600000\nhigh.m3u8\n").unwrap();
+    let manifest = std::format!("#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={}\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH={}\nhigh.m3u8\n",
+        fixture("low.ts").len()*8, fixture("high.ts").len()*8);
+    let master = Master::parse(&manifest).unwrap();
     let mut adaptive = Adaptive::new(&master);
     assert_eq!(adaptive.choose(2000), 0);
     let (low, time) = download(fixture("low.ts"), 80);
@@ -134,4 +162,42 @@ fn adaptive_downloads_change_real_resolution() {
     assert_eq!(adaptive.choose(0), 0);
     assert_eq!(adaptive.stats().switches, 2);
     assert!(adaptive.stats().downloaded_bytes > 0);
+}
+
+#[test]
+#[ignore = "requires user-authorized scenic clip and independent RGB reference"]
+fn authorized_footage() {
+    let _serial = SERIAL.lock().unwrap();
+    let clip = fs::read(std::env::var("MINIK_MEDIA_SCENIC").unwrap()).unwrap();
+    let reference = fs::read(std::env::var("MINIK_MEDIA_SCENIC_REFERENCE").unwrap()).unwrap();
+    let mut player = Player::open_bytes(&clip).unwrap();
+    let (width, height) = player.dimensions();
+    let size = width as usize * height as usize * 3;
+    let count = reference.len() / size;
+    assert_eq!(reference.len() % size, 0);
+    player.seek_ms(0, 0).unwrap();
+    player.play(0).unwrap();
+    let mut samples = 0;
+    for now in (0..=player.duration_ms() + 1000).step_by(40) {
+        player.tick(now).unwrap();
+        if player.state() == State::Ended {
+            break;
+        }
+        if now % 400 == 0 {
+            let actual = player.frame().unwrap();
+            let index = player.current_time_ms() / 40;
+            let expected = &reference[index as usize * size..(index as usize + 1) * size];
+            let difference: u64 = actual
+                .rgb
+                .iter()
+                .zip(expected)
+                .map(|(a, b)| a.abs_diff(*b) as u64)
+                .sum();
+            assert!(difference as f64 / (size as f64) < 3.0);
+            samples += 1;
+        }
+    }
+    assert_eq!(player.state(), State::Ended);
+    assert!(player.stats().decoded >= count as u64);
+    assert!(samples >= 5);
 }

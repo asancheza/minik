@@ -29,6 +29,7 @@ pub enum Error {
     Decoder(i32),
     Seek,
     Clock,
+    Network,
     System(i64),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +62,7 @@ unsafe extern "C" {
         length: usize,
         width: *mut u32,
         height: *mut u32,
+        rate: *mut f64,
     ) -> *mut c_void;
     fn minik_media_next(handle: *mut c_void, rgb: *mut u8, capacity: usize, time: *mut f64) -> i32;
     fn minik_media_rewind(handle: *mut c_void);
@@ -130,6 +132,7 @@ pub struct Player {
     decoder: NonNull<c_void>,
     width: u32,
     height: u32,
+    frame_interval_ms: u64,
     state: State,
     stats: Stats,
     current_ms: u64,
@@ -153,6 +156,7 @@ impl Player {
         container::validate_sequence(&output[..len])?;
         let _guard = Guard::enter()?;
         let (mut width, mut height) = (0, 0);
+        let mut rate = 0.0;
         let decoder = NonNull::new(unsafe {
             minik_media_open(
                 memory.pointer(INPUT_LIMIT),
@@ -161,18 +165,28 @@ impl Player {
                 len,
                 &mut width,
                 &mut height,
+                &mut rate,
             )
         })
         .ok_or(Error::Decode)?;
+        if !rate.is_finite() || rate <= 0.0 {
+            return Err(Error::Decode);
+        }
+        let pictures = output[..len]
+            .windows(4)
+            .filter(|bytes| *bytes == [0, 0, 1, 0])
+            .count();
+        let duration_ms = (pictures as f64 * 1000.0 / rate) as u64;
         Ok(Self {
             memory,
             decoder,
             width,
             height,
+            frame_interval_ms: ((1000.0 / rate) as u64).max(1),
             state: State::Paused,
             stats: Stats::default(),
             current_ms: 0,
-            duration_ms: 0,
+            duration_ms,
             anchor_ms: 0,
             anchor_position: 0,
             last_clock: 0,
@@ -190,7 +204,7 @@ impl Player {
     pub fn current_time_ms(&self) -> u64 {
         self.current_ms
     }
-    /// Zero until the complete stream has reached its end.
+    /// Nominal sequence-rate duration; decoding errors remain explicit.
     pub fn duration_ms(&self) -> u64 {
         self.duration_ms
     }
@@ -266,7 +280,11 @@ impl Player {
             return Err(Error::Decode);
         }
         if result == 0 {
-            self.duration_ms = self.pending_ms.max(self.current_ms);
+            self.duration_ms = self.duration_ms.max(
+                self.pending_ms
+                    .max(self.current_ms)
+                    .saturating_add(self.frame_interval_ms),
+            );
             self.state = State::Ended;
             return Ok(false);
         }
@@ -285,6 +303,9 @@ impl Player {
         let mut changed = false;
         for _ in 0..8 {
             if !self.pending && !self.decode()? {
+                if target < self.duration_ms {
+                    self.state = State::Playing;
+                }
                 break;
             }
             if self.pending_ms > target {
