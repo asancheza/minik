@@ -52,5 +52,10 @@ fn main() -> i32 {
     os::println!("  exit                shell builtin; init restarts the shell");
     os::println!("Shell: spaced | pipelines; suffix < > >> 2> 2>> 2>&1 1>&2");
     os::println!("Quotes protect operators but remain literal; no shell unquoting.");
+    os::println!(
+        "Shell: Up/Down history, Tab command completion; history, set NAME=VALUE, unset NAME."
+    );
+    os::println!("Standalone ${{NAME}} expands outside quotes/delimiters, never in python -c.");
+    os::println!("source /PATH runs bounded shell scripts; see user/SHELL.md for exact rules.");
     0
 }

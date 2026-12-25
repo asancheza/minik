@@ -94,6 +94,7 @@ check: image optional-apps
 	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/commands.py
 	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/games.py
 	python3 tools/io.py
+	python3 tools/shell.py
 	python3 tools/io-progress.py --cpus $(CPUS)
 	python3 tools/io-disk-progress.py --cpus $(CPUS)
 	python3 tools/threads.py

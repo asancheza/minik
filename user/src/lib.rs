@@ -14,6 +14,7 @@ pub mod gameterminal;
 pub mod html;
 pub mod http;
 pub mod shell;
+pub mod shellinput;
 pub mod terminal;
 pub mod text;
 pub mod thread;

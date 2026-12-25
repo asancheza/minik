@@ -173,7 +173,7 @@ fn close(fd: u64) {
     os::require(os::close(fd), "sh: close");
 }
 
-pub fn run(text: &str) -> Result<()> {
+pub fn run(text: &str) -> Result<i32> {
     let (stages, count) = parse(text)?;
     let mut pids = [0; STAGES];
     let mut previous = None;
@@ -226,14 +226,19 @@ pub fn run(text: &str) -> Result<()> {
     if let Some(fd) = previous {
         close(fd);
     }
+    let mut status = 0;
     for pid in pids.into_iter().filter(|&pid| pid != 0) {
         match os::wait(pid) {
-            Ok(0) => {}
-            Ok(status) => os::println!("sh: exit status {}", status),
+            Ok(code) => {
+                status = code;
+                if code != 0 {
+                    os::println!("sh: exit status {}", code);
+                }
+            }
             Err(error) => {
                 failure = Some(error);
             }
         }
     }
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(status), Err)
 }
