@@ -236,9 +236,11 @@ def checks(server, root, key, payload):
         contains(guest.command("pkg run fixture old-survives"), "old-survives\n")
         server.files["fixture-2.0.0.elf"] = good
         contains(guest.command("control create 1"), "group=2")
-        guest.command("control limit 2 300 4 0")
-        pkg.rejected(guest, "control run 0 0 2 pkg upgrade fixture", "quota")
-        contains(guest.command("control group 2"), "pages=0/300 tasks=0/4 processes=0")
+        # The bounded verifier now fits under 300 frames; constrain runtime allocation.
+        guest.command("control limit 2 260 4 0")
+        output = pkg.rejected(guest, "control run 0 0 2 pkg upgrade fixture", "quota")
+        contains(output, "pkg: TEST REPOSITORY/TRUST")
+        contains(guest.command("control group 2"), "pages=0/260 tasks=0/4 processes=0")
         guest.command("control remove 2")
         contains(guest.command("pkg list"), "fixture 1.0.0 installed")
         contains(guest.command("pkg upgrade"), "installed fixture 2.0.0")
