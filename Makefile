@@ -125,6 +125,7 @@ check: image optional-apps
 	python3 tools/io-disk-progress.py --cpus $(CPUS)
 	python3 tools/threads.py
 	python3 tools/smp.py
+	python3 tools/fpu.py
 	python3 tools/tls.py
 	python3 tools/storage.py
 	python3 tools/filesystem.py
@@ -187,6 +188,15 @@ c-examples: c-library
 
 check-c: c-examples
 	python3 tools/c-compat.py --cpus $(CPUS)
+
+.PHONY: c-numeric check-fpu
+c-numeric: c-library
+	$(MAKE) c-program C_SOURCE=user/c/examples/numeric.c C_OUTPUT=build/c/numeric \
+		MINIK_CFLAGS="$(filter-out -mgeneral-regs-only,$(MINIK_CFLAGS))" \
+		CFLAGS="-msse2 -mfpmath=sse"
+
+check-fpu: c-numeric
+	python3 tools/fpu.py --disk --cpus 1 2 4
 
 python:
 	$(MAKE) -C user/micropython BUILD=$(CURDIR)/build/micropython-port OUTPUT=$(CURDIR)/$(OUT)/python

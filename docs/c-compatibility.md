@@ -124,11 +124,17 @@ errno nor pthread safety is claimed.
 an unrelated process or report success. `O_EXCL`, `O_NONBLOCK`, `O_CLOEXEC`,
 unsupported modes and flag combinations are rejected before mutation.
 There is no full `fcntl`, `select`/`poll`, signals, pthreads, TLS, allocator,
-FILE/stdio buffering, locale, floating-point/SIMD support, time API, sockets
+FILE/stdio buffering, locale, floating-point printf/libm, time API, sockets
 compatibility layer, links, timestamps, mmap, dynamic linking or Linux ABI.
 Unavailable functions are not declared/implemented and will not link.
 Do not assume programs written for a general POSIX libc can be recompiled
 unchanged against this surface.
+
+Native x87/SSE2 arithmetic has eager per-task context isolation; it does not
+add libc floating-point formatting or libm. `make c-numeric` builds the original
+disk-only `user/c/examples/numeric.c` using SSE2/f64 while retaining the existing
+general-register-only C library and kernel flags. `make check-fpu` runs it on
+private disposable disks with 1/2/4 CPUs. See [the exact state contract](fpu.md).
 
 ## Actual validation
 

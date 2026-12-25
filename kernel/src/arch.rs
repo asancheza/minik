@@ -119,6 +119,7 @@ extern "C" {
 }
 
 pub fn init() {
+    crate::fpu::init();
     unsafe {
         asm!("cli", options(nomem, nostack));
         let cpu = crate::smp::cpu();

@@ -1,4 +1,4 @@
-//! Native shared-address-space threads. No TLS register, FPU/SIMD or unwinding.
+//! Native shared-address-space threads with x87/SSE2 state. No TLS or unwinding.
 use crate::{raw_syscall, result, Result, THREAD_CREATE, THREAD_EXIT, THREAD_JOIN};
 use core::{
     arch::global_asm,

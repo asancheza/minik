@@ -39,8 +39,9 @@ canaries checked before idle/return and high-water/margin checks at halt
 after peers stop/acknowledge. Canaries detect overwrite; they are not memory-isolating guard
 pages. These, like the existing task stacks and other fixed kernel storage,
 are not charged to process frame quotas.
-Only general registers are switched: the no-FPU/no-SIMD/native ABI constraints
-remain. Optional applications are not embedded; public signed package
+General registers and eager x87/SSE2 state are switched; see
+[the FPU context contract](fpu.md). Kernel code remains no-SIMD.
+Optional applications are not embedded; public signed package
 payloads, their public pin, ABI 1 and existing layouts are unchanged.
 
 ## Gate and context contracts

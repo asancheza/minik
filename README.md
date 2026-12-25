@@ -157,7 +157,8 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
   Disk transactions and shared descriptor offsets retain explicit FIFO
   ownership. Exit/fault inhibits sibling returns immediately, then drains
   pending owned I/O before teardown. Local APIC timers/IPIs are enabled;
-  devices remain polled. There is no SIMD/FPU context switching, preemptible
+  devices remain polled. Eager [x87/SSE2 context isolation](docs/fpu.md)
+  supports native numerical code. There is no AVX state support, preemptible
   kernel, NUMA awareness or CPU hotplug. See [the ownership and validation
   contracts](docs/io-concurrency.md).
 - User pages are allocated on request and reclaimed on process exit. There
@@ -522,7 +523,7 @@ Threads share a trust boundary: memory safety still requires normal Rust
 synchronization and unsafe-pointer discipline. Raw shared-fd close/reuse affects
 blocked retries too; coordinate descriptor lifetime in user space.
 
-Only general registers are supported: no FPU/SIMD, per-thread FS/GS/TLS,
+General registers and x87/SSE2 state are supported: no AVX, per-thread FS/GS/TLS,
 POSIX/pthreads ABI or Linux binary compatibility. Native threads do not
 enable MicroPython `_thread`. The native HTTPS bridge has one C arena/context
 per process: concurrent session ownership is explicitly rejected with `BUSY`

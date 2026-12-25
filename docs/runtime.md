@@ -37,6 +37,11 @@ behavior; timed-out DMA storage remains quarantined until late completion.
 Resources are released only after the active job's destructor completes.
 Kernel-drain scheduling is not blocked by the retiring process's CPU quota.
 
+Native x87/SSE2 images follow the same exclusive task/CPU lease and retirement
+rules. Captured user state is copied only after lease validation; a revoked
+lease cannot overwrite a reused slot. Fresh slots never inherit retired FP
+state. See [the eager FPU entry/return contract](fpu.md).
+
 `WAIT_POLL` accepts only a direct child and rejects an existing blocking waiter
 with `BUSY`. On result 1, status is copied to checked user memory, then process
 frames, task quotas and descriptor/socket state have been reclaimed before

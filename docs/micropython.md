@@ -284,7 +284,7 @@ bytes, lists, dictionaries, sets, tuples, and arbitrary-size integer arithmetic
 come from upstream MicroPython. This is MicroPython's core configuration, **not
 CPython or the full MicroPython Unix port**.
 
-- No floats or complex arithmetic, FPU/SIMD process context, or native/Viper/inline
+- No MicroPython floats or complex arithmetic, or native/Viper/inline
   assembly emitters. Floating-point literals produce an explicit syntax error.
 - Source `.py` modules/packages and built-in `sys`/`gc`/`io` are supported, but
   there is no pip/PyPI installer, full CPython standard library, or promise of

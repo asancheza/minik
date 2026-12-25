@@ -8,6 +8,8 @@ mod control_tests;
 mod disk_tests;
 #[path = "../filetoolsprobe.rs"]
 mod filetools_tests;
+#[path = "../fpuprobe.rs"]
+mod fpu_tests;
 #[path = "../fsprobe.rs"]
 mod fs_tests;
 #[path = "../ioprobe.rs"]
@@ -34,6 +36,13 @@ fn main() -> i32 {
         .is_some_and(|s| s.starts_with("shellterm-"))
     {
         return shellterminal_tests::run(args);
+    }
+    if args
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|mode| mode.starts_with("fpu"))
+    {
+        return fpu_tests::run(args);
     }
     if args
         .split_whitespace()

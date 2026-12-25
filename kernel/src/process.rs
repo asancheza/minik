@@ -106,6 +106,7 @@ struct Task {
     owner: usize,
     state: State,
     frame: Frame,
+    fpu: crate::fpu::State,
     leader: bool,
     waiting: u64,
     waiter: u64,
@@ -129,6 +130,7 @@ impl Task {
         owner: 0,
         state: State::Free,
         frame: Frame::EMPTY,
+        fpu: crate::fpu::State::CLEAN,
         leader: false,
         waiting: 0,
         waiter: 0,
@@ -248,6 +250,17 @@ pub fn user_dispatch() {
         charge_cpu(cpu, now);
         RUN_STARTS[cpu] = Some(now);
         USER_RUN[cpu] = true;
+    }
+}
+
+pub fn restore_fpu() {
+    unsafe {
+        assert_ne!(
+            current_task(),
+            NO_TASK_INDEX,
+            "FPU return without task lease"
+        );
+        crate::fpu::restore_task(ptr::addr_of!(TASKS[current_task()].fpu));
     }
 }
 
@@ -2086,6 +2099,7 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
             "invalid CPU task lease"
         );
         TASKS[current_task()].frame = *frame;
+        crate::fpu::save_task(ptr::addr_of_mut!(TASKS[current_task()].fpu));
         charge_cpu(crate::smp::cpu(), crate::smp::entry_us(crate::smp::cpu()));
         RUN_STARTS[crate::smp::cpu()] = Some(crate::clock::micros());
         USER_RUN[crate::smp::cpu()] = false;

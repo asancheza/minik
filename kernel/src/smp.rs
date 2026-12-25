@@ -334,6 +334,7 @@ fn frame_address() -> *mut Frame {
 
 #[no_mangle]
 extern "C" fn trap_stack(frame: *const Frame) -> *mut Frame {
+    crate::fpu::capture();
     let target = frame_address();
     unsafe { ptr::copy(frame, target, 1) };
     ENTRIES[cpu()].fetch_add(1, Relaxed);
@@ -364,6 +365,7 @@ extern "C" fn leave_kernel(frame: *const Frame) -> *mut Frame {
     );
     DISPATCHES[index].fetch_add(1, Relaxed);
     crate::process::user_dispatch();
+    crate::process::restore_fpu();
     // IF remains clear through iretq. A pending rendezvous interrupts the
     // selected user context before any of its frames can be reclaimed.
     PARKED[index].store(false, Release);

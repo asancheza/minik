@@ -12,6 +12,7 @@ mod console;
 mod descriptor;
 mod dhcp;
 mod dhcp_packet;
+mod fpu;
 mod fs;
 mod groups;
 mod io;
