@@ -50,6 +50,42 @@ Interactive history does not include individual script lines.
 
 Pipelines remain limited to eight stages and four redirections per stage.
 All spawned children are reaped even after partial setup failure.
-This checkpoint does not implement background jobs,
-foreground console transfer, kill, POSIX signals, sessions or job control.
-The remaining process controls require the separately owned runtime API contract.
+
+## Native process controls
+
+A final, standalone, unquoted `&` starts a background pipeline. The same
+quote/balanced-delimiter rules protect it as other operators. Only the final
+token is special: internal `&` remains raw program text, preserving Python
+bitwise expressions. This is not a command separator or POSIX shell grammar.
+Shell builtins cannot run in the background.
+
+There are four job slots, each tracking every direct child of its pipeline.
+`[ID] PID...` reports a successful launch; IDs are monotonic, not slot numbers.
+`jobs` lists live PIDs and completed last-stage statuses, then removes displayed
+completed jobs. Completion is also announced while the shell reads input.
+Completed slots can be reused by a new background launch; expired IDs report
+an error, not a different job. Stages are reaped with native `WAIT_POLL` before
+a job becomes done. Nonzero stage statuses are reported, including failure in
+an earlier stage when the last-stage status is zero. Background stdout/stderr
+remain shared with the shell, so output can interleave with prompts.
+
+On the first background launch the shell opts into `CONSOLE_OWNER`. Background
+children cannot consume console input; pipe/file reads are unaffected.
+`fg %ID` selects the job's first still-live child for console input and waits
+for **all** its stages. Live descendants of the selected child inherit the
+input lease. The shell reacquires its lease afterward, and subsequent normal
+foreground programs use the same transfer/reap path. Background completion
+polling resumes when foreground execution returns. There is no multi-shell
+terminal controller, PTY, stop/resume, signal delivery or POSIX session support.
+Ctrl-C cancels shell input; while a foreground program owns the console,
+Ctrl-C belongs to that program and the shell does not intercept or forward it.
+
+`kill %ID` requests safe native cancellation of every still-live pipeline
+child. `kill PID` uses native root-or-same-UID authorization for a single
+process. Requests are not POSIX signals, and acceptance does not imply
+immediate reclamation: active kernel I/O drains under the runtime contract,
+then `WAIT_POLL` yields its real status (normally 137 after cancellation).
+Pipeline setup failure cancels/reaps already published children, including
+blocked console readers and infinite producers, after closing owned pipe ends.
+`exit` cancels and reaps outstanding direct children before init restarts
+the shell. Whole descendant trees are not killed or tracked as job members.

@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+use core::fmt::Write;
 use minik_user as os;
 use os::shellinput::{Completion, Error, History, Line, Variables, BUILTINS};
 use os::terminal::{Key, Keys};
@@ -60,14 +61,107 @@ fn complete(input: Line) -> os::Result<Line> {
 struct Shell {
     history: History,
     variables: Variables,
+    jobs: [Option<Job>; 4],
+    next_job: u64,
+    console: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Job {
+    id: u64,
+    command: Line,
+    pipeline: os::shell::Pipeline,
+    announced: bool,
 }
 
 impl Shell {
+    fn poll_jobs(&mut self) -> os::Result<bool> {
+        let mut changed = false;
+        for job in self.jobs.iter_mut().flatten() {
+            job.pipeline.poll()?;
+            if job.pipeline.done() && !job.announced {
+                os::println!(
+                    "\n[{}] done {} {}",
+                    job.id,
+                    job.pipeline.status(),
+                    job.command.text()
+                );
+                job.pipeline.report();
+                job.announced = true;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn job(&mut self, text: &str) -> os::Result<&mut Job> {
+        let id = os::shellinput::job_id(text).map_err(error)?;
+        self.jobs
+            .iter_mut()
+            .flatten()
+            .find(|job| job.id == id)
+            .ok_or(os::NO_PROCESS)
+    }
+
+    fn shutdown(&mut self) -> os::Result<()> {
+        for job in self.jobs.iter_mut().flatten() {
+            job.pipeline.cancel()?;
+        }
+        for job in self.jobs.iter_mut().flatten() {
+            job.pipeline.wait()?;
+        }
+        Ok(())
+    }
+
     fn execute(&mut self, command: &str, depth: usize) -> os::Result<i32> {
+        let (command, background) = os::shell::command(command)?;
         let (name, rest) = command
             .split_once(char::is_whitespace)
             .map_or((command, ""), |(name, rest)| (name, rest.trim_start()));
+        if background && BUILTINS.contains(&name) {
+            return Err(os::INVALID);
+        }
         match name {
+            "jobs" if rest.is_empty() => {
+                self.poll_jobs()?;
+                for slot in &mut self.jobs {
+                    if let Some(job) = slot {
+                        if job.pipeline.done() {
+                            os::println!(
+                                "[{}] done {} {}",
+                                job.id,
+                                job.pipeline.status(),
+                                job.command.text()
+                            );
+                            *slot = None;
+                        } else {
+                            os::print!("[{}] running", job.id);
+                            for pid in job.pipeline.pids.into_iter().filter(|&pid| pid != 0) {
+                                os::print!(" {}", pid);
+                            }
+                            os::println!(" {}", job.command.text());
+                        }
+                    }
+                }
+                return Ok(0);
+            }
+            "fg" => {
+                let job = self.job(rest)?;
+                let status = job.pipeline.foreground()?;
+                job.announced = true;
+                return i32::try_from(status).map_err(|_| os::INVALID);
+            }
+            "kill" => {
+                if rest.starts_with('%') {
+                    self.job(rest)?.pipeline.cancel()?;
+                } else {
+                    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(os::INVALID);
+                    }
+                    os::runtime::kill(rest.parse::<u64>().map_err(|_| os::INVALID)?)?;
+                }
+                return Ok(0);
+            }
             "cd" => {
                 let path = self
                     .variables
@@ -108,11 +202,54 @@ impl Shell {
                 let path = self.variables.expand(rest).map_err(error)?;
                 return self.source(path.text(), depth);
             }
-            "history" | "exit" | "pwd" => return Err(os::INVALID),
+            "history" | "exit" | "pwd" | "jobs" => return Err(os::INVALID),
             _ => {}
         }
         let expanded = self.variables.expand(command).map_err(error)?;
-        os::shell::run(expanded.text())
+        if background {
+            self.poll_jobs()?;
+            let index = self
+                .jobs
+                .iter()
+                .position(|job| job.as_ref().is_none_or(|job| job.pipeline.done()))
+                .ok_or(os::TOO_LARGE)?;
+            let id = self.next_job;
+            let next = id.checked_add(1).ok_or(os::TOO_LARGE)?;
+            if !self.console {
+                os::runtime::console_owner(0)?;
+                self.console = true;
+            }
+            let pipeline = os::shell::spawn(expanded.text())?;
+            let mut notice = os::buffer::Buffer::<256>::default();
+            write!(notice, "[{}]", id).expect("bounded job notice");
+            for pid in pipeline.pids.into_iter().filter(|&pid| pid != 0) {
+                write!(notice, " {}", pid).expect("eight bounded PIDs");
+            }
+            writeln!(notice).expect("bounded job notice");
+            self.jobs[index] = Some(Job {
+                id,
+                command: expanded,
+                pipeline,
+                announced: false,
+            });
+            self.next_job = next;
+            os::write(notice.bytes())?;
+            Ok(0)
+        } else if self.console {
+            let mut pipeline = os::shell::spawn(expanded.text())?;
+            match pipeline.foreground() {
+                Ok(status) => i32::try_from(status).map_err(|_| os::INVALID),
+                Err(error) => {
+                    if let Err(cancel) = pipeline.cancel() {
+                        os::println!("sh: foreground cleanup: {}", os::error_message(cancel));
+                    }
+                    pipeline.wait()?;
+                    Err(error)
+                }
+            }
+        } else {
+            os::shell::run(expanded.text())
+        }
     }
 
     fn source(&mut self, path: &str, depth: usize) -> os::Result<i32> {
@@ -170,15 +307,37 @@ fn main() -> i32 {
     let mut shell = Shell {
         history: History::new(),
         variables: Variables::new(),
+        jobs: [None; 4],
+        next_job: 1,
+        console: false,
     };
     loop {
         shell.history.reset_navigation();
+        if let Err(error) = shell.poll_jobs() {
+            os::println!("sh: jobs: {}", os::error_message(error));
+        }
         os::print!("minik> ");
         let mut input = Line::EMPTY;
         let mut keys = Keys::default();
         let mut overflow = false;
         loop {
-            let byte = os::require(os::read_key(), "sh: read");
+            if shell.console {
+                match shell.poll_jobs() {
+                    Ok(true) => os::print!("minik> {}", input.text()),
+                    Ok(false) => {}
+                    Err(error) => {
+                        os::println!("\nsh: jobs: {}", os::error_message(error));
+                        return 1;
+                    }
+                }
+            }
+            let byte = match os::require(os::poll_key(), "sh: read") {
+                Some(byte) => byte,
+                None => {
+                    os::yield_now();
+                    continue;
+                }
+            };
             match keys.decode_key(byte) {
                 Some(Key::Up) | Some(Key::Down) if !overflow => {
                     let old = input.len;
@@ -229,7 +388,13 @@ fn main() -> i32 {
             continue;
         }
         if command == "exit" {
-            return 0;
+            match shell.shutdown() {
+                Ok(()) => return 0,
+                Err(error) => {
+                    os::println!("sh: exit cleanup: {}", os::error_message(error));
+                    continue;
+                }
+            }
         }
         shell.history.push(input);
         match shell.execute(command, 0) {

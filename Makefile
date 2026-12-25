@@ -112,6 +112,7 @@ check: image optional-apps
 	python3 tools/io.py
 	python3 tools/shell.py
 	python3 tools/shell-cwd.py
+	python3 tools/shell-jobs.py
 	python3 tools/runtime.py --cpus $(CPUS)
 	python3 tools/runtime.py --disk --cpus $(CPUS)
 	python3 tools/io-progress.py --cpus $(CPUS)

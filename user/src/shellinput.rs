@@ -3,7 +3,21 @@
 pub const INPUT: usize = 256;
 pub const HISTORY: usize = 8;
 pub const VARIABLES: usize = 8;
-pub const BUILTINS: &[&str] = &["exit", "history", "set", "unset", "source", "cd", "pwd"];
+pub const BUILTINS: &[&str] = &[
+    "exit", "history", "set", "unset", "source", "cd", "pwd", "jobs", "fg", "kill",
+];
+
+pub fn job_id(text: &str) -> Result<u64, Error> {
+    let digits = text.strip_prefix('%').ok_or(Error::Invalid)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Invalid);
+    }
+    digits
+        .parse::<u64>()
+        .ok()
+        .filter(|&id| id != 0)
+        .ok_or(Error::Invalid)
+}
 
 pub fn script(bytes: &[u8]) -> Result<&str, Error> {
     if bytes.len() > 4096 || !bytes.is_ascii() {
@@ -379,5 +393,22 @@ mod tests {
         assert!(script(&vec![b'x'; INPUT]).is_ok());
         assert_eq!(script(&vec![b'x'; INPUT + 1]), Err(Error::TooLarge));
         assert_eq!(script(b"echo valid\n\xff"), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn job_identifiers_are_explicit_bounded_and_unambiguous() {
+        assert_eq!(job_id("%1"), Ok(1));
+        assert_eq!(job_id("%18446744073709551615"), Ok(u64::MAX));
+        for text in [
+            "",
+            "1",
+            "%0",
+            "%-1",
+            "%1 extra",
+            "%",
+            "%18446744073709551616",
+        ] {
+            assert_eq!(job_id(text), Err(Error::Invalid));
+        }
     }
 }

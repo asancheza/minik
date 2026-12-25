@@ -63,5 +63,14 @@ fn main() -> i32 {
         "cd [PATH] changes process cwd (default /); pwd prints it; paths may be relative."
     );
     os::println!("source PATH runs bounded shell scripts; see user/SHELL.md for exact rules.");
+    os::println!(
+        "Final & backgrounds a pipeline (4 jobs); jobs lists PIDs/status; fg %ID transfers input."
+    );
+    os::println!(
+        "kill %ID cancels all job children; kill PID uses native cancellation, not signals."
+    );
+    os::println!(
+        "No stop/resume/PTY; foreground Ctrl-C belongs to the program; exit cleans up jobs."
+    );
     0
 }

@@ -74,7 +74,8 @@ fn operator(text: &str, from: usize) -> Result<Option<(usize, usize)>> {
             if matches!(
                 &text[index..end],
                 "|" | "<" | ">" | ">>" | "2>" | "2>>" | "2>&1" | "1>&2"
-            ) {
+            ) || (&text[index..end] == "&" && text[end..].trim().is_empty())
+            {
                 return Ok(Some((index, end)));
             }
         }
@@ -84,6 +85,20 @@ fn operator(text: &str, from: usize) -> Result<Option<(usize, usize)>> {
         return Err(INVALID);
     }
     Ok(None)
+}
+
+pub fn command(text: &str) -> Result<(&str, bool)> {
+    let mut from = 0;
+    while let Some((begin, end)) = operator(text, from)? {
+        if &text[begin..end] == "&" {
+            if !text[end..].trim().is_empty() || text[..begin].trim().is_empty() {
+                return Err(INVALID);
+            }
+            return Ok((text[..begin].trim_end(), true));
+        }
+        from = end;
+    }
+    Ok((text, false))
 }
 
 fn parse(text: &str) -> Result<([Stage<'_>; STAGES], usize)> {
@@ -104,6 +119,9 @@ fn parse(text: &str) -> Result<([Stage<'_>; STAGES], usize)> {
         let mut pipe_end = None;
         while let Some((begin, end)) = next {
             let op = &text[begin..end];
+            if op == "&" {
+                return Err(INVALID);
+            }
             if op == "|" {
                 pipe_end = Some(end);
                 break;
@@ -173,9 +191,116 @@ fn close(fd: u64) {
     os::require(os::close(fd), "sh: close");
 }
 
-pub fn run(text: &str) -> Result<i32> {
+#[derive(Clone, Copy)]
+pub struct Pipeline {
+    pub pids: [u64; STAGES],
+    statuses: [i64; STAGES],
+    count: usize,
+}
+
+impl Pipeline {
+    pub fn done(&self) -> bool {
+        self.pids[..self.count].iter().all(|&pid| pid == 0)
+    }
+
+    pub fn status(&self) -> i64 {
+        self.statuses[self.count - 1]
+    }
+
+    pub fn poll(&mut self) -> Result<()> {
+        for index in 0..self.count {
+            if self.pids[index] == 0 {
+                continue;
+            }
+            if let Some(code) = os::runtime::wait_poll(self.pids[index])? {
+                self.statuses[index] = code;
+                self.pids[index] = 0;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn cancel(&mut self) -> Result<()> {
+        self.poll()?;
+        let mut failure = None;
+        for index in 0..self.count {
+            let pid = self.pids[index];
+            if pid == 0 {
+                continue;
+            }
+            if let Err(error) = os::runtime::kill(pid) {
+                // A child can become a zombie between the initial poll and kill.
+                match os::runtime::wait_poll(pid) {
+                    Ok(Some(code)) => {
+                        self.statuses[index] = code;
+                        self.pids[index] = 0;
+                        if error != os::NO_PROCESS {
+                            os::println!("sh: cancel {}: {}", pid, os::error_message(error));
+                            failure = Some(error);
+                        }
+                    }
+                    Ok(None) => {
+                        os::println!("sh: cancel {}: {}", pid, os::error_message(error));
+                        failure = Some(error);
+                    }
+                    Err(wait) => {
+                        os::println!("sh: cancel {}: {}", pid, os::error_message(error));
+                        os::println!("sh: reap {}: {}", pid, os::error_message(wait));
+                        failure = Some(wait);
+                    }
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    pub fn wait(&mut self) -> Result<i64> {
+        while !self.done() {
+            self.poll()?;
+            if !self.done() {
+                os::yield_now();
+            }
+        }
+        self.report();
+        Ok(self.status())
+    }
+
+    pub fn report(&self) {
+        for code in self.statuses[..self.count]
+            .iter()
+            .filter(|&&code| code != 0)
+        {
+            os::println!("sh: exit status {}", code);
+        }
+    }
+
+    pub fn foreground(&mut self) -> Result<i64> {
+        self.poll()?;
+        if let Some(pid) = self.pids.iter().copied().find(|&pid| pid != 0) {
+            match os::runtime::console_owner(pid) {
+                Ok(()) => {}
+                Err(error) if error == os::NO_PROCESS => {
+                    // Retirement can race console transfer; retain/reap all stages.
+                    self.poll()?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let result = self.wait();
+        let restored = os::runtime::console_owner(0);
+        let status = result?;
+        restored?;
+        Ok(status)
+    }
+}
+
+pub fn spawn(text: &str) -> Result<Pipeline> {
     let (stages, count) = parse(text)?;
-    let mut pids = [0; STAGES];
+    let mut pipeline = Pipeline {
+        pids: [0; STAGES],
+        statuses: [0; STAGES],
+        count,
+    };
     let mut previous = None;
     let mut failure = None;
     for (index, stage) in stages[..count].iter().enumerate() {
@@ -214,7 +339,7 @@ pub fn run(text: &str) -> Result<i32> {
         }
         match result {
             Ok(pid) => {
-                pids[index] = pid;
+                pipeline.pids[index] = pid;
                 previous = keep;
             }
             Err(error) => {
@@ -226,8 +351,23 @@ pub fn run(text: &str) -> Result<i32> {
     if let Some(fd) = previous {
         close(fd);
     }
+    if let Some(error) = failure {
+        // Partial pipelines may include a console reader or infinite producer.
+        // Cancel every published child, then reap without leaking pipe ends.
+        if let Err(cancel) = pipeline.cancel() {
+            os::println!("sh: pipeline cleanup: {}", os::error_message(cancel));
+        }
+        pipeline.wait()?;
+        return Err(error);
+    }
+    Ok(pipeline)
+}
+
+pub fn run(text: &str) -> Result<i32> {
+    let pipeline = spawn(text)?;
     let mut status = 0;
-    for pid in pids.into_iter().filter(|&pid| pid != 0) {
+    let mut failure = None;
+    for pid in pipeline.pids.into_iter().filter(|&pid| pid != 0) {
         match os::wait(pid) {
             Ok(code) => {
                 status = code;
