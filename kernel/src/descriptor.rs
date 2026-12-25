@@ -129,6 +129,9 @@ pub fn close(table: &mut Table, fd: u64) -> Result<(), i64> {
         DESCRIPTIONS[id].refs -= 1;
         if DESCRIPTIONS[id].refs == 0 {
             DESCRIPTIONS[id].locked = false;
+            if let Kind::File(node) = DESCRIPTIONS[id].kind {
+                fs::release(node);
+            }
             if let Kind::Pipe(index, writing) = DESCRIPTIONS[id].kind {
                 let pipe = &mut PIPES[index];
                 if writing {
@@ -175,6 +178,7 @@ pub async fn open(table: &mut Table, path: &str, flags: u64) -> Result<i64, i64>
     let description = allocate(Kind::Console, flags)?;
     match fs::open(path, flags).await {
         Ok(node) => unsafe {
+            fs::retain(node);
             DESCRIPTIONS[description].kind = Kind::File(node);
             table[fd] = description;
             Ok(fd as i64)
