@@ -289,6 +289,10 @@ pub fn run(args: &str) -> i32 {
         }
         Some("fpu-avx") => {
             // VZEROUPPER must #UD with CR4.OSXSAVE clear, even on AVX hardware.
+            check(
+                unsafe { __cpuid(1) }.ecx & (1 << 28) != 0,
+                "AVX rejection probe requires advertised hardware AVX",
+            );
             unsafe { asm!(".byte 0xc5, 0xf8, 0x77", options(nostack)) };
             os::println!("probe: FAILED: unsaved AVX execution enabled");
             return 1;
