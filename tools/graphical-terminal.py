@@ -166,7 +166,11 @@ def main():
         time.sleep(0.4)
         text(qmp, "interactive-line\r")
         guest.until("interactive-line", timeout=90)
-        guest.until("interactive-line", timeout=90)
+        # Repaint traces can split mirrored input; require both actual glyph rows.
+        time.sleep(0.8)
+        interactive = screenshot(qmp, root / "01-cooked-echo.ppm")
+        assert len(framebuffer_rows(interactive, "interactive-line", glyphs)) == 2, \
+            "cooked input echo and actual child output must both reach the framebuffer"
         keys(qmp, "ctrl", "d")
         guest.until("minik> ", timeout=90)
         guest.pending.clear()
