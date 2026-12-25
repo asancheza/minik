@@ -6,6 +6,8 @@ os::entry!(main);
 mod control_tests;
 #[path = "../diskprobe.rs"]
 mod disk_tests;
+#[path = "../filetoolsprobe.rs"]
+mod filetools_tests;
 #[path = "../fsprobe.rs"]
 mod fs_tests;
 #[path = "../ioprobe.rs"]
@@ -88,6 +90,7 @@ fn main() -> i32 {
         return io_tests::run(args);
     }
     match args.split_whitespace().nth(1) {
+        Some("filetools") => return filetools_tests::run(),
         Some("games") => return os::games::probe::run(),
         Some("child") => return 37,
         Some("orphan") => {

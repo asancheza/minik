@@ -44,6 +44,11 @@ fn main() -> i32 {
     os::println!("  tail [-n COUNT] [PATH|-]  last lines (4096-byte suffix limit)");
     os::println!("  grep [-niv] TEXT [PATH|-]  literal match (4096-byte lines)");
     os::println!("  free                report physical memory in KiB");
+    os::println!("Disk-only native file tools: cp, mv, rm, find, diff, hexdump, tar.");
+    os::println!("Invoke /data/bin/NAME after installing their standalone ELFs on a private disk.");
+    os::println!(
+        "File tools: user/FILETOOLS.md documents bounds and failure/partial-output rules."
+    );
     os::println!("  probe               test syscall pointer validation");
     os::println!("  probe io            test descriptors, pipes and cleanup");
     os::println!("  probe threads       timer preemption, shared memory, join and mutex demo");
