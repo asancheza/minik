@@ -16,6 +16,7 @@ pub mod games;
 pub mod gameterminal;
 pub mod html;
 pub mod http;
+pub mod memory;
 pub mod runtime;
 pub mod shell;
 pub mod shellinput;

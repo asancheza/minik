@@ -33,8 +33,12 @@ Device INTx uses vectors 48-63 and the discovered IOAPIC/actual BSP LAPIC ID;
 its separate port/atomic top half bypasses trap-stack capture, the gate and
 user-return restoration. See [device IRQ routing and notification](io-concurrency.md#device-interrupts).
 
-There are still 16 processes, 32 tasks, 512 address-space-owned frames per
-process, 64 KiB user stacks, and reserved 32 KiB task kernel entry stacks.
+There are still 16 processes, 32 tasks, a default quota of 512 address-space-owned
+frames per process, 64 KiB user stacks, and reserved 32 KiB task kernel entry stacks.
+[Demand memory](memory.md) replaces fixed frame ownership arrays with charged
+dynamic records and permits an explicit privileged ceiling up to 8192 frames.
+All new mapping, protection and reclamation paths use the same parked-peer
+rendezvous; simultaneous faults on a shared region retry an already-filled page.
 Four additional fixed 64 KiB CPU dispatch stacks isolate in-flight kernel
 contexts from task-slot reuse. The dependent I/O implementation enlarged
 the original 32 KiB stacks for nested loopback/future polling, with bottom

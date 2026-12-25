@@ -20,6 +20,8 @@ mod io_tests;
 mod jail_tests;
 #[path = "../lockprobe.rs"]
 mod lock_tests;
+#[path = "../memoryprobe.rs"]
+mod memory_tests;
 #[path = "../runtimeprobe.rs"]
 mod runtime_tests;
 #[path = "../shellterminalprobe.rs"]
@@ -32,6 +34,13 @@ mod thread_tests;
 fn main() -> i32 {
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut buffer), "probe: args");
+    if args
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|mode| mode.starts_with("memory"))
+    {
+        return memory_tests::run(args);
+    }
     if args
         .split_ascii_whitespace()
         .nth(1)

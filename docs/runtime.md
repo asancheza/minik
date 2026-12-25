@@ -148,7 +148,8 @@ Read at two times and subtract counters to obtain interval deltas.
   monotonic `sample_us`. These counters are not total-core utilization; do not
   invent an idle percentage from their sum.
 - `owned_frames`: actual physical frames owned by the published process
-  address space, including user data and page tables, not virtual heap size.
+  address space, including user data, page tables and dynamic ownership records,
+  not virtual heap size. Untouched [demand reservations](memory.md) own no frames.
   Memory records separately report allocator-managed usable/free frames and
   the sum of published process ownership. Reserved kernel/boot memory is not
   included in allocator-managed usable frames.

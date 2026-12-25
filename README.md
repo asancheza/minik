@@ -116,7 +116,7 @@ Virtual firmware -> Limine -> Rust kernel (ring 0)
 |---|---|
 | Boot | Limine v8.7.0 pinned to a commit; 64-bit kernel entry |
 | Physical memory | 4 KiB page bitmap initialized from the boot memory map; 512 MiB ceiling |
-| Virtual memory | Per-process page tables; supervisor-only kernel; NX user data and read-only code |
+| Virtual memory | Per-process page tables and bounded anonymous demand-paged regions; dynamic charged frame ownership; supervisor-only kernel, W^X/NX |
 | Processes | Up to 16 slots; static ELF64, ring 3, private stacks, `spawn`, `wait`, `exit`, reparenting, and page reclamation |
 | Scheduling | 1/2/4 CPUs, per-CPU 100 Hz local APIC preemption and exclusive task ownership; parallel user mode and bounded gate-protected kernel steps |
 | Native threads | 32 tasks globally, shared process memory/heap/descriptors/sockets, independent guarded stacks, join, sleep, futexes and Rust mutexes |
@@ -399,7 +399,7 @@ Limits are **physical 4 KiB pages, tasks, CPU milliseconds per fixed 100 ms
 period**. Zero means unlimited for that dimension, including root defaults.
 CPU values above 100 are invalid. Every ancestor receives aggregate charges.
 Memory counts address-space-owned frames once: ELF/data/heap/main and worker
-user stacks and page tables, not a second full process per thread. Allocation
+user stacks, page tables and dynamically allocated ownership metadata, not a second full process per thread. Allocation
 charges before taking frames and rolls back partial mappings/task reservations
 on failure. Worker stacks/empty tables release after switching; unjoined worker
 zombies retain task quota. Process leader slots, pages and membership remain
@@ -407,8 +407,10 @@ charged until wait/orphan reaping. Exits/faults release shared resources once.
 Fixed kernel/global storage, per-task static kernel stacks, network/block DMA,
 RAMFS contents and device buffers are **not quota-accounted process memory**;
 their existing fixed bounds remain. Disk usage is not a group page quota.
-The existing 128 MiB VM, 512 owned frames/process, 1–64 pages/allocation and
-64 KiB user stacks are unchanged.
+The existing 128 MiB VM, default 512 owned frames/process, original eager
+1–64 pages/allocation and 64 KiB user stacks remain. Privileged callers can
+explicitly authorize a larger process ceiling, up to 8192 frames, for
+[bounded demand-paged regions](docs/memory.md); group limits still apply.
 
 CPU uses calibrated TSC dispatch intervals with microsecond accumulation, so
 many short syscalls do not discard sub-millisecond usage. User execution and
@@ -459,7 +461,7 @@ blocking pipes, join, sleep, error bounds and repeated cleanup checks. It reuses
 the existing executable rather than consuming another RAMFS node.
 
 The kernel has **16 process slots and 32 task slots** (including main tasks).
-A process owns one address space and its 512-frame limit, heap cursor, descriptors,
+A process owns one address space and its default 512-frame quota, heap cursor, descriptors,
 socket handles, arguments and children. Tasks share these resources without copying
 or charging shared pages again. Each has an independent general-register context,
 32 KiB kernel stack, and 64 KiB user stack. Worker stacks occupy reserved slots
@@ -913,7 +915,7 @@ sync or defense against a malicious host. Missing entropy/time fails closed.
 
 A fixed 512 KiB library arena is reused and erased per TLS connection; roots
 are parsed without copying DER. The 256 KiB body uses a separate 64-page
-allocation plus one header page. The 512-owned-frame process limit, 64 KiB
+allocation plus one header page. The default 512-owned-frame process limit, 64 KiB
 stack, 64-page allocation limit, and 16 MiB heap range are **unchanged**.
 TLS additionally limits each connection to 1 MiB transport bytes, 8192 I/O
 callbacks, and 60 seconds measured by the monotonic clock (a blocking syscall

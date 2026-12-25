@@ -128,6 +128,7 @@ check: image optional-apps
 	python3 tools/shell-terminal.py
 	python3 tools/shell-terminal-published.py
 	python3 tools/runtime.py --cpus $(CPUS)
+	python3 tools/memory.py
 	python3 tools/runtime.py --disk --cpus $(CPUS)
 	python3 tools/filetools.py
 	python3 tools/io-progress.py --cpus $(CPUS)

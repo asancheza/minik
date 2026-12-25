@@ -1,16 +1,21 @@
 use core::{arch::asm, ptr};
-use minik_abi::{INVALID, NO_MEMORY, PAGE_SIZE};
+use minik_abi::{INVALID, NO_MEMORY, PAGE_SIZE, QUOTA, VM_EXEC, VM_READ, VM_WRITE};
 
 use crate::boot::MemoryMap;
 
 const MAX_FRAMES: usize = 512 * 1024 * 1024 / PAGE_SIZE;
-const MAX_OWNED: usize = 512;
+const DEFAULT_LIMIT: usize = 512;
+const MAX_LIMIT: usize = 8192;
+const RECORD_FRAMES: usize = 510;
+const REGION_START: u64 = 0x4000_0000;
+const REGION_END: u64 = 0x5000_0000;
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 pub const USER_LIMIT: u64 = 0x8000_0000;
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 2;
 const USER: u64 = 4;
 const NX: u64 = 1 << 63;
+const COPY_NEW: u64 = 1 << 9;
 pub const STACK_BASE: u64 = 0xffff_ffff_a000_0000;
 pub const STACK_STRIDE: u64 = 0x20000;
 
@@ -172,19 +177,45 @@ unsafe fn free_frame(address: u64) {
     FREE += 1;
 }
 
+#[repr(C)]
+struct Ownership {
+    next: u64,
+    used: usize,
+    frames: [u64; RECORD_FRAMES],
+}
+
+const _: () = assert!(core::mem::size_of::<Ownership>() == PAGE_SIZE);
+
+#[derive(Clone, Copy)]
+struct Region {
+    start: u64,
+    end: u64,
+    protection: u64,
+}
+
+const EMPTY_REGION: Region = Region {
+    start: 0,
+    end: 0,
+    protection: 0,
+};
+
 pub struct AddressSpace {
     pub root: u64,
     pub group: u64,
-    frames: [u64; MAX_OWNED],
+    records: u64,
     count: usize,
+    limit: usize,
+    regions: [Region; 32],
 }
 
 impl AddressSpace {
     pub const EMPTY: Self = Self {
         root: 0,
         group: 1,
-        frames: [0; MAX_OWNED],
+        records: 0,
         count: 0,
+        limit: DEFAULT_LIMIT,
+        regions: [EMPTY_REGION; 32],
     };
 
     pub fn create(&mut self) -> Result<(), i64> {
@@ -197,8 +228,8 @@ impl AddressSpace {
         Ok(())
     }
 
-    fn frame(&mut self) -> Result<u64, i64> {
-        if self.count == MAX_OWNED {
+    fn charged_frame(&mut self) -> Result<u64, i64> {
+        if self.count == self.limit {
             return Err(NO_MEMORY);
         }
         crate::groups::pages(self.group, true)?;
@@ -209,13 +240,57 @@ impl AddressSpace {
                 return Err(error);
             }
         };
-        self.frames[self.count] = address;
         self.count += 1;
         Ok(address)
     }
 
+    fn frame(&mut self) -> Result<u64, i64> {
+        let checkpoint = self.count;
+        let needs_record = self.records == 0
+            || unsafe { (*direct(self.records).cast::<Ownership>()).used == RECORD_FRAMES };
+        if needs_record {
+            let record = self.charged_frame()?;
+            unsafe { (*direct(record).cast::<Ownership>()).next = self.records };
+            self.records = record;
+        }
+        let address = match self.charged_frame() {
+            Ok(address) => address,
+            Err(error) => {
+                self.rollback(checkpoint);
+                return Err(error);
+            }
+        };
+        unsafe {
+            let record = &mut *direct(self.records).cast::<Ownership>();
+            record.frames[record.used] = address;
+            record.used += 1;
+        }
+        Ok(address)
+    }
+
+    fn uncharge(&mut self, physical: u64) {
+        unsafe { free_frame(physical) };
+        self.count -= 1;
+        crate::groups::pages(self.group, false).expect("release frame quota");
+    }
+
+    fn rollback(&mut self, checkpoint: usize) {
+        while self.count > checkpoint {
+            let physical = self.records;
+            let record = unsafe { &mut *direct(physical).cast::<Ownership>() };
+            if record.used == 0 {
+                self.records = record.next;
+                self.uncharge(physical);
+            } else {
+                record.used -= 1;
+                let frame = record.frames[record.used];
+                self.uncharge(frame);
+            }
+        }
+    }
+
     pub fn remaining(&self) -> usize {
-        MAX_OWNED - self.count
+        self.limit - self.count
     }
 
     pub fn owned(&self) -> u64 {
@@ -223,7 +298,10 @@ impl AddressSpace {
     }
 
     pub fn map(&mut self, address: u64, writable: bool, executable: bool) -> Result<u64, i64> {
-        if !(PAGE_SIZE as u64..USER_LIMIT).contains(&address) || address % PAGE_SIZE as u64 != 0 {
+        if !(PAGE_SIZE as u64..USER_LIMIT).contains(&address)
+            || address % PAGE_SIZE as u64 != 0
+            || writable && executable
+        {
             return Err(INVALID);
         }
         crate::smp::quiesce();
@@ -265,24 +343,39 @@ impl AddressSpace {
             for entry in linked.into_iter().rev().filter(|entry| !entry.is_null()) {
                 unsafe { *entry = 0 };
             }
-            while self.count > checkpoint {
-                self.count -= 1;
-                unsafe { free_frame(self.frames[self.count]) };
-                crate::groups::pages(self.group, false).expect("rollback mapped quota");
-            }
+            self.rollback(checkpoint);
         }
         result
     }
 
     fn release(&mut self, physical: u64) {
-        let index = self.frames[..self.count]
-            .iter()
-            .position(|&p| p == physical)
-            .expect("owned user frame");
-        self.count -= 1;
-        self.frames[index] = self.frames[self.count];
-        unsafe { free_frame(physical) };
-        crate::groups::pages(self.group, false).expect("release mapped quota");
+        let mut current = self.records;
+        let mut previous = 0;
+        while current != 0 {
+            let record = unsafe { &mut *direct(current).cast::<Ownership>() };
+            if let Some(index) = record.frames[..record.used]
+                .iter()
+                .position(|&p| p == physical)
+            {
+                record.used -= 1;
+                record.frames[index] = record.frames[record.used];
+                let empty = record.used == 0;
+                let next = record.next;
+                self.uncharge(physical);
+                if empty {
+                    if previous == 0 {
+                        self.records = next;
+                    } else {
+                        unsafe { (*direct(previous).cast::<Ownership>()).next = next };
+                    }
+                    self.uncharge(current);
+                }
+                return;
+            }
+            previous = current;
+            current = record.next;
+        }
+        panic!("unowned user frame");
     }
 
     pub fn unmap(&mut self, address: u64) {
@@ -348,30 +441,221 @@ impl AddressSpace {
         Ok(table + address % PAGE_SIZE as u64)
     }
 
-    pub fn read(&self, address: u64, output: &mut [u8]) -> Result<(), i64> {
-        self.check_range(address, output.len())?;
+    pub fn read(&mut self, address: u64, output: &mut [u8]) -> Result<(), i64> {
+        self.prepare(address, output.len(), false)?;
         for (index, byte) in output.iter_mut().enumerate() {
             *byte = unsafe { *direct(self.translate(address + index as u64, false)?) };
         }
         Ok(())
     }
 
-    pub fn write(&self, address: u64, input: &[u8]) -> Result<(), i64> {
-        self.check_range(address, input.len())?;
+    pub fn write(&mut self, address: u64, input: &[u8]) -> Result<(), i64> {
+        self.prepare(address, input.len(), true)?;
         for (index, &byte) in input.iter().enumerate() {
             unsafe { *direct(self.translate(address + index as u64, true)?) = byte };
         }
         Ok(())
     }
 
-    pub fn check_write(&self, address: u64, length: usize) -> Result<(), i64> {
+    pub fn check_write(&mut self, address: u64, length: usize) -> Result<(), i64> {
+        self.prepare(address, length, true)
+    }
+
+    fn prepare(&mut self, address: u64, length: usize, writable: bool) -> Result<(), i64> {
         self.check_range(address, length)?;
         if length != 0 {
             let end = address + length as u64;
+            // Validate the entire buffer before allocating or changing user bytes.
             for page in ((address & !(PAGE_SIZE as u64 - 1))..end).step_by(PAGE_SIZE) {
-                self.translate(page, true)?;
+                if self.translate(page, writable).is_err() {
+                    let region = self.region(page).ok_or(INVALID)?;
+                    if writable && region.protection & VM_WRITE == 0 {
+                        return Err(INVALID);
+                    }
+                }
+            }
+            for page in ((address & !(PAGE_SIZE as u64 - 1))..end).step_by(PAGE_SIZE) {
+                if self.translate(page, writable).is_err() {
+                    if let Err(error) = self.resolve(page, writable, false) {
+                        for previous in
+                            ((address & !(PAGE_SIZE as u64 - 1))..page).step_by(PAGE_SIZE)
+                        {
+                            if self.copy_mark(previous, false) {
+                                self.unmap(previous);
+                            }
+                        }
+                        return Err(error);
+                    }
+                    self.copy_mark(page, true);
+                }
+            }
+            for page in ((address & !(PAGE_SIZE as u64 - 1))..end).step_by(PAGE_SIZE) {
+                self.copy_mark(page, false);
             }
         }
+        Ok(())
+    }
+
+    // A temporary software PTE bit tracks this synchronous copy transaction,
+    // without a buffer-sized kernel stack allocation. The fair gate is held.
+    fn copy_mark(&self, page: u64, mark: bool) -> bool {
+        let mut table = self.root;
+        for shift in [39, 30, 21] {
+            let entry =
+                unsafe { *((direct(table) as *const u64).add(((page >> shift) & 511) as usize)) };
+            if entry & PRESENT == 0 {
+                return false;
+            }
+            table = entry & ADDRESS_MASK;
+        }
+        unsafe {
+            let entry = (direct(table) as *mut u64).add(((page >> 12) & 511) as usize);
+            let was_marked = *entry & COPY_NEW != 0;
+            if mark {
+                *entry |= COPY_NEW;
+            } else {
+                *entry &= !COPY_NEW;
+            }
+            was_marked
+        }
+    }
+
+    fn region(&self, address: u64) -> Option<Region> {
+        self.regions
+            .iter()
+            .copied()
+            .find(|r| r.start <= address && address < r.end)
+    }
+
+    pub fn set_limit(&mut self, pages: u64) -> Result<(), i64> {
+        let reserved: u64 = self
+            .regions
+            .iter()
+            .map(|r| (r.end - r.start) / PAGE_SIZE as u64)
+            .sum();
+        if pages == 0 || pages > MAX_LIMIT as u64 {
+            return Err(INVALID);
+        }
+        if pages < self.count as u64 || pages < reserved {
+            return Err(QUOTA);
+        }
+        self.limit = pages as usize;
+        Ok(())
+    }
+
+    fn valid_protection(protection: u64) -> bool {
+        matches!(protection, VM_READ)
+            || protection == VM_READ | VM_WRITE
+            || protection == VM_READ | VM_EXEC
+    }
+
+    pub fn reserve(&mut self, pages: u64, protection: u64) -> Result<u64, i64> {
+        if pages == 0 || pages > self.limit as u64 || !Self::valid_protection(protection) {
+            return Err(INVALID);
+        }
+        let reserved: u64 = self
+            .regions
+            .iter()
+            .map(|r| (r.end - r.start) / PAGE_SIZE as u64)
+            .sum();
+        if reserved + pages > self.limit as u64 {
+            return Err(QUOTA);
+        }
+        let slot = self
+            .regions
+            .iter()
+            .position(|r| r.start == 0)
+            .ok_or(NO_MEMORY)?;
+        let length = pages * PAGE_SIZE as u64;
+        let mut start = REGION_START;
+        loop {
+            let end = start
+                .checked_add(length)
+                .filter(|&end| end <= REGION_END)
+                .ok_or(NO_MEMORY)?;
+            if let Some(region) = self.regions.iter().find(|r| start < r.end && end > r.start) {
+                start = region.end;
+            } else {
+                self.regions[slot] = Region {
+                    start,
+                    end,
+                    protection,
+                };
+                return Ok(start);
+            }
+        }
+    }
+
+    pub fn resolve(&mut self, address: u64, writable: bool, execute: bool) -> Result<(), i64> {
+        let region = self.region(address).ok_or(INVALID)?;
+        if writable && region.protection & VM_WRITE == 0
+            || execute && region.protection & VM_EXEC == 0
+        {
+            return Err(INVALID);
+        }
+        // A peer can have filled this page while this fault waited for the gate.
+        if self.translate(address, writable).is_ok() {
+            return if execute {
+                self.check_execute(address)
+            } else {
+                Ok(())
+            };
+        }
+        self.map(
+            address & !(PAGE_SIZE as u64 - 1),
+            region.protection & VM_WRITE != 0,
+            region.protection & VM_EXEC != 0,
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_region(&mut self, start: u64, pages: u64) -> Result<(), i64> {
+        let index = self.exact_region(start, pages)?;
+        let end = self.regions[index].end;
+        for page in (start..end).step_by(PAGE_SIZE) {
+            self.unmap(page);
+        }
+        self.regions[index] = EMPTY_REGION;
+        Ok(())
+    }
+
+    fn exact_region(&self, start: u64, pages: u64) -> Result<usize, i64> {
+        let length = pages.checked_mul(PAGE_SIZE as u64).ok_or(INVALID)?;
+        let end = start.checked_add(length).ok_or(INVALID)?;
+        self.regions
+            .iter()
+            .position(|r| r.start != 0 && r.start == start && r.end == end)
+            .ok_or(INVALID)
+    }
+
+    pub fn protect_region(&mut self, start: u64, pages: u64, protection: u64) -> Result<(), i64> {
+        if !Self::valid_protection(protection) {
+            return Err(INVALID);
+        }
+        let index = self.exact_region(start, pages)?;
+        crate::smp::quiesce();
+        for page in (start..self.regions[index].end).step_by(PAGE_SIZE) {
+            if self.translate(page, false).is_err() {
+                continue;
+            }
+            let mut table = self.root;
+            for shift in [39, 30, 21] {
+                table = unsafe {
+                    *((direct(table) as *const u64).add(((page >> shift) & 511) as usize))
+                } & ADDRESS_MASK;
+            }
+            unsafe {
+                let entry = (direct(table) as *mut u64).add(((page >> 12) & 511) as usize);
+                *entry = (*entry & !(WRITABLE | NX))
+                    | if protection & VM_WRITE != 0 {
+                        WRITABLE
+                    } else {
+                        0
+                    }
+                    | if protection & VM_EXEC != 0 { 0 } else { NX };
+            }
+        }
+        self.regions[index].protection = protection;
         Ok(())
     }
 
@@ -393,10 +677,7 @@ impl AddressSpace {
 
     pub fn destroy(&mut self) {
         crate::smp::quiesce();
-        for &frame in &self.frames[..self.count] {
-            unsafe { free_frame(frame) };
-            crate::groups::pages(self.group, false).expect("release address space quota");
-        }
+        self.rollback(0);
         *self = Self::EMPTY;
     }
 }

@@ -927,7 +927,7 @@ fn futex_address(address: u64) -> Result<u32, i64> {
         return Err(INVALID);
     }
     unsafe {
-        let space = &PROCESSES[current()].space;
+        let space = &mut PROCESSES[current()].space;
         space.check_write(address, 4)?;
         let physical = space.translate(address, true)?;
         Ok(
@@ -972,6 +972,39 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         return Err(PERMISSION);
     }
     match frame.rax {
+        VM_LIMIT => {
+            crate::access::admin()?;
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            unsafe { PROCESSES[current()].space.set_limit(a)? };
+            Ok(0)
+        }
+        VM_RESERVE => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            unsafe {
+                PROCESSES[current()]
+                    .space
+                    .reserve(a, b)
+                    .map(|address| address as i64)
+            }
+        }
+        VM_UNMAP | VM_PROTECT => {
+            if d != 0 || frame.rax == VM_UNMAP && c != 0 {
+                return Err(INVALID);
+            }
+            unsafe {
+                let space = &mut PROCESSES[current()].space;
+                if frame.rax == VM_UNMAP {
+                    space.remove_region(a, b)?;
+                } else {
+                    space.protect_region(a, b, c)?;
+                }
+            }
+            Ok(0)
+        }
         JAIL_ENTER => {
             crate::access::admin()?;
             let next = Identity {
@@ -1587,7 +1620,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(length as i64)
         }
         GET_ARGS => unsafe {
-            let process = &PROCESSES[current()];
+            let process = &mut PROCESSES[current()];
             if b < process.args_len as u64 {
                 return Err(TOO_LARGE);
             }
@@ -1852,7 +1885,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 Ok(socket::send(pid, a, request.peer, data, request.timeout_ms).await? as i64)
             } else {
                 unsafe {
-                    let space = &PROCESSES[current()].space;
+                    let space = &mut PROCESSES[current()].space;
                     space.check_write(b, size_of::<SocketIo>())?;
                     space.check_write(request.buffer, length)?;
                 }
@@ -2162,6 +2195,27 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
         USER_RUN[crate::smp::cpu()] = false;
     }
     net::poll();
+    let demand_resolved = if frame.vector == 14 && frame.error & (1 | 8) == 0 {
+        match unsafe {
+            PROCESSES[current()].space.resolve(
+                arch::fault_address(),
+                frame.error & 2 != 0,
+                frame.error & 16 != 0,
+            )
+        } {
+            Ok(()) => true,
+            Err(error) => {
+                log!(
+                    "minik: demand fault address={:#x} error={}\n",
+                    arch::fault_address(),
+                    error
+                );
+                false
+            }
+        }
+    } else {
+        false
+    };
     if frame.vector == 128 && frame.rax == EXIT {
         begin_exit(frame.rdi as u8 as i64);
     } else if frame.vector == 128 {
@@ -2169,6 +2223,8 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
             TASKS[current_task()].state = State::Kernel;
             TASKS[current_task()].poll_at = 0;
         }
+    } else if demand_resolved {
+        // Retry the original user instruction after scheduling reloads CR3.
     } else if !matches!(frame.vector, 32 | 33 | 255) {
         unsafe {
             log!(
