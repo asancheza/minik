@@ -75,6 +75,8 @@ pub async fn init() {
     executable!("echo");
     executable!("cat");
     executable!("ps");
+    executable!("top");
+    executable!("kill");
     executable!("mem");
     executable!("mkdir");
     executable!("touch");

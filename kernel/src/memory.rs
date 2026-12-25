@@ -11,6 +11,8 @@ const PRESENT: u64 = 1;
 const WRITABLE: u64 = 2;
 const USER: u64 = 4;
 const NX: u64 = 1 << 63;
+pub const STACK_BASE: u64 = 0xffff_ffff_a000_0000;
+pub const STACK_STRIDE: u64 = 0x20000;
 
 static mut BITMAP: [u64; MAX_FRAMES / 64] = [u64::MAX; MAX_FRAMES / 64];
 static mut DIRECT: u64 = 0;
@@ -43,6 +45,58 @@ pub fn init(map: &MemoryMap, direct: u64) {
 
 pub fn stats() -> (usize, usize) {
     unsafe { (TOTAL, FREE) }
+}
+
+/// Permanent supervisor-only stacks, published before address spaces/APs.
+/// Each slot has an absent page below and above its usable pages.
+pub fn kernel_stack(slot: usize, pages: usize) -> u64 {
+    assert!(slot < 44 && pages > 0 && pages + 2 < STACK_STRIDE as usize / PAGE_SIZE);
+    let bottom = STACK_BASE + slot as u64 * STACK_STRIDE + PAGE_SIZE as u64;
+    for guard in [
+        bottom - PAGE_SIZE as u64,
+        bottom + (pages * PAGE_SIZE) as u64,
+    ] {
+        unsafe {
+            let mut table = KERNEL_ROOT;
+            for shift in [39, 30, 21, 12] {
+                let entry = *(direct(table) as *const u64).add(((guard >> shift) & 511) as usize);
+                if entry & PRESENT == 0 {
+                    break;
+                }
+                assert!(
+                    shift != 12 && entry & (1 << 7) == 0,
+                    "kernel guard already mapped"
+                );
+                table = entry & ADDRESS_MASK;
+            }
+        }
+    }
+    for page in 0..pages {
+        let address = bottom + (page * PAGE_SIZE) as u64;
+        unsafe {
+            let mut table = KERNEL_ROOT;
+            for shift in [39, 30, 21] {
+                let entry = (direct(table) as *mut u64).add(((address >> shift) & 511) as usize);
+                assert_eq!(*entry & (1 << 7), 0, "stack overlaps huge mapping");
+                if *entry & PRESENT == 0 {
+                    *entry = allocate_frame().expect("kernel stack table") | PRESENT | WRITABLE;
+                }
+                table = *entry & ADDRESS_MASK;
+            }
+            let entry = (direct(table) as *mut u64).add(((address >> 12) & 511) as usize);
+            assert_eq!(*entry, 0, "kernel stack slot reused");
+            *entry = allocate_frame().expect("kernel stack frame") | PRESENT | WRITABLE | NX;
+        }
+    }
+    activate_kernel();
+    bottom + (pages * PAGE_SIZE) as u64
+}
+
+pub fn stack_region(address: u64) -> Option<usize> {
+    if !(STACK_BASE..STACK_BASE + 44 * STACK_STRIDE).contains(&address) {
+        return None;
+    }
+    Some(((address - STACK_BASE) / STACK_STRIDE) as usize)
 }
 
 pub fn allocate_dma_pages(count: usize) -> Result<u64, i64> {

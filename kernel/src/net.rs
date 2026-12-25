@@ -271,6 +271,9 @@ pub(crate) async fn send_ipv4_wait(
 ) -> Result<(), i64> {
     let start = clock::millis();
     loop {
+        if crate::process::cancelling() {
+            return Err(minik_abi::CONNECTION_RESET);
+        }
         match send_ipv4(destination, hardware, protocol, body) {
             Err(minik_abi::WOULD_BLOCK) => {
                 if clock::millis() - start > 100 {
@@ -409,6 +412,9 @@ pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8
     }
     let tx_start = clock::millis();
     loop {
+        if crate::process::cancelling() {
+            return Err(minik_abi::CONNECTION_RESET);
+        }
         match send_arp(1, target, [0; 6]) {
             Err(minik_abi::WOULD_BLOCK) => {
                 if clock::millis() - tx_start > 100 {
@@ -424,6 +430,9 @@ pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8
     }
     let start = clock::millis();
     while clock::millis() - start < timeout_ms {
+        if crate::process::cancelling() {
+            return Err(minik_abi::CONNECTION_RESET);
+        }
         poll();
         if let Some(hardware) = neighbor(target) {
             return Ok(hardware);
@@ -470,6 +479,9 @@ pub async fn ping(
     let result = async {
         send_ipv4_wait(destination, hardware, 1, &echo).await?;
         loop {
+            if crate::process::cancelling() {
+                return Err(minik_abi::CONNECTION_RESET);
+            }
             poll();
             unsafe {
                 if let Some(reply) = PENDING.reply {

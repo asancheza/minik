@@ -249,12 +249,14 @@ def ramfs_nodes(guest):
 
 
 def tui(guest, base):
+    files = min(20, 64 - ramfs_nodes(guest) - 1)
+    assert files > 16, f"explorer scroll fixture needs more than 16 files; available={files}"
     assert guest.command("mkdir /tmp/ui") == "minik> "
-    for i in range(20):
+    for i in range(files):
         assert guest.command(f"touch /tmp/ui/file{i:02}") == "minik> "
     nodes = ramfs_nodes(guest)
     assert nodes <= 64, f"explorer fixture overflowed RAMFS: {nodes}"
-    print(f"Explorer fixture: {nodes}/64 RAMFS nodes; all 20 files created")
+    print(f"Explorer fixture: {nodes}/64 RAMFS nodes; all {files} files created")
     contains(guest.command("explore /missing"), "not found")
     send(guest, b"explore /tmp/ui\r")
     output = frame(guest)
@@ -263,7 +265,7 @@ def tui(guest, base):
     contains(output, "q: quit")
     contains(output, "file15")
     send(guest, b"\x1b[6~")
-    contains(frame(guest), "file19")
+    contains(frame(guest), f"file{files - 1:02}")
     send(guest, b"\x1b[A")
     contains(frame(guest), "\x1b[7mFILE")
     send(guest, b"\t")

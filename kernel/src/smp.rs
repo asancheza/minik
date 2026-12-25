@@ -29,22 +29,16 @@ static STOPPED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_
 static mut LAPIC: *mut u32 = ptr::null_mut();
 static mut TIMER_COUNT: u32 = 0;
 
-#[repr(C, align(16))]
-struct DispatchStack {
-    canary: [u64; 32],
-    bytes: [u8; STACK_SIZE],
-}
-static mut STACKS: [DispatchStack; MAX_CPUS] = [const {
-    DispatchStack {
-        canary: [STACK_CANARY; 32],
-        bytes: [0; STACK_SIZE],
-    }
-}; MAX_CPUS];
+static mut STACKS: [u64; MAX_CPUS] = [0; MAX_CPUS];
 
 fn check_stack(index: usize) {
     for word in 0..32 {
         assert_eq!(
-            unsafe { ptr::addr_of!(STACKS[index].canary[word]).read_volatile() },
+            unsafe {
+                ((STACKS[index] - STACK_SIZE as u64) as *const u64)
+                    .add(word)
+                    .read_volatile()
+            },
             STACK_CANARY,
             "CPU {} dispatch stack overflow",
             index
@@ -56,11 +50,9 @@ pub fn report_stacks() {
     stop_others();
     for index in 0..count() {
         check_stack(index);
-        let stack = unsafe { ptr::addr_of!(STACKS).cast::<DispatchStack>().add(index) };
-        let unused = (0..STACK_SIZE)
-            .find(|&offset| unsafe {
-                ptr::addr_of!((*stack).bytes[offset]).read_volatile() != STACK_FILL
-            })
+        let stack = unsafe { (STACKS[index] - STACK_SIZE as u64) as *const u8 };
+        let unused = (256..STACK_SIZE)
+            .find(|&offset| unsafe { stack.add(offset).read_volatile() != STACK_FILL })
             .unwrap_or(STACK_SIZE);
         assert!(
             unused >= 8192,
@@ -100,12 +92,12 @@ unsafe fn write(offset: usize, value: u32) {
 pub fn init() {
     for index in 0..MAX_CPUS {
         unsafe {
-            let stack = ptr::addr_of_mut!(STACKS).cast::<DispatchStack>().add(index);
-            ptr::write_bytes(
-                ptr::addr_of_mut!((*stack).bytes).cast::<u8>(),
-                STACK_FILL,
-                STACK_SIZE,
-            );
+            STACKS[index] = crate::memory::kernel_stack(index, STACK_SIZE / 4096);
+            let stack = (STACKS[index] - STACK_SIZE as u64) as *mut u8;
+            ptr::write_bytes(stack, STACK_FILL, STACK_SIZE);
+            for word in 0..32 {
+                stack.cast::<u64>().add(word).write(STACK_CANARY);
+            }
         }
     }
     let topology = crate::boot::multiprocessors();
@@ -334,11 +326,7 @@ pub fn info(index: usize) -> minik_abi::CpuInfo {
 }
 
 fn frame_address() -> *mut Frame {
-    unsafe {
-        (ptr::addr_of_mut!(STACKS[cpu()].bytes) as *mut u8)
-            .add(STACK_SIZE - core::mem::size_of::<Frame>())
-            .cast()
-    }
+    unsafe { (STACKS[cpu()] - core::mem::size_of::<Frame>() as u64) as *mut Frame }
 }
 
 #[no_mangle]
@@ -350,10 +338,21 @@ extern "C" fn trap_stack(frame: *const Frame) -> *mut Frame {
 }
 
 #[no_mangle]
+#[cfg_attr(feature = "guard-fault", allow(unreachable_code))]
 extern "C" fn leave_kernel(frame: *const Frame) -> *mut Frame {
     let target = frame_address();
     unsafe { ptr::copy(frame, target, 1) };
     let index = cpu();
+    #[cfg(feature = "guard-fault")]
+    {
+        crate::log!(
+            "guard-test: expected fatal dispatch-stack underflow cpu={}\n",
+            index
+        );
+        unsafe {
+            asm!("mov rsp, {}; push rax; ud2", in(reg) STACKS[index] - STACK_SIZE as u64, options(noreturn));
+        }
+    }
     check_stack(index);
     assert_eq!(
         OWNER.load(Relaxed),
@@ -361,6 +360,7 @@ extern "C" fn leave_kernel(frame: *const Frame) -> *mut Frame {
         "user return without kernel gate"
     );
     DISPATCHES[index].fetch_add(1, Relaxed);
+    crate::process::user_dispatch();
     // IF remains clear through iretq. A pending rendezvous interrupts the
     // selected user context before any of its frames can be reclaimed.
     PARKED[index].store(false, Release);
