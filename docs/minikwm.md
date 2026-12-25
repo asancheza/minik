@@ -24,6 +24,27 @@ pages initialize in caller storage, not large stack temporaries. Cursor-only
 movement repaints the old/new cursor regions. The compositor splits spans at
 opaque window boundaries and avoids painting covered clients during drags.
 
+## Context menus and translucent dock
+
+The original Minik menu bar now includes the focused application and functional
+File, Edit, View and Window menus plus a genuine shortcut-help panel. F2 opens
+menus, Left/Right changes menu, Up/Down selects, Enter executes and Escape
+dismisses. File/Edit use the existing Files copy/move/destination, Browser
+reload/address, Mail compose and game/video handlers; unsupported editing
+actions are not invented. View/Window control actual geometry, focus and
+hide/restore. Show Desktop hides windows without destroying their models.
+The system menu opens Applications/Settings and requires a second explicit
+confirmation to quit; cancelling preserves the desktop and unsent work.
+F10 remains the legacy direct exit.
+
+Popup presses are captured before underlying window focus/drag; outside-click
+dismisses without clicking through. F2 restores a fullscreen client before
+opening visible menus. The dock blends its surface with actual underlying
+pixels using inexpensive alpha composition, not a blurred framebuffer cache.
+`tools/desktop-launcher.py --menus` additionally verifies real menu-triggered
+file copy/Mail composition, close/reopen, geometry, dismissal, quit cancellation
+and confirmed exit with exact reclamation.
+
 ## Native Video window
 
 `/data/minikwm --desktop-profile video /data/earth.mpg` opens real bounded
@@ -117,8 +138,8 @@ toggles the focused window to the **full display**, hiding the menu/dock,
 then restores the prior rectangle. This is not a display-mode change.
 Title dragging remains real PS/2 input. The terminal stays an actual 80x24
 grid in larger/maximized windows: there is no claimed dynamic terminal resize.
-The dock never launches fake apps. Applications is functional; other application
-menus, widgets and Trash are not implemented in this revision.
+The dock never launches fake apps. Application menus are functional as described
+above; widgets and Trash are not implemented in this revision.
 
 At 1280x800 the terminal starts at (144,124), size 832x548; its first cell is at
 (160,172). Browser chrome starts at (100,96), size 1080x600. Titles are 40px.

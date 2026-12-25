@@ -15,6 +15,8 @@ mod desktop_apps;
 mod launcher;
 #[path = "minikwm/mail.rs"]
 mod mail;
+#[path = "minikwm/menu.rs"]
+mod menu;
 #[path = "minikwm/video.rs"]
 mod video;
 
@@ -365,6 +367,7 @@ struct Content {
     mail: Option<&'static mut mail::Mail>,
     video: Option<video::Video>,
     launcher: launcher::Launcher,
+    menu: menu::Menu,
     app_rects: [Rect; 8],
 }
 impl Drop for Content {
@@ -481,8 +484,6 @@ fn render(
                     },
                     0x202127,
                 );
-                row.text(20, 9, "Minik", 0xf2f2f5);
-                row.text(100, 9, "Applications", 0xe5e6ef);
                 row.sized_text(
                     width - 250,
                     11,
@@ -747,7 +748,7 @@ fn render(
                     0x8a8b9a,
                     180,
                 );
-                row.rounded(dock, 16, 0x242630, 235);
+                row.rounded(dock, 16, 0x242630, 178);
                 for (index, app) in launcher::DOCK.iter().enumerate() {
                     let item = launcher::dock_item(width, height, index);
                     let icon = Rect {
@@ -793,6 +794,12 @@ fn render(
                 }
             }
             content.launcher.draw(&mut row);
+            if desktop.fullscreen.is_none() {
+                let id = desktop.order[2];
+                content
+                    .menu
+                    .draw(&mut row, desktop.apps[id], !desktop.hidden[id]);
+            }
             draw_cursor(&mut row, desktop);
             display.span(x as u64, physical_y as u64, row.pixels)?;
             x += count as i32;
@@ -902,6 +909,7 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
             display.info.width as i32 / scale,
             display.info.height as i32 / scale,
         ),
+        menu: menu::Menu::default(),
         app_rects: [Rect {
             x: 0,
             y: 0,
@@ -1132,6 +1140,114 @@ fn open_application(
     c.launcher.clear();
     os::println!("applications: opened {} existing={}", app.title(), existing);
     Ok(())
+}
+
+fn menu_action(
+    action: menu::Action,
+    c: &mut Content,
+    d: &mut Desktop,
+    console: &mut Option<os::graphical_console::Console>,
+    options: &AppOptions<'_>,
+    display: &Output<'_>,
+) -> os::Result<bool> {
+    use menu::Action;
+    let id = d.order[2];
+    let before = d.windows[2];
+    match action {
+        Action::Applications => {
+            c.launcher.open = !c.launcher.open;
+            os::println!(
+                "applications: menu={} selected={}",
+                c.launcher.open,
+                c.launcher.selected
+            );
+        }
+        Action::Settings => open_application(App::Settings, c, d, console, options, display)?,
+        Action::Hide => {
+            d.minimize(id);
+            os::println!("menu: hidden={} app={}", d.hidden[id], d.apps[id].title());
+        }
+        Action::Zoom => {
+            d.focus(id);
+            d.zoom(id);
+            os::println!(
+                "menu: zoom={},{} {}x{}",
+                d.windows[id].x,
+                d.windows[id].y,
+                d.windows[id].w,
+                d.windows[id].h
+            );
+        }
+        Action::Fullscreen => d.toggle_fullscreen(),
+        Action::Next => d.focus(d.order[0]),
+        Action::Desktop => {
+            for id in 0..3 {
+                d.minimize(id);
+            }
+        }
+        Action::Compose => {
+            d.focus(id);
+            c.mail.as_mut().ok_or(os::UNAVAILABLE)?.compose_message();
+        }
+        Action::Key(key, bytes) => {
+            d.focus(id);
+            if id == 0 {
+                c.settings.key(key, bytes);
+            } else if id == 1 {
+                c.files_app.key(key, bytes);
+            } else {
+                match d.apps[id] {
+                    App::Browser => {
+                        let browser = c.browser.as_mut().ok_or(os::UNAVAILABLE)?;
+                        if browser.will_load(bytes) {
+                            browser.loading();
+                            render(
+                                display,
+                                d,
+                                c,
+                                Rect {
+                                    x: 0,
+                                    y: 0,
+                                    w: display.info.width as i32 / c.scale,
+                                    h: display.info.height as i32 / c.scale,
+                                },
+                            )?;
+                        }
+                        c.browser
+                            .as_mut()
+                            .expect("browser")
+                            .key(u64::from(key), bytes);
+                    }
+                    App::Video => {
+                        c.video.as_mut().ok_or(os::UNAVAILABLE)?.key(
+                            u64::from(key),
+                            bytes,
+                            os::monotonic_ms()?,
+                        );
+                    }
+                    App::Mines | App::Tetris => {
+                        let key = game_key(u64::from(key), bytes).ok_or(os::INVALID)?;
+                        let now = os::monotonic_ms()?;
+                        if d.apps[id] == App::Mines {
+                            c.mines.as_mut().ok_or(os::UNAVAILABLE)?.key(key, now);
+                        } else {
+                            c.tetris.as_mut().ok_or(os::UNAVAILABLE)?.key(key, now);
+                        }
+                    }
+                    _ => return Err(os::UNAVAILABLE),
+                }
+            }
+        }
+        Action::Quit => return Ok(true),
+        Action::Cancel | Action::ConfirmQuit => (),
+    }
+    if d.apps[2] == App::Browser && (before.w != d.windows[2].w || before.h != d.windows[2].h) {
+        c.browser
+            .as_mut()
+            .ok_or(os::UNAVAILABLE)?
+            .viewport(d.windows[2]);
+    }
+    Ok(false)
 }
 
 fn run() -> os::Result<()> {
@@ -1523,6 +1639,50 @@ fn run() -> os::Result<()> {
                 if event.key == 68 {
                     return Ok(());
                 }
+                if event.key == 59 {
+                    c.menu.close();
+                } else if event.key == 60 || c.menu.open.is_some() {
+                    if event.key & 128 != 0 {
+                        continue;
+                    }
+                    manager = true;
+                    if d.fullscreen.is_some() {
+                        d.toggle_fullscreen();
+                        if d.apps[2] == App::Browser {
+                            c.browser
+                                .as_mut()
+                                .ok_or(os::UNAVAILABLE)?
+                                .viewport(d.windows[2]);
+                        }
+                    }
+                    let app = d.apps[d.order[2]];
+                    if let Some(action) = c.menu.key(event.key, app) {
+                        match menu_action(action, &mut c, &mut d, &mut console, &options, &display)
+                        {
+                            Ok(true) => return Ok(()),
+                            Ok(false) => (),
+                            Err(error) => c.launcher.error(app, error),
+                        }
+                    }
+                    if c.menu.open.is_some() {
+                        c.launcher.open = false;
+                    }
+                    dirty = Some(Rect {
+                        x: 0,
+                        y: 0,
+                        w: width,
+                        h: height,
+                    });
+                    if trace {
+                        os::println!(
+                            "menu: open={:?} app={} confirm={}",
+                            c.menu.open,
+                            app.title(),
+                            c.menu.confirming()
+                        );
+                    }
+                    continue;
+                }
                 if event.key == 59 || c.launcher.open {
                     manager = true;
                     let before = (c.launcher.open, c.launcher.selected);
@@ -1678,11 +1838,60 @@ fn run() -> os::Result<()> {
                 let dx = event.dx + pointer_remainder.0;
                 let dy = event.dy + pointer_remainder.1;
                 pointer_remainder = (dx % i64::from(scale), dy % i64::from(scale));
-                d.pointer(dx / i64::from(scale), dy / i64::from(scale), event.buttons);
+                let menu_capture = d.fullscreen.is_none()
+                    && (c.menu.open.is_some()
+                        || menu::Menu::bar(
+                            d.x + (dx / i64::from(scale)) as i32,
+                            d.y + (dy / i64::from(scale)) as i32,
+                        ));
+                if menu_capture {
+                    // Popups own the press; do not focus or drag the window beneath them.
+                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
+                    d.buttons = event.buttons;
+                } else {
+                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), event.buttons);
+                }
                 if buttons != d.buttons || old != d.windows || focus != d.order[2] {
                     only_cursor = false;
                 }
                 if d.buttons & !buttons != 0 {
+                    if menu_capture {
+                        manager = true;
+                        let app = d.apps[d.order[2]];
+                        if let Some(action) = c.menu.click(d.x, d.y, app) {
+                            match menu_action(
+                                action,
+                                &mut c,
+                                &mut d,
+                                &mut console,
+                                &options,
+                                &display,
+                            ) {
+                                Ok(true) => return Ok(()),
+                                Ok(false) => (),
+                                Err(error) => c.launcher.error(app, error),
+                            }
+                        }
+                        if c.menu.open.is_some() {
+                            c.launcher.open = false;
+                        }
+                        dirty = Some(Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: height,
+                        });
+                        only_cursor = false;
+                        if trace {
+                            os::println!(
+                                "menu: open={:?} app={} confirm={}",
+                                c.menu.open,
+                                app.title(),
+                                c.menu.confirming()
+                            );
+                        }
+                        continue;
+                    }
                     if c.launcher.open || launcher::Launcher::menu(d.x, d.y) {
                         manager = true;
                         d.drag = None;
@@ -1882,7 +2091,12 @@ fn run() -> os::Result<()> {
             }
             if focus != d.order[2] {
                 let dock = launcher::dock(width, height);
-                dirty = Some(dirty.expect("changed").union(dock));
+                dirty = Some(dirty.expect("changed").union(dock).union(Rect {
+                    x: 0,
+                    y: 0,
+                    w: width,
+                    h: 40,
+                }));
             }
             if focus != d.order[2]
                 || (buttons & 1 != 0 && d.buttons & 1 == 0)
@@ -1991,8 +2205,11 @@ fn run() -> os::Result<()> {
         }
         if c.video.is_some() {
             let now = os::monotonic_ms()?;
-            let active =
-                d.apps[2] == App::Video && d.order[2] == 2 && !d.hidden[2] && !c.launcher.open;
+            let active = d.apps[2] == App::Video
+                && d.order[2] == 2
+                && !d.hidden[2]
+                && !c.launcher.open
+                && c.menu.open.is_none();
             if active && options.repeat && c.video.as_ref().expect("video").ended() {
                 os::println!("video: desktop-performance frames={} decode-ms={} scale-submit-ms={} compose-ms={} present-ms={} max-poll-playing-ms={} max-poll-paused-ms={} max-decode-ms={} cursor-only={}",
                     performance.frames,performance.decode_ms,performance.scale_submit_ms,performance.compose_ms,performance.present_ms,
@@ -2039,7 +2256,8 @@ fn run() -> os::Result<()> {
         }
         if c.mines.is_some() || c.tetris.is_some() {
             let now = os::monotonic_ms()?;
-            let active = d.order[2] == 2 && !d.hidden[2] && !c.launcher.open;
+            let active =
+                d.order[2] == 2 && !d.hidden[2] && !c.launcher.open && c.menu.open.is_none();
             let mut changed = false;
             if let Some(game) = &mut c.mines {
                 if !(active && d.apps[2] == App::Mines) && !game.paused {

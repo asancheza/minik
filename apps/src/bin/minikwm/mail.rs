@@ -197,6 +197,11 @@ impl Mail {
             || (x < r.x + 160 && y >= r.y + 196 && self.folders.len > 0)
             || (x >= r.x + 180 && y >= r.y + 112 && !self.compose && self.messages.len > 0)
     }
+    pub fn compose_message(&mut self) {
+        if !self.compose {
+            self.key(0, b"c");
+        }
+    }
     pub fn key(&mut self, key: u64, bytes: &[u8]) {
         if key & 128 != 0 && key < 256 {
             return;

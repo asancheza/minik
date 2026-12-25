@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--clip", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--menus", action="store_true")
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="launcher-", dir=args.evidence)).resolve()
@@ -89,13 +90,34 @@ def main():
             opened.append(APPS[index])
             return screenshot(qmp, root / f"{len(opened):02}-{APPS[index].lower()}.ppm")
 
+        def menu_execute(group, item=0):
+            key(qmp, "f2")
+            guest.until("menu: open=Some(0)", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            for _ in range(group):
+                key(qmp, "right")
+            if group:
+                guest.until(f"menu: open=Some({group})", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+            for _ in range(item):
+                key(qmp, "down")
+            if item:
+                guest.until("minikwm: repaint complete", timeout=120)
+            key(qmp, "ret")
+            guest.until("menu: open=None", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+
         open_grid(0, existing=True, initial=True)
         key(qmp, "slash")
         text(qmp, "/data/work")
         key(qmp, "ret")
         guest.until("minikwm: repaint complete", timeout=120)
-        key(qmp, "c")
-        key(qmp, "v")
+        if args.menus:
+            menu_execute(3)
+            menu_execute(3, 2)
+        else:
+            key(qmp, "c")
+            key(qmp, "v")
         text(qmp, "/data/work/copied.txt")
         key(qmp, "ret")
         guest.until("Operation saved.", timeout=120)
@@ -137,8 +159,11 @@ def main():
             raise AssertionError(dropped)
         screenshot(qmp, root / "tetris-hard-drop.ppm")
         open_grid(6)
-        key(qmp, "c")
-        guest.until("minikwm: repaint complete", timeout=120)
+        if args.menus:
+            menu_execute(2)
+        else:
+            key(qmp, "c")
+            guest.until("minikwm: repaint complete", timeout=120)
         screenshot(qmp, root / "mail-unsent-compose.ppm")
         key(qmp, "esc")
         open_grid(7)
@@ -182,7 +207,65 @@ def main():
         guest.until("applications: closed Minesweeper (state retained)", timeout=120)
         open_grid(4, existing=True)
         screenshot(qmp, root / "mines-close-reopen.ppm")
-        key(qmp, "f10")
+        if args.menus:
+            key(qmp, "f2")
+            guest.until("menu: open=Some(0)", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            screenshot(qmp, root / "menu-system.ppm")
+            key(qmp, "right")
+            key(qmp, "right")
+            guest.until("menu: open=Some(2)", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            key(qmp, "ret")
+            guest.until("menu: hidden=true app=Minesweeper", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            screenshot(qmp, root / "menu-close-keeps-state.ppm")
+            open_grid(4, existing=True)
+            key(qmp, "f2")
+            guest.until("menu: open=Some(0)", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            for _ in range(4):
+                key(qmp, "right")
+            guest.until("menu: open=Some(4)", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            key(qmp, "ret")
+            guest.until("menu: zoom=16,48 1248x656", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            zoomed = screenshot(qmp, root / "menu-actual-window-zoom.ppm")
+            assert pixel(zoomed, 100, 60) == (54, 55, 64), pixel(zoomed, 100, 60)
+            key(qmp, "f11")
+            guest.until("minikwm: focus=2 window=0,0", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            # A popup outside-click is consumed, not sent to the underlying client.
+            key(qmp, "f2")
+            guest.until("menu: open=Some(0)", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            restored = screenshot(qmp, root / "menu-restores-fullscreen.ppm")
+            assert pixel(restored, 600, 20) == (32, 33, 39), pixel(restored, 600, 20)
+            point(300, 320)
+            click()
+            guest.until("menu: open=None app=Minesweeper", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            screenshot(qmp, root / "menu-outside-click-dismiss.ppm")
+            for cancel in (True, False):
+                key(qmp, "f2")
+                guest.until("menu: open=Some(0)", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+                key(qmp, "down")
+                key(qmp, "down")
+                key(qmp, "ret")
+                guest.until("app=Minesweeper confirm=true", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+                screenshot(qmp, root / f"menu-quit-confirm-{cancel}.ppm")
+                if cancel:
+                    key(qmp, "esc")
+                    guest.until("menu: open=None app=Minesweeper", timeout=120)
+                    guest.until("minikwm: repaint complete", timeout=120)
+                else:
+                    key(qmp, "down")
+                    key(qmp, "ret")
+        else:
+            key(qmp, "f10")
         stopped = guest.until("minik> ", timeout=120)
         contains(stopped, "display: released")
         contains(guest.command("cat /data/work/copied.txt"), note.read_text().strip())
@@ -197,6 +280,7 @@ def main():
             "functional": "native file copy, persisted Settings, own-engine HTTP, real MPEG RGB pixels, Mines reveal, Tetris hard-drop, unsent Mail, real shell",
             "lifecycle": "single Display lease; model retention, close/reopen and exact free-page reclamation",
             "audio": "unsupported; NASA fixture has no audio",
+            "menus": args.menus,
             "launch": launch, "startup": "/data/desktop-startup", "stopped_disk": str(boot_disk),
             "iso": str(args.iso.resolve()), "binary_bytes": binary.stat().st_size}
         (root / "proof.json").write_text(json.dumps(result, indent=2) + "\n")

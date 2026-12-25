@@ -65,9 +65,9 @@ impl Launcher {
     }
     pub fn menu(x: i32, y: i32) -> bool {
         Rect {
-            x: 96,
+            x: 80,
             y: 0,
-            w: 164,
+            w: 116,
             h: 40,
         }
         .contains(x, y)
