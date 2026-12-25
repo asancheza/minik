@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Browse Minik's signed native app catalog, installation commands and real GNU nano, kilo and jq guest captures.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#08090a">
+  <title>Apps — Minik</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+  <script src="apps.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="header">
+    <nav class="nav wrap" aria-label="Main navigation">
+      <a class="brand" href="index.html"><img src="favicon.svg" width="30" height="30" alt="">minik<span class="version">0.1</span></a>
+      <div class="nav-links"><a href="index.html">Home</a><a href="apps.html" aria-current="page">Apps</a><a href="guide.html">Documentation</a></div>
+      <div class="nav-actions"><button class="theme-toggle" type="button" aria-label="Switch color theme" hidden>◐</button><a class="button small" href="https://github.com/asancheza/minik">GitHub</a></div>
+    </nav>
+  </header>
+  <main id="main" class="wrap">
+    <section class="section" aria-labelledby="apps-title">
+      <p class="eyebrow">SIGNED NATIVE PACKAGES</p>
+      <h1 id="apps-title">Small OS.<br><span>Real applications.</span></h1>
+      <p>Browse the live <a href="pkg/catalog.json">signed catalog</a>. These are static Minik executables, not Linux binaries.</p>
+      <div class="code-block"><div class="code-bar"><span>Inside Minik · writable MinikFSv4 recommended</span></div><pre><code>pkg update
+pkg search
+pkg install nano
+pkg run nano /data/prueba.txt</code></pre></div>
+      <p>For direct commands, use <code>export PATH=/bin:/data/apps</code>, then <code>nano /data/prueba.txt</code>. PATH defaults to <code>/bin</code>; installation does not change it automatically.</p>
+      <label for="app-search">Find an application</label>
+      <input id="app-search" type="search" placeholder="nano, jq, games…" disabled>
+      <p id="app-status" role="status">Loading the current catalog…</p>
+      <div id="app-catalog" class="app-grid" aria-busy="true"></div>
+      <noscript><p>JavaScript is disabled. Read <a href="pkg/catalog.json">the catalog JSON</a> and use <code>pkg search</code> inside Minik.</p></noscript>
+    </section>
+    <section id="captures" class="section" aria-labelledby="captures-title">
+      <p class="eyebrow">REAL GUEST CAPTURES</p>
+      <h2 id="captures-title">Inside the terminal.</h2>
+      <p>Captured from native x86_64 Minik under QEMU, with 2 CPUs, 128 MiB and a private MinikFSv4 disk. Images render the actual ANSI terminal cells; they are not mockups, Linux sessions or an interactive OS in your browser.</p>
+      <div class="app-grid">
+        <figure class="app-capture"><a href="screenshots/nano.png"><img src="screenshots/nano.png" width="800" height="480" alt="Real GNU nano 9.4 editing a file on MinikFSv4" loading="lazy"></a><figcaption><strong>GNU nano 9.4</strong> · Genuine upstream, reduced ASCII build. Ctrl-O saves, Ctrl-X exits. Terminal dimensions come from real DSR replies; screen memory remains bounded.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/kilo.png"><img src="screenshots/kilo.png" width="800" height="480" alt="Real kilo editing the same persistent file in Minik" loading="lazy"></a><figcaption><strong>kilo</strong> · Genuine BSD editor. Ctrl-S saves, Ctrl-Q exits, Ctrl-F searches.</figcaption></figure>
+        <figure class="app-capture"><a href="screenshots/jq.png"><img src="screenshots/jq.png" width="800" height="480" alt="Native jq producing JSON inside the Minik shell" loading="lazy"></a><figcaption><strong>jq 1.8.2</strong> · Genuine native jq with Oniguruma and decNumber, not a renamed JSON tool.</figcaption></figure>
+      </div>
+      <p>The editor patch releases accept wide/tall terminals at startup within the unchanged memory budgets. Live resize detection is not yet implemented. Reproduce the native captures with <code>PYTHONPATH=build/editors/test-python python3 tools/capture-native-apps.py --output build/native-captures</code> inside the documented build container.</p>
+      <p><a href="pkg/NATIVE-SOURCES.txt">Corresponding source and licenses</a> · <a href="guide.html#native-ports">Port limitations</a> · <a href="packages.md">Package recovery</a></p>
+    </section>
+  </main>
+  <div id="notification" class="notification" role="status"></div>
+</body>
+</html>

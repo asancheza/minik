@@ -5,8 +5,8 @@ libc, ABI headers, linker script, platform adaptations, build scripts and
 licenses are available at https://github.com/asancheza/minik .
 The complete tracked native-source snapshot, including the GNU nano archive
 and Minik adaptations, is also downloadable alongside these packages:
-https://alejandrosanchezacosta.com/minik/pkg/minik-native-source.tar.xz
-Source revision: 78c9d8fbf6f5b3ac9e19b3dd0bfb42f18cdaec77
+https://alejandrosanchezacosta.com/minik/pkg/minik-native-source-c4b2957.tar.xz
+Source revision: c4b2957 (dynamic terminal grid update)
 This source archive is for host-side reconstruction, not guest installation.
 
 c-wc / c-sort:
@@ -24,13 +24,13 @@ jq 1.8.2:
   Includes decNumber and selected pinned musl math; retain all COPYING and
   COPYRIGHT notices. The runtime is bounded, single-threaded and Minik-native.
 
-kilo 0.0.1:
+kilo package 0.0.2:
   Upstream commit 323d93b29bd89a2cb446de90c4ed4fea1764176e
   Complete original source, BSD-2-Clause license, patch and native build:
   user/editors/upstream/kilo.c, user/editors/upstream/KILO-LICENSE,
   user/editors/patches and user/editors/editor.mk.
 
-nano package 9.4.0 / upstream GNU nano 9.4:
+nano package 9.4.1 / upstream GNU nano 9.4:
   GNU GPL-3.0-or-later; see nano-LICENSE.txt.
   Complete original source archive is available without charge at:
   https://github.com/asancheza/minik/blob/main/user/editors/upstream/nano-9.4.tar.xz
@@ -43,6 +43,10 @@ nano package 9.4.0 / upstream GNU nano 9.4:
   and applies the included patches without fuzz.
   This is a reduced NANO_TINY ASCII build with literal search and a real ANSI
   terminal backend, not full GNU nano/ncurses/POSIX functionality.
+  The Minik patch release removes the fixed 120-column/48-row gate. Screen
+  buffers follow actual DSR dimensions within unchanged process/heap limits;
+  insufficient memory remains an explicit error. Resize detection while
+  editing is not implemented.
 
 No guest compiler, Rust std, Go runtime, dynamic loader or Linux libc is
 included. These programs require the updated kernel; large jq packages need

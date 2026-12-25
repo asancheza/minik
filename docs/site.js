@@ -80,6 +80,14 @@ tabs.forEach((tab, index) => {
   });
 });
 
+function selectLinkedTab() {
+  const hash = window.location.hash.slice(1);
+  const tab = tabs.find(tab => tab.id === hash || tab.getAttribute("aria-controls") === hash);
+  if (tab) selectTab(tab, false);
+}
+selectLinkedTab();
+window.addEventListener("hashchange", selectLinkedTab);
+
 const search = document.querySelector("#command-search");
 if (search) {
   const rows = [...document.querySelectorAll("[data-command]")];

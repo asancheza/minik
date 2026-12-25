@@ -41,13 +41,17 @@ Their payloads are 34,040-46,520 bytes after stripping separate distribution cop
 debug originals remain in the build output.
 
 The expanded sixteen-entry signed catalog also includes genuine sbase `c-wc`
-and `c-sort`, upstream `jq 1.8.2` with Oniguruma/decNumber, BSD kilo 0.0.1 and
-reduced ASCII GNU nano 9.4 (package version 9.4.0). The original eleven payloads
+and `c-sort`, upstream `jq 1.8.2` with Oniguruma/decNumber, BSD kilo (package 0.0.2) and
+reduced ASCII GNU nano 9.4 (package version 9.4.1). The original eleven payloads
 remain byte-identical. jq is 704,384 bytes and requires writable MinikFSv4;
 the existing 1 MiB aggregate TLS wire bound still applies. These are native
 static ports, not Linux binaries or a full POSIX/libc environment. See
 [corresponding source and licenses](pkg/NATIVE-SOURCES.txt) and the
 [native-port guide](guide.html#native-ports).
+Browse the [app catalog and real guest captures](apps.html).
+The editor patch releases accept real terminal dimensions beyond 120x48 through
+dynamic screen storage, within the unchanged memory budgets. Live terminal
+resize detection is not implemented; restart the editor after resizing.
 
 ## Trust and bounds
 

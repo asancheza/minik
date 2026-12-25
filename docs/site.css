@@ -68,6 +68,15 @@ h1 > span { color: var(--muted); }
 .cursor { color: var(--accent); }
 .console figcaption { margin: 0; border-top: 1px solid var(--line); padding: 11px 20px; color: var(--muted); font-size: 10px; }
 .section { padding-block: 96px; border-bottom: 1px solid var(--line); }
+.app-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.app-card { min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.app-card p { color: var(--muted); }
+.app-card > a { display: block; margin-top: 18px; color: var(--accent); font-size: 12px; }
+.app-capture { min-width: 0; margin: 0; }
+.app-capture img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 9px; }
+.app-capture figcaption { padding-block: 14px; color: var(--muted); font-size: 12px; }
+#app-search { display: block; width: min(100%, 440px); margin-top: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); }
+@media (max-width: 700px) { .app-grid { grid-template-columns: 1fr; } }
 .section-heading { display: grid; grid-template-columns: 1.1fr 1fr; gap: 100px; align-items: end; margin-bottom: 42px; }
 .eyebrow { margin: 0 0 17px; color: var(--muted); font: 10px/1.5 ui-monospace, "SFMono-Regular", monospace; letter-spacing: .035em; }
 h2 { font-size: clamp(32px, 3.8vw, 47px); margin: 0; }

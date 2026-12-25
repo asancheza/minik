@@ -134,7 +134,7 @@ class Publisher(unittest.TestCase):
         versions = {name: "0.1.0" for name in (
             "edit", "calc", "less", "sysmon", "httpd", "json", "notes",
             "mdview", "2048", "tetris", "sudoku", "c-wc", "c-sort")}
-        versions.update(jq="1.8.2", kilo="0.0.1", nano="9.4.0")
+        versions.update(jq="1.8.2", kilo="0.0.2", nano="9.4.1")
         self.assertEqual(len(catalog["packages"]), 16)
         self.assertEqual({package["name"]: package["version"]
                           for package in catalog["packages"]}, versions)
