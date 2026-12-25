@@ -293,10 +293,13 @@ fn visible_parent(process: &Process) -> u64 {
 }
 
 async fn path_namespace(path: &str) -> Result<Option<crate::storage::Lease>, i64> {
-    // Root/cwd paths can move on the persistent mount. Keep reconstruction and
-    // resolution under its existing reentrant namespace lease.
-    if jailed() {
-        Ok(Some(crate::storage::lease().await))
+    // A non-global root cannot cross backends or traverse the global /data mount.
+    if jailed() && root() != 0 {
+        Ok(if root() >= 64 {
+            Some(crate::storage::lease().await)
+        } else {
+            None
+        })
     } else {
         fs::namespace(path, cwd()).await
     }
@@ -1461,7 +1464,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         GETCWD => {
-            let _namespace = if cwd() >= 64 || jailed() {
+            let _namespace = if cwd() >= 64 || root() >= 64 {
                 Some(crate::storage::lease().await)
             } else {
                 None

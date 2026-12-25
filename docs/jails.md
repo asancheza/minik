@@ -97,9 +97,15 @@ CPU IDs are not hidden. Existing DAC still applies, including search permission
 on backing ancestors outside the chosen root; choose accessible backing paths.
 The existing global path-length limit includes the backing root prefix.
 
-Jailed filesystem operations use the existing reentrant persistent namespace
-lease for root/cwd reconstruction, including RAM roots, so they can contend
-with unrelated storage operations. A trusted outside administrator can move
+Persistent-root jails retain the existing reentrant storage namespace lease
+across root/cwd reconstruction and path operations. A nonzero RAM root cannot
+move cross-backend or reach the global `/data` mount, so its paths and getcwd
+take no disk lease: RAM operations and executable loading continue during
+unrelated held disk I/O. A global `/` root uses the existing mount-aware
+namespace selection, including traversal through `/data`; getcwd acquires a
+lease only when the retained cwd or root is persistent.
+
+A trusted outside administrator can move
 or modify backing nodes and quota membership. If it moves cwd outside the
 root, relative resolution and getcwd fail with `PERMISSION`; an absolute
 in-jail chdir can recover. Previously opened in-jail files retain their normal
@@ -119,6 +125,7 @@ Inside the native ARM build image, without attaching an existing user disk:
 ```sh
 make image
 python3 tools/jails.py --cpus 1 2 4
+python3 tools/io-disk-progress.py --cpus 1 2 4
 python3 tools/filesystem.py
 python3 tools/groups.py
 python3 tools/runtime.py --cpus 1 2 4
@@ -131,3 +138,8 @@ outside FD/pipe/stdin/stdout and socket removal, immutable identity,
 descendant inheritance, same-UID peer visibility/kill denial, external
 supervisor retirement, task quota inheritance, repeated cleanup and exact
 physical-frame restoration. The v4 images are validated after shutdown.
+The I/O driver suspends actual `pwritev` requests and requires RAM-rooted
+jail open/read/stat/rename/unlink/chdir/getcwd and relative spawn to finish
+before releasing the request, under the unchanged 1.5-second independent
+progress deadline. It also checks RAM paths under a global-root jail and
+retains the original ordered-write, flush, timeout and late-DMA checks.

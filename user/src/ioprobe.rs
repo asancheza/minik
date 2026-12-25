@@ -97,6 +97,16 @@ fn pending_disk(args: &str) -> i32 {
         "host confirms real suspended I/O",
     );
     super::fs_tests::progress();
+    let jail = get(os::spawn("probe jail-ram-progress"));
+    check(
+        get(os::wait(jail)) == 0,
+        "RAM jail progress during held disk I/O",
+    );
+    let jail = get(os::spawn("probe jail-global-progress"));
+    check(
+        get(os::wait(jail)) == 0,
+        "global-root jail RAM progress during held disk I/O",
+    );
     independent_progress();
     for child in &children[..count] {
         check(

@@ -175,7 +175,7 @@ pub async fn namespace(path: &str, cwd: usize) -> Result<Option<crate::storage::
     if path.is_empty() || path.len() > MAX_PATH || path.as_bytes().contains(&0) {
         return Err(INVALID);
     }
-    if path.starts_with('/') {
+    if path.starts_with('/') && !crate::process::jailed() {
         validate(path)?;
         return Ok(if path == "/data" || path.starts_with("/data/") {
             Some(crate::storage::lease().await)
@@ -183,13 +183,18 @@ pub async fn namespace(path: &str, cwd: usize) -> Result<Option<crate::storage::
             None
         });
     }
-    if cwd >= MAX_NODES {
+    if !path.starts_with('/') && cwd >= MAX_NODES {
         return Ok(Some(crate::storage::lease().await));
     }
     // RAM cwd reconstruction and this lexical preview never suspend. Acquire the
     // disk lease only if actual resolution traverses the persistent mount.
     let mut output = [0; MAX_PATH];
-    let mut len = node_path(cwd, &mut output).await?;
+    let mut len = if path.starts_with('/') {
+        output[0] = b'/';
+        1
+    } else {
+        node_path(cwd, &mut output).await?
+    };
     for part in path.split('/').filter(|p| !p.is_empty()) {
         advance(&mut output, &mut len, part)?;
         if &output[..len] == b"/data" || output[..len].starts_with(b"/data/") {

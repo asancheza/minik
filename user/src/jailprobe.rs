@@ -14,6 +14,88 @@ fn check(ok: bool, message: &str) {
 
 pub fn run(args: &str) -> i32 {
     let mode = args.split_whitespace().nth(1).unwrap_or("");
+    if mode == "jail-global-progress" {
+        os::require(os::jail_enter("/", 1001, 77), "jail: global progress enter");
+        os::require(os::chdir("./tmp"), "jail: global progress chdir");
+        let mut cwd = [0; os::MAX_PATH];
+        check(
+            os::require(os::getcwd(&mut cwd), "jail: global progress cwd") == "/tmp",
+            "global progress cwd",
+        );
+        let fd = os::require(
+            os::open("/bin/../etc/motd", os::OPEN_READ),
+            "jail: global progress open",
+        );
+        check(
+            os::require(os::read(fd, &mut [0; 1]), "jail: global progress read") == 1,
+            "global progress read",
+        );
+        os::require(os::close(fd), "jail: global progress close");
+        os::println!("jail: global-root RAM paths remain independent");
+        return 0;
+    }
+    if mode == "jail-ram-child" {
+        let mut cwd = [0; os::MAX_PATH];
+        check(
+            os::require(os::getcwd(&mut cwd), "jail: progress child cwd") == "/jail-progress",
+            "progress child cwd",
+        );
+        let fd = os::require(
+            os::open("/probe", os::OPEN_READ),
+            "jail: progress child open",
+        );
+        let mut magic = [0; 4];
+        check(
+            os::require(os::read(fd, &mut magic), "jail: progress child read") == 4
+                && &magic == b"\x7fELF",
+            "progress child executable bytes",
+        );
+        os::require(os::close(fd), "jail: progress child close");
+        return 0;
+    }
+    if mode == "jail-ram-progress" {
+        os::require(os::jail_enter("/bin", 1001, 77), "jail: progress enter");
+        let mut cwd = [0; os::MAX_PATH];
+        check(
+            os::require(os::getcwd(&mut cwd), "jail: progress root cwd") == "/",
+            "progress root cwd",
+        );
+        os::require(os::create("jail-progress", true), "jail: progress mkdir");
+        os::require(os::chdir("./jail-progress"), "jail: progress chdir");
+        os::require(os::create("file", false), "jail: progress create");
+        os::require(os::write_file("file", b"RAM"), "jail: progress write");
+        let fd = os::require(os::open("./file", os::OPEN_READ), "jail: progress open");
+        let mut data = [0; 3];
+        check(
+            os::require(os::read(fd, &mut data), "jail: progress read") == 3 && &data == b"RAM",
+            "progress exact RAM bytes",
+        );
+        os::require(os::close(fd), "jail: progress close");
+        check(
+            os::require(ctl::stat("./file"), "jail: progress stat").size == 3,
+            "progress stat size",
+        );
+        os::require(
+            os::rename("file", "../jail-progress/moved"),
+            "jail: progress rename",
+        );
+        os::require(os::unlink("./moved"), "jail: progress unlink");
+        check(
+            os::require(os::getcwd(&mut cwd), "jail: progress cwd") == "/jail-progress",
+            "progress relative cwd",
+        );
+        let child = os::require(os::spawn("../probe jail-ram-child"), "jail: progress spawn");
+        check(
+            os::require(os::wait(child), "jail: progress wait") == 0,
+            "progress child status",
+        );
+        os::require(os::chdir(".."), "jail: progress root chdir");
+        os::require(os::unlink("jail-progress"), "jail: progress cleanup");
+        os::println!(
+            "jail: independent RAM-root/open/read/stat/rename/unlink/getcwd/spawn progress"
+        );
+        return 0;
+    }
     if mode == "jail-cleanup" {
         os::require(os::unlink("/tmp/jail-secret"), "jail: host cleanup");
         os::println!("jail: host cleanup OK");

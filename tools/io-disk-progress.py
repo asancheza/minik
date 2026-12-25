@@ -60,6 +60,7 @@ def run(cpus, timeout=False, event="pwritev"):
             guest.until("minik> ")
             monitor = Monitor(root / "qmp.sock")
             assert guest.command("touch /data/io-pending") == "minik> "
+            assert guest.command("control chmod 777 /bin") == "minik> "
             baseline = free_pages(guest.command("mem"))
             monitor.hmp(f'qemu-io data "break {event} held-io"')
             command = f"probe io-disk {cpus}" + (" timeout" if timeout else "")
@@ -81,6 +82,8 @@ def run(cpus, timeout=False, event="pwritev"):
             progress = guest.until("probe: independent user/clock/cpu/memory/console progress", timeout=1.5)
             elapsed = time.monotonic() - start
             assert "absolute RAMFS/open/read/write/stat/readdir/rename/unlink/spawn progress with disk cwd" in progress, progress
+            assert "jail: independent RAM-root/open/read/stat/rename/unlink/getcwd/spawn progress" in progress, progress
+            assert "jail: global-root RAM paths remain independent" in progress, progress
             assert "pending disk jobs drained" not in progress, progress
             if timeout:
                 finished = guest.until("minik> ", timeout=8)
@@ -105,6 +108,7 @@ def run(cpus, timeout=False, event="pwritev"):
                 assert b"Could not" not in guest.transcript
                 assert free_pages(guest.command("mem")) == baseline
                 assert "mounted=1" in guest.command("disk")
+            assert guest.command("control chmod 755 /bin") == "minik> "
             guest.halt()
             print(f"PASS: CPUs={cpus} {cpus} disk jobs, real {event} suspension; "
                   f"independent progress {elapsed:.3f}s; "
