@@ -17,6 +17,200 @@ fn main() -> i32 {
     let args = os::require(os::args(&mut args_buffer), "netprobe: args");
     let mut args = args.split_whitespace().skip(1);
     match args.next() {
+        Some("transaction") => {
+            let child = os::require(os::spawn("ip dhcp 1200"), "netprobe: DHCP child");
+            os::require(os::thread::sleep_ms(200), "netprobe: transaction wait");
+            check(
+                matches!(os::Socket::new(os::UDP), Err(os::BUSY)),
+                "socket raced config",
+            );
+            let config = os::NetworkConfig {
+                mode: os::NETWORK_DHCP,
+                timeout_ms: 100,
+                ..os::NetworkConfig::default()
+            };
+            check(
+                os::network_config(&config) == Err(os::BUSY),
+                "parallel config accepted",
+            );
+            check(
+                matches!(os::ping([10, 0, 2, 2], 1, 100), Err(os::BUSY)),
+                "ping raced config",
+            );
+            let echo = os::require(
+                os::spawn("echo independent-job"),
+                "netprobe: independent child",
+            );
+            check(
+                os::require(os::wait(echo), "netprobe: independent wait") == 0,
+                "job progress",
+            );
+            check(
+                os::require(os::wait(child), "netprobe: DHCP wait") == 1,
+                "DHCP timeout status",
+            );
+            let socket = os::require(os::Socket::new(os::UDP), "netprobe: config guard released");
+            os::require(socket.close(), "netprobe: close");
+            os::println!("netprobe: serialized config and independent jobs OK");
+            return 0;
+        }
+        Some("rebind") => {
+            let lease = os::require(os::network_lease(), "netprobe: rebind lease");
+            let now = os::require(os::monotonic_ms(), "netprobe: rebind clock");
+            os::require(
+                os::thread::sleep_ms(lease.rebind_ms.saturating_sub(now) + 25),
+                "netprobe: T2 wait",
+            );
+            os::println!("netprobe: rebind deadline reached");
+            return 0;
+        }
+        Some("diagnostics-child") => {
+            check(
+                os::socket_diagnostic(0, true).unwrap().is_some(),
+                "root all diagnostics",
+            );
+            os::require(
+                os::control::set_identity(1000, 1000),
+                "netprobe: drop identity",
+            );
+            check(
+                os::socket_diagnostic(0, false).unwrap().is_none(),
+                "foreign diagnostics",
+            );
+            check(
+                matches!(os::socket_diagnostic(0, true), Err(os::PERMISSION)),
+                "all diagnostics authorization",
+            );
+            check(
+                os::network_config(&os::NetworkConfig::default()) == Err(os::PERMISSION),
+                "network authorization",
+            );
+            os::println!("netprobe: diagnostics authorization OK");
+            return 0;
+        }
+        Some("config") => {
+            let receiver = os::require(os::Socket::new(os::UDP), "netprobe: config socket");
+            let sender = os::require(os::Socket::new(os::UDP), "netprobe: sender");
+            let local = os::require(os::network_info(), "netprobe: info").address;
+            let peer = os::SocketAddress::new(local, 40000);
+            os::require(receiver.bind(peer), "netprobe: bind");
+            os::require(sender.send_to(peer, b"queued", 1000), "netprobe: loopback");
+            let diag = os::socket_diagnostic(0, false).unwrap().unwrap();
+            check(
+                diag.handle == receiver.handle()
+                    && diag.local == peer
+                    && diag.kind == os::UDP
+                    && diag.received_bytes == 6
+                    && diag.queued_datagrams == 1,
+                "real queued state",
+            );
+            let request = os::NetworkConfig {
+                mode: os::NETWORK_DHCP,
+                timeout_ms: 1000,
+                ..os::NetworkConfig::default()
+            };
+            check(
+                os::network_config(&request) == Err(os::BUSY),
+                "config changed live sockets",
+            );
+            let renew = os::NetworkConfig {
+                mode: os::NETWORK_RENEW,
+                ..request
+            };
+            check(
+                os::network_config(&renew) == Err(os::BUSY),
+                "renew changed live sockets",
+            );
+            check(
+                os::network_info().unwrap().address == local,
+                "busy changed address",
+            );
+            let child = os::require(os::spawn("netprobe diagnostics-child"), "netprobe: child");
+            check(
+                os::require(os::wait(child), "netprobe: wait") == 0,
+                "diagnostic child",
+            );
+            let mut bytes = [0; 6];
+            check(
+                receiver.recv(&mut bytes, 1000).unwrap() == 6 && &bytes == b"queued",
+                "busy corrupted queue",
+            );
+            let listener = os::require(os::Socket::new(os::TCP), "netprobe: listener");
+            os::require(listener.listen(1), "netprobe: listen");
+            let d = os::socket_diagnostic(2, false).unwrap().unwrap();
+            check(
+                d.handle == listener.handle() && d.state == 3,
+                "real listener state",
+            );
+            check(
+                os::network_config(&renew) == Err(os::BUSY),
+                "renew changed TCP listener",
+            );
+            let mut diagnostic = os::SocketDiagnostic::default();
+            check(
+                unsafe {
+                    os::raw_syscall(
+                        os::SOCKET_DIAGNOSTICS,
+                        0,
+                        &mut diagnostic as *mut _ as u64,
+                        2,
+                        0,
+                    )
+                } == os::INVALID,
+                "diagnostic flags",
+            );
+            check(
+                unsafe { os::raw_syscall(os::SOCKET_DIAGNOSTICS, 0, 1, 0, 0) } == os::INVALID,
+                "diagnostic pointer",
+            );
+            check(
+                unsafe { os::raw_syscall(os::NETWORK_CONFIG, 1, 0, 0, 0) } == os::INVALID,
+                "config pointer",
+            );
+            os::println!(
+                "netprobe: config busy, socket queues, listener and ownership diagnostics OK"
+            );
+            return 0;
+        }
+        Some("expiry") => {
+            let receiver = os::require(os::Socket::new(os::UDP), "netprobe: expiry socket");
+            let listener = os::require(os::Socket::new(os::TCP), "netprobe: expiry listener");
+            os::require(listener.listen(1), "netprobe: expiry listen");
+            let old = os::require(receiver.local_address(), "netprobe: old local");
+            os::require(os::thread::sleep_ms(4500), "netprobe: expire wait");
+            check(
+                os::network_lease().unwrap().state == os::LEASE_EXPIRED,
+                "lease did not expire",
+            );
+            check(
+                receiver.recv(&mut [0; 16], 0) == Err(os::NETWORK_DOWN),
+                "expired socket lacks error",
+            );
+            check(
+                receiver.local_address().unwrap() == old,
+                "expired socket endpoint changed",
+            );
+            let d = os::socket_diagnostic(0, false).unwrap().unwrap();
+            check(
+                d.local == old && d.error == os::NETWORK_DOWN && d.state == 5,
+                "expired diagnostics",
+            );
+            check(
+                matches!(os::Socket::new(os::UDP), Err(os::NETWORK_DOWN)),
+                "expired socket creation",
+            );
+            check(
+                matches!(listener.accept(0), Err(os::NETWORK_DOWN)),
+                "expired accept",
+            );
+            let d = os::socket_diagnostic(1, false).unwrap().unwrap();
+            check(
+                d.handle == listener.handle() && d.state == 5 && d.error == os::NETWORK_DOWN,
+                "expired TCP listener diagnostics",
+            );
+            os::println!("netprobe: expiry disables sockets without endpoint corruption OK");
+            return 0;
+        }
         Some("server") => return serverprobe::main(args),
         Some("foreign") => {
             let handle = args
@@ -40,6 +234,14 @@ fn main() -> i32 {
             os::require(
                 socket.connect(os::SocketAddress::new([10, 0, 2, 2], port), 5000),
                 "netprobe: connect",
+            );
+            let diagnostic = os::socket_diagnostic(0, false).unwrap().unwrap();
+            check(
+                diagnostic.handle == socket.handle()
+                    && diagnostic.kind == os::TCP
+                    && diagnostic.state == 2
+                    && diagnostic.peer == os::SocketAddress::new([10, 0, 2, 2], port),
+                "established connection diagnostics",
             );
             let payload = [0x5a; 3072];
             os::require(

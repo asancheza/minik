@@ -278,6 +278,31 @@ pub fn network_info() -> Result<NetworkInfo> {
     Ok(info)
 }
 
+pub fn network_config(config: &NetworkConfig) -> Result<()> {
+    result(unsafe { raw_syscall(NETWORK_CONFIG, config as *const _ as u64, 0, 0, 0) })?;
+    Ok(())
+}
+
+pub fn network_lease() -> Result<NetworkLease> {
+    let mut lease = NetworkLease::default();
+    result(unsafe { raw_syscall(NETWORK_LEASE, &mut lease as *mut _ as u64, 0, 0, 0) })?;
+    Ok(lease)
+}
+
+pub fn socket_diagnostic(index: usize, all: bool) -> Result<Option<SocketDiagnostic>> {
+    let mut info = SocketDiagnostic::default();
+    let value = result(unsafe {
+        raw_syscall(
+            SOCKET_DIAGNOSTICS,
+            index as u64,
+            &mut info as *mut _ as u64,
+            all as u64,
+            0,
+        )
+    })?;
+    Ok(if value == 0 { None } else { Some(info) })
+}
+
 pub fn arp_entry(index: usize) -> Result<Option<ArpEntry>> {
     let mut entry = ArpEntry::default();
     let value = result(unsafe {
@@ -589,6 +614,7 @@ pub fn error_message(error: i64) -> &'static str {
         NO_PROCESS => "no child process or process slots exhausted",
         WOULD_BLOCK => "would block",
         NETWORK_DOWN => "network interface unavailable",
+        DHCP_NAK => "DHCP server rejected the lease",
         TIMED_OUT => "device or network request timed out",
         HOST_UNREACHABLE => "destination unreachable",
         TTL_EXPIRED => "TTL expired",

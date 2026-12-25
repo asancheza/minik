@@ -6,32 +6,50 @@ os::entry!(main);
 fn main() -> i32 {
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut buffer), "curl: args");
-    let mut parts = args.split_whitespace().skip(1).peekable();
+    let mut parts = args.split_whitespace().skip(1);
     let mut include = false;
     let mut output = None;
-    while let Some(&option) = parts.peek() {
+    let mut url = None;
+    let mut fail = false;
+    while let Some(option) = parts.next() {
         match option {
-            "-i" => {
-                include = true;
-                parts.next();
+            "-h" | "--help" => {
+                os::println!("usage: curl [-i|--include] [-f|--fail] [-o|--output /PATH] http[s]://HOST[:PORT]/PATH");
+                os::println!(
+                    "Verified HTTPS only; bounded GET, up to five redirects, no insecure fallback."
+                );
+                os::println!("--fail leaves output untouched for HTTP 4xx/5xx. Output paths must be absolute.");
+                os::println!("Maximum response body 256 KiB; destination file capacity is checked before truncation.");
+                return 0;
             }
-            "-o" if output.is_none() => {
-                parts.next();
+            "-i" | "--include" => {
+                include = true;
+            }
+            "-f" | "--fail" => fail = true,
+            "-o" | "--output" if output.is_none() => {
                 output = parts.next();
-                if output.is_none() {
+                if !output.is_some_and(|path| path.starts_with('/') && path.len() < os::MAX_PATH) {
                     os::eprintln!("curl: -o requires an absolute output path");
                     return 2;
                 }
             }
-            _ => break,
+            _ if !option.starts_with('-') && url.is_none() => url = Some(option),
+            _ => {
+                os::eprintln!("curl: unexpected argument {}; use --help", option);
+                return 2;
+            }
         }
     }
-    let Some(url) = parts.next().filter(|_| parts.next().is_none()) else {
+    let Some(url) = url else {
         os::eprintln!("usage: curl [-i] [-o /PATH] http[s]://HOST[:PORT]/PATH");
         return 2;
     };
     match os::http::get(url) {
         Ok(response) => {
+            if fail && response.status >= 400 {
+                os::eprintln!("curl: HTTP status {}", response.status);
+                return 22;
+            }
             if let Some(path) = output {
                 let headers = if include { response.headers() } else { &[] };
                 let length = headers.len() + response.body().len();

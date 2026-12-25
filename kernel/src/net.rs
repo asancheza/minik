@@ -1,11 +1,15 @@
-use crate::{clock, rtl8139, socket};
+use crate::{clock, dhcp, rtl8139, socket};
 use minik_abi::{
     ArpEntry, NetworkInfo, PingReply, HOST_UNREACHABLE, INVALID, TIMED_OUT, TTL_EXPIRED,
 };
 
-const ADDRESS: [u8; 4] = [10, 0, 2, 15];
-const GATEWAY: [u8; 4] = [10, 0, 2, 2];
-const NETMASK: [u8; 4] = [255, 255, 255, 0];
+pub(crate) fn local_address() -> [u8; 4] {
+    dhcp::config().address
+}
+
+pub(crate) fn clear_neighbors() {
+    unsafe { NEIGHBORS = [Neighbor::EMPTY; 8] };
+}
 const ARP_LIFETIME: u64 = 60_000;
 const PAYLOAD_SIZE: usize = 32;
 
@@ -71,11 +75,13 @@ fn mac(data: &[u8]) -> [u8; 6] {
 }
 
 pub(crate) fn unicast(ip: [u8; 4]) -> bool {
-    ip[0] != 0
-        && ip[0] != 127
-        && ip[0] < 224
-        && ip != [255; 4]
-        && (ip[..3] != ADDRESS[..3] || ip[3] != 0 && ip[3] != 255)
+    ip[0] != 0 && ip[0] != 127 && ip[0] < 224 && ip != [255; 4] && {
+        let config = dhcp::config();
+        let mask = u32::from_be_bytes(config.netmask);
+        let value = u32::from_be_bytes(ip);
+        value & mask != u32::from_be_bytes(config.address) & mask
+            || value & !mask != 0 && value & !mask != !mask
+    }
 }
 
 fn checksum(data: &[u8]) -> u16 {
@@ -112,14 +118,16 @@ pub fn init() -> Result<(), i64> {
 }
 
 pub fn info() -> Result<NetworkInfo, i64> {
+    dhcp::tick();
+    let config = dhcp::config();
     let (received, transmitted) = rtl8139::stats()?;
     Ok(NetworkInfo {
         mac: rtl8139::mac()?,
         reserved: [0; 2],
-        address: ADDRESS,
-        gateway: GATEWAY,
-        netmask: NETMASK,
-        dns: [10, 0, 2, 3],
+        address: config.address,
+        gateway: config.gateway,
+        netmask: config.netmask,
+        dns: config.dns,
         received,
         transmitted,
         dropped: unsafe { DROPPED },
@@ -151,7 +159,7 @@ pub fn arp_entry(index: usize) -> Result<Option<ArpEntry>, i64> {
 }
 
 fn remember(ip: [u8; 4], hardware: [u8; 6]) {
-    if !unicast(ip) || ip == ADDRESS || hardware[0] & 1 != 0 || hardware == [0; 6] {
+    if !unicast(ip) || ip == local_address() || hardware[0] & 1 != 0 || hardware == [0; 6] {
         return;
     }
     unsafe {
@@ -199,7 +207,7 @@ fn send_arp(operation: u16, target: [u8; 4], hardware: [u8; 6]) -> Result<(), i6
     packet[5] = 4;
     put_word(&mut packet, 6, operation);
     packet[8..14].copy_from_slice(&rtl8139::mac()?);
-    packet[14..18].copy_from_slice(&ADDRESS);
+    packet[14..18].copy_from_slice(&local_address());
     packet[18..24].copy_from_slice(&hardware);
     packet[24..28].copy_from_slice(&target);
     ethernet(
@@ -214,7 +222,8 @@ fn receive_arp(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
         || word(packet, 0) != 1
         || word(packet, 2) != 0x0800
         || packet[4..6] != [6, 4]
-        || address(&packet[24..28]) != ADDRESS
+        || local_address() == [0; 4]
+        || address(&packet[24..28]) != local_address()
         || mac(&packet[8..14]) != source_mac
     {
         return Err(INVALID);
@@ -237,6 +246,17 @@ pub(crate) fn send_ipv4(
     protocol: u8,
     body: &[u8],
 ) -> Result<(), i64> {
+    dhcp::ready()?;
+    send_ipv4_source(local_address(), destination, hardware, protocol, body)
+}
+
+pub(crate) fn send_ipv4_source(
+    source: [u8; 4],
+    destination: [u8; 4],
+    hardware: [u8; 6],
+    protocol: u8,
+    body: &[u8],
+) -> Result<(), i64> {
     if body.len() > 1480 {
         return Err(INVALID);
     }
@@ -251,12 +271,12 @@ pub(crate) fn send_ipv4(
     put_word(&mut packet, 6, 0x4000);
     packet[8] = 64;
     packet[9] = protocol;
-    packet[12..16].copy_from_slice(&ADDRESS);
+    packet[12..16].copy_from_slice(&source);
     packet[16..20].copy_from_slice(&destination);
     let sum = checksum(&packet[..20]);
     put_word(&mut packet, 10, sum);
     packet[20..length].copy_from_slice(body);
-    if destination == ADDRESS {
+    if destination == local_address() && destination != [0; 4] {
         receive_ipv4(&packet[..length], rtl8139::mac()?)
     } else {
         ethernet(hardware, 0x0800, &packet[..length])
@@ -302,10 +322,15 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
     {
         return Err(INVALID);
     }
-    if address(&packet[16..20]) != ADDRESS {
+    let destination = address(&packet[16..20]);
+    let source = address(&packet[12..16]);
+    let body = &packet[header..length];
+    if packet[9] == 17 && body.len() >= 4 && word(body, 2) == 68 {
+        return dhcp::receive(source, destination, source_mac, body);
+    }
+    if destination != local_address() || local_address() == [0; 4] {
         return Ok(());
     }
-    let source = address(&packet[12..16]);
     if !unicast(source) {
         return Err(INVALID);
     }
@@ -356,7 +381,7 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
                 if inner_header >= 20
                     && quoted.len() >= inner_header + 8
                     && quoted[9] == 1
-                    && address(&quoted[12..16]) == ADDRESS
+                    && address(&quoted[12..16]) == local_address()
                     && address(&quoted[16..20]) == PENDING.target
                     && PENDING.active
                     && word(quoted, inner_header + 4) == PENDING.identifier
@@ -376,6 +401,7 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
 }
 
 pub fn poll() {
+    dhcp::tick();
     if rtl8139::mac().is_err() {
         return;
     }
@@ -401,12 +427,15 @@ pub fn poll() {
 }
 
 pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8; 6], i64> {
-    if destination == ADDRESS {
+    dhcp::ready()?;
+    if destination == local_address() {
         return rtl8139::mac();
     }
-    let local =
-        (0..4).all(|index| destination[index] & NETMASK[index] == ADDRESS[index] & NETMASK[index]);
-    let target = if local { destination } else { GATEWAY };
+    let config = dhcp::config();
+    let local = (0..4).all(|index| {
+        destination[index] & config.netmask[index] == config.address[index] & config.netmask[index]
+    });
+    let target = if local { destination } else { config.gateway };
     if let Some(hardware) = neighbor(target) {
         return Ok(hardware);
     }
@@ -433,6 +462,7 @@ pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8
         if crate::process::cancelling() {
             return Err(minik_abi::CONNECTION_RESET);
         }
+        dhcp::ready()?;
         poll();
         if let Some(hardware) = neighbor(target) {
             return Ok(hardware);
@@ -449,6 +479,7 @@ pub async fn ping(
     timeout_ms: u64,
 ) -> Result<PingReply, i64> {
     rtl8139::mac()?;
+    let _network = dhcp::ping_guard()?;
     if !unicast(destination) || sequence > u16::MAX as u64 || !(1..=5000).contains(&timeout_ms) {
         return Err(INVALID);
     }
@@ -483,6 +514,7 @@ pub async fn ping(
                 return Err(minik_abi::CONNECTION_RESET);
             }
             poll();
+            dhcp::ready()?;
             unsafe {
                 if let Some(reply) = PENDING.reply {
                     return Ok(reply);

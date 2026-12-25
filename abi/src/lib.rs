@@ -53,6 +53,55 @@ pub const CPU_CURRENT: u64 = 68;
 pub const SOCKET_LISTEN: u64 = 96;
 pub const SOCKET_ACCEPT: u64 = 97;
 pub const SOCKET_LOCAL: u64 = 98;
+pub const NETWORK_CONFIG: u64 = 208;
+pub const NETWORK_LEASE: u64 = 209;
+pub const SOCKET_DIAGNOSTICS: u64 = 210;
+pub const NETWORK_STATIC: u64 = 0;
+pub const NETWORK_DHCP: u64 = 1;
+pub const NETWORK_RENEW: u64 = 2;
+pub const LEASE_STATIC: u64 = 0;
+pub const LEASE_BOUND: u64 = 1;
+pub const LEASE_EXPIRED: u64 = 2;
+pub const DHCP_NAK: i64 = -211;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct NetworkConfig {
+    pub mode: u64,
+    pub timeout_ms: u64,
+    pub address: [u8; 4],
+    pub netmask: [u8; 4],
+    pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct NetworkLease {
+    pub state: u64,
+    pub expires_ms: u64,
+    pub renew_ms: u64,
+    pub rebind_ms: u64,
+    pub server: [u8; 4],
+    pub reserved: [u8; 4],
+    pub error: i64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct SocketDiagnostic {
+    pub owner: u64,
+    pub handle: u64,
+    pub kind: u64,
+    pub local: SocketAddress,
+    pub peer: SocketAddress,
+    // 0 unconnected, 1 connecting, 2 connected, 3 listening, 4 closing, 5 error.
+    pub state: u64,
+    pub received_bytes: u64,
+    pub queued_datagrams: u64,
+    pub unacknowledged_bytes: u64,
+    pub error: i64,
+}
 
 pub const MAX_BACKLOG: usize = 8;
 pub const NO_SOCKETS: i64 = -100;

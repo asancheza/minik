@@ -17,6 +17,9 @@ fn main() -> i32 {
     os::println!("  ps                  show processes and parents");
     os::println!("  mem                 show pages and test a user allocation");
     os::println!("  ip                  show IPv4, MAC and packet counters");
+    os::println!("  ip dhcp|renew [MS]   explicit bounded DHCP (UID 0, no open sockets)");
+    os::println!("  ip static           restore static QEMU defaults (UID 0)");
+    os::println!("  ip sockets [--all]   own sockets; --all is UID 0 diagnostics");
     os::println!("  arp                 show the ARP neighbor cache");
     os::println!("  ping [HOST] [COUNT]  resolve a name and send ICMP echoes");
     os::println!("  nslookup NAME [DNS_IPV4 [PORT]]  resolve an IPv4 DNS record");
@@ -29,7 +32,7 @@ fn main() -> i32 {
     os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
     os::println!("  python /PATH.py     guest source script; imports search its directory, /tmp");
     os::println!("  Python imports      .py modules/packages; opt in to /data/lib via sys.path");
-    os::println!("  curl [-i] [-o PATH] URL  fetch HTTP/verified HTTPS (256 KiB body limit)");
+    os::println!("  curl [-i] [-f] [-o PATH] URL  fetch HTTP/verified HTTPS; --help for limits");
     os::println!("  browse [--dump] URL  text browser: arrows/Enter, back, PgUp/PgDn, q");
     os::println!("                       --dump or non-console stdio: text without interaction");
     os::println!("  explore [PATH|--processes]  ANSI file/process explorer; q exits");
