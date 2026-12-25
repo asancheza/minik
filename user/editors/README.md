@@ -1,5 +1,8 @@
 # Genuine Minik editor ports
 
+The separate [native Vim port](VIM-README.md) builds genuine upstream Vim
+9.1.0000 with its own minimal non-Unix platform and disposable-disk proof.
+
 These are the real upstream kilo and GNU nano editing implementations, not
 aliases for Minik's native `edit`. Both are disk-only static x86_64 executables.
 The embedded RAMFS, original eleven package assets and catalog are untouched.

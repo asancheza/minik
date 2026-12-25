@@ -1,0 +1,32 @@
+/* Minik is not Unix: only features provided by the native C runtime. */
+#define VIM_SIZEOF_INT 4
+#define VIM_SIZEOF_LONG 8
+#define SIZEOF_OFF_T 8
+#define UINT32_TYPEDEF uint32_t
+#define HAVE_STDINT_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_STRINGS_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_FCNTL_H 1
+#define HAVE_ERRNO_H 1
+#define HAVE_LOCALE_H 1
+#define HAVE_GETCWD 1
+#define HAVE_STRCSPN 1
+#define HAVE_STRPBRK 1
+#define HAVE_STRERROR 1
+#define HAVE_MEMSET 1
+#define HAVE_MEMMOVE 1
+#define HAVE_RENAME 1
+#define HAVE_QSORT 1
+#define HAVE_FSYNC 1
+#define HAVE_SETENV 1
+#define HAVE_GETENV 1
+#define HAVE_STRCASECMP 1
+#define HAVE_STRNCASECMP 1
+#define HAVE_ATTRIBUTE_UNUSED 1
+#define HAVE_ST_MODE 1
+#define FEAT_TINY 1
+#define MODIFIED_BY "Minik native port"
+#define NO_X11_INCLUDES 1
+#define USE_BUILTIN_TCAPS 1

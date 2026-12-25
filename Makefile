@@ -266,3 +266,4 @@ check-python: image
 	python3 tools/python-smoke.py
 
 include user/editors/editor.mk
+include user/editors/vim.mk
