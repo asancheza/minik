@@ -1,5 +1,78 @@
 # MinikWM native desktop v1
 
+## Application launcher and dock
+
+`/data/minikwm --desktop-profile apps` opens a native four-column application
+grid: Files, Settings, Browser, Video, Minesweeper, Tetris, Mail and Terminal.
+F1 or the Applications menu opens it; arrows select, Enter opens and Escape
+dismisses. The bottom dock has Applications plus real Files, Browser, Video,
+Settings and Terminal shortcuts, labels and focused/visible indicators.
+These open the actual frontend, not a store, installer or mock application.
+
+Models are created lazily, retained on close/reopen, and remember their window
+rectangles. Settings and Files have their own slots; the other clients share
+the third slot. Invisible games/video pause. In launcher mode red close hides
+the client; F10 quits the desktop and releases its single Display lease.
+An exited Terminal can be reopened as a new genuine shell. Without activating
+the launcher, legacy third-window close still exits the desktop.
+Mail requires a registered provider client ID and real consent; it never
+pretends to have an account. Initialization/resource failures remain visible.
+
+The advanced profile explicitly requests 2048 pages through the existing
+per-process API; normal launches retain 512 pages and 64KiB stacks. Large mail
+pages initialize in caller storage, not large stack temporaries. Cursor-only
+movement repaints the old/new cursor regions. The compositor splits spans at
+opaque window boundaries and avoids painting covered clients during drags.
+
+## Native Video window
+
+`/data/minikwm --desktop-profile video /data/earth.mpg` opens real bounded
+MPEG-1 video in the shared desktop. `--video-file PATH` selects the launcher's
+lazy Video source; `--loop` restarts natively at EOF, without injected host keys.
+Space/P pauses/resumes, R restarts, arrows seek and the progress bar seeks.
+Frames preserve aspect ratio and show known native duration; errors are visible.
+Distribute `apps/media/NOTICE` with the binary, for example as
+`/data/PL-MPEG-NOTICE`. Audio is unsupported in this frontend revision.
+The separately tested browser DOM/media bridge is not a shipping-browser claim.
+
+Playing frames update only the picture and periodic controls, not all window
+decorations. Per-cycle diagnostics separate decode, scale/span submission,
+composition, presentation and input-poll intervals. CPU framebuffer upload can
+still limit large video/drag responsiveness; this is not a 60FPS or physical-GPU
+claim, and increasing RAM is not a substitute for measuring that cost.
+
+`tools/desktop-launcher.py` verifies native grid/dock input, every frontend,
+actual file copy/Settings persistence/HTTP/video pixels/gameplay/shell,
+state retention, terminal restart and exact reclamation, then creates a new
+stopped image with `/data/desktop-startup`. Run it on private disks with
+`--cpus 2` and `--cpus 4`; a startup-aware init is required to auto-run that file.
+
+## Native game widgets
+
+`minik_apps::graphical_games::{MinesWidget,TetrisWidget}` provide allocation-free
+graphical clients for the existing game rules. Minesweeper shares its exact
+9x9, ten-mine, safe-first-reveal, flag and bounded flood-fill model with the
+`mines` terminal command; Tetris reuses the existing collision/rotation/line-clear
+model without changing the CLI command. Art is original geometric tiles and
+blocks, with no proprietary assets or music.
+
+The desktop host supplies `Painter::fill(Rect,color)` and
+`Painter::text(x,y,text,color,size)` with clipping and the native fonts.
+Construct with `new(monotonic_ms)`, call `tick(now_ms)` for timed updates,
+`key(GameKey,now_ms)` for keyboard actions, and
+`pointer(content_rect,x,y,pressed_buttons,now_ms)` for actual PS/2 press edges.
+Coordinates are logical absolute screen coordinates. The host owns the
+exclusive display lease, focus, minimize/close and repaint lifecycle.
+Widgets own no display or OS resource and retain no draw-command arrays.
+
+Mines uses left click/Enter to reveal, right click/F to flag, and arrows to
+select. Tetris uses arrows to move/rotate/soft-drop and Space to hard-drop.
+Both provide clickable Restart/Pause and R/P keys. Mines time starts on the
+first unflagged reveal, freezes during pause and at win/loss, and resets on
+restart. Tetris gravity accelerates as lines accumulate, uses bounded catch-up,
+and does not burst after pause. Small client areas explicitly request a larger
+window instead of drawing an unplayable clipped board.
+
 MinikWM is an opt-in, disk-only static Rust ELF using the native Minik ABI,
 not Linux, X11, a browser or an embedded RAMFS program. The kernel obtains the
 actual framebuffer from Limine. User space paints CPU-rendered RGB scanline
@@ -8,20 +81,18 @@ Click focuses/raises a window; hold the left mouse button on its title bar
 to drag it. Tab cycles focus, physical arrow keys move the focused window
 by 12 pixels outside fullscreen, and physical Escape exits to the **serial** shell.
 
-The system and `/data` windows are **startup snapshots**, not live monitors
-or an interactive file manager. Six filenames are shown, with a seventh
-`(MORE ENTRIES)` line when applicable. Directory labels have a leading slash.
-Case is preserved, long labels end in `...`, and unsupported/control characters
-appear as `?` in the grayscale ASCII font. Errors reading the directory
-or system information abort visibly; there is no invented file listing.
-The third window documents the actual controls.
+The bounded shared window pool contains real Settings and Files clients plus
+one Welcome/Terminal/Browser/Mail/game client. App identities, focus, dragging,
+minimize, restore and fullscreen share `wm::Desktop`; these are not screenshot
+windows. Files and Settings work in browser/terminal/game sessions too.
+F6 cycles focus and F10 closes the desktop in every mode.
 
 The optional `term` mode below adds a genuine graphical shell and native nano.
 There is **no POSIX PTY, GUI application protocol,
-GPU acceleration, USB input, Unicode font, clipboard,
+USB input, Unicode font, system-wide clipboard,
 arbitrary live terminal resizing or display-mode switching**. No signed package artifacts or
 publisher keys are modified, and this executable is not in the existing signed
-package catalog. File snapshots require mounted `/data`; the initial desktop
+package catalog. Files and saved preferences require mounted `/data`; the initial desktop
 requires an actual mode of at least 1024x768 and at most 16384 in either dimension.
 An unsupported mode reports its real dimensions and fails, rather than inventing
 or silently clipping the physical display. The last framebuffer remains visible
@@ -29,7 +100,7 @@ after exit/fault: the original console is serial, not a framebuffer console.
 
 ## Native visual redesign
 
-The desktop now uses an actual NASA Apollo 8 photographic wallpaper, rounded
+The desktop now uses an original native gradient background, rounded
 charcoal windows, layered software shadows, a restrained read-only top bar,
 original geometric dock icons and real grayscale fonts. UI labels use
 proportional Inter 16px; terminal cells use DejaVu Sans Mono 16px at 10x20
@@ -38,21 +109,24 @@ memory. These are independently rasterized font outlines, not scaled 5x7
 diagnostic glyphs. Assets, copyright, licenses, source hashes and the offline
 converter are documented in [the native asset notice](../apps/assets/NOTICE.md).
 
-The red control closes the whole desktop for the third window (including
-native shell cleanup); on snapshot windows it hides the snapshot. Yellow
+Outside launcher mode, the red control closes the whole desktop for the third window (including
+native shell cleanup); on Settings/Files it hides that client. Yellow
 minimizes a window; its dock icon restores and focuses it. Green maximizes to
 the desktop work area and restores the previous rectangle. F11 independently
 toggles the focused window to the **full display**, hiding the menu/dock,
 then restores the prior rectangle. This is not a display-mode change.
 Title dragging remains real PS/2 input. The terminal stays an actual 80x24
 grid in larger/maximized windows: there is no claimed dynamic terminal resize.
-The dock never launches fake apps. The menu bar is informational, not fake menus.
+The dock never launches fake apps. Applications is functional; other application
+menus, widgets and Trash are not implemented in this revision.
 
 At 1280x800 the terminal starts at (144,124), size 832x548; its first cell is at
 (160,172). Browser chrome starts at (100,96), size 1080x600. Titles are 40px.
-The integrated browser uses the own DOM/CSS/JS engine below in a light client.
-Page text uses the grayscale atlas and the same quantized metrics for layout
-and paint; URL entry and diagnostic chrome retain 6px advance/7px ink.
+This layer preserves the own native HTTP(S)/HTML/CSS/bounded-JavaScript engine.
+Browser chrome uses Inter and a rounded editable URL bar with working Back and
+Reload buttons; page text remains measured monospace. The page rectangle stays
+at title +76, with height `window.h-154`, for layout, painting and click testing.
+It is not Chromium, WebKit or Firefox and does not claim their standards coverage.
 
 `Row::rect` and `Row::small_text` retain their callable contracts.
 `Row::sized_text(x,y,text,color,size)` uses shared
@@ -63,10 +137,11 @@ with `ui_advance(byte)` reporting the actual advance. Printable ASCII only;
 other bytes become `?`. Browser layout must use the same measured size as paint.
 
 Optional `/data/minikwm --wallpaper /data/photo.mwp` loads a real bounded
-320x200-or-smaller RGB565 file from the native filesystem; `term` or `browser`
+RGB565 file from the native filesystem; legacy MWP1 photos and row-RLE MWP2
+artwork are supported. `term` or `browser`
 may accompany it. Missing paths, wrong formats, oversized or truncated files
-fail visibly. The default photograph is embedded; there is no disk dependency
-or silent placeholder fallback. Font/photo assets are deliberately bounded to
+fail visibly. The default gradient needs no disk asset; explicit missing/invalid assets do
+not silently fall back. Font/image assets are deliberately bounded to
 preserve the existing 512-owned-page budget **including TLS BSS and browser
 allocations**. No kernel/ABI/quota change is needed. Software composition is
 not GPU acceleration, true blur, or a guaranteed 60FPS compositor.
@@ -97,7 +172,8 @@ oversize errors, with full recovery after each.
 owned frames through syscall 193**; only the latter measures the WM's quota.
 `tools/wm-budget.py` launches the WM on a private background job and queries
 its exact PID through native `top`, comparing ready/home/link stages with the
-same actual HTTP or TLS workload. At base `2b1947b` the browser owns 351 pages;
+same actual HTTP or TLS workload. The following numbers are historical, not
+the combined-client budget: at base `2b1947b` the browser owns 351 pages;
 the visual redesign owns 409, a **58-page increment**, leaving 103/512.
 The terminal owns 301 pages. Atlas storage totals 96,045 bytes; embedded photo
 storage is 128,008 bytes. A maximal disk override adds 32 owned pages.
@@ -352,7 +428,101 @@ also pass on 2 and 4 CPUs. Artifacts:
 `build/gpu/span-validation-4/native-fgtyeva7`.
 No source disk, existing UTM guest or global host setting was changed.
 
-## Isolated build and native proof
+## Functional Files and Settings
+
+Launch `/data/minikwm files` or `/data/minikwm settings` to focus that client.
+Files lists actual directory entries in bounded 12-entry pages, with type and
+native size, keyboard selection and clickable locations. `/` starts absolute
+path entry; Enter opens the selected directory or a read-only first-1024-byte
+ASCII preview; Backspace goes to the parent; PageUp/PageDown change listing pages.
+Control/binary preview bytes are visibly replaced, not interpreted.
+
+C/Ctrl-C copies the selected path into the app clipboard; X/Ctrl-X selects a
+move. V/Ctrl-V requests an absolute destination, then Enter performs the native
+operation. Copy streams in 4096-byte chunks and rejects an existing destination;
+directory copy is explicitly unsupported. Move uses same-filesystem native
+rename, rejects an already existing destination before calling it, and has no
+concurrent-writer exclusion guarantee. Delete requests permanent removal;
+Enter confirms and Escape cancels. Errors remain visible; a failed copy may
+leave a partial **new** destination. Copy/move/delete flush the native storage.
+There is no Trash, recursive delete or transactional file operation claim.
+
+Settings has a searchable original sidebar, selected General category and
+rounded grouped cards. General/Displays/Network/Storage show actual native mode,
+memory, mounted/read-only filesystem state and available Ethernet IPv4 state.
+Wi-Fi has no native scanning/connection driver; Bluetooth, cloud accounts and
+update service are explicitly unsupported, not fake enabled toggles.
+Enter refreshes actual state. Appearance changes light/dark client surfaces,
+accent color and the visible desktop status bar. Those real preferences persist
+in the validated 8-byte `/data/desktop.prefs` record, with native flush. Saves are
+in-place, not power-failure transactions; a failure restores the previous UI
+and reports the error.
+
+## Physical HiDPI and optional GPU
+
+`--scale 2` means real logical1280x800/physical2560x1600 rendering, not a viewer
+zoom. Text uses newly rasterized Inter32 and monospace16/24/32/48/64 outlines,
+not stretched lower-resolution font bitmaps. Layout and input stay logical;
+physical mouse subpixel remainders survive between events. CPU scanline uploads
+are at most960pixels. The bounded `Content` arena is process-owned rather than
+returned by value, preserving the existing64KiB stack.
+
+Install `apps/assets/mono-large.bin` at `/data/mono-large.bin` and
+`apps/assets/inter-gray-32.bin` at `/data/inter-gray-32.bin`, and optionally
+`apps/assets/dusk-2560.mwp` at `/data/dusk.mwp` on a **private stopped** data disk.
+The latter is original procedural landscape artwork, not a photograph upgrade.
+Its row-indexed RGB565 runs decode one scanline at a time. The old NASA photo
+remains an independently credited optional MWP1 override, not the default.
+
+```sh
+/data/minikwm --scale 2 --desktop-profile --wallpaper /data/dusk.mwp settings
+/data/minikwm --gpu --scale 2 --desktop-profile --wallpaper /data/dusk.mwp files
+```
+
+The explicit `--desktop-profile` asks the existing per-process VM-limit API for
+2048pages before loading optional disk font/image resources; default launches
+retain512pages. No global/kernel quota or stack limit changes. Font resources
+are230850 and76000bytes; the2560x1600 compressed landscape is85836bytes. These disk-only
+assets remain below both legacy2MiB file and1MiB signed-artifact limits; they are
+not added to the signed package catalog. MWP2 accepts at most2560x1600 and1MiB,
+validates exact row lengths/offsets/runs/trailing data, and never allocates a
+full-screen image. No MinikFSv5 requirement is introduced.
+
+CPU mode requires an actual sufficiently large Limine framebuffer. A private
+Limine entry can request `resolution: 2560x1600x32`; the CPU proof uses standard
+VGA with explicit32MiB VRAM, not VirtIO's8MiB legacy VBE limit. An insufficient
+physical mode fails clearly rather than scaling a1280x800 capture.
+
+`--gpu` uses the separately verified root/non-jail Display-borrowing VirGL API.
+`--gpu-mode WIDTHxHEIGHT` selects a real GPU scanout independently of the CPU
+framebuffer; scale2 defaults to2560x1600. This modern frontend rasterizes the
+desktop on CPU, uploads opaque BGRA8 rows into one texture, and presents one
+real fenced GPU quad. It does **not** claim independent per-window GPU layers,
+GPU text rendering, a hardware Mac GPU proof or60FPS. GPU initialization failures
+are logged and fallback uses the **original actual** CPU mode; a too-small
+fallback cannot satisfy scale2. Closing the GPU restores the original CPU
+scanout. Native menu/window/cursor resource readback checks the rendered output.
+
+Focused private proof commands:
+
+```sh
+python3 tools/desktop-apps.py --iso PRIVATE-HIDPI.iso \
+  --binary target/x86_64-unknown-none/release/minikwm \
+  --evidence build/desktop-evidence --scale 2 --cpus 2
+python3 tools/desktop-gpu.py --iso PRIVATE-GPU.iso \
+  --binary target/x86_64-unknown-none/release/minikwm \
+  --evidence build/desktop-gpu-evidence --cpus 2
+```
+
+Repeat with4CPUs at128MiB. Files/Settings proof verifies actual operations,
+delete cancellation, original file retention, saved preferences reloaded after
+a private reboot, exact physical32px Inter glyph coverage pixels and free-page
+baseline restoration. GPU proof uses real native readback and PS/2 input;
+active QEMU GL does not provide a CPU screendump, so it does not fake a GPU
+screenshot. The post-close CPU screenshot is real. Historical pre-client
+snapshot/polish harnesses below are not evidence for these new app interfaces.
+
+## Isolated build and historical native proof
 
 Use the existing ARM-native `minik-storage-dev` image. From this checkout only:
 

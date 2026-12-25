@@ -10,6 +10,8 @@ fn main() {
         "-std=c11",
         "-O2",
         "-fno-strict-aliasing",
+        "-ffunction-sections",
+        "-fdata-sections",
         "-Wall",
         "-Wextra",
         "-c",

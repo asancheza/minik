@@ -8,3 +8,4 @@ minik-json = { path = "../packages/json" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 minik-user = { path = "../user" }
+minik-mail = { path = "../packages/mail", features = ["native"] }

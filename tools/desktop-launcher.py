@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Real native application grid/dock, retained clients and shell on a stopped private pair."""
+import argparse
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+from smoke import Minik, ROOT, contains, free_pages
+from minikwm import Monitor, mouse, move, screenshot, pixel, send
+
+browser = runpy.run_path(str(ROOT / "tools/graphical-browser.py"))
+Fixture, key, text = (browser[name] for name in ("Fixture", "key", "text"))
+provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
+upgrade = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))["upgrade"]
+APPS = ("Files", "Settings", "Browser", "Video", "Minesweeper", "Tetris", "Mail", "Terminal")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso", type=Path, required=True)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--clip", type=Path, required=True)
+    parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
+    args = parser.parse_args()
+    args.evidence.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="launcher-", dir=args.evidence)).resolve()
+    blank, disk = root / "blank.img", root / "desktop-launcher.img"
+    provision(blank)
+    guest = Minik(iso=args.iso, disk=blank, network=False, cpus=args.cpus)
+    try:
+        guest.until("minik> ")
+        guest.halt()
+    finally:
+        guest.close()
+    binary = root / "minikwm"
+    subprocess.run(["x86_64-linux-gnu-objcopy", "--strip-all", args.binary, binary], check=True)
+    note = root / "note.txt"
+    note.write_text("Native launcher file-manager fixture.\n")
+    launch = "/data/minikwm --desktop-profile --loop --video-file /data/earth-fast.mpg --media-credit NASA-12x apps"
+    startup = root / "desktop-startup"
+    startup.write_text(launch + "\n")
+    upgrade(blank, disk, version=4, additions=[
+        f"/data/minikwm={binary}", f"/data/earth-fast.mpg={args.clip.resolve()}",
+        f"/data/work/note.txt={note}",
+        f"/data/mono-large.bin={ROOT/'apps/assets/mono-large.bin'}",
+        f"/data/inter-gray-32.bin={ROOT/'apps/assets/inter-gray-32.bin'}",
+        f"/data/PL-MPEG-NOTICE={ROOT/'apps/media/NOTICE'}",
+        f"/data/INTER-LICENSE={ROOT/'apps/assets/INTER-LICENSE'}",
+        f"/data/DEJAVU-LICENSE={ROOT/'apps/assets/DEJAVU-LICENSE'}",
+    ])
+    server = Fixture()
+    guest = Minik(iso=args.iso, disk=disk, cpus=args.cpus, qmp=root / "qmp.sock")
+    qmp = None
+    try:
+        guest.until("minik> ")
+        baseline = free_pages(guest.command("mem"))
+        qmp = Monitor(root / "qmp.sock")
+        send(guest, launch + " --trace")
+        guest.until("(ESC exits)", timeout=120)
+        grid = screenshot(qmp, root / "00-application-grid.ppm")
+        assert grid[:2] == (1280, 800)
+        assert pixel(grid, 340, 300) == (60, 82, 96), pixel(grid, 340, 300)
+        position = [640, 400]
+        opened = []
+
+        def point(x, y):
+            move(qmp, x - position[0], y - position[1])
+            position[:] = [x, y]
+
+        def click():
+            mouse(qmp, button=True)
+            mouse(qmp, button=False)
+
+        def open_grid(index, existing=False, initial=False):
+            if not initial:
+                key(qmp, "f1")
+                guest.until("applications: menu=true", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+            key(qmp, "home")
+            for _ in range(index):
+                key(qmp, "right")
+            key(qmp, "ret")
+            guest.until(f"applications: opened {APPS[index]} existing={str(existing).lower()}", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            opened.append(APPS[index])
+            return screenshot(qmp, root / f"{len(opened):02}-{APPS[index].lower()}.ppm")
+
+        open_grid(0, existing=True, initial=True)
+        key(qmp, "slash")
+        text(qmp, "/data/work")
+        key(qmp, "ret")
+        guest.until("minikwm: repaint complete", timeout=120)
+        key(qmp, "c")
+        key(qmp, "v")
+        text(qmp, "/data/work/copied.txt")
+        key(qmp, "ret")
+        guest.until("Operation saved.", timeout=120)
+        open_grid(1, existing=True)
+        point(70, 238)
+        click()
+        point(370, 308)
+        click()
+        guest.until("Preferences saved and flushed", timeout=120)
+        guest.until("minikwm: repaint complete", timeout=120)
+        open_grid(2)
+        text(qmp, f"http://10.0.2.2:{server.port}/start")
+        key(qmp, "ret")
+        guest.until("browser: state HTTP=200", timeout=120)
+        guest.until("minikwm: repaint complete", timeout=120)
+        screenshot(qmp, root / "browser-real-http.ppm")
+        open_grid(3)
+        key(qmp, "p")
+        paused = guest.until("video: state=Paused", timeout=120)
+        paused += guest.until("minikwm: repaint complete", timeout=120)
+        samples = re.findall(r"at=(\d+),(\d+) rgb=(\d+),(\d+),(\d+)", paused)[-3:]
+        assert len(samples) == 3, paused
+        image = screenshot(qmp, root / "video-real-frame.ppm")
+        for sample in samples:
+            x, y, r, g, b = map(int, sample)
+            assert pixel(image, x, y) == (r, g, b), (x, y, pixel(image, x, y), (r, g, b))
+        open_grid(4)
+        key(qmp, "ret")
+        revealed = guest.until("game=mines safe=", timeout=120) + guest.until("\n", timeout=120)
+        assert int(re.search(r"safe=(\d+)", revealed)[1]) > 0, revealed
+        screenshot(qmp, root / "mines-revealed.ppm")
+        open_grid(5)
+        key(qmp, "spc")
+        for _ in range(4):
+            dropped = guest.until("game=tetris ", timeout=120) + guest.until("\n", timeout=120)
+            if int(re.search(r"score=(\d+)", dropped)[1]) > 0:
+                break
+        else:
+            raise AssertionError(dropped)
+        screenshot(qmp, root / "tetris-hard-drop.ppm")
+        open_grid(6)
+        key(qmp, "c")
+        guest.until("minikwm: repaint complete", timeout=120)
+        screenshot(qmp, root / "mail-unsent-compose.ppm")
+        key(qmp, "esc")
+        open_grid(7)
+        for value in "echo launcher-shell-ok":
+            key(qmp, "spc" if value == " " else "minus" if value == "-" else value)
+        key(qmp, "ret")
+        guest.until("\nlauncher-shell-ok\r", timeout=120)
+        screenshot(qmp, root / "terminal-real-shell.ppm")
+        for value in "exit":
+            key(qmp, value)
+        key(qmp, "ret")
+        guest.until("terminal: shell exited status=0", timeout=120)
+        # Actual dock reopens an exited terminal as a new shell, rather than a decorative window.
+        point(824, 708)
+        click()
+        guest.until("applications: opened Terminal existing=false", timeout=120)
+        guest.until("minikwm: repaint complete", timeout=120)
+        # Other clients retain their real models and browser history.
+        open_grid(2, existing=True)
+        assert server.requests == ["/start","/dir/home"], server.requests
+        for index,name in enumerate(("Files","Browser","Video","Settings","Terminal"),start=1):
+            point(444+index*76,708)
+            click()
+            guest.until(f"applications: opened {name} existing=true",timeout=120)
+            guest.until("minikwm: repaint complete",timeout=120)
+            screenshot(qmp,root/f"dock-{name.lower()}.ppm")
+        point(444,708)
+        guest.until("minikwm: cursor=444,708",timeout=120)
+        click()
+        guest.until("applications: menu=true",timeout=120)
+        guest.until("minikwm: repaint complete",timeout=120)
+        apps_grid=screenshot(qmp,root/"dock-applications-grid.ppm")
+        assert pixel(apps_grid,646,300)==(60,82,96),pixel(apps_grid,646,300)
+        point(557,444)
+        click()
+        guest.until("applications: opened Tetris existing=true",timeout=120)
+        guest.until("minikwm: repaint complete",timeout=120)
+        open_grid(4, existing=True)
+        point(120, 116)
+        click()
+        guest.until("applications: closed Minesweeper (state retained)", timeout=120)
+        open_grid(4, existing=True)
+        screenshot(qmp, root / "mines-close-reopen.ppm")
+        key(qmp, "f10")
+        stopped = guest.until("minik> ", timeout=120)
+        contains(stopped, "display: released")
+        contains(guest.command("cat /data/work/copied.txt"), note.read_text().strip())
+        contains(guest.command("cat /data/desktop.prefs"), "MDP1")
+        assert free_pages(guest.command("mem")) == baseline
+        guest.halt()
+        boot_disk=root/"desktop-launcher-boot.img"
+        upgrade(disk,boot_disk,version=4,additions=[f"/data/desktop-startup={startup}"])
+        result = {"cpus": args.cpus, "physical": [1280, 800], "opened": opened,
+            "grid": "real native 4x2 icon grid and keyboard navigation",
+            "dock": "Applications, Files, Browser, Video, Settings, Terminal; real terminal restart",
+            "functional": "native file copy, persisted Settings, own-engine HTTP, real MPEG RGB pixels, Mines reveal, Tetris hard-drop, unsent Mail, real shell",
+            "lifecycle": "single Display lease; model retention, close/reopen and exact free-page reclamation",
+            "audio": "unsupported; NASA fixture has no audio",
+            "launch": launch, "startup": "/data/desktop-startup", "stopped_disk": str(boot_disk),
+            "iso": str(args.iso.resolve()), "binary_bytes": binary.stat().st_size}
+        (root / "proof.json").write_text(json.dumps(result, indent=2) + "\n")
+        print(f"PASS native launcher {result}\nEvidence: {root}")
+    finally:
+        if qmp:
+            qmp.socket.close()
+        (root / "guest.log").write_bytes(guest.transcript)
+        guest.close()
+        server.close()
+
+
+if __name__ == "__main__":
+    main()

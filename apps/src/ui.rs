@@ -2,7 +2,11 @@
 // Two coverage pixels per byte, high nibble first; Inter prefixes 95 advance bytes.
 pub const FONT: &[u8] = include_bytes!("../assets/mono-gray.bin");
 pub const INTER: &[u8] = include_bytes!("../assets/inter-gray.bin");
-pub const WALLPAPER: &[u8] = include_bytes!("../assets/earthrise.mwp");
+#[cfg(test)]
+pub const INTER2: &[u8] = include_bytes!("../assets/inter-gray-32.bin");
+pub const WALLPAPER: &[u8] = include_bytes!("../assets/dusk-2560.mwp");
+#[cfg(test)]
+pub const PHOTO: &[u8] = include_bytes!("../assets/earthrise.mwp");
 pub const TITLE: i32 = 40;
 pub const DOCK: i32 = 88;
 
@@ -36,6 +40,9 @@ pub fn font_offset(size: u16) -> usize {
 pub fn coverage(byte: u8, size: u16, x: usize, y: usize) -> u8 {
     let width = text_advance(size) as usize;
     let height = text_height(size) as usize;
+    if x >= width || y >= height {
+        return 0;
+    }
     let byte = if (32..127).contains(&byte) {
         byte
     } else {
@@ -66,6 +73,41 @@ pub fn ui_coverage(byte: u8, x: usize, y: usize) -> u8 {
     };
     unpack(&INTER[95..], (byte - 32) as usize * 400 + y * 20 + x)
 }
+pub fn ui_scaled_coverage(byte: u8, scale: i32, atlas: &[u8], x: usize, y: usize) -> u8 {
+    if scale == 1 {
+        return ui_coverage(byte, x, y);
+    }
+    let byte = if (32..127).contains(&byte) {
+        byte
+    } else {
+        b'?'
+    };
+    unpack(atlas, (byte - 32) as usize * 1600 + y * 40 + x)
+}
+pub const LARGE_FONT_BYTES: usize = 230850;
+pub fn scaled_coverage(byte: u8, size: u16, scale: i32, large: &[u8], x: usize, y: usize) -> u8 {
+    let physical = font_size(size) * scale as u16;
+    if physical <= 32 {
+        return coverage(byte, physical, x, y);
+    }
+    let (width, height, offset) = if physical == 48 {
+        (29, 60, 0)
+    } else {
+        (39, 80, 165300)
+    };
+    if x >= width || y >= height {
+        return 0;
+    }
+    let byte = if (32..127).contains(&byte) {
+        byte
+    } else {
+        b'?'
+    };
+    unpack(
+        large,
+        offset + (byte - 32) as usize * width * height + y * width + x,
+    )
+}
 pub fn blend(background: u32, foreground: u32, alpha: u8) -> u32 {
     let a = u32::from(alpha);
     let channel = |shift: u32| -> u32 {
@@ -75,6 +117,9 @@ pub fn blend(background: u32, foreground: u32, alpha: u8) -> u32 {
 }
 
 pub fn wallpaper_size(data: &[u8]) -> Option<(usize, usize)> {
+    if data.len() >= 8 && &data[..4] == b"MWP2" {
+        return compressed_size(data);
+    }
     if data.len() < 8 || &data[..4] != b"MWP1" {
         return None;
     }
@@ -84,6 +129,67 @@ pub fn wallpaper_size(data: &[u8]) -> Option<(usize, usize)> {
         return None;
     }
     Some((w, h))
+}
+fn offset(data: &[u8], y: usize) -> Option<usize> {
+    let bytes = data.get(8 + y * 4..12 + y * 4)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
+}
+fn compressed_size(data: &[u8]) -> Option<(usize, usize)> {
+    let w = u16::from_le_bytes([data[4], data[5]]) as usize;
+    let h = u16::from_le_bytes([data[6], data[7]]) as usize;
+    if w == 0
+        || h == 0
+        || w > 2560
+        || h > 1600
+        || data.len() > 1024 * 1024
+        || offset(data, 0)? != 8 + (h + 1) * 4
+        || offset(data, h)? != data.len()
+    {
+        return None;
+    }
+    for y in 0..h {
+        let row = data.get(offset(data, y)?..offset(data, y + 1)?)?;
+        if row.len() % 4 != 0 {
+            return None;
+        }
+        let mut pixels = 0;
+        for run in row.chunks_exact(4) {
+            let length = u16::from_le_bytes([run[0], run[1]]) as usize;
+            if length == 0 {
+                return None;
+            }
+            pixels += length;
+            if pixels > w {
+                return None;
+            }
+        }
+        if pixels != w {
+            return None;
+        }
+    }
+    Some((w, h))
+}
+/// Decode one validated resource scanline; no full-screen image allocation.
+pub fn wallpaper_row(data: &[u8], w: usize, y: usize, row: &mut [u16; 2560]) {
+    if &data[..4] == b"MWP2" {
+        let start = offset(data, y).expect("validated row");
+        let end = offset(data, y + 1).expect("validated row");
+        let mut x = 0;
+        for run in data[start..end].chunks_exact(4) {
+            let count = u16::from_le_bytes([run[0], run[1]]) as usize;
+            row[x..x + count].fill(u16::from_le_bytes([run[2], run[3]]));
+            x += count;
+        }
+    } else {
+        for (x, pixel) in row[..w].iter_mut().enumerate() {
+            let at = 8 + (y * w + x) * 2;
+            *pixel = u16::from_le_bytes([data[at], data[at + 1]]);
+        }
+    }
+}
+pub fn rgb565(v: u16) -> u32 {
+    let v = u32::from(v);
+    ((v >> 11) * 255 / 31) << 16 | (((v >> 5) & 63) * 255 / 63) << 8 | (v & 31) * 255 / 31
 }
 pub fn wallpaper_pixel(data: &[u8], w: usize, x: usize, y: usize) -> u32 {
     let at = 8 + (y * w + x) * 2;
@@ -110,12 +216,29 @@ mod tests {
     }
     #[test]
     fn wallpaper_rejects_truncation_dimensions_and_trailing_data() {
-        assert_eq!(wallpaper_size(WALLPAPER), Some((320, 200)));
-        assert_eq!(wallpaper_size(&WALLPAPER[..100]), None);
+        assert_eq!(wallpaper_size(PHOTO), Some((320, 200)));
+        assert_eq!(wallpaper_size(&PHOTO[..100]), None);
         assert_eq!(wallpaper_size(b"MWP1\0\0\0\0"), None);
         let mut small = b"MWP1\x01\0\x01\0\0\0".to_vec();
         assert_eq!(wallpaper_size(&small), Some((1, 1)));
         small.push(0);
         assert_eq!(wallpaper_size(&small), None);
+    }
+    #[test]
+    fn high_resolution_resource_is_exact_bounded_and_rejects_bad_runs() {
+        let image = include_bytes!("../assets/dusk-2560.mwp");
+        assert_eq!(wallpaper_size(image), Some((2560, 1600)));
+        assert!(image.len() <= 1024 * 1024);
+        let mut row = [0u16; 2560];
+        wallpaper_row(image, 2560, 799, &mut row);
+        assert_ne!(row[0], row[1800]);
+        assert_eq!(wallpaper_size(&image[..image.len() - 1]), None);
+        let mut bad = image.to_vec();
+        let at = offset(image, 0).unwrap();
+        bad[at] = 0;
+        bad[at + 1] = 0;
+        assert_eq!(wallpaper_size(&bad), None);
+        assert_eq!(INTER2.len(), 95 * 40 * 40 / 2);
+        assert!((0..1600).any(|n| ui_scaled_coverage(b'A', 2, INTER2, n % 40, n / 40) > 0));
     }
 }

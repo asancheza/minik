@@ -18,6 +18,15 @@ PS/2 URL/link navigation, back/reload and scrolling, reusing the original
 verified network/HTML code. Its bounded synchronous loading and unsupported
 web features are documented in the desktop guide. `term` remains the separate
 real-shell graphical terminal mode; this does not change the signed catalog.
+The shared native desktop now includes functional paged Files, real saved
+Settings, Minesweeper/Tetris clients and physical-scale2 rasterization. Optional
+VirGL presentation uploads the CPU-rasterized desktop as a real fenced GPU
+quad, with explicit original-mode CPU fallback; no hardware Mac acceleration
+is claimed. See the desktop guide for bounded disk resources and opt-in quota.
+`/data/minikwm --desktop-profile apps` opens the real application grid and
+bottom dock, including Video, Mail and a genuine shell. Models survive
+hide/reopen; F1 opens Applications and F10 closes the desktop. This is a
+launcher for existing native frontends, not an app store.
 
 Build using the existing toolchain:
 
@@ -69,8 +78,8 @@ an oversized file is rejected rather than silently truncated. File I/O is
 chunked below the 4096-byte syscall transfer bound. RAMFS has its own smaller
 backend capacity; `/data` is recommended for edited documents and tasks.
 
-Saves are **in place**, not atomic replacements: Minik currently has no rename,
-unlink or general transaction/journal API. A failed or interrupted write can
+Saves are **in place**, not atomic replacements: these editors do not use
+atomic rename or general transaction/journal APIs. A failed or interrupted write can
 leave a partially overwritten/truncated file. Back up important data first.
 The editor/task buffer stays modified on a reported save/flush failure, allowing
 retry or deliberate discard; it does not display a false successful save.

@@ -33,7 +33,18 @@ impl core::fmt::Display for Error {
 }
 fn arena<T: Copy>(count: usize, empty: T) -> Result<&'static mut [T], os::http::Error> {
     let bytes = core::mem::size_of::<T>() * count;
-    let pointer = os::allocate_pages(bytes.div_ceil(os::PAGE_SIZE))?.cast::<T>();
+    let pointer = os::allocate_pages(bytes.div_ceil(os::PAGE_SIZE))
+        .map_err(|error| {
+            os::eprintln!(
+                "browser: arena {} ({} bytes): {} ({})",
+                core::any::type_name::<T>(),
+                bytes,
+                os::error_message(error),
+                error
+            );
+            error
+        })?
+        .cast::<T>();
     // Initialize before forming references, including enum/Option discriminants.
     for i in 0..count {
         unsafe {
@@ -356,6 +367,17 @@ impl Browser {
         Ok(())
     }
     pub fn click(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        if y >= r.y + 48 && y < r.y + 72 {
+            if x >= r.x + 12 && x < r.x + 44 {
+                return !self.editing && self.key(0, b"b");
+            }
+            if x >= r.x + 50 && x < r.x + 82 {
+                return !self.editing && self.key(0, b"r");
+            }
+            if x >= r.x + 90 && x < r.x + r.w - 12 {
+                return self.key(0, &[12]);
+            }
+        }
         let page = Self::page_rect(r);
         if self.editing || !page.contains(x, y) {
             return false;
@@ -370,13 +392,36 @@ impl Browser {
         }
         false
     }
+    pub fn click_will_load(&self, x: i32, y: i32, r: Rect) -> bool {
+        if self.editing {
+            return false;
+        }
+        if y >= r.y + 48 && y < r.y + 72 {
+            return (x >= r.x + 12 && x < r.x + 44 && self.depth > 0)
+                || (x >= r.x + 50 && x < r.x + 82 && !self.current.bytes().is_empty());
+        }
+        let page = Self::page_rect(r);
+        page.contains(x, y)
+            && self
+                .engine
+                .hit(x - page.x, y - page.y + self.scroll)
+                .is_some_and(|id| self.engine.nodes[id as usize].href.len > 0)
+    }
     pub fn key(&mut self, code: u64, bytes: &[u8]) -> bool {
         if code & 128 != 0 {
+            return false;
+        }
+        if bytes.is_empty() && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151)) {
             return false;
         }
         let result = self.handle(code, bytes);
         self.report(result);
         true
+    }
+    pub fn address_edit(&self, bytes: &[u8]) -> bool {
+        self.editing
+            && self.address.bytes().len() < URL
+            && matches!(bytes, [8] | [127] | [32..=126])
     }
     fn handle(&mut self, code: u64, bytes: &[u8]) -> Result<(), Error> {
         if bytes == [12] {
@@ -510,27 +555,49 @@ impl Browser {
     pub fn draw(&self, row: &mut Row<'_>, r: Rect, active: bool) {
         let x = r.x + 12;
         let y = r.y + ui::TITLE + 8;
-        let columns = ((r.w - 60) / 6).max(1) as usize;
+        let columns = ((r.w - 132) / 8).max(1) as usize;
         let offset = self.address.bytes().len().saturating_sub(columns);
-        row.small_text(x, y, if self.editing { "URL> " } else { "URL: " }, 0x153448);
-        row.small_text(x + 30, y, &self.address.text()[offset..], 0x153448);
-        row.small_text(
-            x,
-            y + 14,
-            "CTRL-L URL  UP/DOWN LINKS  ENTER/CLICK  B BACK  R RELOAD  PGUP/DN",
-            0x153448,
+        row.rounded(Rect { x, y, w: 32, h: 24 }, 6, 0xd1dce5, 255);
+        row.text(x + 10, y + 1, "<", 0x153448);
+        row.rounded(
+            Rect {
+                x: x + 38,
+                y,
+                w: 32,
+                h: 24,
+            },
+            6,
+            0xd1dce5,
+            255,
         );
+        row.text(x + 47, y + 1, "R", 0x153448);
+        row.rounded(
+            Rect {
+                x: x + 78,
+                y,
+                w: r.w - 104,
+                h: 24,
+            },
+            10,
+            0xffffff,
+            255,
+        );
+        row.sized_text(x + 88, y + 4, &self.address.text()[offset..], 0x153448, 12);
         let page = Self::page_rect(r);
         row.rect(page, 0xffffff);
         if row.y >= page.y && row.y < page.y + page.h {
-            let left = row.x.max(page.x);
-            let right = (row.x + row.pixels.len() as i32).min(page.x + page.w);
+            let left = row.x.max(page.x * row.scale);
+            let right = (row.x + row.pixels.len() as i32).min((page.x + page.w) * row.scale);
             if left < right {
                 let begin = (left - row.x) as usize;
                 let end = (right - row.x) as usize;
                 let mut clipped = Row {
                     x: left,
                     y: row.y,
+                    physical_y: row.physical_y,
+                    scale: row.scale,
+                    large_font: row.large_font,
+                    inter2: row.inter2,
                     pixels: &mut row.pixels[begin..end],
                 };
                 for p in &self.engine.paints[..self.engine.paint_count] {

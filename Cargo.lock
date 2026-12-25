@@ -11,6 +11,7 @@ name = "minik-apps"
 version = "0.1.0"
 dependencies = [
  "minik-json",
+ "minik-mail",
  "minik-user",
 ]
 

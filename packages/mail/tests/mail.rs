@@ -1,6 +1,35 @@
 use minik_json::Token;
 use minik_mail::*;
 
+#[test]
+fn caller_storage_initializes_and_resets_large_mail_models() {
+    use std::fmt::Write;
+
+    let mut page = Box::<MessagePage>::new_uninit();
+    let value = MessagePage::init_in(&mut page);
+    value.items[0]
+        .subject
+        .write_str("previous subject")
+        .unwrap();
+    value.next.write_str("previous page").unwrap();
+    value.len = 1;
+    let value = MessagePage::init_in(&mut page);
+    assert_eq!(value.len, 0);
+    assert_eq!(value.next.as_str(), "");
+    assert!(value.items.iter().all(|item| item.id.as_str().is_empty()
+        && item.from.as_str().is_empty()
+        && item.subject.as_str().is_empty()
+        && item.snippet.as_str().is_empty()));
+
+    let mut message = Box::<Message>::new_uninit();
+    let value = Message::init_in(&mut message);
+    value.summary.subject.write_str("previous message").unwrap();
+    value.text.write_str("previous body").unwrap();
+    let value = Message::init_in(&mut message);
+    assert_eq!(value.summary.subject.as_str(), "");
+    assert_eq!(value.text.as_str(), "");
+}
+
 fn parse(bytes: &[u8], run: impl FnOnce(minik_json::Value<'_, '_>)) {
     let mut tokens = [Token::EMPTY; JSON_TOKENS];
     let doc = document(bytes, &mut tokens).unwrap();

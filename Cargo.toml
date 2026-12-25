@@ -10,3 +10,12 @@ panic = "abort"
 opt-level = 2
 codegen-units = 1
 debug = true
+
+[profile.release.package.minik-apps]
+opt-level = "s"
+
+[profile.release.package.minik-mail]
+opt-level = "s"
+
+[profile.release.package.minik-user]
+opt-level = "s"

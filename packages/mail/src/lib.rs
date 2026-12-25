@@ -113,6 +113,16 @@ impl<const N: usize> Default for Text<N> {
     }
 }
 impl<const N: usize> Text<N> {
+    pub fn init_in(storage: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        let pointer = storage.as_mut_ptr();
+        unsafe {
+            core::ptr::addr_of_mut!((*pointer).bytes)
+                .cast::<u8>()
+                .write_bytes(0, N);
+            core::ptr::addr_of_mut!((*pointer).len).write(0);
+            storage.assume_init_mut()
+        }
+    }
     pub fn new(text: &str) -> Result<Self> {
         let mut v = Self::default();
         v.write_str(text)?;
@@ -180,10 +190,41 @@ pub struct Message {
     pub summary: Summary,
     pub text: Text<BODY_BYTES>,
 }
+impl Message {
+    pub fn init_in(storage: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        let pointer = storage.as_mut_ptr();
+        unsafe {
+            core::ptr::addr_of_mut!((*pointer).summary).write(Summary::default());
+            Text::init_in(
+                &mut *core::ptr::addr_of_mut!((*pointer).text)
+                    .cast::<core::mem::MaybeUninit<Text<BODY_BYTES>>>(),
+            );
+            storage.assume_init_mut()
+        }
+    }
+}
 pub struct Page<T: Copy + Default, const N: usize = PAGE_SIZE> {
     pub items: [T; N],
     pub len: usize,
     pub next: Text<768>,
+}
+impl<T: Copy + Default, const N: usize> Page<T, N> {
+    /// Initialize fixed buffers in caller storage without a full-page stack temporary.
+    pub fn init_in(storage: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        let pointer = storage.as_mut_ptr();
+        unsafe {
+            let items = core::ptr::addr_of_mut!((*pointer).items).cast::<T>();
+            for index in 0..N {
+                items.add(index).write(T::default());
+            }
+            core::ptr::addr_of_mut!((*pointer).len).write(0);
+            Text::init_in(
+                &mut *core::ptr::addr_of_mut!((*pointer).next)
+                    .cast::<core::mem::MaybeUninit<Text<768>>>(),
+            );
+            storage.assume_init_mut()
+        }
+    }
 }
 impl<T: Copy + Default, const N: usize> Default for Page<T, N> {
     fn default() -> Self {
