@@ -1,0 +1,49 @@
+Native Minik ports and corresponding source
+
+These are static Minik executables, not Linux binaries. The original Minik
+libc, ABI headers, linker script, platform adaptations, build scripts and
+licenses are available at https://github.com/asancheza/minik .
+The complete tracked native-source snapshot, including the GNU nano archive
+and Minik adaptations, is also downloadable alongside these packages:
+https://alejandrosanchezacosta.com/minik/pkg/minik-native-source.tar.xz
+Source revision: 78c9d8fbf6f5b3ac9e19b3dd0bfb42f18cdaec77
+This source archive is for host-side reconstruction, not guest installation.
+
+c-wc / c-sort:
+  sbase commit 52f075d1fbaea818ae220cf90f800cde38d7fe44
+  Source and adaptations: user/c/upstream/sbase and user/c in the repository.
+  MIT; see the package LICENSE files and shared Minik license notice.
+
+jq 1.8.2:
+  Upstream archive SHA-256:
+  71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af
+  Oniguruma 6.9.10 archive SHA-256:
+  2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05
+  Exact upstream URLs, source verification, platform patches and build:
+  user/jq/sources.json, user/jq and tools/jq-build.py in the repository.
+  Includes decNumber and selected pinned musl math; retain all COPYING and
+  COPYRIGHT notices. The runtime is bounded, single-threaded and Minik-native.
+
+kilo 0.0.1:
+  Upstream commit 323d93b29bd89a2cb446de90c4ed4fea1764176e
+  Complete original source, BSD-2-Clause license, patch and native build:
+  user/editors/upstream/kilo.c, user/editors/upstream/KILO-LICENSE,
+  user/editors/patches and user/editors/editor.mk.
+
+nano package 9.4.0 / upstream GNU nano 9.4:
+  GNU GPL-3.0-or-later; see nano-LICENSE.txt.
+  Complete original source archive is available without charge at:
+  https://github.com/asancheza/minik/blob/main/user/editors/upstream/nano-9.4.tar.xz
+  SHA-256:
+  f3b688f50d7458cd6cfcea1200a8dad7405fe92da7036200eb7ecf42480c99be
+  The corresponding Minik patches, complete native platform/window code,
+  configuration, libc, headers and build scripts are in user/editors, user/c
+  and user/linker.ld in the same repository. Run make c-editors using the
+  documented cross-compilation environment; prepare.py verifies the archive
+  and applies the included patches without fuzz.
+  This is a reduced NANO_TINY ASCII build with literal search and a real ANSI
+  terminal backend, not full GNU nano/ncurses/POSIX functionality.
+
+No guest compiler, Rust std, Go runtime, dynamic loader or Linux libc is
+included. These programs require the updated kernel; large jq packages need
+writable MinikFSv4. Original eleven 0.1.0 application payloads are unchanged.

@@ -33,12 +33,21 @@ the three standard descriptors, not the package-manager lock.
 Decoded argv preserves quoted strings and empty arguments through `pkg run`;
 the original raw suffix is separately retained for existing GET_ARGS applications.
 
-The public 0.1.0 catalog contains `edit`, `calc`, `less`, `sysmon`, `httpd`,
+The original eleven 0.1.0 packages are `edit`, `calc`, `less`, `sysmon`, `httpd`,
 `json`, `notes`, `mdview`, `2048`, `tetris`, and `sudoku`. All are original
 MIT-licensed applications; the repository also distributes the applicable
 third-party notices. See [application controls and limitations](../apps/README.md).
-Payloads are 34,040-46,520 bytes after stripping separate distribution copies;
+Their payloads are 34,040-46,520 bytes after stripping separate distribution copies;
 debug originals remain in the build output.
+
+The expanded sixteen-entry signed catalog also includes genuine sbase `c-wc`
+and `c-sort`, upstream `jq 1.8.2` with Oniguruma/decNumber, BSD kilo 0.0.1 and
+reduced ASCII GNU nano 9.4 (package version 9.4.0). The original eleven payloads
+remain byte-identical. jq is 704,384 bytes and requires writable MinikFSv4;
+the existing 1 MiB aggregate TLS wire bound still applies. These are native
+static ports, not Linux binaries or a full POSIX/libc environment. See
+[corresponding source and licenses](pkg/NATIVE-SOURCES.txt) and the
+[native-port guide](guide.html#native-ports).
 
 ## Trust and bounds
 

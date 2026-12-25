@@ -14,8 +14,10 @@ spec.loader.exec_module(apps)
 
 
 def main():
+    names = ("edit", "calc", "less", "sysmon", "httpd", "json", "notes",
+             "mdview", "2048", "tetris", "sudoku")
     originals = {path: hashlib.sha256(path.read_bytes()).hexdigest()
-                 for path in (ROOT / "docs/pkg").glob("*-0.1.0.elf")}
+                 for path in (ROOT / "docs/pkg" / f"{name}-0.1.0.elf" for name in names)}
     assert len(originals) == 11
     with tempfile.TemporaryDirectory(prefix="terminal-published-", dir=ROOT / "build") as directory:
         root = Path(directory)

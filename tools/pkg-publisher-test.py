@@ -122,7 +122,7 @@ class Publisher(unittest.TestCase):
                 publisher.build(self.args("invalid"))
             self.assertFalse((self.root / "invalid").exists())
 
-    def test_existing_public_signature_and_all_original_payloads(self):
+    def test_existing_public_signature_and_all_payloads(self):
         repository = ROOT / "docs/pkg"
         public = self.root / "production-public.pem"
         publisher.run("openssl", "pkey", "-pubin", "-inform", "DER", "-in",
@@ -131,9 +131,14 @@ class Publisher(unittest.TestCase):
                       str(repository / "catalog.sig"), str(repository / "catalog.json"))
         catalog = json.loads((repository / "catalog.json").read_bytes())
         self.assertEqual(catalog["format"], 1)
-        self.assertEqual(len(catalog["packages"]), 11)
+        versions = {name: "0.1.0" for name in (
+            "edit", "calc", "less", "sysmon", "httpd", "json", "notes",
+            "mdview", "2048", "tetris", "sudoku", "c-wc", "c-sort")}
+        versions.update(jq="1.8.2", kilo="0.0.1", nano="9.4.0")
+        self.assertEqual(len(catalog["packages"]), 16)
+        self.assertEqual({package["name"]: package["version"]
+                          for package in catalog["packages"]}, versions)
         for package in catalog["packages"]:
-            self.assertEqual(package["version"], "0.1.0")
             data = (repository / package["path"]).read_bytes()
             self.assertEqual(package["size"], len(data))
             self.assertEqual(package["sha256"], hashlib.sha256(data).hexdigest())

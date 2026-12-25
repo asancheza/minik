@@ -121,6 +121,28 @@ IRQ-generation-triggered early poll: interrupts can arrive during ring-3
 execution rather than `HLT`. Both counters remain reported; a hardware IRQ
 count alone does not satisfy the wake/reschedule assertion.
 
+## Integrated IRQ/cache measurements
+
+`build/benchmark-integrated.json` records 18 cached/uncached configurations,
+seven samples each, on QEMU 7.2.22 with 128 MiB and 1/2/4 CPUs. Its source
+revision is `b92fe498a999c89d1a34aa2415d7bc78d5449920`, clean; the JSON includes
+both actual ISO hashes, raw samples, checksums and workload definitions.
+These integrated measurements supersede the earlier cache-only timings for
+performance claims about the combined kernel.
+The same [raw benchmark data](benchmark-integrated.json) is retained here.
+
+| CPUs | Hot cached median | Hot uncached median | Device reads per sample, cached/uncached |
+| --- | --- | --- | --- |
+| 1 | 3 ms | 5 ms | 0 / 16 |
+| 2 | 3 ms | 7 ms | 0 / 16 |
+| 4 | 4 ms | 6 ms | 0 / 16 |
+
+This is a verified 16 KiB-file batch with four complete read passes and an
+untimed warm pass, not syscall latency, physical-hardware throughput or CPU
+utilization. The 1 ms timer resolution and host scheduling limit precision.
+CPU benchmarks perform eight million iterations **per worker**, so different
+CPU counts have different total work and are not a fixed-work scaling result.
+
 ## Branch-only measurements
 
 Source `114e30c10e67e12b5d57613c69f37c0a0d29030e`, clean worktree,
