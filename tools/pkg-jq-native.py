@@ -35,8 +35,10 @@ def checks(server, root, key, iso, cpus):
     payload = (ROOT / "build/ports-jq/jq").read_bytes()
     assert 262144 < len(payload) <= 1048576
     entries = []
-    for name in ["jq", "fresh", "badelf"]:
+    for name in ["jq", "fresh", "badelf", "limit"]:
         data = b"x" + payload[1:] if name == "badelf" else payload
+        if name == "limit":
+            data = data.ljust(1048576, b"\0")
         path = f"{name}-1.0.0.elf"
         server.files[path] = data
         entries.append(dict(name=name, version="1.0.0", path=path, size=len(data),
@@ -83,6 +85,13 @@ def checks(server, root, key, iso, cpus):
         contains(guest.command("control stat /data/apps/badelf"), "not found")
         contains(guest.command("control stat /data/apps/.stage"), "not found")
         contains(guest.command("pkg install jq"), "installed jq 1.0.0")
+        pkg.rejected(guest, "pkg install limit", "TLS failed (-0x6800")
+        contains(guest.command("control stat /data/apps/limit"), "not found")
+        contains(guest.command("control stat /data/apps/.stage"), "not found")
+        contains(guest.command("control stat /data/apps/.txn"), "not found")
+        assert "limit" not in guest.command("pkg list")
+        contains(guest.command("pkg verify jq"), "jq 1.0.0 verified")
+        assert free_pages(guest.command("mem")) == baseline
         contains(guest.command("pkg run jq --version"), "jq-1.8.2\n")
         contains(guest.command("pkg run jq -nc --arg word 'a b' '$word'"), '"a b"\n')
         contains(guest.command("pkg run jq -nc --arg word '' '$word'"), '""\n')

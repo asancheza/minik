@@ -65,6 +65,12 @@ independent readback and a 64 KiB workspace; buffered HTTP and v3 retain
 256 KiB limits. The 2 MiB disk-file capacity, 512 process-frame quota and
 128 MiB guest budget remain unchanged. Native acceptance and disk-only
 installation remain pending coordinator permission to launch heavy guests.
+The independent TLS wire ceiling remains 1 MiB including requests, handshake
+and records: a nominal 1 MiB body necessarily exceeds it. A signed size within
+the catalog bound is not a promise that HTTPS transport will succeed.
+`tools/test-pkg-tls-budget.py` executes the actual portable MbedTLS bridge on
+the host: unchanged wire-budget/receive rejection, incremental SHA-256 known
+vector and the real jq digest. This is not a native TLS handshake/install proof.
 `tools/jq-build.py --profile` produces a separate instrumented upstream binary
 under `build/ports-jq/profile`; exit/abort report real native heap pages and
 live/peak rounded block payload bytes, not a Linux reference estimate.
@@ -80,3 +86,6 @@ install/run, quoted/empty arguments, offline health, corruption/truncation/ELF
 and permissions rejection, cleanup of a full-sized stage, published-intent
 preservation/reboot recovery, and oversized v3 rejection. It never uses the
 production publisher key or updates the public catalog.
+It also requires the exact-1-MiB HTTPS fixture to fail with the existing TLS
+budget error, remove its unpublished stage, preserve receipts/no intent,
+and return process pages to baseline.
