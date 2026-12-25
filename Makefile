@@ -89,6 +89,7 @@ check: image optional-apps
 	python3 tools/test-groups.py
 	python3 tools/smoke.py
 	python3 tools/network.py
+	python3 tools/dhcp.py
 	python3 tools/servers.py
 	python3 tools/python-smoke.py
 	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/commands.py
