@@ -79,9 +79,9 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
                     dx, dy = marked
                     if pixel(image, x + dx, y + dy) != color:
                         continue
-                    background = pixel(image, x + cell_width - 1, y + cell_height - 1)
                     valid = True
                     for col, char in enumerate(value):
+                        background = pixel(image, x + (col+1)*cell_width - 1, y + cell_height - 1)
                         for dy, row in enumerate(atlas[char]):
                             for dx, alpha in enumerate(row):
                                 expected = tuple((bg*(255-alpha)+fg*alpha+127)//255

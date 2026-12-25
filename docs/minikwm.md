@@ -50,8 +50,9 @@ The dock never launches fake apps. The menu bar is informational, not fake menus
 
 At 1280x800 the terminal starts at (144,124), size 832x548; its first cell is at
 (160,172). Browser chrome starts at (100,96), size 1080x600. Titles are 40px.
-This layer preserves the legacy ASCII HTTP browser; its client is light and
-its small text remains 6px advance/7px ink. It does not implement CSS/JS.
+The integrated browser uses the own DOM/CSS/JS engine below in a light client.
+Page text uses the grayscale atlas and the same quantized metrics for layout
+and paint; URL entry and diagnostic chrome retain 6px advance/7px ink.
 
 `Row::rect` and `Row::small_text` retain their callable contracts.
 `Row::sized_text(x,y,text,color,size)` uses shared
@@ -412,11 +413,12 @@ actual framebuffer; earlier runtime effects are retained, not rolled back.
 `fn(u16)->i32` font metrics. Paint records expose pixel bounds, color, string
 span, requested font size and interactive node. The adapter derives its viewport
 from `Rect` and clips both horizontal scanline and vertical viewport; scrolling
-and hit testing use the same document-pixel coordinates. This isolated layer's
-adapter scales the existing mono glyphs; integration with the UI atlas should
-replace the metric functions and text primitive together, not just change the
-font while retaining old wrapping. Call `Browser::viewport(Rect)` before first
-load and on size changes; title/client offsets remain the current WM's 28px.
+and hit testing use the same document-pixel coordinates. The integrated adapter
+uses `ui::text_advance`, `ui::text_height` and `Row::sized_text` together; page
+fonts are quantized monospace, not proportional Inter. `Browser::viewport(Rect)`
+is called before first load and whenever width or height changes, including
+maximize/restore and F11. The title is 40px; URL entry starts at window+48px,
+page content at window+76px, with 78px reserved below the viewport.
 
 Large desktop/grid initialization is kept in non-inlined helpers so its
 temporary stack storage is not reserved throughout nested HTTP/TLS calls on
