@@ -218,8 +218,9 @@ decoding or a verified GPU GUI.
 
 The focused guest test is `tools/startup.py --iso PRIVATE.iso --source
 STOPPED-v4.img --source-stopped --evidence PRIVATE-DIRECTORY`. It tests absent
-configuration, a quoted executable, oversized/malformed/multiline input and
-missing executables, with a real interactive recovery shell in every case.
+configuration, a quoted executable, oversized/malformed/multiline/non-UTF-8
+input, empty commands, relative paths and missing executables, with a real
+interactive recovery shell in every case.
 Two additional private 2-CPU/128-MiB boots automatically displayed the installed
 1280x800 Video desktop without a serial launch command. Actual CPU frames
 changed 672,597 and 674,709 RGB bytes over 0.7 seconds; relative PS/2 moved the
