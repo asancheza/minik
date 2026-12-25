@@ -48,7 +48,10 @@ def main():
     additions = [f"/data/minikwm={binary}", f"/data/work/note.txt={source}",
                  f"/data/mono-large.bin={ROOT / 'apps/assets/mono-large.bin'}",
                  f"/data/inter-gray-32.bin={ROOT / 'apps/assets/inter-gray-32.bin'}",
-                 f"/data/dusk.mwp={ROOT / 'apps/assets/dusk-2560.mwp'}"]
+                 f"/data/dusk.mwp={ROOT / 'apps/assets/dusk-2560.mwp'}",
+                 f"/data/INTER-LICENSE={ROOT / 'apps/assets/INTER-LICENSE'}",
+                 f"/data/DEJAVU-LICENSE={ROOT / 'apps/assets/DEJAVU-LICENSE'}",
+                 f"/data/UI-ASSETS-NOTICE={ROOT / 'apps/assets/NOTICE.md'}"]
     upgrade(blank, disk, version=4, additions=additions)
     # Standard VGA's explicit 32MiB VRAM, not VirtIO's fixed legacy 8MiB.
     original = subprocess.Popen

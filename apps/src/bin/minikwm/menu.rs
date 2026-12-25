@@ -9,6 +9,7 @@ pub enum Action {
     Fullscreen,
     Next,
     Desktop,
+    Widgets,
     Key(u16, &'static [u8]),
     Compose,
     ConfirmQuit,
@@ -86,6 +87,7 @@ impl Menu {
                 ("Zoom / restore window", Action::Zoom),
                 ("Fullscreen / restore", Action::Fullscreen),
                 ("Show desktop", Action::Desktop),
+                ("Show / hide widgets", Action::Widgets),
             ],
             Some(5) => &[
                 ("Minimize window", Action::Hide),

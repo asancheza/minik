@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real native application grid/dock, retained clients and shell on a stopped private pair."""
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -9,7 +10,7 @@ import subprocess
 import tempfile
 
 from smoke import Minik, ROOT, contains, free_pages
-from minikwm import Monitor, mouse, move, screenshot, pixel, send
+from minikwm import Monitor, mouse, move, screenshot, pixel as raw_pixel, send
 
 browser = runpy.run_path(str(ROOT / "tools/graphical-browser.py"))
 Fixture, key, text = (browser[name] for name in ("Fixture", "key", "text"))
@@ -26,7 +27,19 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
     parser.add_argument("--menus", action="store_true")
+    parser.add_argument("--widgets", action="store_true")
+    parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
+    def pixel(image, x, y):
+        return raw_pixel(image, x * args.scale, y * args.scale)
+    if args.scale == 2:
+        original = subprocess.Popen
+        def hidpi(command, **kwargs):
+            if command[0] == "qemu-system-x86_64":
+                command = command[:1] + ["-vga", "std", "-global", "VGA.vgamem_mb=32",
+                    "-global", "VGA.xres=2560", "-global", "VGA.yres=1600"] + command[1:]
+            return original(command, **kwargs)
+        subprocess.Popen = hidpi
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="launcher-", dir=args.evidence)).resolve()
     blank, disk = root / "blank.img", root / "desktop-launcher.img"
@@ -42,6 +55,8 @@ def main():
     note = root / "note.txt"
     note.write_text("Native launcher file-manager fixture.\n")
     launch = "/data/minikwm --desktop-profile --loop --video-file /data/earth-fast.mpg --media-credit NASA-12x apps"
+    if args.scale == 2:
+        launch += " --scale 2"
     startup = root / "desktop-startup"
     startup.write_text(launch + "\n")
     upgrade(blank, disk, version=4, additions=[
@@ -61,9 +76,9 @@ def main():
         baseline = free_pages(guest.command("mem"))
         qmp = Monitor(root / "qmp.sock")
         send(guest, launch + " --trace")
-        guest.until("(ESC exits)", timeout=120)
+        ready = guest.until("(ESC exits)", timeout=120)
         grid = screenshot(qmp, root / "00-application-grid.ppm")
-        assert grid[:2] == (1280, 800)
+        assert grid[:2] == (1280 * args.scale, 800 * args.scale)
         assert pixel(grid, 340, 300) == (60, 82, 96), pixel(grid, 340, 300)
         if args.menus:
             background = pixel(grid, 390, 726)
@@ -73,11 +88,31 @@ def main():
                                 for b, f in zip(border, (36, 38, 48)))
             assert pixel(grid, 404, 726) == translucent, pixel(grid, 404, 726)
             assert translucent != (36, 38, 48), "Dock must retain real background contribution"
+        if args.widgets:
+            match = re.search(r"widgets: utc=(\d+) date=(\d+)-(\d+)-(\d+) weekday=(\d+) time=(\d+):(\d+):(\d+) CPUs: (\d+)", ready)
+            assert match, ready
+            stamp, year, month, day, weekday, hour, minute, second, cpus = map(int, match.groups())
+            expected = datetime.fromtimestamp(stamp, timezone.utc)
+            assert (year, month, day, hour, minute, second) == (expected.year, expected.month, expected.day, expected.hour, expected.minute, expected.second)
+            assert weekday == (expected.weekday() + 1) % 7
+            assert cpus == args.cpus
+            first = (weekday + 7 - (day - 1) % 7) % 7
+            cell = first + day - 1
+            x = 1012 + 14 + cell % 7 * 30 + 24
+            y = 238 + cell // 7 * 22 + 9
+            assert pixel(grid, x, y) == (83, 125, 232), (x, y, pixel(grid, x, y))
+            key(qmp, "f1")
+            guest.until("applications: menu=false", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            screenshot(qmp, root / "desktop-real-widgets.ppm")
+            key(qmp, "f1")
+            guest.until("applications: menu=true", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
         position = [640, 400]
         opened = []
 
         def point(x, y):
-            move(qmp, x - position[0], y - position[1])
+            move(qmp, (x - position[0]) * args.scale, (y - position[1]) * args.scale)
             position[:] = [x, y]
 
         def click():
@@ -90,8 +125,10 @@ def main():
                 guest.until("applications: menu=true", timeout=120)
                 guest.until("minikwm: repaint complete", timeout=120)
             key(qmp, "home")
-            for _ in range(index):
+            for selected in range(1, index + 1):
                 key(qmp, "right")
+                guest.until(f"applications: menu=true selected={selected}", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
             key(qmp, "ret")
             guest.until(f"applications: opened {APPS[index]} existing={str(existing).lower()}", timeout=120)
             guest.until("minikwm: repaint complete", timeout=120)
@@ -102,14 +139,13 @@ def main():
             key(qmp, "f2")
             guest.until("menu: open=Some(0)", timeout=120)
             guest.until("minikwm: repaint complete", timeout=120)
-            for _ in range(group):
+            for selected in range(1, group + 1):
                 key(qmp, "right")
-            if group:
-                guest.until(f"menu: open=Some({group})", timeout=120)
+                guest.until(f"menu: open=Some({selected})", timeout=120)
                 guest.until("minikwm: repaint complete", timeout=120)
             for _ in range(item):
                 key(qmp, "down")
-            if item:
+                guest.until(f"menu: open=Some({group})", timeout=120)
                 guest.until("minikwm: repaint complete", timeout=120)
             key(qmp, "ret")
             guest.until("menu: open=None", timeout=120)
@@ -153,6 +189,17 @@ def main():
             assert pixel(selected, 1000, 254) == first_row
             key(qmp, "up")
             guest.until("minikwm: repaint complete", timeout=120)
+        if args.widgets:
+            menu_execute(4, 2)
+            menu_execute(4, 3)
+            hidden = screenshot(qmp, root / "desktop-widgets-hidden.ppm")
+            assert pixel(hidden, x, y) != (83, 125, 232), "hidden calendar must not paint"
+            assert any(pixel(hidden, hx, hy) == (195, 204, 225)
+                       for hy in range(11, 27) for hx in range(1040, 1240)), \
+                "UTC menu-bar clock must survive hiding cards"
+            menu_execute(4, 3)
+            shown = screenshot(qmp, root / "desktop-widgets-restored.ppm")
+            assert pixel(shown, x, y) == (83, 125, 232), "restored today highlight"
         open_grid(1, existing=True)
         point(70, 238)
         click()
@@ -317,13 +364,14 @@ def main():
         guest.halt()
         boot_disk=root/"desktop-launcher-boot.img"
         upgrade(disk,boot_disk,version=4,additions=[f"/data/desktop-startup={startup}"])
-        result = {"cpus": args.cpus, "physical": [1280, 800], "opened": opened,
+        result = {"cpus": args.cpus, "physical": [1280 * args.scale, 800 * args.scale], "scale": args.scale, "opened": opened,
             "grid": "real native 4x2 icon grid and keyboard navigation",
             "dock": "Applications, Files, Browser, Video, Settings, Terminal; real terminal restart",
             "functional": "native file copy, persisted Settings, own-engine HTTP, real MPEG RGB pixels, Mines reveal, Tetris hard-drop, unsent Mail, real shell",
             "lifecycle": "single Display lease; model retention, close/reopen and exact free-page reclamation",
             "audio": "unsupported; NASA fixture has no audio",
             "menus": args.menus,
+            "widgets": args.widgets,
             "launch": launch, "startup": "/data/desktop-startup", "stopped_disk": str(boot_disk),
             "iso": str(args.iso.resolve()), "binary_bytes": binary.stat().st_size}
         (root / "proof.json").write_text(json.dumps(result, indent=2) + "\n")

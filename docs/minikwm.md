@@ -57,6 +57,43 @@ The test CA is not added to the production image. These are fixture workloads,
 not guarantees that every maximum-capacity document fits. The candidate is
 stopped and separate from the previously frozen launcher/UTM pair.
 
+## Real desktop widgets
+
+Applications mode starts on the uncluttered native desktop, retaining unopened
+window models without displaying placeholder windows. Its glass cards show
+actual UTC RTC time, the current month with correct weekday/leap-year placement
+and today's highlight, reported CPUs and actual free/usable physical memory.
+There is no weather, battery or Wi-Fi simulation. Missing/invalid RTC or runtime
+data has an explicit unavailable state and diagnostic.
+
+Sampling/formatting is cached at one-second intervals; framebuffer blur or
+full-screen caches are not allocated. The menu bar shows the same actual UTC
+clock, including when the cards are hidden after activation. Background widget painters are skipped
+under opaque windows, and periodic card updates do not force a whole Video
+window repaint or delay console DSR processing. View's Show/Hide Widgets is a
+session toggle. Clicking an exposed card opens the real Settings client.
+`tools/desktop-launcher.py --menus --widgets` compares native RTC seconds/date/
+weekday/CPU count and real scanout today's-highlight pixels, then exercises
+the full desktop lifecycle. The UTC calendar is bounded to the kernel's
+validated2000..2099 RTC range.
+
+Opaque window interiors skip shadow overdraw and blank terminal cells skip
+glyph rasterization; their background, selection and cursor still paint normally.
+This avoids unnecessary CPU work without changing window pixels or adding caches.
+The scale-two launcher proof synchronizes repeated navigation keys with actual
+guest selection/repaint events, rather than relying on host sleep timings.
+
+The widget increment was verified on two and four CPUs at actual1280x800 and
+2560x1600 scanout (scale2 means logical1280x800), including hiding/restoring cards
+while retaining the UTC bar, real Files popup positive control and178-alpha Dock.
+The explicit desktop profile remains2048 pages; the separate default512 Browser
+HTTP fixture measured426/427/427 owned pages (85-page sampled headroom) with an
+851512-byte stripped ELF and exact reclamation. These are measured fixtures,
+not guarantees for maximal webpages or high-resolution frame rates. The native
+Files/Settings proof also checked206 actual Inter32 scanout glyph samples.
+The2560 CPU ISO and32MiB standard-VGA profile are explicit prerequisites; this
+does not claim deployment in the user's UTM VM or Mac-native GPU acceleration.
+
 ## Native Video window
 
 `/data/minikwm --desktop-profile video /data/earth.mpg` opens real bounded
@@ -150,8 +187,8 @@ toggles the focused window to the **full display**, hiding the menu/dock,
 then restores the prior rectangle. This is not a display-mode change.
 Title dragging remains real PS/2 input. The terminal stays an actual 80x24
 grid in larger/maximized windows: there is no claimed dynamic terminal resize.
-The dock never launches fake apps. Application menus are functional as described
-above; widgets and Trash are not implemented in this revision.
+The dock never launches fake apps. Application menus and real widgets are
+functional as described above; Trash is not implemented in this revision.
 
 At 1280x800 the terminal starts at (144,124), size 832x548; its first cell is at
 (160,172). Browser chrome starts at (100,96), size 1080x600. Titles are 40px.

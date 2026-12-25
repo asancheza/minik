@@ -86,6 +86,68 @@ pub fn parent_path(path: &str) -> &str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub weekday: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+impl CalendarDate {
+    pub fn from_unix(seconds: u64) -> Option<Self> {
+        if !(946_684_800..4_102_444_800).contains(&seconds) {
+            return None;
+        }
+        let days = (seconds - 946_684_800) / 86400;
+        let weekday = ((days + 6) % 7) as u8;
+        let mut remaining = days;
+        let mut year = 2000;
+        loop {
+            let length = if leap(year) { 366 } else { 365 };
+            if remaining < length {
+                break;
+            }
+            remaining -= length;
+            year += 1;
+        }
+        let mut month = 1;
+        while remaining >= u64::from(month_days(year, month)) {
+            remaining -= u64::from(month_days(year, month));
+            month += 1;
+        }
+        Some(Self {
+            year,
+            month,
+            day: remaining as u8 + 1,
+            weekday,
+            hour: (seconds % 86400 / 3600) as u8,
+            minute: (seconds % 3600 / 60) as u8,
+            second: (seconds % 60) as u8,
+        })
+    }
+    pub fn month_days(self) -> u8 {
+        month_days(self.year, self.month)
+    }
+    pub fn first_weekday(self) -> u8 {
+        (self.weekday + 7 - (self.day - 1) % 7) % 7
+    }
+}
+fn leap(year: u16) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+fn month_days(year: u16, month: u8) -> u8 {
+    match month {
+        2 if leap(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => panic!("invalid calendar month"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
     pub light: bool,
@@ -139,6 +201,33 @@ impl Preferences {
 mod tests {
     extern crate std;
     use super::*;
+    #[test]
+    fn utc_calendar_handles_leap_midnight_weekday_and_rtc_bounds() {
+        let first = CalendarDate::from_unix(946_684_800).unwrap();
+        assert_eq!(
+            (first.year, first.month, first.day, first.weekday),
+            (2000, 1, 1, 6)
+        );
+        let leap_day = CalendarDate::from_unix(1_582_934_400).unwrap();
+        assert_eq!((leap_day.year, leap_day.month, leap_day.day), (2020, 2, 29));
+        assert_eq!((leap_day.month_days(), leap_day.first_weekday()), (29, 6));
+        let march = CalendarDate::from_unix(1_583_020_800).unwrap();
+        assert_eq!((march.month, march.day, march.weekday), (3, 1, 0));
+        let last = CalendarDate::from_unix(4_102_444_799).unwrap();
+        assert_eq!(
+            (
+                last.year,
+                last.month,
+                last.day,
+                last.hour,
+                last.minute,
+                last.second
+            ),
+            (2099, 12, 31, 23, 59, 59)
+        );
+        assert!(CalendarDate::from_unix(946_684_799).is_none());
+        assert!(CalendarDate::from_unix(4_102_444_800).is_none());
+    }
     #[test]
     fn navigation_never_builds_ambiguous_or_overflowing_paths() {
         assert_eq!(child_path("/", "data").unwrap().as_str(), "/data");

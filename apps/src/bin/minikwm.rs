@@ -19,6 +19,8 @@ mod mail;
 mod menu;
 #[path = "minikwm/video.rs"]
 mod video;
+#[path = "minikwm/widgets.rs"]
+mod widgets;
 
 struct Output<'a> {
     lease: &'a Display,
@@ -119,10 +121,17 @@ impl<'a> Output<'a> {
         };
         let r = desktop.windows[desktop.order[2]];
         for (x, y, expected) in [
-            (8, 8, 0x202127),
-            ((r.x + 100) * scale, (r.y + 4) * scale, 0x363740),
-            (desktop.x * scale, desktop.y * scale, 0x04121b),
-        ] {
+            Some((8, 8, 0x202127)),
+            (!desktop.hidden[desktop.order[2]]).then_some((
+                (r.x + 100) * scale,
+                (r.y + 4) * scale,
+                0x363740,
+            )),
+            Some((desktop.x * scale, desktop.y * scale, 0x04121b)),
+        ]
+        .into_iter()
+        .flatten()
+        {
             let mut pixel = [0];
             gpu.readback(x as u64, y as u64, &mut pixel)?;
             if pixel[0] & 0xffffff != expected {
@@ -136,7 +145,11 @@ impl<'a> Output<'a> {
                 return Err(os::INVALID);
             }
         }
-        os::println!("minikwm: native GPU menu/window/cursor pixels verified");
+        if desktop.hidden[desktop.order[2]] {
+            os::println!("minikwm: native GPU menu/cursor pixels verified (no client visible)");
+        } else {
+            os::println!("minikwm: native GPU menu/window/cursor pixels verified");
+        }
         Ok(())
     }
 }
@@ -368,6 +381,7 @@ struct Content {
     video: Option<video::Video>,
     launcher: launcher::Launcher,
     menu: menu::Menu,
+    widgets: widgets::Widgets,
     app_rects: [Rect; 8],
 }
 impl Drop for Content {
@@ -475,6 +489,15 @@ fn render(
                 };
             }
             if desktop.fullscreen.is_none() {
+                if !desktop.order.iter().any(|id| {
+                    !desktop.hidden[*id]
+                        && opaque_window_span(desktop.windows[*id], y, scale)
+                            .is_some_and(|(a, b)| x >= a && end <= b)
+                }) {
+                    content
+                        .widgets
+                        .draw(&mut row, width, content.settings.prefs.accent_color());
+                }
                 row.rect(
                     Rect {
                         x: 0,
@@ -484,17 +507,19 @@ fn render(
                     },
                     0x202127,
                 );
-                row.sized_text(
-                    width - 250,
-                    11,
-                    if display.gpu.is_some() {
-                        "PS/2  |  VirGL scanout"
-                    } else {
-                        "PS/2  |  Software RGB"
-                    },
-                    0xb5b7c5,
-                    12,
-                );
+                if !content.widgets.draw_header(&mut row, width) {
+                    row.sized_text(
+                        width - 250,
+                        11,
+                        if display.gpu.is_some() {
+                            "PS/2  |  VirGL scanout"
+                        } else {
+                            "PS/2  |  Software RGB"
+                        },
+                        0xb5b7c5,
+                        12,
+                    );
+                }
                 if content.settings.prefs.footer {
                     row.rect(
                         Rect {
@@ -534,18 +559,21 @@ fn render(
                 }
                 let r = desktop.windows[id];
                 let active = desktop.order[2] == id;
-                for spread in [12, 8, 4] {
-                    row.rounded(
-                        Rect {
-                            x: r.x - spread,
-                            y: r.y - spread + 7,
-                            w: r.w + spread * 2,
-                            h: r.h + spread * 2,
-                        },
-                        16 + spread,
-                        0,
-                        if active { 24 } else { 16 },
-                    );
+                // Opaque window pixels replace the entire shadow beneath them.
+                if !opaque_window_span(r, y, scale).is_some_and(|(a, b)| x >= a && end <= b) {
+                    for spread in [12, 8, 4] {
+                        row.rounded(
+                            Rect {
+                                x: r.x - spread,
+                                y: r.y - spread + 7,
+                                w: r.w + spread * 2,
+                                h: r.h + spread * 2,
+                            },
+                            16 + spread,
+                            0,
+                            if active { 24 } else { 16 },
+                        );
+                    }
                 }
                 row.rounded(r, 12, if active { 0x656775 } else { 0x3d3f49 }, 255);
                 row.rounded(
@@ -673,18 +701,20 @@ fn render(
                                     },
                                     COLORS[cell.bg as usize],
                                 );
-                                for bit in 0..10 * scale {
-                                    row.physical_alpha(
-                                        cx * scale + bit,
-                                        COLORS[cell.fg as usize],
-                                        ui::coverage(
-                                            cell.byte,
-                                            16 * scale as u16,
-                                            bit as usize,
-                                            (physical_y - (r.y + 48) * scale) as usize
-                                                % (20 * scale) as usize,
-                                        ),
-                                    );
+                                if cell.byte != b' ' {
+                                    for bit in 0..10 * scale {
+                                        row.physical_alpha(
+                                            cx * scale + bit,
+                                            COLORS[cell.fg as usize],
+                                            ui::coverage(
+                                                cell.byte,
+                                                16 * scale as u16,
+                                                bit as usize,
+                                                (physical_y - (r.y + 48) * scale) as usize
+                                                    % (20 * scale) as usize,
+                                            ),
+                                        );
+                                    }
                                 }
                                 if active
                                     && grid.visible
@@ -910,6 +940,7 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
             display.info.height as i32 / scale,
         ),
         menu: menu::Menu::default(),
+        widgets: widgets::Widgets::default(),
         app_rects: [Rect {
             x: 0,
             y: 0,
@@ -1185,6 +1216,7 @@ fn menu_action(
                 d.minimize(id);
             }
         }
+        Action::Widgets => c.widgets.visible = !c.widgets.visible,
         Action::Compose => {
             d.focus(id);
             c.mail.as_mut().ok_or(os::UNAVAILABLE)?.compose_message();
@@ -1305,6 +1337,7 @@ fn run() -> os::Result<()> {
     }
     let mut c = content(&display, scale)?;
     c.launcher.open = apps_mode;
+    c.widgets.visible = apps_mode;
     let options = AppOptions {
         profile: desktop_profile,
         video_file: args
@@ -1395,6 +1428,9 @@ fn run() -> os::Result<()> {
         return Err(os::INVALID);
     }
     let mut d = Desktop::new(width, height);
+    if apps_mode {
+        d.hidden = [true; 3];
+    }
     d.windows[0] = Rect {
         x: 30,
         y: 64,
@@ -1525,6 +1561,7 @@ fn run() -> os::Result<()> {
     let mut pending = [0u8; 4096];
     let mut pending_len = 0;
     let mut pointer_remainder = (0i64, 0i64);
+    c.widgets.sample(os::monotonic_ms()?, trace)?;
     render(
         &display,
         &d,
@@ -1915,6 +1952,33 @@ fn run() -> os::Result<()> {
                         });
                         continue;
                     }
+                    if c.widgets.visible
+                        && widgets::Widgets::bounds(width).contains(d.x, d.y)
+                        && !d
+                            .order
+                            .iter()
+                            .any(|id| !d.hidden[*id] && d.windows[*id].contains(d.x, d.y))
+                    {
+                        manager = true;
+                        if let Err(error) = open_application(
+                            App::Settings,
+                            &mut c,
+                            &mut d,
+                            &mut console,
+                            &options,
+                            &display,
+                        ) {
+                            c.launcher.error(App::Settings, error);
+                        }
+                        dirty = Some(Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: height,
+                        });
+                        only_cursor = false;
+                        continue;
+                    }
                     let mut chrome = false;
                     for (index, app) in launcher::DOCK.iter().enumerate() {
                         if d.fullscreen.is_some() {
@@ -2203,6 +2267,7 @@ fn run() -> os::Result<()> {
                 }
             }
         }
+        let widget_changed = c.widgets.sample(os::monotonic_ms()?, trace)?;
         if c.video.is_some() {
             let now = os::monotonic_ms()?;
             let active = d.apps[2] == App::Video
@@ -2318,6 +2383,37 @@ fn run() -> os::Result<()> {
                 "minikwm: fullscreen={} frame complete",
                 d.fullscreen.is_some()
             );
+        }
+        let widget_area = if c.widgets.visible {
+            let bounds = widgets::Widgets::bounds(width);
+            Rect {
+                x: bounds.x,
+                y: 0,
+                w: bounds.w + 24,
+                h: bounds.y + bounds.h + 5,
+            }
+        } else {
+            Rect {
+                x: width - 250,
+                y: 0,
+                w: 250,
+                h: 40,
+            }
+        };
+        if widget_changed
+            && d.fullscreen.is_none()
+            && !dirty.is_some_and(|r| {
+                !only_cursor
+                    && r.contains(widget_area.x, widget_area.y)
+                    && r.contains(
+                        widget_area.x + widget_area.w - 1,
+                        widget_area.y + widget_area.h - 1,
+                    )
+            })
+        {
+            let start = os::monotonic_ms()?;
+            render(&display, &d, &c, widget_area)?;
+            performance.compose_ms += os::monotonic_ms()?.saturating_sub(start);
         }
         os::thread::sleep_ms(4)?;
     }
