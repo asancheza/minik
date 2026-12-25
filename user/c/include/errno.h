@@ -6,6 +6,7 @@ extern int errno;
 #define EPERM 1
 #define ENOENT 2
 #define ESRCH 3
+#define EINTR 4
 #define EIO 5
 #define E2BIG 7
 #define EBADF 9
@@ -30,6 +31,7 @@ extern int errno;
 #define EDOM 33
 #define ERANGE 34
 #define EOVERFLOW 75
+#define ETIMEDOUT 110
 #define ENAMETOOLONG 36
 #define ENOSYS 38
 #define ENOTEMPTY 39

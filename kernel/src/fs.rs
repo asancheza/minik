@@ -795,6 +795,43 @@ pub async fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<u
     }
 }
 
+pub async fn truncate(index: usize, length: usize) -> Result<(), i64> {
+    let info = stat_node(index).await?;
+    crate::access::check(&info, 2)?;
+    if index >= MAX_NODES {
+        return crate::storage::truncate(index - MAX_NODES, length).await;
+    }
+    unsafe {
+        let node = NODES
+            .get_mut(index)
+            .filter(|node| node.used)
+            .ok_or(NOT_FOUND)?;
+        if node.directory {
+            return Err(IS_DIR);
+        }
+        if node.executable.is_some() {
+            return Err(READ_ONLY);
+        }
+        if length > FILE_CAPACITY {
+            return Err(TOO_LARGE);
+        }
+        if length > node.len {
+            node.data[node.len..length].fill(0);
+        }
+        node.len = length;
+        Ok(())
+    }
+}
+
+pub async fn sync(index: usize) -> Result<(), i64> {
+    size(index).await?;
+    if index >= MAX_NODES {
+        crate::storage::flush().await
+    } else {
+        // RAMFS writes are synchronous memory updates with no backing device.
+        Ok(())
+    }
+}
 pub async fn write_at(index: usize, offset: usize, data: &[u8]) -> Result<usize, i64> {
     if index >= MAX_NODES {
         return crate::storage::write_at(index - MAX_NODES, offset, data).await;

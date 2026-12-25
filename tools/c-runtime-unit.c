@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <libgen.h>
+#include <locale.h>
 #include <minik.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 extern size_t test_page_count;
-#define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "unit:%d: %s\n", __LINE__, #x); return 1; } } while (0)
 static int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 int main(void) {
     char *a = malloc(31), *b = malloc(80), *c = malloc(64);
@@ -57,6 +58,9 @@ int main(void) {
     CHECK(!setenv("PATH", "/data", 1) && !strcmp(getenv("PATH"), "/data"));
     CHECK(!unsetenv("PATH") && !getenv("PATH"));
     CHECK(setenv("bad=name", "x", 1) == -1 && errno == EINVAL);
+    CHECK(!strcmp(setlocale(LC_ALL, "C"), "C"));
+    CHECK(!setlocale(LC_ALL, "en_US.UTF-8") && errno == ENOTSUP);
+    CHECK(!strcmp(localeconv()->decimal_point, "."));
     unsigned char entropy[16];
     CHECK(!getentropy(entropy, sizeof(entropy)));
     CHECK(getentropy(entropy, 257) == -1 && errno == EIO);

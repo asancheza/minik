@@ -48,6 +48,12 @@ whitespace tokenization, shell quoting, argument escaping or constructor run.
 Startup failure reports an error and exits 126; returning from main exits
 with the low eight bits of its result.
 
+The original `check`/`copy` examples deliberately use `crt0-legacy.o`, compiled
+from the same unchanged assembly with the raw-startup symbol selected. This
+preserves the original exact C compatibility tests. New `c-program` and selected
+upstream tools use the structured startup; `C_STARTUP` selects an explicit
+startup object when required.
+
 The additive Rust argv/environment API does not change this original C startup
 contract. C native spawns inherit the kernel's bounded environment snapshot, but
 this C library still provides no `environ`/`getenv` or structured-spawn wrapper.
@@ -95,6 +101,7 @@ also included in `make check`.
 | Environment | Native eight-entry/16-byte-name/128-byte-value snapshot; setenv/unsetenv update native inheritance (149–151), no pretend TLS |
 | Time and entropy | `time` uses native UTC CMOS seconds (64), `getentropy` uses checked hardware entropy (65), at most256 bytes; no fallback randomness |
 | Paths and getopt | Checked native-stat canonical paths (no symlinks), basename/dirname, POSIX-order getopt/long options (no argv permutation) |
+| `ftruncate`, `fsync` | Additive232/233: writable regular descriptor resize with unchanged shared offset and zero-filled growth, persistent resize v4-only with existing undo/flush; real descriptor/backend sync, synchronous-memory RAMFS has no backing persistence |
 
 Successful wrappers leave `errno` unchanged, as ordinary C callers expect.
 Failures return `-1` (or NULL/false for pointer/predicate APIs) and map native

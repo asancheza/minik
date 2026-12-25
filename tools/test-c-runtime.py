@@ -26,7 +26,7 @@ flags = ["-std=c11", "-O2", "-g", "-fno-builtin", "-ffreestanding",
          "-nostdinc", "-Iuser/c/include", "-isystem",
          subprocess.check_output([CC, "-print-file-name=include"], text=True).strip()]
 modules = ["memory", "strings", "ctype", "stdio", "format", "convert",
-           "environment", "time", "paths", "getopt"]
+           "environment", "time", "paths", "getopt", "locale"]
 objects = []
 symbols = {"errno", "open", "close", "read", "write", "lseek", "perror", "stat", "getcwd", "dup2"}
 for module in modules:
@@ -56,7 +56,7 @@ def build(source, name, extra=()):
 unit = build("tools/c-runtime-unit.c", "unit")
 result = subprocess.run([unit])
 if result.returncode:
-    raise SystemExit(f"runtime unit failed (C source line modulo256): {result.returncode}")
+    raise SystemExit(f"runtime unit failed: {result.returncode}")
 
 sbase = Path("user/c/upstream/sbase")
 support = []

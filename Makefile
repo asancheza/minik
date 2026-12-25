@@ -185,7 +185,11 @@ build/c/crt0.o: user/c/crt0.S
 	mkdir -p build/c
 	$(MINIK_CC) $(MINIK_CFLAGS) -c $< -o $@
 
-C_RUNTIME := libc memory strings ctype stdio format convert environment time paths getopt math
+build/c/crt0-legacy.o: user/c/crt0.S
+	mkdir -p build/c
+	$(MINIK_CC) $(MINIK_CFLAGS) -Dminik_c_start=minik_c_start_legacy -c $< -o $@
+
+C_RUNTIME := libc memory strings ctype stdio format convert environment time paths getopt math locale
 C_OBJECTS := $(addprefix build/c/,$(addsuffix .o,$(C_RUNTIME)))
 
 build/c/%.o: user/c/%.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
@@ -195,15 +199,16 @@ build/c/%.o: user/c/%.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
 build/c/libminikc.a: $(C_OBJECTS)
 	$(MINIK_AR) rcs $@ $^
 
-c-program: c-library
+C_STARTUP ?= build/c/crt0.o
+c-program: c-library $(C_STARTUP)
 	@test -n "$(C_SOURCE)" -a -n "$(C_OUTPUT)" || \
 		{ echo "Set C_SOURCE and C_OUTPUT for c-program" >&2; exit 1; }
-	$(MINIK_CC) $(MINIK_CFLAGS) $(CFLAGS) $(MINIK_LDFLAGS) build/c/crt0.o \
+	$(MINIK_CC) $(MINIK_CFLAGS) $(CFLAGS) $(MINIK_LDFLAGS) "$(C_STARTUP)" \
 		"$(C_SOURCE)" build/c/libminikc.a -o "$(C_OUTPUT)"
 
 c-examples: c-library
-	$(MAKE) c-program C_SOURCE=user/c/examples/check.c C_OUTPUT=build/c/check
-	$(MAKE) c-program C_SOURCE=user/c/examples/copy.c C_OUTPUT=build/c/copy
+	$(MAKE) c-program C_STARTUP=build/c/crt0-legacy.o C_SOURCE=user/c/examples/check.c C_OUTPUT=build/c/check
+	$(MAKE) c-program C_STARTUP=build/c/crt0-legacy.o C_SOURCE=user/c/examples/copy.c C_OUTPUT=build/c/copy
 
 check-c: c-examples
 	python3 tools/c-compat.py --cpus $(CPUS)
@@ -224,6 +229,12 @@ SBASE_OBJECTS := $(patsubst $(SBASE)/%.c,build/c/sbase/%.o,$(SBASE_UTF) $(SBASE_
 
 .PHONY: c-tools
 c-tools: build/c/c-wc build/c/c-sort
+
+.PHONY: c-foundation check-c-foundation
+c-foundation: c-tools
+	$(MAKE) c-program C_SOURCE=user/c/examples/foundation.c C_OUTPUT=build/c/foundation
+check-c-foundation: c-foundation
+	python3 tools/c-foundation.py --cpus $(CPUS)
 
 build/c/sbase/%.o: $(SBASE)/%.c $(wildcard $(SBASE)/*.h) $(wildcard user/c/include/*.h)
 	mkdir -p $(dir $@)

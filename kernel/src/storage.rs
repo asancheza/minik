@@ -3,6 +3,7 @@ use crate::block;
 use minik_abi::{
     DirectoryEntry, FileStat, Identity, StorageInfo, DISK_FULL, EXISTS, FILE_CAPACITY, FS_CORRUPT,
     FS_UNMOUNTED, FS_VERSION, INVALID, IS_DIR, MAX_PATH, NOT_DIR, NOT_FOUND, READ_ONLY, TOO_LARGE,
+    UNAVAILABLE,
 };
 
 const NODES: usize = 32;
@@ -979,6 +980,52 @@ pub async fn writable() -> Result<(), i64> {
     } else {
         Ok(())
     }
+}
+
+pub async fn truncate(index: usize, length: usize) -> Result<(), i64> {
+    let _lease = lease().await;
+    let old_length = size(index).await?;
+    writable().await?;
+    // The additive resize contract requires the existing durable undo journal.
+    if unsafe { version() } != 4 {
+        return Err(UNAVAILABLE);
+    }
+    if length > capacity().await? {
+        return Err(TOO_LARGE);
+    }
+    if length == old_length {
+        return Ok(());
+    }
+    let sum = if length < old_length {
+        extent_checksum(index, length).await?
+    } else {
+        unsafe { get64(record(index), 56) }
+    };
+    if length > old_length {
+        let start = old_length / 512 * 512;
+        let end = length.div_ceil(512) * 512;
+        begin_transaction(Some((index, start, end - start))).await?;
+        begin_data().await?;
+        let zeros = [0; 4096];
+        let mut sum = sum;
+        for offset in (old_length..length).step_by(zeros.len()) {
+            let count = zeros.len().min(length - offset);
+            extent_write(index, offset, &zeros[..count]).await?;
+            sum = extend_checksum(sum, &zeros[..count]);
+        }
+        crash_phase("main-data").await;
+        unsafe {
+            put32(record_mut(index), 4, length as u32);
+            put64(record_mut(index), 56, sum);
+        }
+    } else {
+        begin_transaction(None).await?;
+        unsafe {
+            put32(record_mut(index), 4, length as u32);
+            put64(record_mut(index), 56, sum);
+        }
+    }
+    commit().await
 }
 
 pub async fn stat(index: usize) -> Result<FileStat, i64> {

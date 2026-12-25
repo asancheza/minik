@@ -440,6 +440,7 @@ pub async fn seek(table: Table, fd: u64, offset: i64, whence: u64) -> Result<i64
         if position < 0 {
             return Err(INVALID);
         }
+
         // Bound positions so offset arithmetic cannot overflow, including on embedded ELFs.
         if position as u64 > fs::capacity(node).await? as u64 {
             return Err(TOO_LARGE);
@@ -447,4 +448,29 @@ pub async fn seek(table: Table, fd: u64, offset: i64, whence: u64) -> Result<i64
         DESCRIPTIONS[id].offset = position as usize;
         Ok(position)
     }
+}
+
+pub async fn truncate(table: Table, fd: u64, length: usize) -> Result<(), i64> {
+    let id = id(&table, fd)?;
+    let _lease = lease(id).await;
+    let d = unsafe { DESCRIPTIONS[id] };
+    if d.flags & OPEN_WRITE == 0 {
+        return Err(BAD_FD);
+    }
+    let Kind::File(node) = d.kind else {
+        return Err(INVALID);
+    };
+    let _storage = fs::file_lease(node).await;
+    // Resize never changes this shared open-description's offset.
+    fs::truncate(node, length).await
+}
+
+pub async fn sync(table: Table, fd: u64) -> Result<(), i64> {
+    let id = id(&table, fd)?;
+    let _lease = lease(id).await;
+    let Kind::File(node) = (unsafe { DESCRIPTIONS[id].kind }) else {
+        return Err(INVALID);
+    };
+    let _storage = fs::file_lease(node).await;
+    fs::sync(node).await
 }

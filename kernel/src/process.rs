@@ -1287,6 +1287,28 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let fds = unsafe { PROCESSES[current()].fds };
             descriptor::seek(fds, a, b as i64, c).await
         }
+        FD_TRUNCATE => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let fds = unsafe { PROCESSES[current()].fds };
+            descriptor::truncate(fds, a, usize::try_from(b).map_err(|_| TOO_LARGE)?).await?;
+            Ok(0)
+        }
+        FD_SYNC => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let fds = unsafe { PROCESSES[current()].fds };
+            descriptor::sync(fds, a).await?;
+            Ok(0)
+        }
+        SELF_PID => {
+            if a != 0 || b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            i64::try_from(unsafe { PROCESSES[current()].pid }).map_err(|_| INVALID)
+        }
         FD_CONSOLE => unsafe {
             Ok(i64::from(descriptor::console(
                 &PROCESSES[current()].fds,
@@ -1977,6 +1999,8 @@ unsafe fn poll_job(index: usize) {
             | FD_WRITE
             | FD_OPEN
             | FD_SEEK
+            | FD_TRUNCATE
+            | FD_SYNC
             | READ_FILE
             | WRITE_FILE
             | STORAGE_FLUSH

@@ -39,6 +39,7 @@ static int native_error(long result) {
     case -8: return EROFS;
     case -9: case -40: return ESRCH;
     case -11: return EAGAIN;
+    case -13: return ETIMEDOUT;
     case -23: return ENOTSUP;
     case -24: return EBADF;
     case -25: return EPIPE;
@@ -149,6 +150,12 @@ ssize_t write(int fd, const void *buffer, size_t size) {
     return checked(call(28, (u64)fd, (u64)buffer, size, 0));
 }
 int close(int fd) { return (int)checked(call(29, (u64)fd, 0, 0, 0)); }
+int ftruncate(int fd, off_t size) {
+    if (size < 0) return (int)fail(EINVAL);
+    return (int)checked(call(232, (u64)fd, (u64)size, 0, 0));
+}
+int fsync(int fd) { return (int)checked(call(233, (u64)fd, 0, 0, 0)); }
+pid_t getpid(void) { return checked(call(234, 0, 0, 0, 0)); }
 int dup2(int from, int to) {
     return (int)checked(call(30, (u64)from, (u64)to, 0, 0));
 }
@@ -320,6 +327,7 @@ const char *strerror(int error) {
     case ERANGE: return "Buffer too small";
     case EDOM: return "Math domain error";
     case EOVERFLOW: return "Value overflow";
+    case ETIMEDOUT: return "Operation timed out";
     case EBUSY: return "Resource busy";
     case EMFILE: return "Too many open files";
     case ENOTTY: return "Not a console";
@@ -332,6 +340,7 @@ const char *strerror(int error) {
     case ENAMETOOLONG: return "Path too long";
     case E2BIG: return "Command too long";
     case ESRCH: return "No process";
+    case EINTR: return "Interrupted operation";
     case EDEADLK: return "Deadlock";
     default: return "Unknown error";
     }
@@ -361,9 +370,30 @@ void perror(const char *label) {
 
 extern int main(int argc, char **argv);
 extern int minik_c_environment(void);
+_Noreturn void minik_c_start_legacy(void) {
+    char raw[MINIK_ARGS_MAX + 1];
+    char *argv[MINIK_ARGC_MAX + 1];
+    long length = checked(call(9, (u64)raw, MINIK_ARGS_MAX, 0, 0));
+    if (length < 0) { perror("crt0 arguments"); _exit(126); }
+    raw[length] = 0;
+    int argc = 0;
+    char *p = raw;
+    /* ASCII whitespace only. Quotes/backslashes remain literal bytes. */
+    while (*p) {
+        while (*p == ' ' || (*p >= '\t' && *p <= '\r')) ++p;
+        if (!*p) break;
+        if (argc == MINIK_ARGC_MAX) {
+            errno = E2BIG; perror("crt0 arguments"); _exit(126);
+        }
+        argv[argc++] = p;
+        while (*p && !(*p == ' ' || (*p >= '\t' && *p <= '\r'))) ++p;
+        if (*p) *p++ = 0;
+    }
+    argv[argc] = NULL;
+    exit(main(argc, argv));
+}
 _Noreturn void minik_c_start(void) {
     struct { u64 count, used; char bytes[512]; } vector;
-    char raw[MINIK_ARGS_MAX + 1];
     char *argv[MINIK_ARGC_MAX + 1];
     long result = call(148, (u64)&vector, 0, 0, 0);
     if (result >= 0) {
@@ -385,24 +415,7 @@ _Noreturn void minik_c_start(void) {
     if (result != -1 && result != -23) {
         checked(result); perror("crt0 arguments"); _exit(126);
     }
-    long length = checked(call(9, (u64)raw, MINIK_ARGS_MAX, 0, 0));
-    if (length < 0) { perror("crt0 arguments"); _exit(126); }
-    raw[length] = 0;
-    int argc = 0;
-    char *p = raw;
-    /* ASCII whitespace only. Quotes/backslashes remain literal bytes. */
-    while (*p) {
-        while (*p == ' ' || (*p >= '\t' && *p <= '\r')) ++p;
-        if (!*p) break;
-        if (argc == MINIK_ARGC_MAX) {
-            errno = E2BIG; perror("crt0 arguments"); _exit(126);
-        }
-        argv[argc++] = p;
-        while (*p && !(*p == ' ' || (*p >= '\t' && *p <= '\r'))) ++p;
-        if (*p) *p++ = 0;
-    }
-    argv[argc] = NULL;
-    exit(main(argc, argv));
+    minik_c_start_legacy();
 malformed:
     errno = EIO; perror("crt0 argument vector"); _exit(126);
 }

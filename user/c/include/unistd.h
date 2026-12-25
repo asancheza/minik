@@ -23,6 +23,9 @@ int isatty(int fd);
 extern char **environ;
 int getentropy(void *, size_t);
 int access(const char *, int);
+int ftruncate(int, off_t);
+int fsync(int);
+pid_t getpid(void);
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2
