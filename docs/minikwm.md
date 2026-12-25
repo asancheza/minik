@@ -229,6 +229,9 @@ An empty initial view accepts typing immediately. Escape cancels URL entry,
 not the browser; use F10 to close. URL entry is append/backspace only, not a
 general text editor. It displays the tail of long addresses; the selected-link
 label is clipped with `...`, but navigation retains the full bounded URL.
+Enter without a selected link and reload without a page do nothing; neither
+leaves a false loading indicator. History-full navigation is rejected before
+showing loading or issuing a request.
 
 The browser reuses `minik_user::http::Client` and
 `minik_user::html::{Output, render_to}`, including real DNS/TCP, verified TLS,
@@ -384,6 +387,8 @@ are validated before consuming/outputting data. The user master has a bounded
 4096-byte pending-input/reply buffer and handles partial writes; overflow is an
 explicit error with cleanup, not a silent truncation. Grid/alternate screen and
 scanline buffers use fixed stack storage, not an unbounded GUI heap.
+Generated DSR replies are submitted before synchronous framebuffer repainting,
+with the same FIFO order and partial-write/backpressure handling as keyboard input.
 Owner exit, fault, kill, identity drop and jail entry initiate the same safe
 descendant retirement, including children published while a spawn drains.
 The original serial controller is untouched. CPU/IRQ behavior and all existing
@@ -427,3 +432,16 @@ the new private disk, independently edits `/data/vim-note.txt`, compares the
 rendered `Xalpha` row pixel by pixel, saves/quits and checks exact native
 Python file readback. `02-vim-edit.png` and `vim_edit_save` in `evidence.json`
 record that optional proof; no Vim binary is silently substituted or downloaded.
+
+## Next desktop layers
+
+These are follow-up work, not implemented applications: asynchronous browser
+loading and a bounded multi-client desktop protocol would let terminal and
+browser coexist without blocking input. A file manager and graphical text editor
+can then reuse native filesystem operations and the existing editors.
+A mail client needs IMAP/SMTP, MIME and authenticated account handling, not just
+the HTTP browser. An original coding agent needs authenticated HTTPS POST/JSON,
+a chosen model service and explicit approval for filesystem/command tools;
+the current shared HTTP client only implements GET. No mail account, API
+credentials, proprietary agent implementation or automatic command execution
+is supplied by this desktop.

@@ -338,7 +338,16 @@ impl Browser {
     }
 
     pub fn will_load(&self, bytes: &[u8]) -> bool {
-        bytes == [13] || (!self.editing && matches!(bytes, [b'r'] | [b'b'] | [8] | [127]))
+        let can_navigate = self.depth < HISTORY || self.current.bytes().is_empty();
+        if self.editing {
+            return bytes == [13] && can_navigate;
+        }
+        match bytes {
+            [13] => self.document.links > 0 && can_navigate,
+            [b'r'] => !self.current.bytes().is_empty(),
+            [b'b'] | [8] | [127] => self.depth > 0,
+            _ => false,
+        }
     }
 
     pub fn input_loss(&mut self) {

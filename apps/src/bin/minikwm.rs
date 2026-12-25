@@ -378,6 +378,24 @@ fn prepare_terminal(c: &mut Content, d: &mut Desktop) -> os::Result<()> {
     Ok(())
 }
 
+fn flush_input(
+    console: &os::graphical_console::Console,
+    pending: &mut [u8; 4096],
+    pending_len: &mut usize,
+) -> os::Result<()> {
+    if *pending_len != 0 {
+        match console.input(&pending[..*pending_len]) {
+            Ok(count) => {
+                pending.copy_within(count..*pending_len, 0);
+                *pending_len -= count;
+            }
+            Err(os::WOULD_BLOCK) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn run() -> os::Result<()> {
     let display = Display::acquire()?;
     if display.info.width < 640
@@ -565,16 +583,7 @@ fn run() -> os::Result<()> {
             }
         }
         if let Some(console) = &console {
-            if pending_len != 0 {
-                match console.input(&pending[..pending_len]) {
-                    Ok(count) => {
-                        pending.copy_within(count..pending_len, 0);
-                        pending_len -= count;
-                    }
-                    Err(os::WOULD_BLOCK) => {}
-                    Err(error) => return Err(error),
-                }
-            }
+            flush_input(console, &mut pending, &mut pending_len)?;
             let mut bytes = [0; 1024];
             let count = console.output(&mut bytes)?;
             if count != 0 {
@@ -597,6 +606,8 @@ fn run() -> os::Result<()> {
                 if overflow {
                     return Err(os::TOO_LARGE);
                 }
+                // DSR readers must receive replies before a synchronous framebuffer repaint.
+                flush_input(console, &mut pending, &mut pending_len)?;
                 if grid.unsupported != unsupported {
                     c.terminal_status = Buffer::default();
                     write!(

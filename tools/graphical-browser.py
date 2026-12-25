@@ -214,6 +214,9 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
             key(qmp, *codes)
             return guest.until(expected, timeout=90)
 
+        action(["esc"], "status=URL EDIT CANCELLED")
+        action(["r"], "status=URL EDIT CANCELLED")
+        assert not server.requests, "reload without a page must not fetch or report loading"
         url(base + "/start", "status=PAGE LOADED")
         home = capture("01-home")
         assert matches(home, "Native browser home", 76, 190, font), "page title missing from actual glyph pixels"
@@ -225,6 +228,11 @@ def proof(args, root, iso, binary, server, tls=False, invalid=None):
         linked = capture("02-follow")
         assert matches(linked, "Relative native success", 76, 190, font)
         assert server.requests[-1] == "/dir/next?x=1&y=2"
+        requests = len(server.requests)
+        action(["ret"], "status=PAGE LOADED")
+        assert len(server.requests) == requests, "Enter without links must not fetch"
+        assert matches(capture("02-no-links"), "PAGE LOADED", 76, 352, font, (176, 0, 0)), \
+            "Enter without links left a false loading indicator"
         action(["b"], "history=0")
         assert matches(capture("03-back"), "Native browser home", 76, 190, font)
         before_reload = server.requests.count("/dir/home")
