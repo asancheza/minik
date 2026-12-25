@@ -258,12 +258,14 @@ def private_link(mode, seconds=60):
                 link.address = bytes([10, 23, 0, 43])
                 contains(guest.command("ip dhcp"), "inet 10.23.0.43/16")
             contains(guest.command("ip static"), "inet 10.0.2.15/24")
+        link.stop.set()
         guest.halt()
     except Exception:
         sys.stderr.write(guest.transcript.decode(errors="replace"))
         raise
     finally:
         (ROOT / f"build/dhcp-{mode}-{seconds}.txt").write_bytes(guest.transcript)
+        link.stop.set()
         guest.close()
         link.close()
     name = f"dhcp-{mode}-{seconds}.pcap"
@@ -323,12 +325,14 @@ def cancellation():
             assert len(link.requests) == requests, "cancelled DHCP retransmitted"
         link.mode = "valid"
         contains(guest.command("ip dhcp"), "configuration=bound")
+        link.stop.set()
         guest.halt()
     except Exception:
         sys.stderr.write(guest.transcript.decode(errors="replace"))
         raise
     finally:
         (ROOT / "build/dhcp-cancel.txt").write_bytes(guest.transcript)
+        link.stop.set()
         guest.close()
         link.close()
     list(packets("dhcp-cancel.pcap"))
