@@ -139,7 +139,7 @@ check: image optional-apps
 	python3 tools/tls.py
 	python3 tools/storage.py
 	python3 tools/filesystem.py
-	python3 tools/cache.py --cpus $(CPUS)
+	python3 tools/cache.py --cpus $(CPUS) --iso "$(ISO)"
 	python3 tools/test-filesystem-build.py
 	python3 tools/groups.py
 	python3 tools/jails.py --cpus $(CPUS)
