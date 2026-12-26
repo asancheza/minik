@@ -15,6 +15,7 @@ enum Error {
     Http(os::http::Error),
     Mime,
     Address,
+    Clock(ScriptLoadError),
 }
 impl From<os::http::Error> for Error {
     fn from(e: os::http::Error) -> Self {
@@ -32,6 +33,7 @@ impl core::fmt::Display for Error {
             Self::Http(e) => write!(f, "{}", e),
             Self::Mime => f.write_str("unsupported Content-Type (need HTML or plain text)"),
             Self::Address => f.write_str("URL entry full (1100 bytes); Backspace or Ctrl-L"),
+            Self::Clock(error) => write!(f, "JavaScript clock: {}", error),
         }
     }
 }
@@ -61,6 +63,7 @@ enum ScriptLoadError {
     Fragment,
     Async,
     EmptySource,
+    Clock(i64),
 }
 impl core::fmt::Display for ScriptLoadError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -75,6 +78,12 @@ impl core::fmt::Display for ScriptLoadError {
             Self::Fragment => f.write_str("module URL fragments are unsupported"),
             Self::Async => f.write_str("async script scheduling is unsupported"),
             Self::EmptySource => f.write_str("empty script src"),
+            Self::Clock(code) => write!(
+                f,
+                "monotonic clock: {} ({})",
+                os::error_message(*code),
+                code
+            ),
         }
     }
 }
@@ -710,6 +719,7 @@ impl Browser {
                         return Err(ScriptLoadError::Async);
                     }
                     if !node.script.external {
+                        Self::sync_clock(&mut self.vm)?;
                         return Ok(self.vm.run_script(&mut self.engine, node.script, node.text));
                     }
                     if node.href.len == 0 {
@@ -763,6 +773,7 @@ impl Browser {
                     if !javascript {
                         return Err(ScriptLoadError::Mime);
                     }
+                    Self::sync_clock(&mut self.vm)?;
                     match self
                         .vm
                         .run_external_classic(&mut self.engine, response.body())
@@ -931,6 +942,7 @@ impl Browser {
             }
             cursor += 1;
         }
+        Self::sync_clock(&mut self.vm)?;
         self.vm
             .link_module_graph(&mut self.engine, root)
             .and_then(|_| self.vm.evaluate_module(&mut self.engine, root))
@@ -1216,6 +1228,54 @@ impl Browser {
         let r = self.load(url);
         self.report(r);
     }
+    fn sync_clock(vm: &mut engine::js::Vm<'_>) -> Result<(), ScriptLoadError> {
+        let now = os::monotonic_ms().map_err(ScriptLoadError::Clock)?;
+        let now = u32::try_from(now).map_err(|_| {
+            ScriptLoadError::Source(engine::Error::JavaScript(engine::js::Error::Arithmetic))
+        })?;
+        vm.set_clock(now)
+            .map_err(|e| ScriptLoadError::Source(engine::Error::JavaScript(e)))
+    }
+    pub fn tick(&mut self, now: u64) -> bool {
+        if self.code == 0 {
+            return false;
+        }
+        let now = match u32::try_from(now)
+            .map_err(|_| engine::js::Error::Arithmetic)
+            .and_then(|now| self.vm.set_clock(now).map(|_| now))
+        {
+            Ok(now) => now,
+            Err(error) => {
+                if self.engine.script_error == Some(error) {
+                    return false;
+                }
+                self.engine.script_error = Some(error);
+                os::eprintln!("browser: JS clock {}", error);
+                if !self.editing {
+                    self.compatibility();
+                }
+                self.report(Ok(()));
+                return true;
+            }
+        };
+        if !self.vm.ready_turn() {
+            return false;
+        }
+        if let Err(error) = self.vm.pump(&mut self.engine, now) {
+            self.engine.script_error = Some(error);
+            os::eprintln!("browser: JS event-loop {}", error);
+        }
+        self.relayout();
+        if !self.editing {
+            self.compatibility();
+        }
+        let result = os::http::Url::parse(self.current.text())
+            .map(|base| self.rebuild_links(&base))
+            .map_err(Error::from);
+        self.report(result);
+        self.memory_snapshot();
+        true
+    }
     fn report(&mut self, result: Result<(), Error>) {
         if let Err(e) = result {
             self.status.clear();
@@ -1229,6 +1289,7 @@ impl Browser {
             self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.selected,self.depth,self.editing,self.status.text());
     }
     fn activate(&mut self, id: u16) -> Result<(), Error> {
+        Self::sync_clock(&mut self.vm).map_err(Error::Clock)?;
         let n = self.engine.nodes[id as usize];
         let result = if n.handler.len > 0 && (n.callback == NONE || n.callback == NONE - 1) {
             self.vm

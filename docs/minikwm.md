@@ -1813,11 +1813,29 @@ has 279 rounded LOAD pages; isolated dispatch/class/DOM/attribute helper frames
 including return are 384/1248/224/1200 bytes, not scratch in every recursive eval.
 The arrow unit extends the runner to 40 frames, including arrow-driven module
 menus/galleries, nested lexical closures, deferred timers, legacy onclick
-cancellation, recursion and navigation reset. Its 159 serial host cases pass;
-the extended native run awaits the coordinated QEMU slot. The native build has
-281 rounded LOAD pages versus 280 after the compact-attribute fix, with unchanged
+cancellation, recursion and navigation reset. Its 160 serial host cases pass;
+the extended native run passed sequentially on 2 and 4 CPUs, both peaking at
+370/512 owned frames and reclaiming exactly 28361/28361 and 28329/28329 free pages.
+Evidence is in `build/web-arrow-evidence/js-2-i542dond` and `js-4-61irxhjf`;
+the captured stripped ELFs are byte-identical with SHA256
+`65b298954ceeab604e1a7e58ce03f909c4fd3748bdf50c29e759737192be6844`.
+These are private HTTP proofs, not live Apple/TLS or combined-font fit evidence.
+The native build has 281 rounded LOAD pages versus 280 after the compact-attribute fix, with unchanged
 RW/BSS and `eval_inner`208-byte frame. Parser arrow/expression/statement frames
 including return are 128/112/96 bytes, without recursive AST scratch.
+
+The native Browser now pumps the existing bounded VM event loop after terminal
+DSR replies are flushed and before repaint. Real monotonic time is synchronized
+before classic/module execution and input callbacks as well as each pump, so
+relative timers do not fire against stale entry time. Only ready callbacks trigger
+recascade/link/image refresh and visible-window invalidation; address editing keeps
+its prompt. Newly scheduled callbacks wait for the next turn. Callback failures
+retain prior effects and roots, repaint partial changes and expose diagnostics;
+clock failures are explicit. The unchanged 32-bit VM millisecond clock rejects
+out-of-range or backward native time instead of wrapping or faking success.
+Navigation resets pending callbacks before the next document executes.
+The native pump/tick frames are 160/2176 bytes including return; the Browser tick
+is not recursive and its URL scratch does not enter each evaluator frame.
 
 The own parser also exposes a non-executing source check with first-rejected byte
 offset and speculative AST count. Successful and failed checks retire their

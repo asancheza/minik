@@ -939,6 +939,36 @@ fn arrow_callbacks_preserve_event_identity_cancellation_timers_and_reset_roots()
 }
 
 #[test]
+fn timer_entry_clock_synchronization_preserves_relative_delays_and_turn_cutoff() {
+    with_engine(|e, v| {
+        v.set_clock(1000).unwrap();
+        script(
+            e,
+            v,
+            b"let count=0;setTimeout(()=>{count++;setTimeout(()=>count++,5);},10);",
+        )
+        .unwrap();
+        v.pump(e, 1009).unwrap();
+        script(e, v, b"if(count!==0){missing();}").unwrap();
+        v.pump(e, 1010).unwrap();
+        script(e, v, b"if(count!==1){missing();}").unwrap();
+        v.pump(e, 1014).unwrap();
+        script(e, v, b"if(count!==1){missing();}").unwrap();
+        v.pump(e, 1015).unwrap();
+        script(e, v, b"if(count!==2){missing();}").unwrap();
+        assert_eq!(v.set_clock(1014), Err(js::Error::Arithmetic));
+        v.set_clock(2000).unwrap();
+        script(e, v, b"setTimeout(()=>count++,10);").unwrap();
+        v.pump(e, 2009).unwrap();
+        script(e, v, b"if(count!==2){missing();}").unwrap();
+        v.reset();
+        v.set_clock(3000).unwrap();
+        v.pump(e, 4000).unwrap();
+        assert_eq!(script(e, v, b"count;"), Err(js::Error::Reference));
+    });
+}
+
+#[test]
 fn noscript_respects_explicit_scripting_mode_before_any_execution() {
     let html = b"<p id='live'>Live</p><NoScript><p id='fallback'>Fallback &amp; text</p><img src='/fallback.png'><script src='/fallback.js'></script></NoScript><script>class Unsupported {}</script>";
     with_engine(|e, v| {

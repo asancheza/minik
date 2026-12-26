@@ -2327,7 +2327,14 @@ fn run() -> os::Result<()> {
                 }
             }
         }
-        let widget_changed = c.widgets.sample(os::monotonic_ms()?, trace)?;
+        let now = os::monotonic_ms()?;
+        let widget_changed = c.widgets.sample(now, trace)?;
+        if let Some(browser) = &mut c.browser {
+            if browser.tick(now) && d.apps[2] == App::Browser && !d.hidden[2] {
+                only_cursor = false;
+                dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+            }
+        }
         if c.video.is_some() {
             let now = os::monotonic_ms()?;
             let active = d.apps[2] == App::Video

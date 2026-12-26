@@ -1517,10 +1517,7 @@ impl<'a> Vm<'a> {
     }
     /// One bounded event-loop turn; callbacks scheduled during this turn wait for the next.
     pub fn pump(&mut self, e: &mut Engine<'_>, now_ms: u32) -> Result<(), Error> {
-        if now_ms < self.now {
-            return Err(Error::Arithmetic);
-        }
-        self.now = now_ms;
+        self.set_clock(now_ms)?;
         self.operations = OPS;
         self.depth = 0;
         let events = self.event_count;
@@ -1559,6 +1556,17 @@ impl<'a> Vm<'a> {
             }
         }
         Ok(())
+    }
+    /// Synchronize entry time without dispatching callbacks inside a script or input event.
+    pub fn set_clock(&mut self, now_ms: u32) -> Result<(), Error> {
+        if now_ms < self.now {
+            return Err(Error::Arithmetic);
+        }
+        self.now = now_ms;
+        Ok(())
+    }
+    pub fn ready_turn(&self) -> bool {
+        self.event_count != 0 || self.timers.iter().any(|t| t.id != 0 && t.due <= self.now)
     }
     fn new_scope(&mut self, parent: u16, function: bool) -> Result<u16, Error> {
         if self.scope_count == self.scopes.len() {
