@@ -1080,8 +1080,8 @@ and a small named palette, plus opaque comma/space `rgb()` with numeric or
 percentage components. Fractional lengths round to the integer native raster.
 Alpha colors remain unsupported. Layout is a simplified border-box block flow with
 word-wrapped inline text and bounded inline decorated boxes, not full CSS
-inline formatting/margin collapsing. No general percentages/relative lengths,
-`calc()`, floats, positioning, transforms, dynamic pseudo-selectors, font families or
+inline formatting/margin collapsing. No floats, transforms, dynamic pseudo-selectors,
+font families, alpha colors or rounded corners in this isolated layout unit, or
 animations. Unsupported/invalid CSS declarations are ignored and counted in
 the visible `CSS IGNORED` compatibility diagnostic. Balanced unsupported
 at-rules are skipped as whole units except supported `@media` groups.
@@ -1098,18 +1098,88 @@ media conditions, inline mutations and per-element `!important`. Cycles, missing
 values without a supported fallback and unsupported value syntax are counted.
 General token-stream substitution inside larger expressions is not implemented.
 
-Grid supports row-major auto-placement in one to four explicit px, integer-fr
-or min-content columns, row/column gaps, implicit auto-height rows, stretch and
-start/end/center item alignment, and start/end/center/distributed track alignment.
+Grid supports row-major auto-placement in up to eight px, positive decimal-fr
+or min-content columns, single-track fixed `repeat`, and `minmax` with a pixel
+minimum and pixel/fr maximum. Single-track auto-fill/fit repetition uses the
+actual available width and fixed track minima; auto-fit collapses unused tracks.
+The eight-track bound applies to the remaining tracks, not empty collapsed ones.
+It supports row/column gaps, implicit auto-height rows, `justify-items`,
+`align-items` and `place-items` stretch/start/end/center, plus distributed tracks.
 It measures automatic min-content floors before distributing fractional tracks,
 then lays out actual children and interactive bounds; no paint-only repositioning.
-Explicit placement, spans, repeat/minmax, other intrinsic tracks, explicit rows,
-non-default auto-flow and indefinite fractional intrinsic grid sizing return
+Min/max-content measurement also handles indefinite fractional tracks, including
+Grid inside a Flex automatic-minimum pass. Shared unsupported Flex direction/wrap
+metadata does not reject an element whose final display is Grid.
+Explicit placement, spans, multi-track repeat patterns, unsupported intrinsic
+tracks/minmax forms, explicit rows, explicit auto-flow and excess tracks return
 `unsupported grid sizing or placement`. These errors cannot silently become
 auto-placement. Grid and Flex share the unchanged layout/measurement budgets.
-Grid adds only four-track scratch arrays, not per-node/per-depth item arenas.
+Natural row measurements retain item bounds instead of repeating subtree passes.
+Auto-height stretch-column Flex uses a direct pass only when bases clamp to
+automatic content minima; definite heights, other alignments and zero explicit
+minima retain the general algorithm. Grid adds only eight-track scratch arrays,
+not per-node/per-depth item arenas.
 Selector backtracking has a 512-step per-match bound with an explicit resource
 error; structural `:has` traversal uses the same numeric bound.
+
+Width/height and positioning insets support fractional px, percentages, em/rem,
+vw/vh and at most eight levels of additive/subtractive `calc()`. Dimensions
+resolve against the real containing block, current font/root font or viewport,
+not guessed page-specific constants. Indefinite percentage block heights remain
+auto. Whole-value custom properties can supply these expressions; token-stream
+`var()` expansion inside `calc`, multiplication/division and other units are
+diagnosed, not treated as supported. Fixed-pixel min-height/max-width/max-height
+constraints, signed pixel margins and block/Flex/Grid auto margins are supported.
+Flex freezes maximum as well as minimum violations; relative item offsets do not
+alter distributed targets.
+
+Relative positioning offsets actual layout origins while preserving flow.
+Absolute/fixed elements are excluded from normal/Flex/Grid flow, then laid out
+against the nearest positioned ancestor's padding box or viewport. Explicit
+insets stretch auto dimensions; the supported block/inline subset supplies real
+shrink-to-fit measurements. Unsupported intrinsic sizing and unspecified
+Flex/Grid static-position alignment remain errors. Nonnegative z-index0..32766
+is supported with up to four explicit stacking-context levels and DOM tree order;
+positioned-auto descendants do not incorrectly isolate their positive-z children.
+Stack keys are retained once per node rather than enlarging every paint record.
+Painting order and hit order agree.
+
+The host must render `Paint.fixed` in viewport coordinates and call
+`hit_scrolled(x, viewport_y, scroll)` (retaining image-owner ancestor resolution).
+Fixed paints do not extend document scrolling. This is a required integration
+adapter, not a claim that the isolated branch changed the native browser host.
+Text-align left/center/right applies to each completed inline line, including
+wrapped text and interactive bounds, within the existing simplified line-box
+model; it is not general inline formatting, shaping or font-baseline equivalence.
+
+`positioned-layout.html` and `positioned-layout-geometry.json` retain independent
+browser measurements at400x200: relative container `(10,25,200,100)`, percent/em
+child `(10,25,100,20)`, absolute calc child `(100,35,40,20)`, fixed header
+`(0,0,400,44)` and unchanged following-flow y120 all match native geometry.
+Shrink-to-fit widths differ by0.015625px. Centered text x differs by less than
+0.003px, but native fixture line boxes are14px versus12px browser glyph bounds
+with a1px baseline offset; this is not identical typography.
+
+Native frame inspection motivated a conservative48KiB shared layout stack-work
+guard, reserving16KiB of the unchanged64KiB stack for host/runtime frames.
+Normal/Flex/Grid entries charge1920/3584/3584 bytes and positioned traversal1536.
+Deep measured Grid returns `layout stack budget exceeded` and can navigate/reset,
+rather than reaching an unsafe native recursion depth. No large recursion arrays,
+arena capacity, process quota or global layout-operation limit were increased.
+Static prologues and host tests are not a full-page native stack/memory proof.
+
+`intrinsic-grid.html` and its geometry JSON retain independent browser boxes for
+Grid-in-Flex, eight tracks, decimal fractions, zero minima, fill/fit repetition,
+mixed fixed minima, item centering and max-content sizing. Native structural
+differences are at most0.5px; shrinking auto-fit width330 to100 produces a real
+second row, not clipped/repositioned paint. A separate padded/bordered auto-height
+column matches browser boxes exactly. Glyph/baseline identity is not asserted.
+
+The manual `retained_snapshot_layout_probe` reads unchanged `page.html`/`site.css`
+from `MINIK_LAYOUT_SNAPSHOT`, admits the full source with test-owned optional
+arenas, reports the first failing node and matched declarations, and checks real
+painting within existing work limits. It is not bundled site-specific fallback
+markup and does not establish identical native Apple rendering.
 
 `tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
 Apple markup. Browser measurements at width400 yield column widths
@@ -1118,7 +1188,7 @@ Apple markup. Browser measurements at width400 yield column widths
 with item y0/30/70 and following-flow y110, exactly matching the browser.
 Focused tests also cover nesting/media boundaries, mutation, scoped variable
 definition scope, structural matching/backtracking, attributes and resource recovery.
-This unit does not establish Apple image/font/positioning/alpha equivalence or a
+This unit does not establish full Apple image/font/alpha equivalence or a
 full-page native memory/stack guarantee. No process quota, stack size, page arena
 capacity or global layout-work limit was increased.
 

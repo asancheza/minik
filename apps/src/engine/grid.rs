@@ -2,18 +2,52 @@ use super::layout::Flow;
 use super::*;
 
 impl Engine<'_> {
+    fn grid_item_width(
+        &mut self,
+        id: u16,
+        area: i32,
+        justify: u8,
+        metrics: Metrics,
+        depth: usize,
+    ) -> Result<i32, Error> {
+        let old = self.nodes[id as usize].style;
+        let room = (area - old.margin[1] - old.margin[3]).max(0);
+        let specified = old.width.or(self.resolve_size(old.width_value, id, area)?);
+        let width = if let Some(width) = specified {
+            width
+        } else if justify == 0 && old.flex.margin_auto & 10 == 0 {
+            room
+        } else {
+            self.nodes[id as usize].style.max_width = None;
+            let maximum = self.flex_measure(id, 16_384, 1, metrics, depth + 1);
+            self.nodes[id as usize].style = old;
+            let maximum = maximum?.w.min(old.max_width.unwrap_or(1_000_000));
+            if maximum <= room {
+                maximum
+            } else {
+                self.nodes[id as usize].style.max_width = None;
+                let minimum = self.flex_measure(id, 1, 2, metrics, depth + 1);
+                self.nodes[id as usize].style = old;
+                maximum.min(room.max(minimum?.w))
+            }
+        };
+        Ok(width.max(0).min(old.max_width.unwrap_or(1_000_000)))
+    }
     fn grid_item(&self, id: u16) -> bool {
         let item = self.nodes[id as usize];
-        item.style.display != 0 && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
+        item.style.display != 0
+            && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
+            && item.style.position < 2
     }
 
     fn grid_row(
         &mut self,
         first: u16,
-        widths: &[i32; 4],
+        widths: &[i32; 8],
         count: usize,
         metrics: Metrics,
         depth: usize,
+        justify: u8,
     ) -> Result<(u16, i32), Error> {
         let mut child = first;
         let mut column = 0;
@@ -27,12 +61,14 @@ impl Engine<'_> {
                 }
                 let margins = item.style.margin;
                 let old = item.style;
-                let item_width = old
-                    .width
-                    .unwrap_or((widths[column] - margins[1] - margins[3]).max(0));
+                let item_width =
+                    self.grid_item_width(child, widths[column], justify, metrics, depth)?;
                 self.nodes[child as usize].style.width = Some(item_width);
                 if old.display == 1 {
                     self.nodes[child as usize].style.display = 2;
+                }
+                if self.text(old.height_value).contains('%') {
+                    self.nodes[child as usize].style.height_value = Span::default();
                 }
                 let measured = self.flex_measure(
                     child,
@@ -43,7 +79,10 @@ impl Engine<'_> {
                 );
                 self.nodes[child as usize].style = old;
                 let measured = measured?;
-                self.nodes[child as usize].bounds = measured;
+                self.nodes[child as usize].bounds = BoxRect {
+                    w: item_width,
+                    ..measured
+                };
                 height = height.max(measured.h + margins[0] + margins[2]);
                 column += 1;
             }
@@ -62,18 +101,15 @@ impl Engine<'_> {
         depth: usize,
     ) -> Result<(), Error> {
         let node = self.nodes[id as usize];
-        let s = node.style;
-        if s.grid.unsupported != 0
-            || s.flex.unsupported != 0
-            || ((self.measuring == 1 || self.measuring == 2) && s.width.is_none())
-        {
+        let mut s = node.style;
+        if s.grid.unsupported != 0 || s.flex.unsupported & 12 != 0 {
             return Err(Error::GridSizing);
         }
         if flow.line > 0 {
-            flow.newline();
+            self.newline(flow);
         }
-        let count = usize::from(s.grid.count);
-        if count == 0 || count > 4 {
+        let mut count = usize::from(s.grid.count);
+        if count == 0 || count > 8 {
             return Err(Error::GridSizing);
         }
         let x = flow.left + s.margin[3];
@@ -81,13 +117,67 @@ impl Engine<'_> {
         let border = s.border.min(64);
         let horizontal = s.padding[1] + s.padding[3] + 2 * border;
         let vertical = s.padding[0] + s.padding[2] + 2 * border;
-        let width = s
+        let mut width = s
             .width
             .unwrap_or(flow.right - x - s.margin[1])
             .max(horizontal);
-        let available = (width - horizontal - s.flex.gap[1] * (count as i32 - 1)).max(0);
-        let mut widths = [0; 4];
-        let mut minimums = [0; 4];
+        let intrinsic = (self.measuring == 1 || self.measuring == 2) && s.width.is_none();
+        if s.grid.auto_repeat != 0 {
+            let at = usize::from((s.grid.auto_repeat & 127) - 1);
+            let gap = s.flex.gap[1];
+            let min = if s.grid.columns[at] > 0 {
+                s.grid.columns[at]
+            } else {
+                i32::from(s.grid.track_min[at])
+            };
+            let others = s.grid.columns[..count]
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != at)
+                .try_fold(0, |total, (i, track)| {
+                    let min = if *track >= 0 {
+                        *track
+                    } else {
+                        i32::from(s.grid.track_min[i])
+                    };
+                    (min >= 0).then_some(total + min)
+                })
+                .ok_or(Error::GridSizing)?;
+            let repeat = if intrinsic {
+                1
+            } else {
+                ((width - horizontal - others - gap * (count as i32 - 2)) / (min + gap)).max(1)
+                    as usize
+            };
+            let mut used = repeat;
+            if s.grid.auto_repeat & 128 != 0 {
+                let mut items = 0usize;
+                let mut child = node.first;
+                while child != NONE {
+                    self.layout_step()?;
+                    if self.grid_item(child) {
+                        items += 1;
+                    }
+                    child = self.nodes[child as usize].next;
+                }
+                used = used.min(items.saturating_sub(count - 1).max(1));
+            }
+            if used + count - 1 > 8 {
+                return Err(Error::GridSizing);
+            }
+            for i in (at + 1..count).rev() {
+                s.grid.columns[i + used - 1] = s.grid.columns[i];
+                s.grid.track_min[i + used - 1] = s.grid.track_min[i];
+            }
+            for i in at + 1..at + used {
+                s.grid.columns[i] = s.grid.columns[at];
+                s.grid.track_min[i] = s.grid.track_min[at];
+            }
+            count += used - 1;
+        }
+        let mut widths = [0; 8];
+        let mut minimums = [0; 8];
+        let mut maximums = [0; 8];
         let mut column = 0;
         let mut child = node.first;
         while child != NONE {
@@ -98,23 +188,72 @@ impl Engine<'_> {
                     return Err(Error::GridSizing);
                 }
                 if s.grid.columns[column] == i32::MIN
-                    || (s.grid.columns[column] < 0 && item.style.flex.min_zero & 1 == 0)
+                    || (s.grid.columns[column] < 0
+                        && s.grid.track_min[column] < 0
+                        && item.style.flex.min_zero & 1 == 0)
                 {
                     let minimum = self.flex_measure(child, 1, 2, metrics, depth + 1)?.w;
                     minimums[column] =
                         minimums[column].max(minimum + item.style.margin[1] + item.style.margin[3]);
                 }
+                if intrinsic
+                    && self.measuring == 1
+                    && s.grid.columns[column] < 0
+                    && s.grid.columns[column] != i32::MIN
+                {
+                    let maximum = self.flex_measure(child, 16_384, 1, metrics, depth + 1)?.w;
+                    maximums[column] =
+                        maximums[column].max(maximum + item.style.margin[1] + item.style.margin[3]);
+                }
                 column = (column + 1) % count;
             }
             child = item.next;
         }
+        for i in 0..count {
+            if s.grid.track_min[i] >= 0 {
+                minimums[i] = i32::from(s.grid.track_min[i]);
+            }
+        }
+        if intrinsic {
+            let mut fraction = 0i64;
+            for i in 0..count {
+                let track = s.grid.columns[i];
+                if track < 0 && track != i32::MIN {
+                    fraction = fraction.max(
+                        (i64::from(maximums[i].max(minimums[i])) * 1_000_000 + i64::from(-track)
+                            - 1)
+                            / i64::from(-track),
+                    );
+                }
+            }
+            for i in 0..count {
+                let track = s.grid.columns[i];
+                widths[i] = if track >= 0 {
+                    track
+                } else if track == i32::MIN || self.measuring == 2 {
+                    minimums[i]
+                } else {
+                    let width = fraction * i64::from(-track) / 1_000_000;
+                    if width > 1_000_000 {
+                        return Err(Error::LayoutSize);
+                    }
+                    width as i32
+                };
+            }
+            width = widths[..count].iter().sum::<i32>()
+                + horizontal
+                + s.flex.gap[1] * (count as i32 - 1);
+        }
+        let available = (width - horizontal - s.flex.gap[1] * (count as i32 - 1)).max(0);
         let mut remaining = available;
         let mut weight = 0;
         let mut active = 0u8;
         for i in 0..count {
-            if s.grid.columns[i] >= 0 || s.grid.columns[i] == i32::MIN {
+            if intrinsic || s.grid.columns[i] >= 0 || s.grid.columns[i] == i32::MIN {
                 widths[i] = if s.grid.columns[i] == i32::MIN {
                     minimums[i]
+                } else if intrinsic {
+                    widths[i]
                 } else {
                     s.grid.columns[i]
                 };
@@ -175,7 +314,8 @@ impl Engine<'_> {
         let mut natural = 0;
         child = node.first;
         while child != NONE {
-            let (next, height) = self.grid_row(child, &widths, count, metrics, depth)?;
+            let (next, height) =
+                self.grid_row(child, &widths, count, metrics, depth, s.grid.justify)?;
             if height != 0 || next != NONE || rows == 0 {
                 natural += height;
                 rows += 1;
@@ -183,7 +323,12 @@ impl Engine<'_> {
             child = next;
         }
         natural += s.flex.gap[0] * (rows - 1).max(0);
-        let height = s.height.unwrap_or(natural + vertical).max(vertical);
+        let height = s
+            .height
+            .unwrap_or(natural + vertical)
+            .min(s.max_height.unwrap_or(1_000_000))
+            .max(s.min_height.unwrap_or(0))
+            .max(vertical);
         if height > 1_000_000 || tracks > 1_000_000 {
             return Err(Error::LayoutSize);
         }
@@ -208,7 +353,20 @@ impl Engine<'_> {
         let mut top = y + border + s.padding[0];
         child = node.first;
         while child != NONE {
-            let (next, measured) = self.grid_row(child, &widths, count, metrics, depth)?;
+            // The natural-size pass already retained each independent item's bounds.
+            let mut next = child;
+            let mut items = 0;
+            let mut measured = 0;
+            while next != NONE && items < count {
+                self.layout_step()?;
+                let item = self.nodes[next as usize];
+                if self.grid_item(next) {
+                    measured =
+                        measured.max(item.bounds.h + item.style.margin[0] + item.style.margin[2]);
+                    items += 1;
+                }
+                next = item.next;
+            }
             let row_height = measured
                 + if rows > 0 {
                     extra * (row + 1) / rows - extra * row / rows
@@ -222,23 +380,53 @@ impl Engine<'_> {
                 let item = self.nodes[child as usize];
                 if self.grid_item(child) {
                     let old = item.style;
-                    let iw = old
-                        .width
-                        .unwrap_or((widths[column] - old.margin[1] - old.margin[3]).max(0));
-                    let ih = if s.flex.align == 0 && old.height.is_none() {
+                    let iw = item.bounds.w;
+                    let specified_height =
+                        old.height
+                            .or(self.resolve_size(old.height_value, child, row_height)?);
+                    let ih = if s.flex.align == 0
+                        && specified_height.is_none()
+                        && old.flex.margin_auto & 5 == 0
+                    {
                         (row_height - old.margin[0] - old.margin[2]).max(0)
                     } else {
-                        old.height.unwrap_or(item.bounds.h)
+                        specified_height.unwrap_or(item.bounds.h)
                     };
+                    let ih = ih
+                        .min(old.max_height.unwrap_or(1_000_000))
+                        .max(old.min_height.unwrap_or(0));
                     let cross_free = row_height - old.margin[0] - old.margin[2] - ih;
                     let iy = top
                         + old.margin[0]
-                        + match s.flex.align {
-                            2 => cross_free,
-                            3 => cross_free / 2,
-                            _ => 0,
+                        + if old.flex.margin_auto & 5 != 0 {
+                            if old.flex.margin_auto & 1 != 0 {
+                                cross_free.max(0)
+                                    / if old.flex.margin_auto & 4 != 0 { 2 } else { 1 }
+                            } else {
+                                0
+                            }
+                        } else {
+                            match s.flex.align {
+                                2 => cross_free,
+                                3 => cross_free / 2,
+                                _ => 0,
+                            }
                         };
-                    let ix = left + old.margin[3];
+                    let ix = left
+                        + old.margin[3]
+                        + if old.flex.margin_auto & 8 != 0 {
+                            (widths[column] - iw - old.margin[1] - old.margin[3]).max(0)
+                                / if old.flex.margin_auto & 2 != 0 { 2 } else { 1 }
+                        } else if old.flex.margin_auto & 10 != 0 {
+                            0
+                        } else {
+                            let free = widths[column] - iw - old.margin[1] - old.margin[3];
+                            match s.grid.justify {
+                                2 => free,
+                                3 => free / 2,
+                                _ => 0,
+                            }
+                        };
                     self.nodes[child as usize].style.width = Some(iw);
                     self.nodes[child as usize].style.height = Some(ih);
                     self.nodes[child as usize].style.margin = [0; 4];
@@ -253,17 +441,21 @@ impl Engine<'_> {
                         line: 0,
                         space: false,
                         used_right: ix,
+                        align: old.text_align,
+                        paint_start: self.paint_count,
                     };
                     let result =
                         self.layout_node(child, &mut inside, metrics, interactive, depth + 1);
                     self.nodes[child as usize].style = old;
                     result?;
-                    self.nodes[child as usize].bounds = BoxRect {
-                        x: ix,
-                        y: iy,
-                        w: iw,
-                        h: ih,
-                    };
+                    if old.position != 1 {
+                        self.nodes[child as usize].bounds = BoxRect {
+                            x: ix,
+                            y: iy,
+                            w: iw,
+                            h: ih,
+                        };
+                    }
                     column += 1;
                     left += widths[column - 1] + s.flex.gap[1];
                     if spaces > 0 {

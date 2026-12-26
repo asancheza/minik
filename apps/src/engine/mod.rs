@@ -1,5 +1,6 @@
 //! Allocation-free native document engine. All page-controlled storage is bounded.
 mod css;
+mod dimension;
 mod flex;
 pub mod fonts;
 mod grid;
@@ -7,6 +8,7 @@ pub mod js;
 mod layout;
 pub mod media;
 mod parser;
+mod position;
 pub use layout::Metrics;
 pub use parser::attributes;
 #[cfg(test)]
@@ -42,6 +44,8 @@ pub enum Error {
     FlexSizing,
     GridSizing,
     SelectorOperations,
+    PositionSizing,
+    LayoutStack,
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -63,6 +67,8 @@ impl core::fmt::Display for Error {
             Self::FlexSizing => f.write_str("unsupported intrinsic flex sizing"),
             Self::GridSizing => f.write_str("unsupported grid sizing or placement"),
             Self::SelectorOperations => f.write_str("CSS selector operation budget exceeded"),
+            Self::PositionSizing => f.write_str("unsupported positioned sizing or stacking"),
+            Self::LayoutStack => f.write_str("layout stack budget exceeded"),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -88,19 +94,34 @@ pub struct Style {
     pub flex: Flex,
     pub grid: Grid,
     pub object_fit: u8,
+    pub width_value: Span,
+    pub height_value: Span,
+    pub inset: [Span; 4],
+    pub position: u8,   // static, relative, absolute, fixed
+    pub text_align: u8, // left, center, right
+    pub z_index: Option<u16>,
+    pub min_height: Option<i32>,
+    pub max_width: Option<i32>,
+    pub max_height: Option<i32>,
 }
 
 /// Row-major auto-placement in explicit px/fr/min-content columns.
 #[derive(Clone, Copy)]
 pub struct Grid {
-    pub columns: [i32; 4], // positive px, negative fr, i32::MIN min-content
+    pub columns: [i32; 8], // positive px, negative fr, i32::MIN min-content
+    pub track_min: [i16; 8],
+    pub auto_repeat: u8, // high bit auto-fit; low bits one-based insertion track
+    pub justify: u8,
     pub count: u8,
     pub unsupported: u8,
 }
 impl Default for Grid {
     fn default() -> Self {
         Self {
-            columns: [-1, 0, 0, 0],
+            columns: [-1, 0, 0, 0, 0, 0, 0, 0],
+            track_min: [-1; 8],
+            auto_repeat: 0,
+            justify: 0,
             count: 1,
             unsupported: 0,
         }
@@ -183,6 +204,9 @@ pub struct Node {
     pub bounds: BoxRect,
     pub attributes: Span, // indices in the optional attribute arena, not string bytes
     pub image: ImageAttrs,
+    pub tree_order: u16,
+    aligned_line: u32,
+    paint_stacking: [u32; 4],
 }
 impl Node {
     pub const EMPTY: Self = Self {
@@ -219,11 +243,23 @@ impl Node {
             display: 1,
             flex: Flex::DEFAULT,
             grid: Grid {
-                columns: [-1, 0, 0, 0],
+                columns: [-1, 0, 0, 0, 0, 0, 0, 0],
+                track_min: [-1; 8],
+                auto_repeat: 0,
+                justify: 0,
                 count: 1,
                 unsupported: 0,
             },
             object_fit: 0,
+            width_value: Span { start: 0, len: 0 },
+            height_value: Span { start: 0, len: 0 },
+            inset: [Span { start: 0, len: 0 }; 4],
+            position: 0,
+            text_align: 0,
+            z_index: None,
+            min_height: None,
+            max_width: None,
+            max_height: None,
         },
         bounds: BoxRect {
             x: 0,
@@ -233,6 +269,9 @@ impl Node {
         },
         attributes: Span { start: 0, len: 0 },
         image: ImageAttrs::EMPTY,
+        tree_order: 0,
+        aligned_line: 0,
+        paint_stacking: [0; 4],
     };
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -295,6 +334,9 @@ pub struct Paint {
     pub alpha: u8,
     pub radius: u16,
     pub stroke: u16,
+    pub fixed: bool,
+    pub order: u16,
+    pub owner: u16,
 }
 impl Paint {
     pub const EMPTY: Self = Self {
@@ -313,6 +355,9 @@ impl Paint {
         alpha: 255,
         radius: 0,
         stroke: 0,
+        fixed: false,
+        order: 0,
+        owner: NONE,
     };
 }
 
@@ -345,12 +390,22 @@ pub struct Engine<'a> {
     pub css_ignored: usize,
     pub external_omitted: usize,
     pub script_error: Option<js::Error>,
+    pub layout_error_node: u16,
     measuring: u8,
     layout_operations: usize,
     measured_bytes: usize,
     viewport_width: i32,
     viewport_height: i32,
     selector_exhausted: core::cell::Cell<bool>,
+    fixed_paint: bool,
+    paint_stacking: u128,
+    context_stacking: u128,
+    paint_owner: u16,
+    stacking_depth: u8,
+    root_font: i32,
+    compute_order: u16,
+    align_serial: u32,
+    layout_stack: usize,
 }
 impl<'a> Engine<'a> {
     pub fn new(
@@ -374,12 +429,22 @@ impl<'a> Engine<'a> {
             css_ignored: 0,
             external_omitted: 0,
             script_error: None,
+            layout_error_node: NONE,
             measuring: 0,
             layout_operations: 0,
             measured_bytes: 0,
             viewport_width: 1024,
             viewport_height: 768,
             selector_exhausted: core::cell::Cell::new(false),
+            fixed_paint: false,
+            paint_stacking: 0,
+            context_stacking: 0,
+            paint_owner: 0,
+            stacking_depth: 0,
+            root_font: 14,
+            compute_order: 0,
+            align_serial: 0,
+            layout_stack: 0,
         }
     }
     /// CSS viewport dimensions, not scroll extent. Layout supplies the current width.
@@ -589,10 +654,17 @@ impl<'a> Engine<'a> {
             .map(|i| i as u16)
     }
     pub fn hit(&self, x: i32, y: i32) -> Option<u16> {
+        self.hit_scrolled(x, y, 0)
+    }
+    pub fn hit_scrolled(&self, x: i32, y: i32, scroll: i32) -> Option<u16> {
         self.paints[..self.paint_count]
             .iter()
             .rev()
-            .filter(|p| p.node != NONE && p.rect.contains(x, y))
+            .filter(|p| {
+                p.node != NONE
+                    && p.rect
+                        .contains(x, if p.fixed { y } else { y.saturating_add(scroll) })
+            })
             .find_map(|p| {
                 if !p.image {
                     return Some(p.node);

@@ -1,0 +1,392 @@
+use super::layout::Flow;
+use super::*;
+
+impl Engine<'_> {
+    fn enter_stacking(&mut self, node: u16, style: Style) -> Result<(), Error> {
+        if style.position != 0 {
+            if self.stacking_depth == 4 {
+                return Err(Error::PositionSizing);
+            }
+            if let Some(z) = style.z_index.or((style.position == 3).then_some(0)) {
+                let segment =
+                    ((u128::from(z) + 1) << 16) | u128::from(self.nodes[node as usize].tree_order);
+                self.paint_stacking =
+                    self.context_stacking | segment << (96 - u32::from(self.stacking_depth) * 32);
+                self.context_stacking = self.paint_stacking;
+                self.stacking_depth += 1;
+            } else {
+                // Auto-positioned descendants participate in, but do not isolate, this context.
+                let segment = (1u128 << 16) | u128::from(self.nodes[node as usize].tree_order);
+                self.paint_stacking =
+                    self.context_stacking | segment << (96 - u32::from(self.stacking_depth) * 32);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn layout_node(
+        &mut self,
+        id: u16,
+        flow: &mut Flow,
+        metrics: Metrics,
+        interactive: u16,
+        depth: usize,
+    ) -> Result<(), Error> {
+        if depth >= 32 {
+            return Err(Error::Depth);
+        }
+        let style = self.nodes[id as usize].style;
+        if style.display != 0 && style.position >= 2 {
+            self.layout_step()?;
+            // Retain the normal-flow static-position anchor without consuming space.
+            self.nodes[id as usize].bounds = BoxRect {
+                x: if style.display == 1 {
+                    flow.x
+                        + if flow.space {
+                            (metrics.advance)(style.font as u16)
+                        } else {
+                            0
+                        }
+                } else {
+                    flow.left
+                },
+                y: flow.y + if style.display == 1 { 0 } else { flow.line },
+                w: 0,
+                h: 0,
+            };
+            return Ok(());
+        }
+        // Conservative native frame charges leave 16 KiB for the host/runtime.
+        let charge = match style.display {
+            3 => 3584,
+            4 => 3584,
+            _ => 1920,
+        };
+        if self.layout_stack + charge > 48 * 1024 {
+            return Err(Error::LayoutStack);
+        }
+        self.layout_stack += charge;
+        let result = self.layout_regular(id, flow, metrics, interactive, depth);
+        self.layout_stack -= charge;
+        if result.is_err() && self.layout_error_node == NONE {
+            self.layout_error_node = id;
+        }
+        result
+    }
+
+    fn layout_regular(
+        &mut self,
+        id: u16,
+        flow: &mut Flow,
+        metrics: Metrics,
+        interactive: u16,
+        depth: usize,
+    ) -> Result<(), Error> {
+        if [flow.x, flow.y, flow.left, flow.right]
+            .iter()
+            .any(|v| !(-1_000_000..=1_000_000).contains(v))
+        {
+            return Err(Error::LayoutSize);
+        }
+        let old = self.nodes[id as usize].style;
+        let mut resolved = old;
+        let width = flow.right - flow.left;
+        if old.width.is_none()
+            && old.width_value.len != 0
+            && !((self.measuring == 1 || self.measuring == 2)
+                && self.text(old.width_value).contains('%'))
+        {
+            resolved.width = self
+                .resolve_size(old.width_value, id, width)?
+                .map(|v| v.max(0));
+        }
+        if let Some(max) = old.max_width {
+            resolved.width = Some(resolved.width.unwrap_or(width).min(max));
+        }
+        let parent = self.nodes[id as usize].parent;
+        let parent_height = if parent == NONE || self.text(self.nodes[id as usize].tag) == "html" {
+            Some(self.viewport_height)
+        } else {
+            self.nodes[parent as usize].style.height
+        };
+        if old.height.is_none() && old.height_value.len != 0 {
+            let text = self.text(old.height_value);
+            if !text.contains('%') || parent_height.is_some() {
+                resolved.height = self
+                    .resolve_size(old.height_value, id, parent_height.unwrap_or(0))?
+                    .map(|v| v.max(0));
+            }
+        }
+        if let Some(max) = old.max_height {
+            resolved.height = resolved.height.map(|h| h.min(max));
+        }
+        let mut dx = 0;
+        let mut dy = 0;
+        if old.position == 1 {
+            dx = self
+                .resolve_size(old.inset[3], id, width)?
+                .or(self.resolve_size(old.inset[1], id, width)?.map(|v| -v))
+                .unwrap_or(0);
+            let vertical =
+                |s: Span| s.len != 0 && (!self.text(s).contains('%') || parent_height.is_some());
+            let top = if vertical(old.inset[0]) {
+                self.resolve_size(old.inset[0], id, parent_height.unwrap_or(0))?
+            } else {
+                None
+            };
+            let bottom = if vertical(old.inset[2]) {
+                self.resolve_size(old.inset[2], id, parent_height.unwrap_or(0))?
+            } else {
+                None
+            };
+            dy = top.or(bottom.map(|v| -v)).unwrap_or(0);
+        }
+        let key = (
+            self.paint_stacking,
+            self.context_stacking,
+            self.stacking_depth,
+        );
+        self.enter_stacking(id, old)?;
+        self.nodes[id as usize].style = resolved;
+        let owner = self.paint_owner;
+        self.paint_owner = id;
+        let mut shifted = *flow;
+        shifted.x += dx;
+        shifted.left += dx;
+        shifted.right += dx;
+        shifted.used_right += dx;
+        shifted.y += dy;
+        let result = self.layout_node_contents(id, &mut shifted, metrics, interactive, depth);
+        self.nodes[id as usize].style = old;
+        self.paint_owner = owner;
+        self.paint_stacking = key.0;
+        self.context_stacking = key.1;
+        self.stacking_depth = key.2;
+        result?;
+        let bounds = self.nodes[id as usize].bounds;
+        if [
+            i64::from(bounds.x),
+            i64::from(bounds.y),
+            i64::from(bounds.x) + i64::from(bounds.w),
+            i64::from(bounds.y) + i64::from(bounds.h),
+        ]
+        .iter()
+        .any(|v| !(-1_000_000..=1_000_000).contains(v))
+        {
+            return Err(Error::LayoutSize);
+        }
+        shifted.x -= dx;
+        shifted.left -= dx;
+        shifted.right -= dx;
+        shifted.used_right -= dx;
+        shifted.y -= dy;
+        *flow = shifted;
+        Ok(())
+    }
+
+    pub(super) fn layout_positioned_tree(
+        &mut self,
+        id: u16,
+        containing: BoxRect,
+        metrics: Metrics,
+        depth: usize,
+    ) -> Result<(), Error> {
+        self.layout_step()?;
+        if depth >= 32 {
+            return Err(Error::Depth);
+        }
+        let node = self.nodes[id as usize];
+        let s = node.style;
+        if s.display == 0 {
+            return Ok(());
+        }
+        if self.layout_stack + 1536 > 48 * 1024 {
+            return Err(Error::LayoutStack);
+        }
+        self.layout_stack += 1536;
+        let state = (
+            self.fixed_paint,
+            self.paint_stacking,
+            self.context_stacking,
+            self.stacking_depth,
+        );
+        let result = self
+            .enter_stacking(id, s)
+            .and_then(|_| self.positioned_contents(id, containing, metrics, depth));
+        self.fixed_paint = state.0;
+        self.paint_stacking = state.1;
+        self.context_stacking = state.2;
+        self.stacking_depth = state.3;
+        self.layout_stack -= 1536;
+        if result.is_err() && self.layout_error_node == NONE {
+            self.layout_error_node = id;
+        }
+        result
+    }
+
+    fn positioned_contents(
+        &mut self,
+        id: u16,
+        containing: BoxRect,
+        metrics: Metrics,
+        depth: usize,
+    ) -> Result<(), Error> {
+        let node = self.nodes[id as usize];
+        let s = node.style;
+        let containing = if s.position == 3 {
+            self.fixed_paint = true;
+            BoxRect {
+                x: 0,
+                y: 0,
+                w: self.viewport_width,
+                h: self.viewport_height,
+            }
+        } else {
+            containing
+        };
+        if s.position >= 2 {
+            let left = self.resolve_size(s.inset[3], id, containing.w)?;
+            let right = self.resolve_size(s.inset[1], id, containing.w)?;
+            let top = self.resolve_size(s.inset[0], id, containing.h)?;
+            let bottom = self.resolve_size(s.inset[2], id, containing.h)?;
+            if node.parent != NONE
+                && [3, 4].contains(&self.nodes[node.parent as usize].style.display)
+                && ((left.is_none() && right.is_none()) || (top.is_none() && bottom.is_none()))
+            {
+                return Err(Error::PositionSizing);
+            }
+            let mut used = s;
+            used.position = 0;
+            used.width = s
+                .width
+                .or(self.resolve_size(s.width_value, id, containing.w)?)
+                .map(|w| w.max(0));
+            used.height = s
+                .height
+                .or(self.resolve_size(s.height_value, id, containing.h)?)
+                .map(|h| h.max(0));
+            if used.width.is_none() {
+                if let (Some(left), Some(right)) = (left, right) {
+                    used.width =
+                        Some((containing.w - left - right - s.margin[1] - s.margin[3]).max(0));
+                } else {
+                    // The existing measured inline/block subset supplies real shrink-to-fit sizes.
+                    self.nodes[id as usize].style = used;
+                    let max = self.flex_measure(id, 16384, 1, metrics, depth);
+                    let min = if max.is_ok() {
+                        self.flex_measure(id, 1, 2, metrics, depth)
+                    } else {
+                        max
+                    };
+                    self.nodes[id as usize].style = s;
+                    let available = containing.w
+                        - left.unwrap_or(0)
+                        - right.unwrap_or(0)
+                        - s.margin[1]
+                        - s.margin[3];
+                    used.width = Some(min?.w.max(available).min(max?.w).max(0));
+                }
+            }
+            if let Some(max) = s.max_width {
+                used.width = used.width.map(|w| w.min(max));
+            }
+            if used.height.is_none() {
+                if let (Some(top), Some(bottom)) = (top, bottom) {
+                    used.height =
+                        Some((containing.h - top - bottom - s.margin[0] - s.margin[2]).max(0));
+                } else if bottom.is_some() {
+                    self.nodes[id as usize].style = used;
+                    let measured =
+                        self.flex_measure(id, used.width.unwrap_or(1), 3, metrics, depth);
+                    self.nodes[id as usize].style = s;
+                    used.height = Some(measured?.h);
+                }
+            }
+            if let Some(max) = s.max_height {
+                used.height = used.height.map(|h| h.min(max));
+            }
+            if let Some(min) = s.min_height {
+                used.height = used.height.map(|h| h.max(min));
+            }
+            let mut x = left.map(|v| containing.x + v).unwrap_or_else(|| {
+                right
+                    .map(|v| {
+                        containing.x + containing.w
+                            - v
+                            - used.width.unwrap_or(0)
+                            - s.margin[1]
+                            - s.margin[3]
+                    })
+                    .unwrap_or(node.bounds.x)
+            });
+            let mut y = top.map(|v| containing.y + v).unwrap_or_else(|| {
+                bottom
+                    .map(|v| {
+                        containing.y + containing.h
+                            - v
+                            - used.height.unwrap_or(0)
+                            - s.margin[0]
+                            - s.margin[2]
+                    })
+                    .unwrap_or(node.bounds.y)
+            });
+            if let (Some(left), Some(right)) = (left, right) {
+                if s.flex.margin_auto & 8 != 0 {
+                    x += (containing.w
+                        - left
+                        - right
+                        - used.width.unwrap_or(0)
+                        - s.margin[1]
+                        - s.margin[3])
+                        .max(0)
+                        / if s.flex.margin_auto & 2 != 0 { 2 } else { 1 };
+                }
+            }
+            if let (Some(top), Some(bottom)) = (top, bottom) {
+                if s.flex.margin_auto & 1 != 0 {
+                    y += (containing.h
+                        - top
+                        - bottom
+                        - used.height.unwrap_or(0)
+                        - s.margin[0]
+                        - s.margin[2])
+                        .max(0)
+                        / if s.flex.margin_auto & 4 != 0 { 2 } else { 1 };
+                }
+            }
+            self.nodes[id as usize].style = used;
+            let mut flow = Flow {
+                x,
+                y,
+                left: x,
+                right: x + used.width.unwrap_or(1) + s.margin[1] + s.margin[3],
+                line: 0,
+                space: false,
+                used_right: x,
+                align: used.text_align,
+                paint_start: self.paint_count,
+            };
+            let result = self.layout_node(id, &mut flow, metrics, NONE, depth);
+            self.nodes[id as usize].style = s;
+            result?;
+        }
+        let containing = if s.position != 0 {
+            let rect = self.nodes[id as usize].bounds;
+            let border = s.border.min(64);
+            BoxRect {
+                x: rect.x + border,
+                y: rect.y + border,
+                w: (rect.w - 2 * border).max(0),
+                h: (rect.h - 2 * border).max(0),
+            }
+        } else {
+            containing
+        };
+        let mut child = node.first;
+        while child != NONE {
+            self.layout_positioned_tree(child, containing, metrics, depth + 1)?;
+            child = self.nodes[child as usize].next;
+        }
+        Ok(())
+    }
+}

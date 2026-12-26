@@ -132,6 +132,98 @@ fn length(value: &str) -> Option<i32> {
         .filter(|v| *v <= 4_096_000)
         .map(|v| (v + 500) / 1000)
 }
+
+fn grid_breadth(value: &str) -> Option<i32> {
+    let value = value.trim();
+    if value == "min-content" {
+        return Some(i32::MIN);
+    }
+    if let Some(fr) = value.strip_suffix("fr") {
+        return decimal(fr)
+            .filter(|v| *v > 0 && *v <= 4_096_000)
+            .map(|v| -v);
+    }
+    length(value)
+}
+
+fn grid_track(value: &str) -> Option<(i32, i16)> {
+    let value = value.trim();
+    if let Some(inner) = value
+        .strip_prefix("minmax(")
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        let (min, max) = inner.split_once(',')?;
+        let min = length(min)?;
+        let max = grid_breadth(max).filter(|v| *v != i32::MIN)?;
+        return Some((if max >= 0 { max.max(min) } else { max }, min as i16));
+    }
+    grid_breadth(value).map(|v| (v, -1))
+}
+
+fn grid_tracks(value: &str) -> Option<Grid> {
+    let mut grid = Grid::default();
+    grid.count = 0;
+    let mut at = 0;
+    while at < value.len() {
+        let tail = &value[at..];
+        at += tail.len() - tail.trim_start().len();
+        if at == value.len() {
+            break;
+        }
+        let start = at;
+        let mut depth = 0usize;
+        for b in value[at..].bytes() {
+            if b == b'(' {
+                depth += 1;
+            }
+            if b == b')' {
+                depth = depth.checked_sub(1)?;
+            }
+            if depth > 8 {
+                return None;
+            }
+            if depth == 0 && b.is_ascii_whitespace() {
+                break;
+            }
+            at += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        let token = &value[start..at];
+        let (repeat, track) = if let Some(inner) = token
+            .strip_prefix("repeat(")
+            .and_then(|v| v.strip_suffix(')'))
+        {
+            let (count, track) = inner.split_once(',')?;
+            let track = grid_track(track)?;
+            let repeat = match count.trim() {
+                "auto-fill" | "auto-fit" => {
+                    if grid.auto_repeat != 0 || (track.1 <= 0 && track.0 <= 0) {
+                        return None;
+                    }
+                    grid.auto_repeat =
+                        grid.count + 1 | if count.trim() == "auto-fit" { 128 } else { 0 };
+                    1
+                }
+                count => count.parse::<u8>().ok()?,
+            };
+            (repeat, track)
+        } else {
+            (1, grid_track(token)?)
+        };
+        if repeat == 0 || usize::from(grid.count) + usize::from(repeat) > 8 {
+            return None;
+        }
+        for _ in 0..repeat {
+            let i = usize::from(grid.count);
+            grid.columns[i] = track.0;
+            grid.track_min[i] = track.1;
+            grid.count += 1;
+        }
+    }
+    (grid.count > 0).then_some(grid)
+}
 fn color(value: &str) -> Option<u32> {
     let value = value.trim();
     if let Some(inner) = value.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
@@ -245,23 +337,39 @@ fn background_color(value: &str) -> Option<(Option<u32>, Option<u8>)> {
     }
     color(value).map(|color| (Some(color), None))
 }
-fn edges(value: &str) -> Option<[i32; 4]> {
+fn edges(value: &str, margin: bool) -> Option<([i32; 4], u8)> {
     let mut vals = [0; 4];
+    let mut auto = [false; 4];
     let mut count = 0;
     for v in value.split_whitespace() {
         if count == 4 {
             return None;
         }
-        vals[count] = length(v)?;
+        if margin && v == "auto" {
+            auto[count] = true;
+        } else if margin && v.starts_with('-') {
+            vals[count] = -length(&v[1..])?;
+        } else {
+            vals[count] = length(v)?;
+        }
         count += 1;
     }
-    match count {
-        1 => Some([vals[0]; 4]),
-        2 => Some([vals[0], vals[1], vals[0], vals[1]]),
-        3 => Some([vals[0], vals[1], vals[2], vals[1]]),
-        4 => Some(vals),
-        _ => None,
+    let indices = match count {
+        1 => [0; 4],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        4 => [0, 1, 2, 3],
+        _ => return None,
+    };
+    let mut mask = 0;
+    let mut result = [0; 4];
+    for (side, index) in indices.into_iter().enumerate() {
+        result[side] = vals[index];
+        if auto[index] {
+            mask |= 1 << side;
+        }
     }
+    Some((result, mask))
 }
 
 fn media_query(query: &str, mut media: Media) -> Option<Media> {
@@ -992,7 +1100,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 53],
+        ranks: &mut [u64; 54],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1131,19 +1239,102 @@ impl Engine<'_> {
                             }
                         );
                     }
-                    "width" => set!(
-                        3,
-                        style.width,
+                    "width" | "height" => {
+                        let parsed = if value == "auto" {
+                            Some((None, Span::default()))
+                        } else if value.starts_with('-') {
+                            None
+                        } else if let Some(px) = length(value) {
+                            Some((Some(px), Span::default()))
+                        } else {
+                            self.dimension_span(value).map(|span| (None, span))
+                        };
+                        let index = if key.trim() == "width" { 3 } else { 4 };
+                        if let Some((pixels, expression)) = parsed {
+                            if rank >= ranks[index] {
+                                if index == 3 {
+                                    style.width = pixels;
+                                    style.width_value = expression;
+                                } else {
+                                    style.height = pixels;
+                                    style.height_value = expression;
+                                }
+                                ranks[index] = rank;
+                            }
+                        } else {
+                            recognized = false;
+                        }
+                    }
+                    "position" => set!(
+                        41,
+                        style.position,
+                        match value {
+                            "static" => Some(0),
+                            "relative" => Some(1),
+                            "absolute" => Some(2),
+                            "fixed" => Some(3),
+                            _ => None,
+                        }
+                    ),
+                    "text-align" => set!(
+                        42,
+                        style.text_align,
+                        match value {
+                            "left" | "start" => Some(0),
+                            "center" => Some(1),
+                            "right" => Some(2),
+                            _ => None,
+                        }
+                    ),
+                    "top" | "right" | "bottom" | "left" => {
+                        let side = match key.trim() {
+                            "top" => 0,
+                            "right" => 1,
+                            "bottom" => 2,
+                            _ => 3,
+                        };
+                        let parsed = if value == "auto" {
+                            Some(Span::default())
+                        } else {
+                            self.dimension_span(value)
+                        };
+                        set!(43 + side, style.inset[side], parsed);
+                    }
+                    "z-index" => set!(
+                        47,
+                        style.z_index,
                         if value == "auto" {
+                            Some(None)
+                        } else {
+                            value.parse::<u16>().ok().filter(|v| *v < 32767).map(Some)
+                        }
+                    ),
+                    "min-height" => {
+                        let pixels = length(value);
+                        if let Some(pixels) = pixels {
+                            if rank >= ranks[48] {
+                                style.min_height = Some(pixels);
+                                style.flex.min_zero =
+                                    (style.flex.min_zero & !2) | if pixels == 0 { 2 } else { 0 };
+                                ranks[48] = rank;
+                            }
+                        } else {
+                            recognized = false;
+                        }
+                    }
+                    "max-width" => set!(
+                        49,
+                        style.max_width,
+                        if value == "none" {
                             Some(None)
                         } else {
                             length(value).map(Some)
                         }
                     ),
-                    "height" => set!(
-                        4,
-                        style.height,
-                        if value == "auto" {
+                    "max-height" => set!(
+                        50,
+                        style.max_height,
+                        if value == "none" {
                             Some(None)
                         } else {
                             length(value).map(Some)
@@ -1163,36 +1354,16 @@ impl Engine<'_> {
                     ),
                     "box-sizing" if value == "border-box" => {}
                     "grid-template-columns" => {
-                        let mut columns = [0; 4];
-                        let mut count = 0;
-                        let valid = value.split_whitespace().all(|part| {
-                            if count == columns.len() {
-                                return false;
-                            }
-                            let track = if part == "min-content" {
-                                Some(i32::MIN)
-                            } else if let Some(fr) = part.strip_suffix("fr") {
-                                fr.parse::<i32>()
-                                    .ok()
-                                    .filter(|v| (1..=4096).contains(v))
-                                    .map(|v| -v)
-                            } else {
-                                length(part)
-                            };
-                            if let Some(track) = track {
-                                columns[count] = track;
-                                count += 1;
-                                true
-                            } else {
-                                false
-                            }
-                        }) && count != 0;
+                        let parsed = grid_tracks(value);
+                        let valid = parsed.is_some();
                         if rank >= ranks[36] {
                             style.grid.unsupported =
                                 (style.grid.unsupported & !1) | u8::from(!valid);
-                            if valid {
-                                style.grid.columns = columns;
-                                style.grid.count = count as u8;
+                            if let Some(parsed) = parsed {
+                                style.grid.columns = parsed.columns;
+                                style.grid.track_min = parsed.track_min;
+                                style.grid.auto_repeat = parsed.auto_repeat;
+                                style.grid.count = parsed.count;
                             }
                             ranks[36] = rank;
                         }
@@ -1267,6 +1438,45 @@ impl Engine<'_> {
                             ranks[25] = rank;
                         }
                     }
+                    "justify-items" | "place-items" => {
+                        let alignment = |value: &str| match value {
+                            "normal" | "stretch" => Some(0),
+                            "start" | "flex-start" => Some(1),
+                            "end" | "flex-end" => Some(2),
+                            "center" => Some(3),
+                            _ => None,
+                        };
+                        let mut parts = value.split_whitespace();
+                        let first = parts.next().and_then(alignment);
+                        let second = parts.next().map_or(first, alignment);
+                        let valid = first.is_some()
+                            && second.is_some()
+                            && parts.next().is_none()
+                            && (key.trim() == "place-items" || first == second);
+                        let justify = if valid { second } else { None };
+                        if rank >= ranks[53] {
+                            style.grid.unsupported = (style.grid.unsupported & !4)
+                                | if justify.is_some() { 0 } else { 4 };
+                        }
+                        set!(53, style.grid.justify, justify);
+                        if key.trim() == "place-items" {
+                            let align = if valid { first } else { None };
+                            if rank >= ranks[25] {
+                                style.flex.unsupported = (style.flex.unsupported & !8)
+                                    | if align.is_some() { 0 } else { 8 };
+                            }
+                            set!(25, style.flex.align, align);
+                        }
+                        if !valid {
+                            if rank >= ranks[53] {
+                                ranks[53] = rank;
+                            }
+                            if key.trim() == "place-items" && rank >= ranks[25] {
+                                ranks[25] = rank;
+                            }
+                            recognized = false;
+                        }
+                    }
                     "gap" => {
                         let mut parts = value.split_whitespace();
                         let first = parts.next().and_then(length);
@@ -1313,22 +1523,24 @@ impl Engine<'_> {
                             recognized = false;
                         }
                     }
-                    "min-width" | "min-height" if value == "0" || value == "0px" => {
-                        let bit = if key.trim() == "min-width" { 1 } else { 2 };
-                        let index = if bit == 1 { 31 } else { 32 };
+                    "min-width" if value == "0" || value == "0px" => {
+                        let bit = 1;
+                        let index = 31;
                         if rank >= ranks[index] {
                             style.flex.min_zero |= bit;
                             ranks[index] = rank;
                         }
                     }
                     "margin" | "padding" => {
-                        if let Some(e) = edges(value) {
+                        if let Some((e, auto)) = edges(value, key.trim() == "margin") {
                             let base = if key.trim() == "margin" { 6 } else { 10 };
                             for j in 0..4 {
                                 if rank >= ranks[base + j] {
                                     if base == 6 {
                                         style.margin[j] = e[j];
-                                        style.flex.margin_auto &= !(1 << j);
+                                        style.flex.margin_auto = (style.flex.margin_auto
+                                            & !(1 << j))
+                                            | (auto & (1 << j));
                                     } else {
                                         style.padding[j] = e[j];
                                     }
@@ -1347,9 +1559,9 @@ impl Engine<'_> {
                             _ => 3,
                         };
                         let n = if value == "auto" {
-                            let parent = self.nodes[node as usize].parent;
-                            (parent != NONE && self.nodes[parent as usize].style.display == 3)
-                                .then_some(0)
+                            Some(0)
+                        } else if let Some(v) = value.strip_prefix('-') {
+                            length(v).map(|v| -v)
                         } else {
                             length(value)
                         };
@@ -1365,6 +1577,9 @@ impl Engine<'_> {
                     "padding-left" => set!(13, style.padding[3], length(value)),
                     "border-width" => set!(14, style.border, length(value)),
                     "border-color" => set!(15, style.border_color, color(value)),
+                    "border" if matches!(value, "0" | "0px" | "none") => {
+                        set!(14, style.border, Some(0))
+                    }
                     "border" => {
                         let mut p = value.split_whitespace();
                         let w = p.next().and_then(length);
@@ -1390,9 +1605,14 @@ impl Engine<'_> {
         }
     }
     pub fn compute(&mut self) {
+        self.compute_order = 0;
         self.selector_exhausted.set(false);
         // DOM is arena-ordered on parse; mutations can reparent later nodes, so traverse the tree.
         self.compute_node(0, Node::EMPTY.style, 0);
+        self.root_font = self.nodes[..self.count]
+            .iter()
+            .find(|n| self.text(n.tag) == "html")
+            .map_or(self.nodes[0].style.font, |n| n.style.font);
         if self.selector_exhausted.get() {
             self.css_ignored += 1;
         }
@@ -1401,6 +1621,9 @@ impl Engine<'_> {
         if depth >= 32 {
             return;
         }
+        self.nodes[node as usize].tree_order = self.compute_order;
+        self.nodes[node as usize].aligned_line = 0;
+        self.compute_order += 1;
         let n = self.nodes[node as usize];
         let tag = self.text(n.tag);
         let block = [
@@ -1431,6 +1654,7 @@ impl Engine<'_> {
             font_family: inherited.font_family,
             font_weight: inherited.font_weight,
             line_height: inherited.line_height,
+            text_align: inherited.text_align,
             display: if block { 2 } else { 1 },
             ..Style::default()
         };
@@ -1470,7 +1694,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 53];
+        let mut ranks = [0u64; 54];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule

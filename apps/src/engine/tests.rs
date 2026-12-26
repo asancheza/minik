@@ -1,5 +1,464 @@
 extern crate std;
 #[test]
+fn intrinsic_grid_real_tracks_and_alignment_match_independent_geometry() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/intrinsic-grid.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for (name, x, y, w, h) in [
+            ("button", 0, 0, 38, 38),
+            ("icon", 13, 14, 12, 10),
+            ("after", 48, 0, 20, 20),
+            ("e1", 0, 60, 23, 10),
+            ("e2", 25, 60, 23, 10),
+            ("e8", 175, 60, 23, 10),
+            ("e9", 0, 72, 23, 10),
+            ("f1", 0, 120, 105, 10),
+            ("f2", 105, 120, 100, 10),
+            ("wide", 0, 180, 40, 10),
+            ("fill1", 0, 240, 103, 10),
+            ("fill2", 113, 240, 103, 10),
+            ("fit1", 0, 300, 160, 10),
+            ("fit2", 170, 300, 160, 10),
+            ("m1", 0, 360, 155, 10),
+            ("m2", 165, 360, 77, 10),
+            ("m3", 252, 360, 78, 10),
+            ("center-item", 40, 430, 20, 10),
+            ("content-item", 44, 480, 12, 10),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect { x, y, w, h },
+                "{name}"
+            );
+        }
+        let fit = e.find_id("fit").unwrap();
+        e.set_style(fit, "width", "100px").unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("fit2").unwrap() as usize].bounds,
+            BoxRect {
+                x: 0,
+                y: 320,
+                w: 100,
+                h: 10
+            }
+        );
+    });
+}
+
+#[test]
+fn intrinsic_grid_auto_minima_and_max_content_fraction_are_not_indefinite_errors() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='display:flex;width:300px;font-size:10px'><div id='g' style='display:grid;grid-template-columns:1fr 2fr'><span id='a'>xx yy</span><span id='b'>zz</span></div></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        let g = e.find_id("g").unwrap();
+        assert_eq!(e.nodes[g as usize].bounds.w, 90);
+        assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.w, 30);
+        assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.w, 60);
+    });
+}
+
+#[test]
+fn auto_column_uses_natural_minima_and_preserves_zero_minimum_basis_behavior() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='col' style='display:flex;flex-direction:column;box-sizing:border-box;width:100px;padding:5px;border:1px solid red;gap:3px;background:red'><div id='a' style='height:10px;margin:2px'></div><div id='b' style='height:20px'></div></div><div id='next' style='height:5px'></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        for (name, x, y, w, h) in [
+            ("col", 0, 0, 100, 49),
+            ("a", 8, 8, 84, 10),
+            ("b", 6, 23, 88, 20),
+            ("next", 0, 49, 200, 5),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect { x, y, w, h },
+                "{name}"
+            );
+        }
+        assert_eq!(
+            e.paints[0].rect,
+            e.nodes[e.find_id("col").unwrap() as usize].bounds
+        );
+        for (minimum, expected) in [
+            ("", 20),
+            ("min-height:0", 20),
+            ("flex-basis:0px;min-height:0", 0),
+        ] {
+            let html=std::format!("<div style='display:flex;flex-direction:column;width:100px'><div id='auto' style='flex:1;{minimum}'><div style='height:20px'></div></div></div>");
+            e.parse(html.as_bytes(), false, entity).unwrap();
+            e.layout(200, Metrics { advance, height }).unwrap();
+            assert_eq!(
+                e.nodes[e.find_id("auto").unwrap() as usize].bounds.h,
+                expected
+            );
+        }
+    });
+}
+
+#[test]
+fn auto_repeat_capacity_alignment_cascade_and_invalid_track_forms_are_explicit() {
+    with_engine(|e, _| {
+        for track in [
+            "repeat(9,1fr)",
+            "repeat(auto-fill,minmax(10px,1fr))",
+            "minmax(10px,min-content)",
+            "repeat(2,1fr 1fr)",
+        ] {
+            let html=std::format!("<div style='display:grid;width:200px;grid-template-columns:{track}'><div>x</div></div>");
+            e.parse(html.as_bytes(), false, entity).unwrap();
+            assert_eq!(
+                e.layout(200, Metrics { advance, height }),
+                Err(Error::GridSizing),
+                "{track}"
+            );
+        }
+        e.parse(b"<style>#g{justify-items:end!important;align-items:end}.g{place-items:center}</style><div id='g' class='g' style='display:grid;width:100px;height:30px'><div id='a' style='width:20px;height:10px'></div></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("a").unwrap() as usize].bounds,
+            BoxRect {
+                x: 80,
+                y: 20,
+                w: 20,
+                h: 10
+            }
+        );
+    });
+}
+#[test]
+#[ignore = "manual retained unchanged page.html/site.css via MINIK_LAYOUT_SNAPSHOT"]
+fn retained_snapshot_layout_probe() {
+    let root = std::path::PathBuf::from(std::env::var("MINIK_LAYOUT_SNAPSHOT").unwrap());
+    let page = std::fs::read(root.join("page.html")).unwrap();
+    let css = std::fs::read(root.join("site.css")).unwrap();
+    let mut nodes = vec![Node::EMPTY; 8192];
+    let mut rules = vec![Rule::EMPTY; 6144];
+    let mut paints = vec![Paint::EMPTY; PAINTS];
+    let mut strings = vec![0; 1024 * 1024];
+    let mut attributes = vec![Attribute::EMPTY; 32768];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_attributes(&mut attributes);
+    e.parse_markup(&page, false, entity).unwrap();
+    for id in 0..e.count {
+        let n = e.nodes[id];
+        if !n.stylesheet {
+            continue;
+        }
+        if e.text(n.tag) == "style" {
+            e.stylesheet(n.text).unwrap();
+        } else if e.text(n.tag) == "link" {
+            e.external_stylesheet(&css).unwrap();
+        }
+    }
+    e.set_viewport(1056, 446);
+    let result = e.layout(1056, Metrics { advance, height });
+    std::println!(
+        "snapshot result={result:?} nodes={} rules={} paints={} work={:?} error_node={}",
+        e.count,
+        e.rule_count,
+        e.paint_count,
+        e.layout_work(),
+        e.layout_error_node
+    );
+    if e.layout_error_node != NONE {
+        let id = e.layout_error_node;
+        let n = e.nodes[id as usize];
+        std::println!("node{} tag={} id={} class={} display={} width={:?} height={:?} grid={:?}/{} unsupported={}",id,e.text(n.tag),e.text(n.id),e.text(n.class),n.style.display,n.style.width,n.style.height,n.style.grid.columns,n.style.grid.count,n.style.grid.unsupported);
+        let mut parent = n.parent;
+        while parent != NONE {
+            let p = e.nodes[parent as usize];
+            std::println!(
+                "ancestor{} {}.{} display={} width={:?} grid={:?}",
+                parent,
+                e.text(p.tag),
+                e.text(p.class),
+                p.style.display,
+                p.style.width,
+                p.style.grid.columns
+            );
+            parent = p.parent;
+        }
+        for rule in &e.rules[..e.rule_count] {
+            if e.text(rule.selector)
+                .split(',')
+                .any(|s| e.selector(id, s.trim()).is_some())
+            {
+                std::println!(
+                    "matched {} {{{}}}",
+                    e.text(rule.selector),
+                    e.text(rule.declarations)
+                );
+            }
+        }
+    }
+    assert!(result.is_ok(), "{result:?}");
+    assert!(e.paint_count > 1000, "unchanged page must actually paint");
+    assert!(e.layout_work().0 <= 20_000);
+}
+#[test]
+fn positioned_boxes_use_real_containing_blocks_preserve_flow_and_fixed_paints() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/positioned-layout.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.set_viewport(400, 200);
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for (name, rect) in [
+            (
+                "container",
+                BoxRect {
+                    x: 10,
+                    y: 25,
+                    w: 200,
+                    h: 100,
+                },
+            ),
+            (
+                "normal",
+                BoxRect {
+                    x: 10,
+                    y: 25,
+                    w: 100,
+                    h: 20,
+                },
+            ),
+            (
+                "absolute",
+                BoxRect {
+                    x: 100,
+                    y: 35,
+                    w: 40,
+                    h: 20,
+                },
+            ),
+            (
+                "fixed",
+                BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: 400,
+                    h: 44,
+                },
+            ),
+            (
+                "fit",
+                BoxRect {
+                    x: 192,
+                    y: 111,
+                    w: 18,
+                    h: 14,
+                },
+            ),
+            (
+                "after",
+                BoxRect {
+                    x: 0,
+                    y: 120,
+                    w: 400,
+                    h: 10,
+                },
+            ),
+            (
+                "label",
+                BoxRect {
+                    x: 91,
+                    y: 130,
+                    w: 18,
+                    h: 14,
+                },
+            ),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                rect,
+                "{name}"
+            );
+        }
+        assert_eq!(e.hit(101, 36), e.find_id("fixed"));
+        assert_eq!(e.hit_scrolled(101, 36, 100), e.find_id("fixed"));
+        assert_eq!(e.hit_scrolled(92, 31, 100), e.find_id("fixed"));
+        assert_eq!(e.hit_scrolled(92, 51, 80), e.find_id("label"));
+        assert_eq!(e.hit(92, 131), e.find_id("label"));
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| p.node == e.find_id("fixed").unwrap())
+            .all(|p| p.fixed));
+        let wrapped = e.find_id("wrapped").unwrap();
+        let owner = e.nodes[wrapped as usize].first;
+        let lines: std::vec::Vec<_> = e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| p.owner == owner)
+            .map(|p| (p.rect.x, p.rect.y, p.rect.w))
+            .collect();
+        assert_eq!(lines, [(16, 158, 18), (7, 172, 36)]);
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("fixed").unwrap() as usize].bounds.w, 300);
+    });
+}
+
+#[test]
+fn relative_lengths_calc_and_indefinite_percent_heights_recompute_after_mutation() {
+    with_engine(|e, _| {
+        e.parse(b"<style>html,body{font-size:10px} #out{width:200px;height:100px} #a{width:calc(50% + 2rem);height:50%} #b{width:10vw;height:10vh} #c{height:50%}</style><div id='out'><div id='a'></div></div><div id='b'></div><div><div id='c'>C</div></div>",false,entity).unwrap();
+        e.set_viewport(400, 200);
+        e.layout(400, Metrics { advance, height }).unwrap();
+        let a = e.find_id("a").unwrap();
+        let b = e.find_id("b").unwrap();
+        assert_eq!(e.nodes[a as usize].bounds.w, 120);
+        assert_eq!(e.nodes[a as usize].bounds.h, 50);
+        assert_eq!(e.nodes[b as usize].bounds.w, 40);
+        assert_eq!(e.nodes[b as usize].bounds.h, 20);
+        assert_eq!(e.nodes[e.find_id("c").unwrap() as usize].bounds.h, 14);
+        e.set_style(e.find_id("out").unwrap(), "width", "300px")
+            .unwrap();
+        e.set_viewport(500, 300);
+        e.layout(500, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a as usize].bounds.w, 170);
+        assert_eq!(
+            e.nodes[b as usize].bounds,
+            BoxRect {
+                x: 0,
+                y: 100,
+                w: 50,
+                h: 30
+            }
+        );
+        e.set_style(a, "width", "calc(100% - 100% + 10px)").unwrap();
+        e.layout(500, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a as usize].bounds.w, 10);
+    });
+}
+
+#[test]
+fn flex_limits_relative_children_and_out_of_flow_items_do_not_corrupt_targets() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='row' style='display:flex;width:200px;min-height:40px;align-items:center'><a id='a' style='width:50px;max-width:60px;height:10px;flex-grow:1;min-width:0;position:relative;left:5px'></a><a id='b' style='width:50px;height:10px;flex-grow:1;min-width:0'></a><a id='fixed' style='position:fixed;left:0;top:0;width:10px;height:10px'></a></div>",false,entity).unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("row").unwrap() as usize].bounds.h, 40);
+        assert_eq!(
+            e.nodes[e.find_id("a").unwrap() as usize].bounds,
+            BoxRect {
+                x: 5,
+                y: 15,
+                w: 60,
+                h: 10
+            }
+        );
+        assert_eq!(
+            e.nodes[e.find_id("b").unwrap() as usize].bounds,
+            BoxRect {
+                x: 60,
+                y: 15,
+                w: 140,
+                h: 10
+            }
+        );
+    });
+}
+
+#[test]
+fn positioning_stretches_insets_and_preserves_equal_z_context_tree_order() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='position:relative;width:200px;height:100px'><a id='stretch' href='/s' style='position:absolute;left:10px;right:20px;top:5px;bottom:15px;background:red'></a></div><div style='position:fixed;left:0;top:0;width:20px;height:20px;z-index:0'><a href='/first' style='position:absolute;left:0;top:0;width:20px;height:20px;z-index:10;background:blue'></a></div><a id='last' href='/last' style='position:fixed;left:0;top:0;width:20px;height:20px;z-index:0;background:green'></a>",false,entity).unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("stretch").unwrap() as usize].bounds,
+            BoxRect {
+                x: 10,
+                y: 5,
+                w: 170,
+                h: 80
+            }
+        );
+        assert_eq!(e.hit(1, 1), e.find_id("last"));
+        let page = std::format!(
+            "{}<span>deep</span>{}",
+            "<div style='position:relative;z-index:1'>".repeat(5),
+            "</div>".repeat(5)
+        );
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        assert_eq!(
+            e.layout(400, Metrics { advance, height }),
+            Err(Error::PositionSizing)
+        );
+        e.parse(b"<div>recovered</div>", false, entity).unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+    });
+}
+
+#[test]
+fn signed_margins_auto_centering_and_grid_percent_sizes_have_real_geometry() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='center' style='width:100px;height:20px;margin:0 auto'></div><div id='negative' style='height:20px;margin-left:-5px'></div><div style='display:grid;width:200px;height:40px;grid-template-columns:1fr'><a id='item' style='width:50%;height:50%;margin:auto'></a></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("center").unwrap() as usize].bounds,
+            BoxRect {
+                x: 100,
+                y: 0,
+                w: 100,
+                h: 20
+            }
+        );
+        assert_eq!(
+            e.nodes[e.find_id("negative").unwrap() as usize].bounds.x,
+            -5
+        );
+        assert_eq!(
+            e.nodes[e.find_id("item").unwrap() as usize].bounds,
+            BoxRect {
+                x: 50,
+                y: 50,
+                w: 100,
+                h: 20
+            }
+        );
+        e.set_style(
+            e.find_id("center").unwrap(),
+            "height",
+            "calc(1000000px + 1000000px)",
+        )
+        .unwrap();
+        assert_eq!(
+            e.layout(300, Metrics { advance, height }),
+            Err(Error::LayoutSize)
+        );
+        e.parse(b"<div>Recovered</div>", false, entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+    });
+}
+
+#[test]
+fn pathological_grid_recursion_reports_stack_budget_before_native_stack_overflow() {
+    with_engine(|e, _| {
+        let page = std::format!(
+            "{}<span>content</span>{}",
+            "<div style='display:grid;width:100px;min-width:0'>".repeat(24),
+            "</div>".repeat(24)
+        );
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        assert_eq!(
+            e.layout(300, Metrics { advance, height }),
+            Err(Error::LayoutStack)
+        );
+        e.parse(
+            b"<div style='display:grid;width:100px'><span>recovered</span></div>",
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+    });
+}
+#[test]
 fn background_alpha_aliases_clamp_and_opaque_overrides_do_not_retain_transparency() {
     with_engine(|e, _| {
         e.parse(
@@ -291,7 +750,7 @@ fn grid_explicit_unsupported_placement_is_an_error_not_fake_auto_placement() {
     with_engine(|e, _| {
         for property in [
             "grid-column:2",
-            "grid-template-columns:repeat(2,1fr)",
+            "grid-template-columns:repeat(9,1fr)",
             "grid-auto-flow:column",
             "grid-column:2;grid-template-columns:1fr",
         ] {
@@ -440,9 +899,13 @@ fn fractional_pixel_values_rgb_and_media_boundaries_are_not_integer_only() {
         e.layout(401, Metrics { advance, height }).unwrap();
         assert_eq!(e.nodes[a].bounds.h, 40);
         e.set_style(a as u16, "width", "2147483.647px").unwrap();
+        assert_eq!(
+            e.layout(401, Metrics { advance, height }),
+            Err(Error::LayoutSize)
+        );
+        e.set_style(a as u16, "width", "21px").unwrap();
         e.layout(401, Metrics { advance, height }).unwrap();
         assert_eq!(e.nodes[a].bounds.w, 21);
-        assert!(e.css_ignored > 0);
     });
 }
 
@@ -610,14 +1073,15 @@ fn pathological_nested_flex_exhausts_bounded_work_and_can_reset() {
     with_engine(|e, _| {
         let page = std::format!(
             "{}<span>content</span>{}",
-            "<div style='display:flex'>".repeat(18),
-            "</div>".repeat(18)
+            "<div style='display:flex'>".repeat(10),
+            "</div>".repeat(10)
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
         assert_eq!(
             e.layout(300, Metrics { advance, height }),
             Err(Error::LayoutOperations)
         );
+        assert_eq!(e.layout_work().0, 20_001);
         e.parse(
             b"<div style='display:flex;width:100px'><span>Recovered</span></div>",
             false,

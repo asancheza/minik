@@ -1,0 +1,160 @@
+use super::*;
+
+fn number(value: &str) -> Option<i64> {
+    let (negative, value) = value
+        .strip_prefix('-')
+        .map_or((false, value), |v| (true, v));
+    let value = if negative {
+        value
+    } else {
+        value.strip_prefix('+').unwrap_or(value)
+    };
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if value.is_empty()
+        || (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|v| v.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<i64>().ok()?
+    };
+    let mut part = 0;
+    let mut scale = 100;
+    for digit in fraction.bytes().take(3) {
+        part += i64::from(digit - b'0') * scale;
+        scale /= 10;
+    }
+    if fraction.as_bytes().get(3).is_some_and(|v| *v >= b'5') {
+        part += 1;
+    }
+    let n = whole.checked_mul(1000)?.checked_add(part)?;
+    Some(if negative { -n } else { n })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LengthContext {
+    pub basis: i32,
+    pub font: i32,
+    pub root: i32,
+    pub width: i32,
+    pub height: i32,
+}
+fn evaluate(value: &str, context: LengthContext, depth: usize) -> Option<i64> {
+    if depth >= 8 {
+        return None;
+    }
+    let value = value.trim();
+    let inner = value
+        .strip_prefix("calc(")
+        .and_then(|v| v.strip_suffix(')'))
+        .unwrap_or(value);
+    {
+        let bytes = inner.as_bytes();
+        let mut nesting = 0usize;
+        for (i, &byte) in bytes.iter().enumerate().rev() {
+            match byte {
+                b')' => nesting += 1,
+                b'(' => nesting = nesting.checked_sub(1)?,
+                b'+' | b'-'
+                    if nesting == 0
+                        && i > 0
+                        && bytes[i - 1].is_ascii_whitespace()
+                        && bytes.get(i + 1).is_some_and(u8::is_ascii_whitespace) =>
+                {
+                    let a = evaluate(&inner[..i], context, depth + 1)?;
+                    let b = evaluate(&inner[i + 1..], context, depth + 1)?;
+                    return if byte == b'+' {
+                        a.checked_add(b)
+                    } else {
+                        a.checked_sub(b)
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+    let value = inner.trim();
+    if value.starts_with("calc(") {
+        return evaluate(value, context, depth + 1);
+    }
+    for (unit, factor, divisor) in [
+        ("rem", context.root, 1),
+        ("em", context.font, 1),
+        ("vw", context.width, 100),
+        ("vh", context.height, 100),
+        ("%", context.basis, 100),
+        ("px", 1, 1),
+    ] {
+        if let Some(value) = value.strip_suffix(unit) {
+            return number(value)?
+                .checked_mul(i64::from(factor))
+                .map(|v| v / divisor);
+        }
+    }
+    // Unitless values preserve the engine's legacy HTML width/height adapter.
+    number(value)
+}
+impl Engine<'_> {
+    pub(super) fn length_value(&self, value: &str, node: u16, basis: i32) -> Option<i32> {
+        let context = LengthContext {
+            basis,
+            font: self.nodes[node as usize].style.font,
+            root: self.root_font,
+            width: self.viewport_width,
+            height: self.viewport_height,
+        };
+        let milli = evaluate(value, context, 0)?;
+        let pixels = if milli >= 0 {
+            milli.checked_add(500)? / 1000
+        } else {
+            milli.checked_sub(500)? / 1000
+        };
+        (-1_000_000..=1_000_000)
+            .contains(&pixels)
+            .then_some(pixels as i32)
+    }
+    pub(super) fn dimension_span(&self, value: &str) -> Option<Span> {
+        // Validation is independent of final containing-block/font dimensions.
+        if !value.starts_with("calc(") && value.trim().bytes().any(|v| v.is_ascii_whitespace()) {
+            return None;
+        }
+        evaluate(
+            value,
+            LengthContext {
+                basis: 100,
+                font: 14,
+                root: 14,
+                width: 1024,
+                height: 768,
+            },
+            0,
+        )?;
+        let start = (value.as_ptr() as usize).checked_sub(self.strings.as_ptr() as usize)?;
+        if start + value.len() > self.used {
+            return None;
+        }
+        Some(Span {
+            start: start as u32,
+            len: value.len() as u32,
+        })
+    }
+    pub(super) fn resolve_size(
+        &self,
+        value: Span,
+        node: u16,
+        basis: i32,
+    ) -> Result<Option<i32>, Error> {
+        if value.len == 0 {
+            return Ok(None);
+        }
+        self.length_value(self.text(value), node, basis)
+            .map(Some)
+            .ok_or(Error::LayoutSize)
+    }
+}

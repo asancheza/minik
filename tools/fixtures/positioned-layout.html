@@ -1,0 +1,19 @@
+<!doctype html>
+<style>
+html, body { margin: 0; font-size: 10px; line-height: 14px; font-family: monospace }
+#pre { height: 20px }
+#container { position: relative; left: 10px; top: 5px; width: 200px; height: 100px }
+#normal { width: 50%; height: 2em }
+#absolute { position: absolute; left: calc(50% - 10px); top: 10px; width: 40px; height: 20px }
+#fit { position: absolute; right: 0; bottom: 0 }
+#fixed { position: fixed; top: 0; left: 0; width: 100%; height: 48px; max-height: 44px; z-index: 9999; background: blue }
+#after { height: 10px }
+#center { width: 200px; height: 28px; text-align: center }
+#wrapped { width: 50px; text-align: center }
+</style>
+<div id="pre"></div>
+<div id="container"><div id="normal"></div><a id="absolute" href="/absolute"></a><span id="fit">ABC</span></div>
+<a id="fixed" href="/fixed"></a>
+<div id="after"></div>
+<div id="center"><a id="label" href="/label">ABC</a></div>
+<div id="wrapped">ABC DEFGHI</div>

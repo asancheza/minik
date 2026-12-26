@@ -335,9 +335,10 @@ impl Browser {
         }
         let (steps, measured) = self.engine.layout_work();
         os::eprintln!(
-            "browser: layout steps={} measured_bytes={}",
+            "browser: layout steps={} measured_bytes={} error_node={}",
             steps,
-            measured
+            measured,
+            self.engine.layout_error_node
         );
         self.scroll = self
             .scroll
@@ -830,7 +831,10 @@ impl Browser {
         if self.editing || !page.contains(x, y) {
             return false;
         }
-        if let Some(id) = self.engine.hit(x - page.x, y - page.y + self.scroll) {
+        if let Some(id) = self
+            .engine
+            .hit_scrolled(x - page.x, y - page.y, self.scroll)
+        {
             if let Some(i) = self.link_nodes[..self.links].iter().position(|&n| n == id) {
                 self.selected = i;
             }
@@ -960,6 +964,16 @@ impl Browser {
         }
         .min(self.links.saturating_sub(1));
         if self.links > 0 {
+            let mut node = self.link_nodes[self.selected];
+            for _ in 0..32 {
+                if node == engine::NONE {
+                    break;
+                }
+                if self.engine.nodes[node as usize].style.position == 3 {
+                    return;
+                }
+                node = self.engine.nodes[node as usize].parent;
+            }
             let r = self.engine.nodes[self.link_nodes[self.selected] as usize].bounds;
             if r.y < self.scroll || r.y + r.h > self.scroll + self.viewport_height {
                 self.scroll = (r.y - self.viewport_height / 2)
@@ -1051,7 +1065,7 @@ impl Browser {
                 for p in &self.engine.paints[..self.engine.paint_count] {
                     let rect = Rect {
                         x: page.x + p.rect.x,
-                        y: page.y + p.rect.y - self.scroll,
+                        y: page.y + p.rect.y - if p.fixed { 0 } else { self.scroll },
                         w: p.rect.w,
                         h: p.rect.h,
                     };

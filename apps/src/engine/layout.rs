@@ -14,6 +14,8 @@ pub(super) struct Flow {
     pub(super) line: i32,
     pub(super) space: bool,
     pub(super) used_right: i32,
+    pub(super) align: u8,
+    pub(super) paint_start: usize,
 }
 impl Flow {
     pub(super) fn newline(&mut self) {
@@ -24,6 +26,38 @@ impl Flow {
     }
 }
 impl Engine<'_> {
+    pub(super) fn align_line(&mut self, flow: &mut Flow) {
+        if self.measuring != 0 || flow.align == 0 || flow.line == 0 {
+            return;
+        }
+        let free = flow.right - flow.x;
+        let offset = if flow.align == 1 { free / 2 } else { free };
+        self.align_serial += 1;
+        for i in flow.paint_start..self.paint_count {
+            if self.paints[i].rect.y < flow.y || self.paints[i].rect.y >= flow.y + flow.line {
+                continue;
+            }
+            self.paints[i].rect.x += offset;
+            let mut owner = self.paints[i].owner;
+            while owner != NONE {
+                let n = &mut self.nodes[owner as usize];
+                if n.style.display != 1 {
+                    break;
+                }
+                if n.bounds.y == flow.y && n.aligned_line != self.align_serial {
+                    n.bounds.x += offset;
+                    n.aligned_line = self.align_serial;
+                }
+                owner = n.parent;
+            }
+        }
+        flow.paint_start = self.paint_count;
+    }
+    pub(super) fn newline(&mut self, flow: &mut Flow) {
+        self.align_line(flow);
+        flow.newline();
+        flow.paint_start = self.paint_count;
+    }
     pub fn layout_work(&self) -> (usize, usize) {
         (self.layout_operations, self.measured_bytes)
     }
@@ -34,7 +68,7 @@ impl Engine<'_> {
         }
         Ok(())
     }
-    pub(super) fn paint(&mut self, p: Paint) -> Result<usize, Error> {
+    pub(super) fn paint(&mut self, mut p: Paint) -> Result<usize, Error> {
         if self.measuring != 0 {
             return Ok(0);
         }
@@ -42,6 +76,17 @@ impl Engine<'_> {
             return Err(Error::Paint);
         }
         let i = self.paint_count;
+        p.fixed = self.fixed_paint;
+        if p.owner == NONE {
+            p.owner = self.paint_owner;
+        }
+        self.nodes[p.owner as usize].paint_stacking = [
+            (self.paint_stacking >> 96) as u32,
+            (self.paint_stacking >> 64) as u32,
+            (self.paint_stacking >> 32) as u32,
+            self.paint_stacking as u32,
+        ];
+        p.order = i as u16;
         self.paints[i] = p;
         self.paint_count += 1;
         Ok(i)
@@ -95,6 +140,13 @@ impl Engine<'_> {
         self.layout_operations = 0;
         self.measured_bytes = 0;
         self.measuring = 0;
+        self.fixed_paint = false;
+        self.paint_stacking = 0;
+        self.context_stacking = 0;
+        self.stacking_depth = 0;
+        self.align_serial = 0;
+        self.layout_stack = 0;
+        self.layout_error_node = NONE;
         self.viewport_width = width.clamp(16, 16384);
         self.compute();
         if self.selector_exhausted.get() {
@@ -108,12 +160,36 @@ impl Engine<'_> {
             line: 0,
             space: false,
             used_right: 0,
+            align: 0,
+            paint_start: 0,
         };
         self.layout_node(0, &mut flow, metrics, NONE, 0)?;
         self.height = (flow.y + flow.line).min(1_000_000);
+        self.layout_positioned_tree(
+            0,
+            BoxRect {
+                x: 0,
+                y: 0,
+                w: self.viewport_width,
+                h: self.viewport_height,
+            },
+            metrics,
+            0,
+        )?;
+        let nodes = &*self.nodes;
+        self.paints[..self.paint_count]
+            .sort_unstable_by_key(|p| (nodes[p.owner as usize].paint_stacking, p.order));
+        self.height = self.paints[..self.paint_count]
+            .iter()
+            .filter(|p| !p.fixed)
+            .map(|p| p.rect.y + p.rect.h)
+            .max()
+            .unwrap_or(0)
+            .max(self.height)
+            .min(1_000_000);
         Ok(())
     }
-    pub(super) fn layout_node(
+    pub(super) fn layout_node_contents(
         &mut self,
         id: u16,
         flow: &mut Flow,
@@ -149,7 +225,7 @@ impl Engine<'_> {
         if self.text(node.tag) == "video" || image {
             let block = !image || s.display >= 2;
             if block && flow.line > 0 {
-                flow.newline();
+                self.newline(flow);
             }
             let natural = node.image.natural;
             let natural_width = if natural[0] > 0 {
@@ -252,7 +328,7 @@ impl Engine<'_> {
                 s.line_height
                     .pixels(s.font as u16, (m.height)(s.font as u16)),
             );
-            flow.newline();
+            self.newline(flow);
             return Ok(());
         }
         let block = s.display == 2;
@@ -263,6 +339,7 @@ impl Engine<'_> {
             && s.width.is_none()
             && s.height.is_none()
             && s.background.is_none()
+            && s.position == 0
         {
             let start_x = flow.x;
             let start_y = flow.y;
@@ -290,14 +367,14 @@ impl Engine<'_> {
             return Ok(());
         }
         if block && flow.line > 0 {
-            flow.newline();
+            self.newline(flow);
         }
         if !block && flow.space && flow.x > flow.left {
             flow.x += (m.advance)(s.font as u16);
             flow.space = false;
         }
         let start_x = if block { flow.left } else { flow.x };
-        let x = start_x + s.margin[3];
+        let mut x = start_x + s.margin[3];
         let y = flow.y + s.margin[0];
         let border = s.border.min(64);
         let natural = (flow.right - x - s.margin[1]).max(1);
@@ -307,6 +384,9 @@ impl Engine<'_> {
             .min(natural)
             .max(if s.width == Some(0) { 0 } else { 1 });
         let outer_width = width.min(natural);
+        if block && s.flex.margin_auto & 8 != 0 {
+            x += (natural - outer_width).max(0) / if s.flex.margin_auto & 2 != 0 { 2 } else { 1 };
+        }
         let content_left = x + border + s.padding[3];
         let content_right = (x + outer_width - border - s.padding[1]).max(content_left + 1);
         let bg = if let Some(color) = s.background.filter(|_| self.measuring == 0) {
@@ -321,6 +401,7 @@ impl Engine<'_> {
                 node: interactive,
                 alpha: s.background_alpha.unwrap_or(255),
                 radius: s.border_radius,
+                owner: id,
                 ..Paint::EMPTY
             })?)
         } else {
@@ -334,15 +415,22 @@ impl Engine<'_> {
             line: 0,
             space: flow.space,
             used_right: content_left,
+            align: s.text_align,
+            paint_start: self.paint_count,
         };
         let mut child = node.first;
         while child != NONE {
             self.layout_node(child, &mut inside, m, interactive, depth + 1)?;
             child = self.nodes[child as usize].next;
         }
+        if block {
+            self.align_line(&mut inside);
+        }
         let height = s
             .height
             .unwrap_or(inside.y + inside.line - y + border + s.padding[2])
+            .min(s.max_height.unwrap_or(1_000_000))
+            .max(s.min_height.unwrap_or(0))
             .max(border * 2 + s.padding[0] + s.padding[2]);
         let used_width = if (self.measuring == 1 || self.measuring == 2) && s.width.is_none() {
             (inside.used_right - x + border + s.padding[1]).max(1)
@@ -411,11 +499,11 @@ impl Engine<'_> {
                 if pre {
                     flow.line = flow.line.max(height);
                     if b == b'\n' {
-                        flow.newline();
+                        self.newline(flow);
                     } else if b != b'\r' {
                         flow.x += advance * if b == b'\t' { 4 } else { 1 };
                         if flow.x >= flow.right {
-                            flow.newline();
+                            self.newline(flow);
                         }
                     }
                     at += 1;
@@ -445,7 +533,7 @@ impl Engine<'_> {
                 && flow.x + gap + word_width > flow.right
                 && (self.measuring != 2 || flow.space)
             {
-                flow.newline();
+                self.newline(flow);
             }
             if flow.space {
                 flow.x += advance;
@@ -480,6 +568,7 @@ impl Engine<'_> {
                     font: font as i32,
                     node: interactive,
                     text_node: id,
+                    owner: id,
                     ..Paint::EMPTY
                 };
                 let mut merged = false;
@@ -496,6 +585,7 @@ impl Engine<'_> {
                             == style.font_weight
                         && previous.color == paint.color
                         && previous.node == paint.node
+                        && previous.owner == paint.owner
                         && previous.rect.y == rect.y
                         && previous.rect.h == rect.h
                         && previous.text.len > 0
@@ -518,7 +608,7 @@ impl Engine<'_> {
                 flow.line = flow.line.max(height);
                 start += count;
                 if start < at {
-                    flow.newline();
+                    self.newline(flow);
                 }
             }
         }

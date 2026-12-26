@@ -2,6 +2,169 @@ use super::layout::Flow;
 use super::*;
 
 impl Engine<'_> {
+    fn auto_column(&mut self, id: u16) -> Result<bool, Error> {
+        let s = self.nodes[id as usize].style;
+        if self.measuring == 1
+            || self.measuring == 2
+            || s.flex.direction != 1
+            || s.flex.align != 0
+            || s.height.is_some()
+            || s.min_height.is_some()
+            || s.max_height.is_some()
+            || s.height_value.len != 0
+        {
+            return Ok(false);
+        }
+        let mut child = self.nodes[id as usize].first;
+        while child != NONE {
+            self.layout_step()?;
+            let item = self.nodes[child as usize];
+            if item.style.display != 0 && item.style.position < 2 {
+                let s = item.style;
+                if s.flex.margin_auto & 10 != 0
+                    || (s.flex.basis.is_some()
+                        && !(s.flex.basis == Some(0)
+                            && s.flex.min_zero & 2 == 0
+                            && s.height.is_none()
+                            && s.height_value.len == 0
+                            && s.min_height.is_none()
+                            && s.max_height.is_none()))
+                {
+                    return Ok(false);
+                }
+            }
+            child = item.next;
+        }
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn layout_auto_column(
+        &mut self,
+        id: u16,
+        flow: &mut Flow,
+        metrics: Metrics,
+        interactive: u16,
+        depth: usize,
+    ) -> Result<(), Error> {
+        // With no definite main size, zero/auto bases clamp to automatic content minima.
+        // Stretch gives each item a definite cross size; no speculative subtree pass is needed.
+        let node = self.nodes[id as usize];
+        let s = node.style;
+        let border = s.border.min(64);
+        let horizontal = s.padding[1] + s.padding[3] + 2 * border;
+        let x = flow.left + s.margin[3];
+        let y = flow.y + s.margin[0];
+        let width = s
+            .width
+            .unwrap_or(flow.right - x - s.margin[1])
+            .max(horizontal);
+        let mut rect = BoxRect {
+            x,
+            y,
+            w: width,
+            h: 0,
+        };
+        let background = if let Some(color) = s.background.filter(|_| self.measuring == 0) {
+            let index = self.paint_count;
+            self.paint(Paint {
+                rect,
+                color,
+                node: interactive,
+                ..Paint::EMPTY
+            })?;
+            Some(index)
+        } else {
+            None
+        };
+        let mut top = y + border + s.padding[0];
+        let mut count = 0;
+        let mut child = node.first;
+        while child != NONE {
+            self.layout_step()?;
+            let item = self.nodes[child as usize];
+            let old = item.style;
+            if old.display != 0
+                && old.position < 2
+                && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
+            {
+                if count > 0 {
+                    top += s.flex.gap[0];
+                }
+                top += old.margin[0];
+                let iw = old
+                    .width
+                    .or(self.resolve_size(old.width_value, child, (width - horizontal).max(0))?)
+                    .unwrap_or((width - horizontal - old.margin[1] - old.margin[3]).max(0))
+                    .min(old.max_width.unwrap_or(1_000_000));
+                let ix = x + border + s.padding[3] + old.margin[3];
+                self.nodes[child as usize].style.width = Some(iw);
+                self.nodes[child as usize].style.margin = [0; 4];
+                if old.display == 1 {
+                    self.nodes[child as usize].style.display = 2;
+                }
+                let mut inside = Flow {
+                    x: ix,
+                    y: top,
+                    left: ix,
+                    right: ix + iw.max(1),
+                    line: 0,
+                    space: false,
+                    used_right: ix,
+                    align: old.text_align,
+                    paint_start: self.paint_count,
+                };
+                let result = self.layout_node(child, &mut inside, metrics, interactive, depth + 1);
+                self.nodes[child as usize].style = old;
+                result?;
+                if old.position != 1 {
+                    self.nodes[child as usize].bounds.x = ix;
+                    self.nodes[child as usize].bounds.y = top;
+                    self.nodes[child as usize].bounds.w = iw;
+                }
+                top = inside.y + inside.line + old.margin[2];
+                count += 1;
+            }
+            child = item.next;
+        }
+        rect.h = (top + border + s.padding[2] - y).max(2 * border + s.padding[0] + s.padding[2]);
+        if rect.h > 1_000_000 {
+            return Err(Error::LayoutSize);
+        }
+        if let Some(index) = background {
+            self.paints[index].rect = rect;
+        }
+        if border > 0 {
+            for edge in [
+                BoxRect { h: border, ..rect },
+                BoxRect {
+                    y: y + rect.h - border,
+                    h: border,
+                    ..rect
+                },
+                BoxRect { w: border, ..rect },
+                BoxRect {
+                    x: x + width - border,
+                    w: border,
+                    ..rect
+                },
+            ] {
+                self.paint(Paint {
+                    rect: edge,
+                    color: s.border_color,
+                    node: interactive,
+                    ..Paint::EMPTY
+                })?;
+            }
+        }
+        self.nodes[id as usize].bounds = rect;
+        flow.y = y + rect.h + s.margin[2];
+        flow.x = flow.left;
+        flow.line = 0;
+        flow.space = false;
+        flow.used_right = flow.used_right.max(x + width);
+        Ok(())
+    }
     pub(super) fn flex_measure(
         &mut self,
         id: u16,
@@ -20,6 +183,8 @@ impl Engine<'_> {
             line: 0,
             space: false,
             used_right: 0,
+            align: self.nodes[id as usize].style.text_align,
+            paint_start: self.paint_count,
         };
         let result = self.layout_node(id, &mut flow, metrics, NONE, depth);
         self.measuring = previous;
@@ -44,7 +209,10 @@ impl Engine<'_> {
         let node = self.nodes[id as usize];
         let s = node.style;
         if flow.line > 0 {
-            flow.newline();
+            self.newline(flow);
+        }
+        if self.auto_column(id)? {
+            return self.layout_auto_column(id, flow, metrics, interactive, depth);
         }
         let row = s.flex.direction == 0;
         let x = flow.left + s.margin[3];
@@ -57,6 +225,31 @@ impl Engine<'_> {
             .unwrap_or(flow.right - x - s.margin[1])
             .max(horizontal);
         let cross_width = (width - horizontal).max(1);
+        let mut prepared = node.first;
+        while prepared != NONE {
+            self.layout_step()?;
+            let item = self.nodes[prepared as usize];
+            if item.style.position < 2 {
+                if item.style.width.is_none()
+                    && item.style.width_value.len != 0
+                    && !((self.measuring == 1 || self.measuring == 2)
+                        && self.text(item.style.width_value).contains('%'))
+                {
+                    self.nodes[prepared as usize].style.width =
+                        self.resolve_size(item.style.width_value, prepared, cross_width)?;
+                }
+                if item.style.height.is_none() && item.style.height_value.len != 0 {
+                    if s.height.is_some() || !self.text(item.style.height_value).contains('%') {
+                        self.nodes[prepared as usize].style.height = self.resolve_size(
+                            item.style.height_value,
+                            prepared,
+                            s.height.map_or(0, |height| (height - vertical).max(0)),
+                        )?;
+                    }
+                }
+            }
+            prepared = item.next;
+        }
         let gap = s.flex.gap[usize::from(row)];
         let mut count = 0i32;
         let mut bases = 0i32;
@@ -68,6 +261,7 @@ impl Engine<'_> {
             self.layout_step()?;
             let item = self.nodes[child as usize];
             if item.style.display != 0
+                && item.style.position < 2
                 && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
             {
                 let intrinsic = self.measuring == 1 || self.measuring == 2;
@@ -120,21 +314,35 @@ impl Engine<'_> {
                 } else {
                     specified.map_or(main, |v| v.min(main))
                 };
-                let minimum = minimum.max(if row {
+                let maximum = if row {
+                    item.style.max_width
+                } else {
+                    item.style.max_height
+                };
+                let minimum = minimum.min(maximum.unwrap_or(1_000_000)).max(if row {
                     item.style.padding[1] + item.style.padding[3] + item.style.border.min(64) * 2
                 } else {
                     item.style.padding[0] + item.style.padding[2] + item.style.border.min(64) * 2
+                });
+                let minimum = minimum.max(if row {
+                    0
+                } else {
+                    item.style.min_height.unwrap_or(0)
                 });
                 let c = if row { max.h } else { max.w };
                 // Bounds are private scratch until all targets are frozen. No per-depth item array.
                 self.nodes[child as usize].bounds = BoxRect {
                     x: base,
                     y: minimum,
-                    w: base.max(minimum),
+                    w: base
+                        .max(minimum)
+                        .min(maximum.unwrap_or(1_000_000).max(minimum)),
                     h: c,
                 };
                 bases += base;
-                hypothetical += base.max(minimum);
+                hypothetical += base
+                    .max(minimum)
+                    .min(maximum.unwrap_or(1_000_000).max(minimum));
                 margins += if row {
                     item.style.margin[1] + item.style.margin[3]
                 } else {
@@ -170,6 +378,8 @@ impl Engine<'_> {
         } else {
             s.height
                 .map_or(bases + margins + gaps, |h| (h - vertical).max(0))
+                .min(s.max_height.map_or(1_000_000, |h| (h - vertical).max(0)))
+                .max(s.min_height.map_or(0, |h| (h - vertical).max(0)))
         };
         let growing = available >= hypothetical + margins + gaps;
         let mut remaining = available - margins - gaps;
@@ -179,6 +389,7 @@ impl Engine<'_> {
             self.layout_step()?;
             let item = self.nodes[child as usize];
             if item.style.display != 0
+                && item.style.position < 2
                 && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
             {
                 let w = if growing {
@@ -205,6 +416,7 @@ impl Engine<'_> {
                 let item = self.nodes[child as usize];
                 if item.bounds.x >= 0
                     && item.style.display != 0
+                    && item.style.position < 2
                     && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
                 {
                     active_bases += item.bounds.x;
@@ -219,6 +431,7 @@ impl Engine<'_> {
                 let item = self.nodes[child as usize];
                 if item.bounds.x >= 0
                     && item.style.display != 0
+                    && item.style.position < 2
                     && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
                     && weight > 0
                 {
@@ -228,9 +441,15 @@ impl Engine<'_> {
                         i64::from(item.style.flex.shrink) * i64::from(item.bounds.x)
                     };
                     let target = item.bounds.x + (i64::from(delta) * w).div_euclid(weight) as i32;
-                    if target < item.bounds.y {
+                    let maximum = if row {
+                        item.style.max_width
+                    } else {
+                        item.style.max_height
+                    };
+                    let maximum = maximum.unwrap_or(1_000_000).max(item.bounds.y);
+                    if target < item.bounds.y || target > maximum {
                         let bounds = &mut self.nodes[child as usize].bounds;
-                        bounds.w = bounds.y;
+                        bounds.w = target.clamp(bounds.y, maximum);
                         bounds.x = -1;
                         remaining -= bounds.w;
                         weight -= w;
@@ -251,6 +470,7 @@ impl Engine<'_> {
             let item = self.nodes[child as usize];
             if item.bounds.x >= 0
                 && item.style.display != 0
+                && item.style.position < 2
                 && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
             {
                 active_bases += item.bounds.x;
@@ -265,6 +485,7 @@ impl Engine<'_> {
             self.layout_step()?;
             let item = self.nodes[child as usize];
             if item.style.display != 0
+                && item.style.position < 2
                 && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
             {
                 if item.bounds.x >= 0 && weight > 0 {
@@ -300,7 +521,10 @@ impl Engine<'_> {
             }
         };
         let cross_available = if row {
-            s.height.map_or(cross, |h| (h - vertical).max(0))
+            s.height
+                .map_or(cross, |h| (h - vertical).max(0))
+                .min(s.max_height.map_or(1_000_000, |h| (h - vertical).max(0)))
+                .max(s.min_height.map_or(0, |h| (h - vertical).max(0)))
         } else {
             (width - horizontal).max(0)
         };
@@ -332,6 +556,7 @@ impl Engine<'_> {
             self.layout_step()?;
             let item = self.nodes[child as usize];
             if item.style.display != 0
+                && item.style.position < 2
                 && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
             {
                 let before = if row { 3 } else { 0 };
@@ -356,6 +581,17 @@ impl Engine<'_> {
                 } else {
                     fixed_cross.unwrap_or(item.bounds.h)
                 };
+                let cross_size = cross_size
+                    .min(if row {
+                        item.style.max_height.unwrap_or(1_000_000)
+                    } else {
+                        item.style.max_width.unwrap_or(1_000_000)
+                    })
+                    .max(if row {
+                        item.style.min_height.unwrap_or(0)
+                    } else {
+                        0
+                    });
                 let extra = cross_available - cross_margins - cross_size;
                 let before_auto = item.style.flex.margin_auto & (1 << start) != 0;
                 let after_auto = item.style.flex.margin_auto & (1 << end) != 0;
@@ -402,16 +638,20 @@ impl Engine<'_> {
                     line: 0,
                     space: false,
                     used_right: ix,
+                    align: item.style.text_align,
+                    paint_start: self.paint_count,
                 };
                 let result = self.layout_node(child, &mut inside, metrics, interactive, depth + 1);
                 self.nodes[child as usize].style = item.style;
                 result?;
-                self.nodes[child as usize].bounds = BoxRect {
-                    x: ix,
-                    y: iy,
-                    w: iw,
-                    h: ih,
-                };
+                if item.style.position != 1 {
+                    self.nodes[child as usize].bounds = BoxRect {
+                        x: ix,
+                        y: iy,
+                        w: iw,
+                        h: ih,
+                    };
+                }
                 cursor += item.bounds.w + item.style.margin[after];
                 if item.style.flex.margin_auto & (1 << after) != 0 && auto_left > 0 {
                     let share = auto_free / auto_left;
