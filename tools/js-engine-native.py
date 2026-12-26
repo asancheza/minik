@@ -42,11 +42,12 @@ PAGES = {
                      b"document.getElementById('go').addEventListener('click',function(){"
                      b"document.getElementById('out').textContent='External click';});"),
     "/typed": (b"<p id='out' style='margin:0'>Types safe</p>"
-               b"<script type='application/json' src='/not-requested.json'>{invalid}</script>"
+               b"<script id='data' type='application/json' src='/not-requested.json'>{invalid}</script>"
                b"<script type='application/ld+json'>{invalid}</script>"
                b"<script type='module' src='/not-requested-module.js'></script>"
                b"<script async src='/not-requested-async.js'></script>"
-               b"<script>document.getElementById('out').textContent='Types safe';</script>"),
+               b"<script>if(document.getElementById('data').textContent!=='{invalid}'){missing();}"
+               b"document.getElementById('out').textContent='Types safe';</script>"),
     "/mime": (b"<p id='out' style='margin:0'>MIME preserved</p><script src='/wrong.js'></script>"),
     "/wrong.js": b"document.getElementById('out').textContent='bad';",
     "/status": (b"<p id='out' style='margin:0'>HTTP preserved</p><script src='/404.js'></script>"),

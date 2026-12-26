@@ -348,6 +348,11 @@ impl Browser {
             self.engine.external_omitted
         )
         .expect("bounded status");
+        // Script load errors already consume the bounded status line. CSS
+        // failure counts remain above; individual CSS diagnostics are logged.
+        if self.script_load_error.is_some() {
+            return;
+        }
         if let Some(error) = self.stylesheet_error {
             write!(self.status, "; CSS ERROR: {}", error).expect("bounded status");
         } else if self.stylesheet_request_limit {

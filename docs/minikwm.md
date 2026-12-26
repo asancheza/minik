@@ -1169,6 +1169,45 @@ frames. Free-page counts before/after F10 exit were exactly 28361/28361 and
 `eval_inner` still has 152 bytes of local allocation plus 48 saved-register
 bytes, not a large recursive scratch frame.
 
+The own parser also exposes a non-executing source check with first-rejected byte
+offset and speculative AST count. Successful and failed checks retire their
+temporary AST nodes and preserve existing callback roots. Raw script
+`textContent` reads retain their original source span, including large JSON data,
+without the 1024-byte aggregated-display-text scratch copy; subsequent string
+scans still enforce the existing 20,000-operation budget.
+
+An unchanged Apple snapshot has the following **host-only grammar diagnostics**;
+these checks are neither module linking nor guest execution. A 1 MiB host probe
+pool separates grammar failures from the unchanged 98304-byte guest source pool.
+
+| Source | Bytes | First own-grammar rejection |
+| --- | ---: | --- |
+| `head.built.js` | 6740 | `class`, byte 28, 2 speculative AST nodes |
+| `endless-entertainment-gallery.built.js` | 157299 | arrow-function parameter expression, byte 2, 0 AST nodes |
+| `inline-media.built.js` | 7518 | `import`, byte 0, 0 AST nodes |
+| `main.built.js` | 90784 | `import`, byte 0, 0 AST nodes |
+| `homepage.built.js` | 2280 | `import`, byte 0, 0 AST nodes |
+
+The first gallery module alone exceeds the default source pool by 58995 bytes.
+Its bundle has no static ES imports, so import/export support alone cannot
+activate it. The other three entry modules import seven distinct same-origin
+dependencies, all captured unchanged with HTTP 200 and hashes: 10503 additional
+bytes, 268384 bytes including the four module entries. All twelve original
+external script entries plus these dependencies total 1126812 bytes, already
+78236 above a 1 MiB retained-source pool before page data, runtime strings or AST
+storage. The 466535-byte analytics classic also exceeds the unchanged buffered
+HTTP body limit of 262144 bytes.
+
+Genuine execution still requires isolated strict module environments, import
+resolution/live bindings/TDZ, class construction/inheritance/prototypes, lexical
+arrow functions, destructuring/templates/optional chains, exceptions, collections,
+and the actual DOM/event/media APIs. No source is rewritten or treated as classic
+to bypass those barriers; no additional AST/depth/global quotas are introduced.
+The graph/hash/fit artifacts are in the isolated worktree's
+`build/apple-js-graph` and `build/apple-js-evidence/module-fit.json`. Reproduce a
+grammar check explicitly with `MINIK_JS_SOURCE=/path/to/unchanged.js cargo test
+--offline -p minik-apps --lib javascript_source_fit_probe -- --ignored --nocapture`.
+
 External CSS is scanned from the existing bounded response buffer, copying only
 admitted selectors/declarations into the existing shared arena. It is not a new
 unbounded stylesheet heap. Rule/string exhaustion, MIME/status/encoding failures

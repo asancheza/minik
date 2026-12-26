@@ -458,10 +458,13 @@ fn height(size: u16) -> i32 {
     i32::from(size) + 4
 }
 fn with_engine(f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
+    with_engine_strings(STRINGS, f)
+}
+fn with_engine_strings(capacity: usize, f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
     let mut nodes = vec![Node::EMPTY; NODES];
     let mut rules = vec![Rule::EMPTY; RULES];
     let mut paints = vec![Paint::EMPTY; PAINTS];
-    let mut strings = vec![0; STRINGS];
+    let mut strings = vec![0; capacity];
     let mut ast = vec![js::Ast::EMPTY; js::ASTS];
     let mut bindings = vec![js::Binding::EMPTY; js::BINDINGS];
     let mut objects = vec![js::Object::EMPTY; js::OBJECTS];
@@ -659,6 +662,65 @@ fn script_storage_is_byte_exact_and_capacity_failure_is_atomic() {
             .find(|n| e.text(n.tag) == "script")
             .unwrap();
         assert_eq!(e.text(node.text).as_bytes(), source);
+    });
+}
+#[test]
+fn source_check_reports_first_rejection_without_effects_or_callback_retirement() {
+    with_engine(|e, v| {
+        e.parse_markup(b"<button id='go'>go</button>", false, entity)
+            .unwrap();
+        script(e, v, b"let calls=0;document.getElementById('go').addEventListener('click',function(){calls++;});").unwrap();
+        let source = e
+            .store_script(b"calls=99;import value from './value.js';")
+            .unwrap();
+        let diagnostic = v.check_source(e, source).unwrap_err();
+        assert_eq!(diagnostic.error, js::Error::Unsupported);
+        assert_eq!(diagnostic.offset, 9);
+        assert!(diagnostic.ast_nodes > 0);
+        let supported = e.store_script(b"calls=99;missing();").unwrap();
+        for _ in 0..1000 {
+            assert!(v.check_source(e, supported).unwrap() > 0);
+        }
+        script(e, v, b"if(calls!==0){missing();}").unwrap();
+        let go = e.find_id("go").unwrap();
+        v.callback(e, NONE - 1, go).unwrap();
+        script(e, v, b"if(calls!==1){missing();}").unwrap();
+    });
+}
+
+#[test]
+fn data_script_text_content_reads_retained_source_without_display_copy_budget() {
+    with_engine(|e, v| {
+        let json = std::format!(
+            "<script id='data' type='application/json'>{{\"payload\":\"{}\"}}</script>",
+            "x".repeat(35841)
+        );
+        e.parse_markup(json.as_bytes(), false, entity).unwrap();
+        let used = e.used;
+        script(e, v, b"const data=document.getElementById('data');const content=data.textContent;if(content[0]!=='{'){missing();}").unwrap();
+        assert!(e.used < used + 1024);
+        assert_eq!(script(e, v, b"content.length;"), Err(js::Error::Operations));
+        script(
+            e,
+            v,
+            b"data.textContent='{}';if(data.textContent!=='{}'){missing();}",
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+#[ignore = "host-only unchanged-source grammar fit diagnostic; needs MINIK_JS_SOURCE"]
+fn javascript_source_fit_probe() {
+    let path = std::env::var("MINIK_JS_SOURCE").expect("explicit unchanged source path");
+    let source = std::fs::read(path).unwrap();
+    assert!(source.len() <= 1024 * 1024, "host-only probe input limit");
+    with_engine_strings(1024 * 1024, |e, v| {
+        let span = e.store_script(&source).unwrap();
+        match v.check_source(e, span) {
+            Ok(nodes) => std::println!("JS_SOURCE_PROBE bytes={} ast={} accepted_grammar=true default_strings={} host_only=true", source.len(), nodes, STRINGS),
+            Err(diagnostic) => std::println!("JS_SOURCE_PROBE bytes={} ast={} error={:?} offset={} default_strings={} host_only=true", source.len(), diagnostic.ast_nodes, diagnostic.error, diagnostic.offset, STRINGS),
+        }
     });
 }
 #[test]

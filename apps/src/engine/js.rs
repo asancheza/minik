@@ -122,6 +122,12 @@ pub enum Error {
     Media,
     Gesture,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub error: Error,
+    pub offset: u32,
+    pub ast_nodes: usize,
+}
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
@@ -1362,9 +1368,8 @@ impl<'a> Vm<'a> {
         self.scope_count += 1;
         Ok(id)
     }
-    pub fn run(&mut self, e: &mut Engine<'_>, source: Span) -> Result<(), Error> {
-        self.operations = OPS;
-        self.depth = 0;
+    #[inline(never)]
+    fn parse_source(&mut self, e: &Engine<'_>, source: Span) -> Result<u16, Diagnostic> {
         let count = self.count;
         let mut p = Parser {
             source: e.text(source),
@@ -1378,15 +1383,36 @@ impl<'a> Vm<'a> {
             count: &mut self.count,
             depth: 0,
         };
-        p.advance()?;
-        let parsed = p.statements(false);
+        let parsed = p.advance().and_then(|_| p.statements(false));
+        let offset = p.token.text.start - source.start;
+        let ast_nodes = self.count - count;
         let first = match parsed {
             Ok(first) => first,
             Err(err) => {
                 self.count = count;
-                return Err(err);
+                return Err(Diagnostic {
+                    error: err,
+                    offset,
+                    ast_nodes,
+                });
             }
         };
+        Ok(first)
+    }
+    /// Check the own grammar without executing or retaining temporary AST nodes.
+    pub fn check_source(&mut self, e: &Engine<'_>, source: Span) -> Result<usize, Diagnostic> {
+        let count = self.count;
+        let result = self.parse_source(e, source);
+        let ast_nodes = self.count - count;
+        self.count = count;
+        result.map(|_| ast_nodes)
+    }
+    pub fn run(&mut self, e: &mut Engine<'_>, source: Span) -> Result<(), Error> {
+        self.operations = OPS;
+        self.depth = 0;
+        let first = self
+            .parse_source(e, source)
+            .map_err(|diagnostic| diagnostic.error)?;
         if self.statements(e, first)?.is_some() {
             return Err(Error::Syntax);
         }
@@ -1919,6 +1945,9 @@ impl<'a> Vm<'a> {
                     "addEventListener" => Ok(Value::Builtin(5, id)),
                     "removeEventListener" => Ok(Value::Builtin(6, id)),
                     "textContent" => {
+                        if e.text(n.tag) == "script" && n.first == NONE {
+                            return Ok(Value::String(n.text));
+                        }
                         let mut bytes = [0u8; 1024];
                         let mut len = 0;
                         let mut current = e.nodes[id as usize].first;
