@@ -1248,6 +1248,15 @@ conservative lifetime policy. The capture is not a claim that the guest fetched
 or executed every resource. The 466535-byte analytics classic also exceeds the unchanged buffered
 HTTP body limit of 262144 bytes.
 
+The source-retirement follow-up passed the extended 20-case native fixture on
+private sequential 2/4 CPU guests: three 40000-byte malformed sources followed
+by a 20000-byte valid source and real callback pixels, plus runtime-error
+callback retention after failed-source reuse. Both peaked at 484/512 owned frames;
+exact before/after-exit free pages were 28361/28361 and 28329/28329. Evidence is
+under `build/apple-js-retirement-evidence`. Host regression cases additionally
+preserve source on a runtime `Syntax` error and reject AST/UTF-8/storage admission
+failures without disturbing earlier HTML spans or callback roots.
+
 Genuine execution still requires isolated strict module environments, import
 resolution/live bindings/TDZ, class construction/inheritance/prototypes, lexical
 arrow functions, destructuring/templates/optional chains, exceptions, collections,
