@@ -1657,6 +1657,8 @@ JavaScript source is lexed and fully parsed into an AST before each script's
 first effect; syntax failures cannot execute a valid prefix. It supports
 integer/string/boolean/null/undefined literals, variables (`let`/`const`/`var`),
 lexical blocks, function declarations/expressions with captured environments,
+ordinary arrow functions with single/parenthesized identifier parameters and
+expression implicit returns or block bodies,
 calls/parameters/return, if/else, while/for, assignments/+=/-=, postfix ++/--,
 arithmetic, comparisons, strict equality, boolean short-circuiting and
 string concatenation, object/array literals, alias-preserving property/index
@@ -1665,7 +1667,16 @@ arithmetic remains checked signed 32-bit: overflow, division by zero and
 nonintegral integer division are errors. Explicit decimal operands use finite
 floating-point arithmetic within the same numeric range; no NaN/infinity.
 Array numeric indices are nonnegative integers below 256; sparse reads return
-undefined. Array length assignment, prototypes, classes, arrow functions,
+undefined. Arrow functions lower to the existing function/return AST and lexical
+closure machinery; parameters must be unique identifiers. Async arrows,
+destructured/default/rest parameters, and bodies depending on `this`, `arguments`,
+`super`, `await` or `yield` reject during parsing before any script effects.
+Line breaks between the parameter list and `=>` reject; parentheses remain
+required when an arrow is used as a binary operand or called immediately.
+No new VM, AST arena, callback queue or execution budget is introduced.
+A line break after `return` ends that return without evaluating the next line;
+this uses the shared function/block parser, not general automatic semicolon insertion.
+Array length assignment, prototypes, classes,
 exceptions, async/promises, coercive equality, general automatic semicolon
 insertion and per-iteration closure bindings remain unsupported. Classic
 declaration hoisting/TDZ is not claimed; the module subset below has its own
@@ -1772,7 +1783,7 @@ Navigation resets all retained script bindings/callbacks without changing the
 text, a real PS/2 callback from external source after later fetches, navigation
 callback retirement, data/async request exclusion, and MIME/status/UTF-8/
 syntax/string/request-capacity errors without prefix effects. Private native
-128 MiB guests passed the extended 34-frame fixture sequentially with 2 and 4 CPUs,
+128 MiB guests passed the earlier 34-frame fixture sequentially with 2 and 4 CPUs,
 each peaking at 368/512 owned frames without a desktop quota. Free-page counts
 before/after F10 exit were exactly 28361/28361 and 28329/28329 respectively.
 The existing 32-depth recursion test passed on both;
@@ -1787,6 +1798,13 @@ cross-origin/fragment rejection before fetch. Evidence is in
 fixtures, not live Apple/TLS or combined-font fit proofs. The verified native ELF
 has 279 rounded LOAD pages; isolated dispatch/class/DOM/attribute helper frames
 including return are 384/1248/224/1200 bytes, not scratch in every recursive eval.
+The arrow unit extends the runner to 40 frames, including arrow-driven module
+menus/galleries, nested lexical closures, deferred timers, legacy onclick
+cancellation, recursion and navigation reset. Its 159 serial host cases pass;
+the extended native run awaits the coordinated QEMU slot. The native build has
+281 rounded LOAD pages versus 280 after the compact-attribute fix, with unchanged
+RW/BSS and `eval_inner`208-byte frame. Parser arrow/expression/statement frames
+including return are 128/112/96 bytes, without recursive AST scratch.
 
 The own parser also exposes a non-executing source check with first-rejected byte
 offset and speculative AST count. Successful and failed checks retire their
@@ -1812,7 +1830,7 @@ then stops at actual remaining features in the same unchanged bytes:
 
 | Source | Bytes | Current module-mode rejection |
 | --- | ---: | --- |
-| `endless-entertainment-gallery.built.js` | 157299 | arrow expression, byte 2, 0 AST nodes |
+| `endless-entertainment-gallery.built.js` | 157299 | module `var` policy inside the now-parsed arrow, byte 6, 0 AST nodes |
 | `inline-media.built.js` | 7518 | class expression after imports, byte 317, 18 AST nodes |
 | `main.built.js` | 90784 | class declaration after imports, byte 214, 14 AST nodes |
 | `homepage.built.js` | 2280 | regular-expression literal after imports, byte 148, 5 AST nodes |
@@ -1820,7 +1838,7 @@ then stops at actual remaining features in the same unchanged bytes:
 This is a 1 MiB host-only compile probe, not linking or guest execution. Run the
 existing ignored `javascript_source_fit_probe` with an explicit unchanged
 `MINIK_JS_SOURCE` and `MINIK_JS_MODULE=1`. Classes/inheritance/prototypes, lexical
-arrows, regular expressions, collections and further DOM/media APIs remain needed;
+`this`-dependent arrows, regular expressions, collections and further DOM/media APIs remain needed;
 module admission alone is not full Apple or framework compatibility.
 
 The first gallery module alone exceeds the default source pool by 58995 bytes.
@@ -1849,7 +1867,7 @@ failures without disturbing earlier HTML spans or callback roots.
 
 Genuine execution still requires isolated strict module environments, import
 resolution/live bindings/TDZ, class construction/inheritance/prototypes, lexical
-arrow functions, destructuring/templates/optional chains, exceptions, collections,
+`this`-dependent arrow functions, destructuring/templates/optional chains, exceptions, collections,
 and the actual DOM/event/media APIs. No source is rewritten or treated as classic
 to bypass those barriers; no additional AST/depth/global quotas are introduced.
 The graph/hash/fit artifacts are in the isolated worktree's

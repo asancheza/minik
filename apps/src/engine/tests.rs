@@ -769,6 +769,176 @@ fn static_flex_and_grid_items_isolate_z_index_and_keep_click_order() {
 }
 
 #[test]
+fn arrow_functions_return_expressions_blocks_and_captured_lexical_values() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let base=3;
+            const single=x=>x+base;
+            const sum=(a,b)=>{let result=a+b;return result;};
+            const empty=()=>{};
+            const object=x=>({value:x});
+            const outer=x=>y=>x+y+base;
+            const kept=outer(4);
+            base=5;
+            if(single(2)!==7||sum(2,4)!==6||empty()!==undefined){missing();}
+            if(object(9).value!==9||kept(6)!==15){missing();}
+            if(((x)=>x*2)(3)!==6||((x,y,)=>x+y)(1,2)!==3){missing();}
+            if((1+2)*3!==9){missing();}
+            const async=async=>async+1;
+            if(async(2)!==3){missing();}
+            const block=x=>{const nested=y=>x+y;return nested;};
+            const retained=block(7);
+            if(retained(2)!==9){missing();}
+            const newline=()=>{return
+                missing();
+            };
+            if(newline()!==undefined){missing();}
+            const continued=x=>
+                x+1;
+            if(continued(4)!==5){missing();}
+        "#,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn arrow_syntax_and_unsupported_lexical_forms_fail_before_effects_and_recover() {
+    with_engine(|e, v| {
+        e.parse_markup(b"<p id='out'>original</p>", false, entity)
+            .unwrap();
+        for (source, expected) in [
+            ("const f=x\n=>x;", js::Error::Syntax),
+            ("const f=(x)/*\n*/=>x;", js::Error::Syntax),
+            ("const f=(x,x)=>x;", js::Error::Syntax),
+            ("const f=(x=1)=>x;", js::Error::Unsupported),
+            ("const f=({x})=>x;", js::Error::Unsupported),
+            ("const f=([x])=>x;", js::Error::Unsupported),
+            ("const f=(...x)=>x;", js::Error::Unsupported),
+            ("const f=()=>this.value;", js::Error::Unsupported),
+            ("const f=()=>arguments[0];", js::Error::Unsupported),
+            ("const f=()=>super.value;", js::Error::Unsupported),
+            ("const f=async x=>x;", js::Error::Syntax),
+            ("const f=async(x)=>x;", js::Error::Syntax),
+            ("const f=true||x=>x;", js::Error::Syntax),
+            ("const f=x=>{}(1);", js::Error::Syntax),
+            ("const f=x=>;", js::Error::Syntax),
+            ("const f=(x,,)=>x;", js::Error::Unsupported),
+        ] {
+            let source = std::format!("document.getElementById('out').textContent='bad';{source}");
+            assert_eq!(script(e, v, source.as_bytes()), Err(expected), "{source}");
+            script(
+                e,
+                v,
+                b"if(document.getElementById('out').textContent!=='original'){missing();}",
+            )
+            .unwrap();
+        }
+        let nested = std::format!("const too_deep={}1;", "x=>".repeat(40));
+        assert_eq!(script(e, v, nested.as_bytes()), Err(js::Error::Recursion));
+        let exhausted = std::format!(
+            "document.getElementById('out').textContent='bad';{}",
+            "(()=>0);".repeat(js::ASTS)
+        );
+        assert_eq!(script(e, v, exhausted.as_bytes()), Err(js::Error::Ast));
+        script(
+            e,
+            v,
+            b"if(document.getElementById('out').textContent!=='original'){missing();}",
+        )
+        .unwrap();
+        script(e, v, b"const ok=x=>x+1;if(ok(2)!==3){missing();}").unwrap();
+        assert_eq!(
+            script(e, v, b"const recur=()=>recur();recur();"),
+            Err(js::Error::Recursion)
+        );
+        script(e, v, b"if(ok(3)!==4){missing();}").unwrap();
+    });
+}
+
+#[test]
+fn arrow_module_exports_capture_live_imports_and_retain_original_source_spans() {
+    with_engine(|e, v| {
+        v.prepare_module(
+            e,
+            "http://test/value.js",
+            b"export let value=2;export const change=x=>{value=x;};",
+        )
+        .unwrap();
+        let root = v.prepare_module(e, "http://test/arrows.js", b"import {value,change} from './value.js';export const read=()=>value;export const factory=x=>y=>x+y+value;const kept=factory(3);change(5);if(read()!==5||kept(4)!==12){missing();}").unwrap();
+        resolve_test_modules(e, v);
+        v.link_module_graph(e, root).unwrap();
+        v.evaluate_module(e, root).unwrap();
+        let consumer = v.prepare_module(e, "http://test/consumer.js", b"import {read,factory} from './arrows.js';if(read()!==5||factory(1)(2)!==8){missing();}").unwrap();
+        resolve_test_modules(e, v);
+        v.link_module_graph(e, consumer).unwrap();
+        v.evaluate_module(e, consumer).unwrap();
+    });
+}
+
+#[test]
+fn arrow_callbacks_preserve_event_identity_cancellation_timers_and_reset_roots() {
+    with_engine(|e, v| {
+        e.parse_markup(
+            b"<p id='out'>original</p><a id='go' href='/never'>go</a>",
+            false,
+            entity,
+        )
+        .unwrap();
+        script(
+            e,
+            v,
+            br#"
+            let frames=0;
+            const draw=time=>{let local=frames;frames=local+1;requestAnimationFrame(draw);};
+            requestAnimationFrame(draw);
+            const out=document.getElementById('out');
+            const go=document.getElementById('go');
+            const install=n=>{const captured=n;go.onclick=target=>{
+                if(target!==go){missing();}
+                out.textContent='Arrow '+captured;return false;
+            };};
+            install(7);
+            const listener=event=>{if(!event.defaultPrevented||event.target!==go){missing();}};
+            go.addEventListener('click',listener);
+            const cancelled=setTimeout(()=>{out.textContent='bad';},0);
+            clearTimeout(cancelled);
+            setTimeout(()=>{out.textContent='Timer';},0);
+        "#,
+        )
+        .unwrap();
+        v.pump(e, 0).unwrap();
+        script(e, v, b"if(out.textContent!=='Timer'){missing();}").unwrap();
+        for frame in 1..=1000 {
+            v.pump(e, frame * 16).unwrap();
+        }
+        let go = e.find_id("go").unwrap();
+        v.callback_event(e, e.nodes[go as usize].callback, go)
+            .unwrap();
+        script(
+            e,
+            v,
+            b"if(out.textContent!=='Arrow 7'||frames!==1000){missing();}",
+        )
+        .unwrap();
+        v.reset();
+        e.parse_markup(b"<p id='out'>fresh</p>", false, entity)
+            .unwrap();
+        v.pump(e, 16016).unwrap();
+        script(
+            e,
+            v,
+            b"if(document.getElementById('out').textContent!=='fresh'){missing();}",
+        )
+        .unwrap();
+        assert_eq!(script(e, v, b"draw;"), Err(js::Error::Reference));
+    });
+}
+
+#[test]
 fn noscript_respects_explicit_scripting_mode_before_any_execution() {
     let html = b"<p id='live'>Live</p><NoScript><p id='fallback'>Fallback &amp; text</p><img src='/fallback.png'><script src='/fallback.js'></script></NoScript><script>class Unsupported {}</script>";
     with_engine(|e, v| {

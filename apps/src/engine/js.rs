@@ -443,6 +443,7 @@ impl Parser<'_> {
                     && matches!(
                         &b[start..self.at + 1],
                         b"=="
+                            | b"=>"
                             | b"!="
                             | b"<="
                             | b">="
@@ -663,16 +664,22 @@ impl Parser<'_> {
                 ..Ast::EMPTY
             });
         }
+        let return_end = self.token.text.start + self.token.text.len;
         if self.eat("return")? {
             if self.module && self.functions == 0 {
                 return Err(Error::Syntax);
             }
-            let a = if matches!(self.value(), ";" | "}" | "") {
+            let newline = self.source
+                [(return_end - self.base) as usize..(self.token.text.start - self.base) as usize]
+                .contains(['\n', '\r', '\u{2028}', '\u{2029}']);
+            let a = if newline || matches!(self.value(), ";" | "}" | "") {
                 NONE
             } else {
                 self.expression(1)?
             };
-            self.terminator()?;
+            if !newline {
+                self.terminator()?;
+            }
             return self.add(Ast {
                 kind: RETURN,
                 a,
@@ -762,6 +769,12 @@ impl Parser<'_> {
         result
     }
     fn expression_inner(&mut self, minimum: u8) -> Result<u16, Error> {
+        if self.arrow_head()? {
+            if minimum != 1 {
+                return Err(Error::Syntax);
+            }
+            return self.arrow();
+        }
         let token = self.token;
         let mut left;
         if matches!(self.value(), "!" | "-" | "+") {
@@ -953,6 +966,133 @@ impl Parser<'_> {
             })?;
         }
         Ok(left)
+    }
+    fn arrow_head(&mut self) -> Result<bool, Error> {
+        if self.token.kind != 1 && self.value() != "(" {
+            return Ok(false);
+        }
+        let at = self.at;
+        let token = self.token;
+        let result = (|| {
+            if self.value() == "(" {
+                self.advance()?;
+                while self.token.kind == 1 && self.value() != "function" {
+                    self.advance()?;
+                    if !self.eat(",")? {
+                        break;
+                    }
+                }
+                if self.value() == ")" {
+                    self.advance()?;
+                    return Ok(self.value() == "=>");
+                }
+                // Only unsupported parameter patterns need balanced lookahead.
+                // Grouped calls/functions must be parsed normally, not lexed in full here.
+                if !matches!(self.value(), "=" | "{" | "[" | "." | ",") {
+                    return Ok(false);
+                }
+                let mut depth = 1;
+                while depth != 0 {
+                    if self.token.kind == 0 {
+                        return Ok(false);
+                    }
+                    match self.value() {
+                        "(" => {
+                            depth += 1;
+                            if depth > 32 {
+                                return Err(Error::Recursion);
+                            }
+                        }
+                        ")" => depth -= 1,
+                        _ => {}
+                    }
+                    self.advance()?;
+                }
+            } else {
+                self.advance()?;
+            }
+            Ok(self.value() == "=>")
+        })();
+        if result.is_ok() {
+            self.at = at;
+            self.token = token;
+        }
+        result
+    }
+    #[inline(never)]
+    fn arrow(&mut self) -> Result<u16, Error> {
+        let parenthesized = self.eat("(")?;
+        let mut first = NONE;
+        let mut last = NONE;
+        let mut parameter_end = self.token.text.start;
+        if !parenthesized || self.value() != ")" {
+            loop {
+                if self.token.kind != 1 {
+                    return Err(Error::Unsupported);
+                }
+                self.check_module_binding(self.token.text)?;
+                self.check_module_parameter(first, self.token.text)?;
+                parameter_end = self.token.text.start + self.token.text.len;
+                let id = self.add(Ast {
+                    kind: ID,
+                    text: self.token.text,
+                    ..Ast::EMPTY
+                })?;
+                if first == NONE {
+                    first = id;
+                } else {
+                    self.ast[last as usize].next = id;
+                }
+                last = id;
+                self.advance()?;
+                if !parenthesized || !self.eat(",")? || self.value() == ")" {
+                    break;
+                }
+            }
+        }
+        if parenthesized {
+            if self.value() != ")" {
+                return Err(Error::Unsupported);
+            }
+            parameter_end = self.token.text.start + self.token.text.len;
+            self.advance()?;
+        }
+        let gap = &self.source
+            [(parameter_end - self.base) as usize..(self.token.text.start - self.base) as usize];
+        if gap.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+            return Err(Error::Syntax);
+        }
+        self.expect("=>")?;
+        let start = *self.count;
+        self.functions += 1;
+        let result = if self.eat("{")? {
+            self.statements(true)
+        } else {
+            self.expression(1).and_then(|a| {
+                self.add(Ast {
+                    kind: RETURN,
+                    a,
+                    ..Ast::EMPTY
+                })
+            })
+        };
+        self.functions -= 1;
+        let b = result?;
+        for node in &self.ast[start..*self.count] {
+            if node.kind == ID {
+                let name = &self.source[(node.text.start - self.base) as usize
+                    ..(node.text.start + node.text.len - self.base) as usize];
+                if matches!(name, "this" | "arguments" | "super" | "await" | "yield") {
+                    return Err(Error::Unsupported);
+                }
+            }
+        }
+        self.add(Ast {
+            kind: FUNCTION,
+            a: first,
+            b,
+            ..Ast::EMPTY
+        })
     }
 }
 

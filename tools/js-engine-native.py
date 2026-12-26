@@ -28,6 +28,17 @@ PAGES = {
               b"let item=alias.pop();document.getElementById('out').textContent='Clicked '+item;});</script>"),
     "/depth": (b"<p style='margin:0'>Depth preserved</p>"
                b"<script>function recurse(){return recurse();}recurse();</script>"),
+    "/arrows": (b"<p id='out' style='margin:0'>Waiting</p><a id='go' href='/not-navigated'>Stay</a>"
+                b"<script>const out=document.getElementById('out');const go=document.getElementById('go');"
+                b"const make=base=>value=>base+value;const add=make(4);let n=0;"
+                b"setTimeout(()=>{n=add(3);out.textContent='Arrow timer '+n;},0);"
+                b"go.onclick=target=>{if(target!==go){missing();}"
+                b"out.textContent='Arrow click '+n;return false;};</script>"),
+    "/arrow-depth": (b"<p style='margin:0'>Arrow depth safe</p>"
+                     b"<script>const recurse=()=>recurse();recurse();</script>"),
+    "/arrow-invalid": (b"<p id='out' style='margin:0'>Arrow syntax safe</p>"
+                       b"<script>document.getElementById('out').textContent='bad';"
+                       b"const invalid=()=>this.value;</script>"),
     "/malformed": (b"<p id='out' style='margin:0'>Syntax preserved</p>"
                    b"<script>document.getElementById('out').textContent='bad';let object={broken:};</script>"),
     "/scripts": (b"<p id='out' style='margin:0'>Waiting</p><button id='go'>Change</button>"
@@ -105,11 +116,11 @@ PAGES = {
     "/modules/ui.js": (b"import {position,advance} from './state.js';export let executions=0;executions++;"
                       b"const out=document.getElementById('out');const menu=document.getElementById('menu');"
                       b"const slides=document.getElementById('gallery').querySelectorAll('.slide');"
-                      b"function show(){slides.forEach(function(slide,index){"
+                      b"function show(){slides.forEach((slide,index)=>{"
                       b"slide.classList.toggle('active',index===position-1);"
                       b"if(index===position-1){slide.setAttribute('aria-hidden','false');}"
                       b"else{slide.setAttribute('aria-hidden','true');}});}"
-                      b"document.addEventListener('click',function(event){"
+                      b"document.addEventListener('click',event=>{"
                       b"const target=event.target.closest('button, a');if(target===null){return;}"
                       b"if(target.id==='stay'){event.preventDefault();out.textContent='Cancelled';return;}"
                       b"if(target.id==='toggle'){const open=menu.classList.toggle('open');"
@@ -318,6 +329,21 @@ def main():
         assert server.requests[-1] == "/module-origin"
         page("/module-fragment", "JS LOAD ERROR: module URL fragments are unsupported", "Fragment safe", "34-module-fragment")
         assert server.requests[-1] == "/module-fragment"
+        page("/arrows", "status=PAGE LOADED", "Arrow timer 7", "35-arrow-closure-timer")
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("status=PAGE LOADED", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "36-arrow-legacy-click.ppm"), "Arrow click 7")
+        assert "/not-navigated" not in server.requests
+        page("/arrow-depth", "JS ERROR: recursion budget exceeded", "Arrow depth safe", "37-arrow-depth32")
+        page("/arrow-invalid", "JS ERROR: unsupported syntax/API", "Arrow syntax safe", "38-arrow-no-prefix-effects")
+        page("/reset", "status=PAGE LOADED", "Reset safe", "39-arrow-reset")
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("status=PAGE LOADED", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "40-arrow-no-stale-callback.ppm"), "Reset safe")
         drain(guest)
         key(monitor, "f10")
         guest.until("minikwm: stopped", timeout=90)
@@ -350,6 +376,11 @@ def main():
                              "navigation retires module listener roots",
                              "legacy onclick receives DOM identity and false cancels navigation before event listeners"]
         result["checks"] += ["cross-origin and fragmented module URLs reject before fetch/effects"]
+        result["checks"] += ["ordinary arrows capture lexical values and run actual deferred timers",
+                             "module arrows drive delegated menu and NodeList gallery callbacks",
+                             "arrow legacy onclick preserves DOM identity and false cancellation",
+                             "arrow recursion rejects at unchanged32 depth and syntax rejects before effects",
+                             "navigation retires arrow callback/timer roots"]
         (root / "evidence.json").write_text(json.dumps(result, indent=2) + "\n")
         guest.halt()
         print(f"PASS native JS {args.cpus}CPU: {root}", flush=True)
