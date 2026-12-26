@@ -100,6 +100,7 @@ def main():
             elif target=="/basic-large.html": result=response(b"<p>Large page</p><!--"+b"x"*(97*1024)+b"-->",extra=b"Content-Type: text/html\r\n")
             elif target=="/many-links.html": result=response(b"<a href='/start'>A</a>"*64+b"<a href='/last'>Last</a>",extra=b"Content-Type: text/html\r\n")
             elif target=="/last": result=response(b"<p>65th link reached</p>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/responsive-attrs.html": result=response(b"<style>@media(max-height:600px){[data-test=x]{width:81px;height:23px;background:#112233}}</style><div data-test=x></div>",extra=b"Content-Type: text/html\r\n")
             elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
             elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/selected.html": result=response(b"<p>Selected flex link</p>",extra=b"Content-Type: text/html\r\n")
@@ -209,6 +210,11 @@ def main():
                 guest.until("minikwm: repaint complete",timeout=90)
                 assert server.requests[-1]=="/last",server.requests[-1]
                 result["interactive_65th_link_activated"]=True
+                status,image=load("/responsive-attrs.html","responsive-attribute-selector")
+                assert "PAGE LOADED" in status,status
+                count=sum(pixel(image,x,y)==(17,34,51) for y in range(image[1]) for x in range(image[0]))
+                assert count==81*23*args.scale*args.scale,count
+                result["responsive_attribute_native_pixels"]=count
             else:
                 assert "links=64 " in status and "LINK LIMIT: 64" in status,status
         if args.flex or args.flex_baseline:
