@@ -1,4 +1,95 @@
 extern crate std;
+#[test]
+fn definite_intrinsic_extents_do_not_repeat_internal_formatting() {
+    with_engine(|e, _| {
+        let page = std::format!(
+            "<div id='box' style='display:flex;width:100px;height:20px'><div>{}</div></div>",
+            "<span>content </span>".repeat(30)
+        );
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert!(
+            e.paints[..e.paint_count]
+                .iter()
+                .filter(|p| p.text.len != 0)
+                .count()
+                >= 30,
+            "the real pass must retain all text"
+        );
+        let id = e.find_id("box").unwrap();
+        let before = e.layout_work().0;
+        let rect = e
+            .flex_measure(id, 200, 3, Metrics { advance, height }, 1)
+            .unwrap();
+        assert_eq!((rect.w, rect.h), (100, 20));
+        assert!(
+            e.layout_work().0 - before <= 4,
+            "known box measurements must not revisit thirty text runs"
+        );
+    });
+}
+
+#[test]
+fn deep_stacking_uses_real_context_ancestry_without_wider_paint_keys() {
+    with_engine(|e, _| {
+        let mut page = std::string::String::new();
+        for _ in 0..8 {
+            page.push_str("<div style='position:relative;z-index:1;width:100px;height:30px'>");
+        }
+        page.push_str("<a id='high' href='high' style='position:absolute;z-index:9;left:0;top:0;width:100px;height:30px;background:red'></a><a id='low' href='low' style='position:absolute;z-index:3;left:0;top:0;width:100px;height:30px;background:blue'></a>");
+        for _ in 0..8 {
+            page.push_str("</div>");
+        }
+        page.push_str("<a id='outside' href='outside' style='position:fixed;z-index:2;left:0;top:0;width:100px;height:30px;background:yellow'></a>");
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.hit(5, 5),
+            e.find_id("outside"),
+            "deep positive children cannot escape an outer context"
+        );
+        let outside = e.find_id("outside").unwrap();
+        e.set_style(outside, "display", "none").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.hit(5, 5),
+            e.find_id("high"),
+            "deep sibling ordering is z-index, not DOM order"
+        );
+    });
+}
+
+#[test]
+fn static_flex_and_grid_items_isolate_z_index_and_keep_click_order() {
+    for display in ["flex", "grid;grid-template-columns:100px"] {
+        with_engine(|e, _| {
+            let page = std::format!("<div style='position:relative;display:{display};width:100px;height:30px'><a id='cta' href='cta' style='display:grid;width:100px;height:30px;z-index:3;background:red'>cta</a><a id='image' href='image' style='position:absolute;left:0;top:0;width:100px;height:30px;background:blue'></a></div>");
+            e.parse(page.as_bytes(), false, entity).unwrap();
+            e.layout(200, Metrics { advance, height }).unwrap();
+            let cta = e.find_id("cta").unwrap();
+            let image = e.find_id("image").unwrap();
+            let first_image = e.paints[..e.paint_count]
+                .iter()
+                .position(|p| p.owner == image)
+                .unwrap();
+            let first_cta = e.paints[..e.paint_count]
+                .iter()
+                .position(|p| p.owner == cta)
+                .unwrap();
+            assert!(first_image < first_cta);
+            assert_eq!(e.hit(5, 5), Some(cta));
+        });
+    }
+    with_engine(|e, _| {
+        e.parse(b"<div style='position:relative;width:100px;height:30px'><a id='cta' href='cta' style='display:block;width:100px;height:30px;z-index:3;background:red'></a><a id='image' href='image' style='position:absolute;left:0;top:0;width:100px;height:30px;background:blue'></a></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.hit(5, 5),
+            e.find_id("image"),
+            "a static ordinary block must not acquire an item stacking context"
+        );
+    });
+}
 
 #[test]
 fn noscript_respects_explicit_scripting_mode_before_any_execution() {
@@ -1034,6 +1125,7 @@ fn retained_snapshot_layout_probe() {
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_attributes(&mut attributes)
         .with_intrinsic_cache(&mut cache);
+    e.set_scripting(std::env::var_os("MINIK_LAYOUT_SCRIPTING").is_some_and(|v| v == "1"));
     e.parse_markup(&page, false, entity).unwrap();
     let mut sheet = 0;
     for id in 0..e.count {
@@ -1063,7 +1155,21 @@ fn retained_snapshot_layout_probe() {
         for image in metadata.split(';') {
             let fields: std::vec::Vec<_> = image.split(',').collect();
             assert_eq!(fields.len(), 3, "intrinsic metadata is node,width,height");
-            let id: usize = fields[0].parse().unwrap();
+            let id: usize = if let Some(src) = fields[0].strip_prefix("src:") {
+                let matches: std::vec::Vec<_> = (0..e.count)
+                    .filter(|&id| {
+                        e.text(e.nodes[id].tag) == "img" && e.text(e.nodes[id].href) == src
+                    })
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "intrinsic source selector must identify one image"
+                );
+                matches[0]
+            } else {
+                fields[0].parse().unwrap()
+            };
             let width: u32 = fields[1].parse().unwrap();
             let height: u32 = fields[2].parse().unwrap();
             assert!(id < e.count && (1..=16384).contains(&width) && (1..=16384).contains(&height));
@@ -1082,6 +1188,38 @@ fn retained_snapshot_layout_probe() {
         e.layout_error_node
     );
     std::println!("intrinsic cache hits={}", e.intrinsic_cache_hits);
+    std::println!(
+        "arena bytes node={} style={} paint={} intrinsic={} css_ignored={}",
+        core::mem::size_of::<Node>(),
+        core::mem::size_of::<Style>(),
+        core::mem::size_of::<Paint>(),
+        core::mem::size_of::<IntrinsicCache>(),
+        e.css_ignored
+    );
+    if let Ok(selectors) = std::env::var("MINIK_LAYOUT_INSPECT") {
+        for selector in selectors.split(';') {
+            for id in (0..e.count)
+                .filter(|&id| e.selector(id as u16, selector).is_some())
+                .take(8)
+            {
+                let n = e.nodes[id];
+                std::println!("inspect{id} selector={selector} bounds={:?} display={} width={:?} height={:?} margin={:?} padding={:?} position={} z={:?}",n.bounds,n.style.display,n.style.width,n.style.height,n.style.margin,n.style.padding,n.style.position,n.style.z_index);
+                for rule in &e.rules[..e.rule_count] {
+                    if rule.media.matches(1056, 446)
+                        && e.text(rule.selector)
+                            .split(',')
+                            .any(|s| e.selector(id as u16, s.trim()).is_some())
+                    {
+                        std::println!(
+                            "inspect matched {} {{{}}}",
+                            e.text(rule.selector),
+                            e.text(rule.declarations)
+                        );
+                    }
+                }
+            }
+        }
+    }
     for paint in e.paints[..e.paint_count]
         .iter()
         .filter(|p| p.image && e.text(e.nodes[p.node as usize].tag) == "img")
@@ -1319,10 +1457,10 @@ fn positioning_stretches_insets_and_preserves_equal_z_context_tree_order() {
             "</div>".repeat(5)
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
-        assert_eq!(
-            e.layout(400, Metrics { advance, height }),
-            Err(Error::PositionSizing)
-        );
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| e.text(p.text) == "deep"));
         e.parse(b"<div>recovered</div>", false, entity).unwrap();
         e.layout(400, Metrics { advance, height }).unwrap();
     });

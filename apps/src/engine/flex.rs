@@ -561,10 +561,13 @@ impl Engine<'_> {
         }
         // Freeze items hitting their automatic minimum, then redistribute the remaining deficit.
         for _ in 0..count {
+            if weight == 0 {
+                break;
+            }
             self.layout_step()?;
             let mut active_bases = 0i32;
             child = self.formatting_first(id)?;
-            while child != NONE {
+            while child != NONE && weight > 0 {
                 self.layout_step()?;
                 let item = self.nodes[child as usize];
                 if item.bounds.x >= 0

@@ -1,6 +1,69 @@
 use super::layout::Flow;
 use super::*;
 
+fn stacking_key(nodes: &[Node], id: u16) -> Option<u32> {
+    let n = nodes[id as usize];
+    if n.style.display == 5 {
+        return None;
+    }
+    let mut parent = n.parent;
+    for _ in 0..32 {
+        if parent == NONE || nodes[parent as usize].style.display != 5 {
+            break;
+        }
+        parent = nodes[parent as usize].parent;
+    }
+    let item = parent != NONE && matches!(nodes[parent as usize].style.display, 3 | 4);
+    let z = n
+        .style
+        .z_index
+        .filter(|_| n.style.position != 0 || item)
+        .or((n.style.position == 3).then_some(0))?;
+    Some(((u32::from(z) + 1) << 16) | u32::from(n.tree_order))
+}
+
+fn stacking_chain(nodes: &[Node], owner: u16, chain: &mut [u16; 32]) -> (usize, u32) {
+    let mut id = owner;
+    let mut count = 0;
+    let mut auto = 0;
+    for _ in 0..32 {
+        if id == NONE {
+            break;
+        }
+        let n = nodes[id as usize];
+        if stacking_key(nodes, id).is_some() {
+            chain[count] = id;
+            count += 1;
+        } else if count == 0 && auto == 0 && n.style.position != 0 && n.style.display != 5 {
+            auto = (1 << 16) | u32::from(n.tree_order);
+        }
+        id = n.parent;
+    }
+    (count, auto)
+}
+
+pub(super) fn compare_deep_paints(nodes: &[Node], a: &Paint, b: &Paint) -> core::cmp::Ordering {
+    let mut ac = [NONE; 32];
+    let mut bc = [NONE; 32];
+    let (mut an, aa) = stacking_chain(nodes, a.owner, &mut ac);
+    let (mut bn, ba) = stacking_chain(nodes, b.owner, &mut bc);
+    while an > 0 && bn > 0 && ac[an - 1] == bc[bn - 1] {
+        an -= 1;
+        bn -= 1;
+    }
+    let ak = if an > 0 {
+        stacking_key(nodes, ac[an - 1]).unwrap()
+    } else {
+        aa
+    };
+    let bk = if bn > 0 {
+        stacking_key(nodes, bc[bn - 1]).unwrap()
+    } else {
+        ba
+    };
+    ak.cmp(&bk).then_with(|| a.order.cmp(&b.order))
+}
+
 impl Engine<'_> {
     pub(super) fn containing_height(&self, id: u16) -> Result<Option<i32>, Error> {
         let parent = self.box_parent(id)?;
@@ -14,22 +77,40 @@ impl Engine<'_> {
     }
 
     fn enter_stacking(&mut self, node: u16, style: Style) -> Result<(), Error> {
-        if style.position != 0 && style.display != 5 {
-            if self.stacking_depth == 4 {
-                return Err(Error::PositionSizing);
-            }
+        let n = self.nodes[node as usize];
+        if n.first == NONE
+            && n.text.len == 0
+            && style.background.is_none()
+            && style.border == 0
+            && !matches!(self.text(n.tag), "img" | "svg" | "video")
+        {
+            return Ok(());
+        }
+        let parent = self.box_parent(node)?;
+        let item_context = style.z_index.is_some()
+            && parent != NONE
+            && matches!(self.nodes[parent as usize].style.display, 3 | 4);
+        if (style.position != 0 || item_context) && style.display != 5 {
             if let Some(z) = style.z_index.or((style.position == 3).then_some(0)) {
-                let segment =
-                    ((u128::from(z) + 1) << 16) | u128::from(self.nodes[node as usize].tree_order);
-                self.paint_stacking =
-                    self.context_stacking | segment << (96 - u32::from(self.stacking_depth) * 32);
-                self.context_stacking = self.paint_stacking;
+                if self.stacking_depth >= 4 {
+                    self.deep_stacking = true;
+                    self.paint_stacking = self.context_stacking;
+                } else {
+                    let segment = ((u128::from(z) + 1) << 16)
+                        | u128::from(self.nodes[node as usize].tree_order);
+                    self.paint_stacking = self.context_stacking
+                        | segment << (96 - u32::from(self.stacking_depth) * 32);
+                    self.context_stacking = self.paint_stacking;
+                }
                 self.stacking_depth += 1;
-            } else {
+            } else if self.stacking_depth < 4 {
                 // Auto-positioned descendants participate in, but do not isolate, this context.
                 let segment = (1u128 << 16) | u128::from(self.nodes[node as usize].tree_order);
                 self.paint_stacking =
                     self.context_stacking | segment << (96 - u32::from(self.stacking_depth) * 32);
+            } else {
+                self.deep_stacking = true;
+                self.paint_stacking = self.context_stacking;
             }
         }
         Ok(())
@@ -200,6 +281,9 @@ impl Engine<'_> {
         metrics: Metrics,
         depth: usize,
     ) -> Result<(), Error> {
+        if self.nodes[id as usize].bounds_ready & 4 == 0 {
+            return Ok(());
+        }
         self.layout_step()?;
         if depth >= 32 {
             return Err(Error::Depth);

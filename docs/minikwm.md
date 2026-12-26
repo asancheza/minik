@@ -1230,8 +1230,13 @@ containers use sole-item static-position alignment in the parent's content box;
 only unspecified axes use that position and siblings keep their normal flow.
 Unsupported intrinsic sizing and unspecified Grid static-position alignment
 remain errors. Nonnegative z-index0..32766
-is supported with up to four explicit stacking-context levels and DOM tree order;
+is supported with explicit stacking contexts and DOM tree order;
 positioned-auto descendants do not incorrectly isolate their positive-z children.
+Static Flex/Grid items also establish a context when z-index is specified.
+The128-bit keys cover the first four context segments; equal truncated keys
+use bounded DOM ancestry comparison for deeper contexts rather than rejecting
+a valid fifth level. Two32-node ID arrays are comparison scratch only, with
+no larger paint keys or per-depth layout arenas. Hit order remains paint order.
 Stack keys are retained once per node rather than enlarging every paint record.
 Painting order and hit order agree.
 
@@ -1343,6 +1348,22 @@ saved registers are248 bytes for measurement,1,048 for Flex,824 for node
 contents and1,288 for positioned traversal; the existing shared48KiB guard
 and64KiB stack are unchanged. These are static measurements, not a full-page
 native memory/stack proof.
+
+With the native scripting-enabled parser, definite-box intrinsic measurements
+skip internal formatting that cannot affect the known extents. The final pass
+still renders all descendants and reports unsupported layouts. Zero flexible
+weight skips empty freeze/distribution scans. A one-byte node flag marks actual
+absolute/fixed ancestry, so the positioned pass does not revisit ordinary
+subtrees. These are semantic work reductions, not a larger operation cap.
+The unchanged Apple HTML and eight successful stylesheets now complete:
+2,506 nodes,2,966 rules,531 paints,15,534 operations,11,501 measured bytes and431
+cache hits, with the actual iPhone JPEG's1068x570 metadata. Unchanged EngineerGame
+completes in8,604 operations. GNU was not refetched after a genuine HTTP429.
+These host proofs retain all admitted markup and visible compatibility errors;
+they do not establish complete CSS support or native visual equivalence.
+The freestanding build has1,087,117 text bytes and the same3,280 data/10,720 BSS
+bytes and271 LOAD pages. Measurement/Flex/contents/positioned frames including
+saved registers are248/1,032/808/648 bytes; existing stack guards remain unchanged.
 
 On the retained full Apple source with original image/font prerequisites,
 cache reuse removes the20k nested-header Flex failure. With genuine absolute-Flex

@@ -144,6 +144,7 @@ impl Engine<'_> {
         self.paint_stacking = 0;
         self.context_stacking = 0;
         self.stacking_depth = 0;
+        self.deep_stacking = false;
         self.align_serial = 0;
         self.layout_stack = 0;
         self.layout_error_node = NONE;
@@ -172,6 +173,23 @@ impl Engine<'_> {
         };
         let result = self.layout_node(0, &mut flow, metrics, NONE, 0);
         self.height = (flow.y + flow.line).min(1_000_000);
+        for node in self.nodes.iter_mut().take(self.count) {
+            node.bounds_ready = 0;
+        }
+        for id in 0..self.count {
+            if self.nodes[id].style.position < 2 || self.nodes[id].style.display == 5 {
+                continue;
+            }
+            let mut ancestor = id as u16;
+            for _ in 0..32 {
+                if ancestor == NONE {
+                    break;
+                }
+                let n = &mut self.nodes[ancestor as usize];
+                n.bounds_ready |= 4;
+                ancestor = n.parent;
+            }
+        }
         let result = match result {
             Ok(()) => self.layout_positioned_tree(
                 0,
@@ -187,8 +205,19 @@ impl Engine<'_> {
             Err(error) => Err(error),
         };
         let nodes = &*self.nodes;
-        self.paints[..self.paint_count]
-            .sort_unstable_by_key(|p| (nodes[p.owner as usize].paint_stacking, p.order));
+        let deep = self.deep_stacking;
+        self.paints[..self.paint_count].sort_unstable_by(|a, b| {
+            nodes[a.owner as usize]
+                .paint_stacking
+                .cmp(&nodes[b.owner as usize].paint_stacking)
+                .then_with(|| {
+                    if deep {
+                        super::position::compare_deep_paints(nodes, a, b)
+                    } else {
+                        a.order.cmp(&b.order)
+                    }
+                })
+        });
         self.height = self.paints[..self.paint_count]
             .iter()
             .filter(|p| !p.fixed)
@@ -237,6 +266,44 @@ impl Engine<'_> {
             return Ok(());
         }
         let image = matches!(self.text(node.tag), "img" | "svg");
+        if self.measuring != 0
+            && matches!(s.display, 2..=4)
+            && !image
+            && self.text(node.tag) != "video"
+        {
+            if let (Some(w), Some(h)) = (s.width, s.height) {
+                // Definite border-box extents do not depend on the children's formatting.
+                // The final non-measuring pass still lays out and validates those children.
+                if flow.line > 0 {
+                    self.newline(flow);
+                }
+                let border = s.border.min(64);
+                let x = flow.left + s.margin[3];
+                let y = flow.y + s.margin[0];
+                let width = if s.display == 2 {
+                    w.min((flow.right - x - s.margin[1]).max(1))
+                        .max(if w == 0 { 0 } else { 1 })
+                } else {
+                    w.max(2 * border + s.padding[1] + s.padding[3])
+                };
+                let height = h
+                    .min(s.max_height.unwrap_or(1_000_000))
+                    .max(s.min_height.unwrap_or(0))
+                    .max(2 * border + s.padding[0] + s.padding[2]);
+                self.nodes[id as usize].bounds = BoxRect {
+                    x,
+                    y,
+                    w: width,
+                    h: height,
+                };
+                flow.used_right = flow.used_right.max(x + width);
+                flow.y = y + height + s.margin[2];
+                flow.x = flow.left;
+                flow.line = 0;
+                flow.space = false;
+                return Ok(());
+            }
+        }
         if s.display == 3 && !image {
             return self.layout_flex(id, flow, m, interactive, depth);
         }

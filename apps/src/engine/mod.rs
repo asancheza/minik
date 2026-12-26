@@ -214,6 +214,7 @@ pub struct Node {
     pub attributes: Span, // indices in the optional attribute arena, not string bytes
     pub image: ImageAttrs,
     pub tree_order: u16,
+    pub bounds_ready: u8, // bit 2: this subtree contains an absolute/fixed box
     aligned_line: u32,
     paint_stacking: [u32; 4],
 }
@@ -282,6 +283,7 @@ impl Node {
         attributes: Span { start: 0, len: 0 },
         image: ImageAttrs::EMPTY,
         tree_order: 0,
+        bounds_ready: 0,
         aligned_line: 0,
         paint_stacking: [0; 4],
     };
@@ -449,6 +451,7 @@ pub struct Engine<'a> {
     context_stacking: u128,
     paint_owner: u16,
     stacking_depth: u8,
+    deep_stacking: bool,
     root_font: i32,
     compute_order: u16,
     align_serial: u32,
@@ -491,6 +494,7 @@ impl<'a> Engine<'a> {
             context_stacking: 0,
             paint_owner: 0,
             stacking_depth: 0,
+            deep_stacking: false,
             root_font: 14,
             compute_order: 0,
             align_serial: 0,
