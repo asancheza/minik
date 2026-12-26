@@ -65,6 +65,23 @@ PAGES = {
     "/empty.js": b"",
     "/missing-src": (b"<p id='out' style='margin:0'>Source safe</p>"
                      b"<script src=''>document.getElementById('out').textContent='bad';</script>"),
+    "/retirement": (b"<p id='out' style='margin:0'>Retiring</p><button id='go'>Change</button>"
+                    b"<script id='data' type='application/json'>{original}</script>"
+                    b"<script src='/root.js'></script>"
+                    + b"<script src='/retire.js'></script>" * 3
+                    + b"<script src='/after-retirement.js'></script>"),
+    "/root.js": (b"document.getElementById('go').addEventListener('click',function(){"
+                 b"document.getElementById('out').textContent='Retained click';});"),
+    "/retire.js": (b" " * 40000
+                   + b"document.getElementById('out').textContent='bad';import value from './dep.js';"),
+    "/after-retirement.js": (b" " * 20000
+                             + b"if(document.getElementById('data').textContent!=='{original}'){missing();}"
+                             b"document.getElementById('out').textContent='Retired safe';"),
+    "/runtime-root": (b"<p id='out' style='margin:0'>Runtime safe</p><button id='go'>Change</button>"
+                      b"<script src='/runtime-root.js'></script><script src='/retire.js'></script>"
+                      b"<script src='/empty.js'></script>"),
+    "/runtime-root.js": (b"document.getElementById('go').addEventListener('click',function(){"
+                         b"document.getElementById('out').textContent='Runtime root';});missing();"),
 }
 
 
@@ -175,6 +192,20 @@ def main():
         page("/requests", "JS LOAD ERROR: script request limit 8", "Requests safe", "15-requests")
         assert server.requests.count("/empty.js") == 8
         page("/missing-src", "JS LOAD ERROR: empty script src", "Source safe", "16-empty-src")
+        page("/retirement", "JS ERROR: unsupported syntax/API", "Retired safe", "17-parse-retirement")
+        assert server.requests[-6:] == ["/retirement", "/root.js", "/retire.js", "/retire.js",
+                                       "/retire.js", "/after-retirement.js"]
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("JS ERROR: unsupported syntax/API", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "18-prior-root.ppm"), "Retained click")
+        page("/runtime-root", "JS ERROR: unknown identifier", "Runtime safe", "19-runtime-residency")
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("JS ERROR: unknown identifier", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "20-runtime-root.ppm"), "Runtime root")
         drain(guest)
         key(monitor, "f10")
         guest.until("minikwm: stopped", timeout=90)
@@ -194,7 +225,10 @@ def main():
                              "JSON/LD+JSON are not evaluated or requested",
                              "module/async reject before network/effects",
                              "external MIME/status/UTF-8/syntax/capacity errors preserve DOM",
-                             "eight-request cap and empty src does not evaluate inline"]
+                             "eight-request cap and empty src does not evaluate inline",
+                             "120000+ transferred malformed source bytes retire within unchanged pool",
+                             "prior callbacks and raw HTML data survive failed-source reuse",
+                             "runtime-error callback roots survive later failed-source reuse"]
         (root / "evidence.json").write_text(json.dumps(result, indent=2) + "\n")
         guest.halt()
         print(f"PASS native JS {args.cpus}CPU: {root}", flush=True)

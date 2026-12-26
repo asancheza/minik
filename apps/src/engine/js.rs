@@ -1418,6 +1418,33 @@ impl<'a> Vm<'a> {
         }
         Ok(())
     }
+    /// Own this fresh external copy so only a proven pre-effect parse failure
+    /// can retire it. Parsed source may already be rooted by runtime effects.
+    pub fn run_external_classic(
+        &mut self,
+        e: &mut Engine<'_>,
+        bytes: &[u8],
+    ) -> Result<(), super::Error> {
+        let used = e.used;
+        let source = e.store_script(bytes)?;
+        self.operations = OPS;
+        self.depth = 0;
+        let first = match self.parse_source(e, source) {
+            Ok(first) => first,
+            Err(diagnostic) => {
+                e.used = used;
+                return Err(super::Error::JavaScript(diagnostic.error));
+            }
+        };
+        if self
+            .statements(e, first)
+            .map_err(super::Error::JavaScript)?
+            .is_some()
+        {
+            return Err(super::Error::JavaScript(Error::Syntax));
+        }
+        Ok(())
+    }
     /// Data blocks remain DOM data; module/async semantics cannot use classic evaluation.
     pub fn run_script(
         &mut self,

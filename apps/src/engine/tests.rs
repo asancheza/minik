@@ -1092,6 +1092,61 @@ fn javascript_source_fit_probe() {
     });
 }
 #[test]
+fn external_parse_failure_retires_only_fresh_source_and_preserves_runtime_roots() {
+    with_engine(|e, v| {
+        e.parse_markup(
+            b"<script id='data' type='application/json'>{original}</script><p id='out'>original</p><button id='go'>go</button>",
+            false, entity,
+        ).unwrap();
+        v.run_external_classic(e, b"let calls=0;document.getElementById('go').addEventListener('click',function(){calls++;});").unwrap();
+        let used = e.used;
+        let malformed = std::format!(
+            "{}calls=99;import value from './value.js';",
+            " ".repeat(40000)
+        );
+        for _ in 0..8 {
+            assert_eq!(
+                v.run_external_classic(e, malformed.as_bytes()),
+                Err(Error::JavaScript(js::Error::Unsupported))
+            );
+            assert_eq!(e.used, used);
+        }
+        assert_eq!(
+            v.run_external_classic(e, "1;".repeat(js::ASTS).as_bytes()),
+            Err(Error::JavaScript(js::Error::Ast))
+        );
+        assert_eq!(e.used, used);
+        assert_eq!(v.run_external_classic(e, b"\xff"), Err(Error::Encoding));
+        assert_eq!(e.used, used);
+        assert_eq!(
+            v.run_external_classic(e, &vec![b' '; STRINGS]),
+            Err(Error::Strings)
+        );
+        assert_eq!(e.used, used);
+        v.run_external_classic(e, b"if(calls!==0||document.getElementById('data').textContent!=='{original}'){missing();}").unwrap();
+        let resident = e.used;
+        assert_eq!(v.run_external_classic(e, b"document.getElementById('go').addEventListener('click',function(){document.getElementById('out').textContent='Runtime root';});missing();"), Err(Error::JavaScript(js::Error::Reference)));
+        assert!(e.used > resident);
+        let before_runtime_syntax = e.used;
+        assert_eq!(
+            v.run_external_classic(e, b"document.getElementById('go').addEventListener('click',function(){calls+=10;});return;"),
+            Err(Error::JavaScript(js::Error::Syntax))
+        );
+        assert!(e.used > before_runtime_syntax);
+        let runtime_used = e.used;
+        assert_eq!(
+            v.run_external_classic(e, malformed.as_bytes()),
+            Err(Error::JavaScript(js::Error::Unsupported))
+        );
+        assert_eq!(e.used, runtime_used);
+        v.run_external_classic(e, b"let later='overwrite only retired source';")
+            .unwrap();
+        let go = e.find_id("go").unwrap();
+        v.callback(e, NONE - 1, go).unwrap();
+        script(e, v, b"if(calls!==11||document.getElementById('out').textContent!=='Runtime root'||document.getElementById('data').textContent!=='{original}'){missing();}").unwrap();
+    });
+}
+#[test]
 fn nested_dom_cascade_individual_specificity_and_geometry() {
     with_engine(|e, _| {
         e.parse(br##"<style>div{background:#eee;padding:4px;color:blue}.card p{color:red;margin:3px}#title{color:#123456}p{padding:2px} #title{font-size:21px}</style><div class="card"><p id="title" style="color:green">Hello &amp; nested <span>world</span></p><p>Second</p></div>"##,false,entity).unwrap();

@@ -482,7 +482,7 @@ impl Browser {
                 {
                     continue;
                 }
-                let source = (|| -> Result<engine::Span, ScriptLoadError> {
+                let executed = (|| -> Result<Result<(), engine::js::Error>, ScriptLoadError> {
                     if node.script.kind == engine::js::ScriptKind::Module {
                         return Err(ScriptLoadError::Module);
                     }
@@ -490,7 +490,7 @@ impl Browser {
                         return Err(ScriptLoadError::Async);
                     }
                     if !node.script.external {
-                        return Ok(node.text);
+                        return Ok(self.vm.run_script(&mut self.engine, node.script, node.text));
                     }
                     if node.href.len == 0 {
                         return Err(ScriptLoadError::EmptySource);
@@ -543,19 +543,22 @@ impl Browser {
                     if !javascript {
                         return Err(ScriptLoadError::Mime);
                     }
-                    self.engine
-                        .store_script(response.body())
-                        .map_err(ScriptLoadError::Source)
+                    match self
+                        .vm
+                        .run_external_classic(&mut self.engine, response.body())
+                    {
+                        Ok(()) => Ok(Ok(())),
+                        Err(engine::Error::JavaScript(error)) => Ok(Err(error)),
+                        Err(error) => Err(ScriptLoadError::Source(error)),
+                    }
                 })();
-                match source {
-                    Ok(source) => {
+                match executed {
+                    Ok(result) => {
                         if node.script.external {
                             self.engine.external_omitted =
                                 self.engine.external_omitted.saturating_sub(1);
                         }
-                        if let Err(error) =
-                            self.vm.run_script(&mut self.engine, node.script, source)
-                        {
+                        if let Err(error) = result {
                             self.engine.script_error.get_or_insert(error);
                             os::eprintln!("browser: JS node {}: {}", index, error);
                         }

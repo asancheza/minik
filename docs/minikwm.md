@@ -1239,8 +1239,13 @@ activate it. The other three entry modules import seven distinct same-origin
 dependencies, all captured unchanged with HTTP 200 and hashes: 10503 additional
 bytes, 268384 bytes including the four module entries. All twelve original
 external script entries plus these dependencies total 1126812 bytes, already
-78236 above a 1 MiB retained-source pool before page data, runtime strings or AST
-storage. The 466535-byte analytics classic also exceeds the unchanged buffered
+78236 above 1 MiB in cumulative captured/transferred source, **not** a lower bound on
+simultaneous live storage. Newly fetched external classics that fail parsing
+retire their fresh string copy after speculative AST retirement; HTML/raw data,
+previous script roots and parsed sources with runtime errors remain intact.
+Successful parsed sources still remain until navigation under the existing
+conservative lifetime policy. The capture is not a claim that the guest fetched
+or executed every resource. The 466535-byte analytics classic also exceeds the unchanged buffered
 HTTP body limit of 262144 bytes.
 
 Genuine execution still requires isolated strict module environments, import
