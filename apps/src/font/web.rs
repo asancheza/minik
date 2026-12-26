@@ -25,6 +25,37 @@ pub fn unquote(value: &str) -> Result<&str, Error> {
         Ok(value)
     }
 }
+fn trim_comments(value: &str) -> Result<&str, Error> {
+    let bytes = value.as_bytes();
+    let mut at = 0;
+    let mut start = None;
+    let mut end = 0;
+    let mut quote = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if quote == 0 && bytes[at..].starts_with(b"/*") {
+            let close = value[at + 2..].find("*/").ok_or(Error::Malformed)?;
+            at += close + 4;
+            continue;
+        }
+        if quote != 0 || !byte.is_ascii_whitespace() {
+            start.get_or_insert(at);
+            end = at + 1;
+        }
+        if quote != 0 {
+            if byte == quote {
+                quote = 0;
+            }
+        } else if byte == b'\'' || byte == b'"' {
+            quote = byte;
+        }
+        at += 1;
+    }
+    if quote != 0 {
+        return Err(Error::Malformed);
+    }
+    Ok(&value[start.unwrap_or(end)..end])
+}
 pub fn face_rule(declarations: &str) -> Result<FaceRule<'_>, Error> {
     let mut rule = FaceRule {
         family: "",
@@ -34,14 +65,15 @@ pub fn face_rule(declarations: &str) -> Result<FaceRule<'_>, Error> {
         ranges: "",
     };
     for declaration in List::separated(declarations, b';') {
+        let declaration = trim_comments(declaration)?;
         let Some((key, value)) = declaration.split_once(':') else {
             if declaration.trim().is_empty() {
                 continue;
             }
             return Err(Error::Malformed);
         };
-        let value = value.trim();
-        match key.trim() {
+        let value = trim_comments(value)?;
+        match trim_comments(key)? {
             "font-family" => {
                 let family = unquote(value)?;
                 if !value.starts_with(['\'', '"'])
@@ -119,8 +151,16 @@ impl<'a> Iterator for List<'a> {
         }
         let mut quote = 0u8;
         let mut depth = 0usize;
+        let mut comment_end = 0;
         for (at, byte) in self.remaining.bytes().enumerate() {
-            if quote != 0 {
+            if at < comment_end {
+                continue;
+            }
+            if quote == 0 && depth == 0 && self.remaining.as_bytes()[at..].starts_with(b"/*") {
+                comment_end = self.remaining[at + 2..]
+                    .find("*/")
+                    .map_or(self.remaining.len(), |close| at + close + 4);
+            } else if quote != 0 {
                 if byte == quote {
                     quote = 0;
                 }
@@ -285,6 +325,26 @@ pub fn weight_rank(requested: u16, candidate: u16) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn face_comments_preserve_sources_and_do_not_become_descriptors() {
+        let rule = face_rule("/* before; colon: */font-family: /* name */ 'Face';font-style:normal;font-weight:600;src:url('font/*literal;*/.woff2') format('woff2'); /* copyright: owner; all rights reserved */").unwrap();
+        assert_eq!(rule.family, "Face");
+        assert_eq!(rule.weight, 600);
+        assert_eq!(source(rule.sources).unwrap().url, "font/*literal;*/.woff2");
+        let rule = face_rule(
+            "font-family:'Face'/* name */;src:url('face.woff2') format('woff2')/* source */",
+        )
+        .unwrap();
+        assert_eq!(source(rule.sources).unwrap().format, Format::Woff2);
+        assert!(matches!(
+            face_rule("font-family:'Face';src:url('face.woff2');/* unfinished"),
+            Err(Error::Malformed)
+        ));
+        assert!(matches!(
+            face_rule("font-family:'Face';src:url('face.woff2');font-style:italic;/* copyright */"),
+            Err(Error::Features)
+        ));
+    }
     #[test]
     fn generic_fallback_respects_family_order_and_quoted_names() {
         assert!(proportional_fallback(

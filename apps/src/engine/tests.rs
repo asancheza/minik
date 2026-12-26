@@ -2425,6 +2425,114 @@ fn auto_repeat_capacity_alignment_cascade_and_invalid_track_forms_are_explicit()
     });
 }
 #[test]
+#[ignore = "manual unchanged Apple resources via MINIK_FONT_SNAPSHOT and MINIK_FONT_CSS"]
+fn retained_snapshot_font_catalog_probe() {
+    let root = std::path::PathBuf::from(std::env::var("MINIK_FONT_SNAPSHOT").unwrap());
+    let font_css = std::fs::read(std::env::var("MINIK_FONT_CSS").unwrap()).unwrap();
+    let mut nodes = vec![Node::EMPTY; 8192];
+    let mut rules = vec![Rule::EMPTY; 6144];
+    let mut paints = vec![Paint::EMPTY; PAINTS];
+    let mut strings = vec![0; 1024 * 1024];
+    let mut attributes = vec![Attribute::EMPTY; 32768];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_attributes(&mut attributes);
+    e.parse_markup(
+        &std::fs::read(root.join("page.html")).unwrap(),
+        false,
+        entity,
+    )
+    .unwrap();
+    let mut sheet = 0;
+    for id in 0..e.count {
+        let n = e.nodes[id];
+        if !n.stylesheet {
+            continue;
+        }
+        if e.text(n.tag) == "style" {
+            e.stylesheet(n.text).unwrap();
+        } else if e.text(n.tag) == "link" {
+            let bytes = if sheet == 3 {
+                font_css.clone()
+            } else {
+                std::fs::read(root.join(std::format!("{sheet:02}.css"))).unwrap()
+            };
+            e.external_stylesheet_with_base(&bytes, "https://www.apple.com/")
+                .unwrap();
+            sheet += 1;
+        }
+    }
+    e.set_viewport(1056, 446);
+    e.compute();
+    std::println!(
+        "font catalog={}/{} error={:?} nodes={} rules={}",
+        e.font_face_count,
+        e.font_faces.len(),
+        e.font_face_error,
+        e.count,
+        e.rule_count
+    );
+    for face in &e.font_faces[..e.font_face_count] {
+        std::println!(
+            "face family={} weight={}-{}",
+            e.text(face.family),
+            face.weight,
+            face.weight_end
+        );
+    }
+    let mut requested = std::collections::BTreeMap::new();
+    for node in &e.nodes[..e.count] {
+        if node.style.display == 0 || node.text.len == 0 {
+            continue;
+        }
+        for family in crate::font::web::families(e.text(node.style.font_family)) {
+            *requested
+                .entry((std::string::String::from(family), node.style.font_weight))
+                .or_insert(0usize) += 1;
+        }
+    }
+    for ((family, weight), count) in requested
+        .iter()
+        .filter(|((family, _), _)| family.starts_with("SF Pro") || family.starts_with("Apple"))
+    {
+        std::println!("eligible family={family} weight={weight} nodes={count}");
+    }
+    for (id, node) in e.nodes[..e.count]
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            matches!(e.text(n.tag), "h1" | "h2")
+                || e.text(n.class).split_whitespace().any(|v| v == "button")
+        })
+        .take(24)
+    {
+        std::println!(
+            "requested node={id} tag={} class={} family={} weight={} size64={}",
+            e.text(node.tag),
+            e.text(node.class),
+            e.text(node.style.font_family),
+            node.style.font_weight,
+            node.style.font_size_fixed()
+        );
+    }
+    assert_eq!(sheet, 9);
+    for (family, weight) in [("SF Pro Display", 600), ("SF Pro Text", 400)] {
+        assert!(
+            e.font_faces[..e.font_face_count]
+                .iter()
+                .any(|face| e.text(face.family) == family && face.weight == weight),
+            "missing {family} {weight}"
+        );
+    }
+    assert_eq!(e.font_face_count, e.font_faces.len());
+    assert!(
+        !e.font_faces[..e.font_face_count]
+            .iter()
+            .any(|face| e.text(face.family) == "SF Pro Text" && face.weight == 600),
+        "snapshot catalog-pressure expectation changed"
+    );
+}
+
+#[test]
 #[ignore = "manual retained unchanged page.html/site.css via MINIK_LAYOUT_SNAPSHOT"]
 fn retained_snapshot_layout_probe() {
     let root = std::path::PathBuf::from(std::env::var("MINIK_LAYOUT_SNAPSHOT").unwrap());

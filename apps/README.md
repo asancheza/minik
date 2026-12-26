@@ -66,6 +66,8 @@ The rich browser fetches needed `@font-face` resources through the existing
 HTTP/TLS client, resolving URLs against the final redirected stylesheet URL.
 Thirty-two descriptors, eight mapped faces and eight source attempts per descriptor are bounded; family,
 normal style, weight ranges, unicode ranges and media activation are retained.
+Declaration-edge comments, including advertised font copyright comments, are
+ignored without copying or changing source URLs.
 TTF, WOFF1 and WOFF2 containers are supported; variable `wght` and `opsz` axes
 affect genuine metrics and outlines. Selected FreeType/Brotli C decoder sources
 use a fallible aligned per-operation arena with free-block reuse/coalescing and
@@ -128,6 +130,12 @@ Chevron faces, then exhausted the existing recursive-layout stack before a
 finished page. It did not establish SF Pro Display/Text loading. Combined
 validation with the separately implemented layout-stack guard and inspection
 of the page's selected font families/catalog remain required.
+The unchanged cached Apple host probe identifies two concrete causes: trailing
+font-face comments previously rejected every SF face, and 18 earlier legacy/icon
+descriptors plus 27 normal SF descriptors exceed the 32-entry catalog. Comment
+parsing is fixed; the current first-admitted catalog includes SF Pro Display 600
+and SF Pro Text 400, but excludes SF Pro Text 600 and SF Pro Icons. Catalog
+selection under that unchanged budget remains a separate limitation.
 
 Build using the existing toolchain:
 
