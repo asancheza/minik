@@ -82,6 +82,9 @@ DOM readiness, used fonts and visible images are awaited; resource/decode
 failures and whether the full load event fired remain in the evidence.
 Font-face states, actual CDP platform fonts and successful font resource URLs
 distinguish declared CSS families from fonts genuinely used in the reference.
+CTA anchors are measured alongside buttons, including computed padding,
+white-space, line height and box sizing, so narrow pills can be diagnosed
+independently of font differences.
 Rejected main documents exit with an error and retain `failure.json`; a
 HTTP403/429 screenshot is not a successful website comparison.
 For example:

@@ -198,14 +198,20 @@ try {
           family: face.family, weight: face.weight, style: face.style, status: face.status,
         })),
         imageErrors,
-        boxes: [...document.querySelectorAll("h1,h2,nav,img,button")]
+        boxes: [...document.querySelectorAll("h1,h2,nav,img,button,a.button,a[role=button]")]
           .slice(0,128).map(element => {
             const rect = element.getBoundingClientRect();
             const style = getComputedStyle(element);
             return { tag: element.tagName, id: element.id,
+              className: element.getAttribute("class"),
+              text: element.textContent.trim().slice(0,120),
               x: rect.x, y: rect.y, width: rect.width, height: rect.height,
               fontFamily: style.fontFamily, fontSize: style.fontSize,
               fontWeight: style.fontWeight, letterSpacing: style.letterSpacing,
+              display: style.display, boxSizing: style.boxSizing,
+              whiteSpace: style.whiteSpace, lineHeight: style.lineHeight,
+              padding: { top: style.paddingTop, right: style.paddingRight,
+                bottom: style.paddingBottom, left: style.paddingLeft },
               source: element.currentSrc || null,
               naturalWidth: element.naturalWidth || null,
               naturalHeight: element.naturalHeight || null };
@@ -219,7 +225,7 @@ try {
   if (result.width !== width || result.height !== height) throw new Error("Viewport mismatch");
   const { root } = await page("DOM.getDocument", { depth: 0 });
   const { nodeIds } = await page("DOM.querySelectorAll", {
-    nodeId: root.nodeId, selector: "h1,h2,nav",
+    nodeId: root.nodeId, selector: "h1,h2,nav,button,a.button,a[role=button]",
   });
   const platformFonts = [];
   for (const nodeId of nodeIds.slice(0,64)) {
