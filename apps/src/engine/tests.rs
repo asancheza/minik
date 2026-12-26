@@ -2035,6 +2035,7 @@ fn utf8_scalars_and_inline_box_spaces_survive_without_splitting_codepoints() {
             )
             .is_ok());
         }
+
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text).contains('í')));
@@ -2059,6 +2060,44 @@ fn utf8_scalars_and_inline_box_spaces_survive_without_splitting_codepoints() {
         assert!(b.rect.x > a.rect.x + a.rect.w + 1);
     });
 }
+#[test]
+fn html_references_preserve_unicode_text_attributes_and_unknown_names() {
+    with_engine(|e, _| {
+        e.parse(b"<p id='cop&copy;'>&ldquo;Gu&iacute;a&rdquo; &mdash; &#233; &#x2019; &#x1F600; &unknown; &#xD800; &#x+E9;</p>", false, entity).unwrap();
+        let node = e.find_id("cop\u{a9}").unwrap();
+        let text = e.nodes[e.nodes[node as usize].first as usize].text;
+        assert_eq!(
+            e.text(text),
+            "\u{201c}Gu\u{ed}a\u{201d} \u{2014} \u{e9} \u{2019} \u{1f600} &unknown; &#xD800; &#x+E9;"
+        );
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| e.text(p.text).contains('\u{201c}')));
+    });
+}
+
+#[test]
+fn legacy_stylesheet_delimiters_preserve_rules_strings_and_real_errors() {
+    with_engine(|e, _| {
+        e.parse(b"<style><!-- /* legacy */ #box{color:red} --></style><p id='box'>x</p>", false, entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        let node = e.find_id("box").unwrap() as usize;
+        assert_eq!(e.nodes[node].style.color, 0xff0000);
+        e.external_stylesheet(b"<!--#box{color:blue;content:'<!-- -->'}-->").unwrap();
+        assert_eq!(e.rule_count, 2);
+        assert!(e.text(e.rules[1].declarations).contains("'<!-- -->'"));
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[node].style.color, 0x0000ff);
+        assert_eq!(
+            e.external_stylesheet(b"<!--#box{color:red}/*"),
+            Err(Error::Stylesheet)
+        );
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[node].style.color, 0xff0000);
+    });
+}
+
 #[test]
 fn stylesheet_rel_and_unused_attribute_storage_keep_real_dom_errors() {
     with_engine(|e, _| {

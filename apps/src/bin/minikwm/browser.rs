@@ -998,6 +998,7 @@ impl Browser {
                 0x148 | 0x150 => self.select(code == 0x150),
                 0x149 | 0x151 => self.scroll_by(code == 0x151, self.viewport_height),
                 _ => match bytes {
+                    [9] => self.select(true),
                     [b'j'] | [b'k'] => self.select(bytes == b"j"),
                     [b'd'] | [b'u'] => self.scroll_by(bytes == b"d", 18),
                     [13] if self.links > 0 => return self.activate(self.link_nodes[self.selected]),

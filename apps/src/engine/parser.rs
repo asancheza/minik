@@ -1,5 +1,52 @@
 use super::*;
 
+fn unicode_reference(name: &[u8]) -> Option<char> {
+    Some(match name {
+        b"copy" => '\u{a9}',
+        b"deg" => '\u{b0}',
+        b"middot" => '\u{b7}',
+        b"iexcl" => '\u{a1}',
+        b"iquest" => '\u{bf}',
+        b"ndash" => '\u{2013}',
+        b"mdash" => '\u{2014}',
+        b"lsquo" => '\u{2018}',
+        b"rsquo" => '\u{2019}',
+        b"ldquo" => '\u{201c}',
+        b"rdquo" => '\u{201d}',
+        b"hellip" => '\u{2026}',
+        b"Aacute" => '\u{c1}',
+        b"Eacute" => '\u{c9}',
+        b"Iacute" => '\u{cd}',
+        b"Ntilde" => '\u{d1}',
+        b"Oacute" => '\u{d3}',
+        b"Uacute" => '\u{da}',
+        b"Uuml" => '\u{dc}',
+        b"aacute" => '\u{e1}',
+        b"eacute" => '\u{e9}',
+        b"iacute" => '\u{ed}',
+        b"ntilde" => '\u{f1}',
+        b"oacute" => '\u{f3}',
+        b"uacute" => '\u{fa}',
+        b"uuml" => '\u{fc}',
+        _ => {
+            let number = core::str::from_utf8(name.strip_prefix(b"#")?).ok()?;
+            let (digits, radix) = if let Some(hex) = number.strip_prefix(['x', 'X']) {
+                (hex, 16)
+            } else {
+                (number, 10)
+            };
+            if digits.is_empty()
+                || !digits
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || radix == 16 && b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            return char::from_u32(u32::from_str_radix(digits, radix).ok()?);
+        }
+    })
+}
+
 fn tag_end(bytes: &[u8]) -> Option<usize> {
     let mut quote = 0;
     for (i, &b) in bytes.iter().enumerate() {
@@ -409,9 +456,13 @@ impl Engine<'_> {
         while i < bytes.len() {
             if bytes[i] == b'&' {
                 if let Some(end) = bytes[i..].iter().take(16).position(|&b| b == b';') {
-                    if let Some(b) = entity(&bytes[i + 1..i + end]) {
+                    let name = &bytes[i + 1..i + end];
+                    if let Some(character) = entity(name)
+                        .map(char::from)
+                        .or_else(|| unicode_reference(name))
+                    {
                         let mut encoded = [0; 4];
-                        self.store(char::from(b).encode_utf8(&mut encoded).as_bytes())?;
+                        self.store(character.encode_utf8(&mut encoded).as_bytes())?;
                         i += end + 1;
                         continue;
                     }

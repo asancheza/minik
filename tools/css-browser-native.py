@@ -205,8 +205,9 @@ def main():
             status,_=load("/many-links.html","interactive-link-capacity")
             if args.profile:
                 assert "links=65 " in status and "LINK LIMIT" not in status,status
-                for _ in range(64):
+                for selected in range(1,65):
                     key(qmp,"tab")
+                    guest.until(f"selected={selected} ",timeout=90)
                     guest.until("minikwm: repaint complete",timeout=90)
                 key(qmp,"ret")
                 guest.until("edit=false status=PAGE LOADED",timeout=90)

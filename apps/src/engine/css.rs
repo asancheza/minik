@@ -1,6 +1,10 @@
 use super::*;
 
-fn next_rule(text: &str, at: &mut usize) -> Result<Option<(Span, Span, bool)>, Error> {
+fn next_rule(
+    text: &str,
+    at: &mut usize,
+    top_level: bool,
+) -> Result<Option<(Span, Span, bool)>, Error> {
     let bytes = text.as_bytes();
     loop {
         while *at < bytes.len() && bytes[*at].is_ascii_whitespace() {
@@ -9,6 +13,10 @@ fn next_rule(text: &str, at: &mut usize) -> Result<Option<(Span, Span, bool)>, E
         if bytes.get(*at..).is_some_and(|s| s.starts_with(b"/*")) {
             let end = text[*at + 2..].find("*/").ok_or(Error::Stylesheet)?;
             *at += end + 4;
+        } else if top_level && bytes[*at..].starts_with(b"<!--") {
+            *at += 4;
+        } else if top_level && bytes[*at..].starts_with(b"-->") {
+            *at += 3;
         } else {
             break;
         }
@@ -650,7 +658,7 @@ impl RuleIter {
     fn next(&mut self, text: &str) -> Result<Option<(Span, Span, Option<Media>)>, Error> {
         loop {
             if let Some((selector, declarations, at_rule)) =
-                next_rule(&text[..self.end], &mut self.at)?
+                next_rule(&text[..self.end], &mut self.at, self.depth == 0)?
             {
                 if at_rule {
                     let header = text

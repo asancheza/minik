@@ -8,6 +8,9 @@ entry, without changing the kernel quota or 64KiB stacks. Its browser maps
 attribute slots and 512 interactive-link slots; it permits 16 stylesheet requests. These capacities
 do not imply support for every admitted selector, script or media format.
 Paint commands remain bounded to 2048.
+Tab advances the native browser's interactive selection, like Down/j;
+Enter activates the selected link, including links beyond the default 64 slots
+in the explicit desktop profile.
 Inactive DOM/rule/paint/AST slots remain zero-backed demand mappings: compile-time
 zero-validity checks protect their types, and admission writes complete records
 before advancing the corresponding counters. This avoids charging all unused
@@ -39,6 +42,16 @@ HTML, stylesheets and script responses with the real Minik identity. Its
 manifest preserves HTTP errors, original URLs, MIME types, sizes and SHA256
 hashes. Captured bytes are not injected into production pages or used as
 evidence of native rendering.
+
+Legacy CSS `<!--` and `-->` tokens are ignored between top-level rules,
+without stripping quoted declaration values or hiding malformed CSS errors.
+HTML text and attributes decode the common Latin/punctuation named references
+covered by the bundled atlas, plus valid decimal/hexadecimal Unicode scalars.
+The existing bounded reference length, shared string budget and legacy ASCII
+callback remain unchanged. Unknown named references and invalid Unicode scalars
+remain literal; this is not the complete HTML5 named-reference table.
+Decoded characters outside the bundled font coverage still use the diagnosed
+bitmap fallback.
 
 ### Translucent backgrounds and rounded boxes
 
