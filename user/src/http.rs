@@ -45,7 +45,7 @@ impl fmt::Display for Error {
                 code.unsigned_abs(), flags),
             Self::TlsPlatform(service, code) => write!(out, "TLS {}: {} ({})", service, crate::error_message(*code), code),
             Self::Limit => {
-                out.write_str("HTTP size or receive budget exceeded (4 KiB headers, buffered body 256 KiB, streamed body 1 MiB)")
+                out.write_str("HTTP size or receive budget exceeded (4 KiB headers, at most 256 KiB buffered or 1 MiB streamed; caller may set a smaller limit)")
             }
             Self::Response => out.write_str("malformed, unsupported or truncated HTTP response"),
             Self::Encoding => out.write_str("unsupported HTTP transfer/content encoding"),
@@ -582,9 +582,20 @@ impl Client {
         if headers.len() < HEADER_LIMIT || body.len() < BODY_LIMIT {
             return Err(Error::Limit);
         }
+        Self::with_bounded_buffers(headers, &mut body[..BODY_LIMIT])
+    }
+
+    /// Reuse a caller-selected smaller response budget without charging unused pages.
+    pub fn with_bounded_buffers(
+        headers: &'static mut [u8],
+        body: &'static mut [u8],
+    ) -> Result<Self> {
+        if headers.len() < HEADER_LIMIT || body.is_empty() || body.len() > BODY_LIMIT {
+            return Err(Error::Limit);
+        }
         Ok(Self {
             headers: &mut headers[..HEADER_LIMIT],
-            body: &mut body[..BODY_LIMIT],
+            body,
         })
     }
 

@@ -1,5 +1,28 @@
 # MinikWM native desktop v1
 
+## Bounded browser document profiles
+
+The explicit `--desktop-profile` still requests 2048 process-owned pages after
+entry, without changing the kernel quota or 64KiB stacks. Its browser maps
+8192 DOM nodes, 6144 CSS rule slots, 1MiB shared document strings and 512
+interactive-link slots; it permits 16 stylesheet requests. These capacities
+do not imply support for every admitted selector, script or media format.
+Paint commands remain bounded to 2048.
+
+Normal 512-page launches retain the 512-node, 128-rule, 96KiB-string, 64-link
+and eight-stylesheet budgets. Their buffered HTTP responses are now limited
+to 96KiB, including stylesheets: larger responses return an explicit HTTP
+budget error rather than demand-faulting the browser. A failed navigation
+retains the previous page and editable URL. Use the explicit desktop profile
+for larger responses; its buffered response ceiling remains 256KiB.
+Other HTTP clients using `Client::with_buffers` retain their 256KiB ceiling.
+
+`tools/apple-snapshot.py` is an opt-in diagnostic capture of unchanged public
+HTML, stylesheets and script responses with the real Minik identity. Its
+manifest preserves HTTP errors, original URLs, MIME types, sizes and SHA256
+hashes. Captured bytes are not injected into production pages or used as
+evidence of native rendering.
+
 ## Application launcher and dock
 
 `/data/minikwm --desktop-profile apps` opens a native four-column application

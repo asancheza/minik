@@ -31,12 +31,18 @@ impl core::fmt::Display for Error {
         }
     }
 }
-struct Arenas<const DOM: usize> {
+const DESKTOP_DOM: usize = 8192;
+const DESKTOP_RULES: usize = 6144;
+const DESKTOP_STRINGS: usize = 1024 * 1024;
+const DESKTOP_LINKS: usize = 512;
+const BASIC_BODY: usize = 96 * 1024;
+
+struct Arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize> {
     headers: [u8; os::http::HEADER_LIMIT],
-    body: [u8; os::http::BODY_LIMIT],
-    rules: [engine::Rule; engine::RULES],
+    body: [u8; BODY],
+    rules: [engine::Rule; RULES],
     paints: [engine::Paint; engine::PAINTS],
-    strings: [u8; engine::STRINGS],
+    strings: [u8; STRINGS],
     ast: [engine::js::Ast; engine::js::ASTS],
     bindings: [engine::js::Binding; engine::js::BINDINGS],
     objects: [engine::js::Object; engine::js::OBJECTS],
@@ -46,9 +52,13 @@ struct Arenas<const DOM: usize> {
     events: [(u16, engine::Span); engine::js::EVENTS],
     actions: [engine::media::MediaAction; engine::media::ACTIONS],
     history: [u8; HISTORY * URL],
+    link_lengths: [usize; DESKTOP_LINKS],
+    link_nodes: [u16; DESKTOP_LINKS],
     nodes: [engine::Node; DOM],
 }
-impl<const DOM: usize> Arenas<DOM> {
+impl<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize>
+    Arenas<DOM, RULES, STRINGS, BODY>
+{
     #[inline(never)]
     fn new() -> Result<&'static mut Self, os::http::Error> {
         let bytes = core::mem::size_of::<Self>();
@@ -130,8 +140,8 @@ pub struct Browser {
     client: os::http::Client,
     pub engine: Engine<'static>,
     vm: engine::js::Vm<'static>,
-    link_lengths: [usize; LINKS],
-    link_nodes: [u16; LINKS],
+    link_lengths: &'static mut [usize],
+    link_nodes: &'static mut [u16],
     links: usize,
     selected: usize,
     scroll: i32,
@@ -155,21 +165,27 @@ pub struct Browser {
     stylesheet_http_error: Option<os::http::Error>,
     stylesheet_mime_error: bool,
     stylesheet_request_limit: bool,
+    stylesheet_requests: usize,
     frame_limit: u64,
 }
 impl Browser {
     pub fn new(profile: bool) -> Result<Self, os::http::Error> {
         if profile {
-            Self::from_arenas(Arenas::<2048>::new()?)
+            Self::from_arenas(
+                Arenas::<DESKTOP_DOM, DESKTOP_RULES, DESKTOP_STRINGS, { os::http::BODY_LIMIT }>::new()?,
+            )
         } else {
-            Self::from_arenas(Arenas::<{ engine::NODES }>::new()?)
+            Self::from_arenas(
+                Arenas::<{ engine::NODES }, { engine::RULES }, { engine::STRINGS }, BASIC_BODY>::new()?,
+            )
         }
     }
-    fn from_arenas<const DOM: usize>(
-        arenas: &'static mut Arenas<DOM>,
+    fn from_arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize>(
+        arenas: &'static mut Arenas<DOM, RULES, STRINGS, BODY>,
     ) -> Result<Self, os::http::Error> {
+        let link_capacity = if DOM > engine::NODES { DESKTOP_LINKS } else { LINKS };
         let mut b = Self {
-            client: os::http::Client::with_buffers(&mut arenas.headers, &mut arenas.body)?,
+            client: os::http::Client::with_bounded_buffers(&mut arenas.headers, &mut arenas.body)?,
             engine: Engine::new(
                 &mut arenas.nodes,
                 &mut arenas.rules,
@@ -189,8 +205,8 @@ impl Browser {
                 )
                 .map_err(|_| os::http::Error::Limit)?,
             ),
-            link_lengths: [0; LINKS],
-            link_nodes: [NONE; LINKS],
+            link_lengths: &mut arenas.link_lengths[..link_capacity],
+            link_nodes: &mut arenas.link_nodes[..link_capacity],
             links: 0,
             selected: 0,
             scroll: 0,
@@ -214,6 +230,7 @@ impl Browser {
             stylesheet_http_error: None,
             stylesheet_mime_error: false,
             stylesheet_request_limit: false,
+            stylesheet_requests: if DOM > engine::NODES { 16 } else { 8 },
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
         };
         b.status
@@ -307,7 +324,8 @@ impl Browser {
         if let Some(error) = self.stylesheet_error {
             write!(self.status, "; CSS ERROR: {}", error).expect("bounded status");
         } else if self.stylesheet_request_limit {
-            write!(self.status, "; CSS ERROR: stylesheet request limit 8").expect("bounded status");
+            write!(self.status, "; CSS ERROR: stylesheet request limit {}", self.stylesheet_requests)
+                .expect("bounded status");
         } else if self.stylesheet_mime_error {
             write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")
                 .expect("bounded status");
@@ -339,13 +357,12 @@ impl Browser {
             if target.is_none() && !button {
                 continue;
             }
-            if self.links == LINKS {
-                self.status
-                    .write_str("; LINK LIMIT: 64 INTERACTIVE ELEMENTS")
+            if self.links == self.link_nodes.len() {
+                write!(self.status, "; LINK LIMIT: {} INTERACTIVE ELEMENTS", self.link_nodes.len())
                     .expect("bounded");
                 break;
             }
-            // Resolve on activation from the DOM; do not retain a redundant 64x1100 URL arena.
+            // Resolve on activation from the DOM instead of retaining another URL arena.
             self.link_lengths[self.links] = usize::from(target.is_some());
             self.link_nodes[self.links] = i as u16;
             self.links += 1;
@@ -402,7 +419,7 @@ impl Browser {
             if let Some(error) = self.stylesheet_error {
                 write!(self.status, "; CSS ERROR: {}", error)?;
             } else if self.stylesheet_request_limit {
-                write!(self.status, "; CSS ERROR: stylesheet request limit 8")?;
+                write!(self.status, "; CSS ERROR: stylesheet request limit {}", self.stylesheet_requests)?;
             } else if self.stylesheet_mime_error {
                 write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")?;
             } else if let Some(error) = self.stylesheet_http_error {
@@ -458,7 +475,7 @@ impl Browser {
             }
             requests += 1;
             let fetched = (|| -> Result<(), os::http::Error> {
-                if requests > 8 {
+                if requests > self.stylesheet_requests {
                     self.stylesheet_request_limit = true;
                     return Err(os::http::Error::Limit);
                 }

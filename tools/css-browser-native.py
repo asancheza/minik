@@ -96,7 +96,10 @@ def main():
             elif target=="/styles/start.css": result=response(b"",b"302 Found",b"Location: /css/main.css\r\n")
             elif target=="/css/main.css": result=response(b":root{--ink:blue}.box{padding:14px;background:#eaf2ff;color:var(--ink)}",extra=b"Content-Type: text/css\r\n")
             elif target=="/inline-bad.html": result=response(b"<style>p{</style><p id='out'>Before</p><script>document.getElementById('out').textContent='Preserved';</script>",extra=b"Content-Type: text/html\r\n")
-            elif target=="/limit.html": result=response(b"<p>Preserved</p>"+b"<link rel='stylesheet' href='/small.css'>"*9,extra=b"Content-Type: text/html\r\n")
+            elif target=="/limit.html": result=response(b"<p>Preserved</p>"+b"<link rel='stylesheet' href='/small.css'>"*(17 if args.profile else 9),extra=b"Content-Type: text/html\r\n")
+            elif target=="/basic-large.html": result=response(b"<p>Large page</p><!--"+b"x"*(97*1024)+b"-->",extra=b"Content-Type: text/html\r\n")
+            elif target=="/many-links.html": result=response(b"<a href='/start'>A</a>"*64+b"<a href='/last'>Last</a>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/last": result=response(b"<p>65th link reached</p>",extra=b"Content-Type: text/html\r\n")
             elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
             elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/selected.html": result=response(b"<p>Selected flex link</p>",extra=b"Content-Type: text/html\r\n")
@@ -182,8 +185,32 @@ def main():
             result["css_error_preserved_js_pixels"]=find_latin(image,args.scale,"Preserved",(21,52,72))
             start=len(server.requests)
             status,_=load("/limit.html","request-budget")
-            assert "CSS ERROR: stylesheet request limit 8" in status,status
-            assert server.requests[start:].count("/small.css")==8,server.requests[start:]
+            request_limit=16 if args.profile else 8
+            assert f"CSS ERROR: stylesheet request limit {request_limit}" in status,status
+            assert server.requests[start:].count("/small.css")==request_limit,server.requests[start:]
+            if args.profile:
+                status,_=load("/basic-large.html","profile-large-response")
+                assert "PAGE LOADED" in status,status
+            else:
+                address("/basic-large.html")
+                status=guest.until("edit=true status=ERROR (PAGE UNCHANGED):",timeout=90)
+                status+=guest.until("\n",timeout=30)
+                guest.until("minikwm: repaint complete",timeout=90)
+                assert "HTTP size or receive budget exceeded" in status,status
+                result["bounded_response_preserves_previous_page"]=True
+            status,_=load("/many-links.html","interactive-link-capacity")
+            if args.profile:
+                assert "links=65 " in status and "LINK LIMIT" not in status,status
+                for _ in range(64):
+                    key(qmp,"tab")
+                    guest.until("minikwm: repaint complete",timeout=90)
+                key(qmp,"ret")
+                guest.until("edit=false status=PAGE LOADED",timeout=90)
+                guest.until("minikwm: repaint complete",timeout=90)
+                assert server.requests[-1]=="/last",server.requests[-1]
+                result["interactive_65th_link_activated"]=True
+            else:
+                assert "links=64 " in status and "LINK LIMIT: 64" in status,status
         if args.flex or args.flex_baseline:
             status,image=load("/flex.html","04-flex-geometry")
             assert "PAGE LOADED" in status,status
