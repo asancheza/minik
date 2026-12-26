@@ -113,6 +113,7 @@ pub struct Style {
     pub max_height: Option<i32>,
     pub clip: [u16; 4], // zero top disables; px + 4097, u16::MAX means auto
     pub visibility: u8,
+    pub white_space: u8,   // normal, nowrap; whitespace still collapses
     pub overflow: [u8; 2], // x/y: visible, hidden, clip, auto, scroll
     pub transform: Span,
 }
@@ -281,6 +282,7 @@ impl Node {
             max_height: None,
             clip: [0; 4],
             visibility: 0,
+            white_space: 0,
             overflow: [0; 2],
             transform: Span { start: 0, len: 0 },
         },

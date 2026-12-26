@@ -1,0 +1,20 @@
+{
+  "source": "Browser canvas, unmodified nowrap-grid-ctas.html",
+  "browser": {
+    "learn": [114.859375, 0, 122.828125, 44],
+    "shop": [254.6875, 0, 130.4375, 44],
+    "padding": [11, 21, 11, 21],
+    "whiteSpace": "nowrap",
+    "lineHeight": "20px",
+    "fontFamily": "-webkit-standard",
+    "fontSize": "17px"
+  },
+  "native_fixed_metrics": {
+    "learn": [92, 0, 144, 44],
+    "shop": [253, 0, 154, 44],
+    "padding": [11, 21, 11, 21],
+    "scalarAdvance": 10,
+    "fontSize": 17
+  },
+  "difference": "Padding, height and single-line behavior match. Width and centered position differ because the native fixture intentionally uses its existing fixed 10px scalar metrics, not the browser's standard font. Native tests assert complete-label intrinsic widths, clickable bounds, inherited scope, mutation and cached/uncached equality."
+}

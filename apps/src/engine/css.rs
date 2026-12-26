@@ -1101,9 +1101,14 @@ impl Engine<'_> {
         }
         previous
     }
-    fn css_value<'a>(&'a self, value: &'a str, node: u16, depth: usize) -> Option<&'a str> {
+    pub(super) fn css_scoped_value<'a>(
+        &'a self,
+        value: &'a str,
+        node: u16,
+        depth: usize,
+    ) -> Option<(&'a str, u16)> {
         if !value.starts_with("var(") {
-            return Some(value);
+            return Some((value, node));
         }
         if depth == 8 {
             return None;
@@ -1182,16 +1187,47 @@ impl Engine<'_> {
         // Resolve an inherited declaration in its defining element's scope.
         // Cycles and expansion beyond the fixed depth invalidate the property.
         if let Some(found) = found {
-            self.css_value(found, ancestor, depth + 1)
-                .or_else(|| fallback.and_then(|v| self.css_value(v, node, depth + 1)))
+            self.css_scoped_value(found, ancestor, depth + 1)
+                .or_else(|| fallback.and_then(|v| self.css_scoped_value(v, node, depth + 1)))
         } else {
-            fallback.and_then(|v| self.css_value(v, node, depth + 1))
+            fallback.and_then(|v| self.css_scoped_value(v, node, depth + 1))
         }
+    }
+    fn css_value<'a>(&'a self, value: &'a str, node: u16, depth: usize) -> Option<&'a str> {
+        self.css_scoped_value(value, node, depth).map(|v| v.0)
+    }
+    fn axis_padding(&self, value: &str, node: u16) -> Option<[i32; 2]> {
+        let mut nesting = 0usize;
+        let mut split = None;
+        for (at, byte) in value.bytes().enumerate() {
+            match byte {
+                b'(' => {
+                    nesting += 1;
+                    if nesting > 8 {
+                        return None;
+                    }
+                }
+                b')' => nesting = nesting.checked_sub(1)?,
+                b if b.is_ascii_whitespace() && nesting == 0 => {
+                    split = Some(at);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if nesting != 0 {
+            return None;
+        }
+        let (a, b) = split.map_or((value, value), |at| (&value[..at], value[at..].trim()));
+        Some([
+            self.fixed_css_length(a, node)?,
+            self.fixed_css_length(b, node)?,
+        ])
     }
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 64],
+        ranks: &mut [u64; 65],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1229,6 +1265,40 @@ impl Engine<'_> {
                     };
                 }
                 match key.trim() {
+                    "white-space" => set!(
+                        64,
+                        style.white_space,
+                        match value {
+                            "normal" | "initial" => Some(0),
+                            "nowrap" => Some(1),
+                            "inherit" | "unset" =>
+                                Some(if self.nodes[node as usize].parent == NONE {
+                                    0
+                                } else {
+                                    self.nodes[self.nodes[node as usize].parent as usize]
+                                        .style
+                                        .white_space
+                                }),
+                            _ => None,
+                        }
+                    ),
+                    "padding-block" | "padding-inline" => {
+                        if let Some(values) = self
+                            .css_scoped_value(raw_value, node, 0)
+                            .and_then(|(value, scope)| self.axis_padding(value, scope))
+                        {
+                            let sides = if key.trim() == "padding-block" {
+                                [0, 2]
+                            } else {
+                                [3, 1]
+                            };
+                            for (side, pixels) in sides.into_iter().zip(values) {
+                                set!(10 + side, style.padding[side], Some(pixels));
+                            }
+                        } else {
+                            recognized = false;
+                        }
+                    }
                     "transform" => set!(
                         63,
                         style.transform,
@@ -1839,6 +1909,7 @@ impl Engine<'_> {
             line_height: inherited.line_height,
             text_align: inherited.text_align,
             visibility: inherited.visibility,
+            white_space: inherited.white_space,
             width: (n.image.hints[0] != 0).then_some(i32::from(n.image.hints[0])),
             height: (n.image.hints[1] != 0).then_some(i32::from(n.image.hints[1])),
             display: if block { 2 } else { 1 },
@@ -1880,7 +1951,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 64];
+        let mut ranks = [0u64; 65];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule

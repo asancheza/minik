@@ -1209,6 +1209,11 @@ Variables resolve in their defining element's scope and honor matching selectors
 media conditions, inline mutations and per-element `!important`. Cycles, missing
 values without a supported fallback and unsupported value syntax are counted.
 General token-stream substitution inside larger expressions is not implemented.
+The explicit exception is fixed-pixel logical padding: padding-inline/block
+accept one or two px values or bounded additive/subtractive calc expressions,
+including scoped var leaves. Inherited custom values resolve in their defining
+element, not a descendant's overriding scope. Percentages, font-relative padding,
+multiplication/division, cycles and negative padding remain diagnosed.
 
 Grid supports row-major auto-placement in up to eight px, positive decimal-fr
 or min-content columns, single-track fixed `repeat`, and `minmax` with a pixel
@@ -1279,6 +1284,24 @@ BSS remain unchanged; the native ELF is274 LOAD pages. Combined native rerun
 belongs to the coordinator; this unit launches no QEMU.
 For a locally generated demangled disassembly, run
 `python3 tools/test-layout-stack.py path/to/minikwm-disassembly.txt`.
+
+Inherited white-space normal/nowrap now distinguishes soft wrap opportunities.
+Nowrap keeps whitespace collapsing but makes min-content measurement include the
+whole unbroken label and prevents final scalar splitting; explicit br and the
+existing pre adapter are preserved. Other white-space modes remain unsupported.
+This fixes the authored min-content Grid CTA collapse without special Apple
+selectors or guessed widths. Its actual buttons declare nowrap plus logical
+padding calc(var(--padding) - var(--border)), previously ignored. The independent
+nowrap-grid-ctas fixture checks full labels, padding, links, mutation and
+cached/uncached geometry; its browser JSON records honest font-width differences.
+On unchanged Apple the two first CTA widths grow52/62 to144/154 with padding
+11/21/11/21 and single-line text. Chrome's actual SF Pro Text reference is
+130.71875/140.609375, padding identical; remaining width/height differences are
+not claimed resolved by fallback-font geometry. Apple still completes15,898
+operations/525 paints/451 cache hits; EngineerGame remains8,301/1,163/373.
+The white-space byte fits existing Style padding: Node456/Style276/Paint48 and
+the84-byte cache stay unchanged. Native stack-frame regression remains47,488
+bytes including temporary work and16KiB runtime allowance; no guard is raised.
 
 Relative positioning offsets actual layout origins while preserving flow.
 Absolute/fixed elements are excluded from normal/Flex/Grid flow, then laid out

@@ -645,7 +645,8 @@ impl Engine<'_> {
                 .count() as i32
                 * advance;
             let gap = if flow.space { advance } else { 0 };
-            if flow.x > flow.left
+            if style.white_space == 0
+                && flow.x > flow.left
                 && flow.x + gap + word_width > flow.right
                 && (self.measuring != 2 || flow.space)
             {
@@ -663,7 +664,11 @@ impl Engine<'_> {
                 });
                 let count = remaining
                     .char_indices()
-                    .nth(if self.measuring == 2 { usize::MAX } else { fit })
+                    .nth(if self.measuring == 2 || style.white_space != 0 {
+                        usize::MAX
+                    } else {
+                        fit
+                    })
                     .map(|(offset, _)| offset)
                     .unwrap_or(remaining.len());
                 let characters = remaining[..count].chars().count();

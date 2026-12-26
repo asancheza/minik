@@ -1,5 +1,62 @@
 extern crate std;
 #[test]
+fn authored_nowrap_grid_ctas_measure_full_labels_and_logical_padding() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/nowrap-grid-ctas.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(500, Metrics { advance, height }).unwrap();
+        for (name, x, w) in [("learn", 92, 144), ("shop", 253, 154)] {
+            let id = e.find_id(name).unwrap();
+            assert_eq!(e.nodes[id as usize].bounds, BoxRect { x, y: 0, w, h: 44 });
+            assert_eq!(e.nodes[id as usize].style.padding, [11, 21, 11, 21]);
+            assert_eq!(e.hit(x + 5, 20), Some(id));
+            let text = e.paints[..e.paint_count]
+                .iter()
+                .filter(|p| p.node == id && p.text.len > 0)
+                .collect::<std::vec::Vec<_>>();
+            assert!(!text.is_empty());
+            assert!(
+                text.iter().all(|p| p.rect.y == 12),
+                "label must remain on one line"
+            );
+        }
+        assert_eq!(
+            e.nodes[e.find_id("learn").unwrap() as usize]
+                .style
+                .white_space,
+            1
+        );
+        e.set_style(e.find_id("learn").unwrap(), "white-space", "normal")
+            .unwrap();
+        e.layout(500, Metrics { advance, height }).unwrap();
+        assert!(e.nodes[e.find_id("learn").unwrap() as usize].bounds.w < 144);
+    });
+}
+
+#[test]
+fn logical_padding_retains_scope_cascade_and_diagnoses_unsupported_lengths() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='--space:22px;--edge:1px;--axis:calc(var(--space) - var(--edge));white-space:nowrap'><a id='child' style='--space:100px;display:block;white-space:normal!important;white-space:nowrap;padding-inline:var(--axis);padding-block:3px 5px;padding-left:7px!important;padding-inline:calc(10% - 1px)'>x</a></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let id = e.find_id("child").unwrap();
+        assert_eq!(e.nodes[id as usize].style.padding, [3, 21, 5, 7]);
+        assert_eq!(e.nodes[id as usize].style.white_space, 0);
+        assert!(e.css_ignored > 0);
+        e.set_style(id, "padding-inline", "2px 4px!important")
+            .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[id as usize].style.padding, [3, 4, 5, 2]);
+        e.parse(b"<div style='--a:calc(var(--a) - 1px);padding-inline:var(--a);padding-block:calc(-1px);white-space:pre-wrap'>retained</div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert!(e.css_ignored >= 3);
+    });
+}
+
+#[test]
 fn deep_positioned_subtrees_keep_scalar_traversal_and_restore_resolved_sizes() {
     with_engine(|e, _| {
         let page=std::format!(
@@ -1391,6 +1448,7 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
         include_bytes!("../../../tools/fixtures/overflow-layout.html").as_slice(),
         include_bytes!("../../../tools/fixtures/translated-layout.html").as_slice(),
         include_bytes!("../../../tools/fixtures/reversed-flex.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/nowrap-grid-ctas.html").as_slice(),
     ] {
         let mut expected = None;
         for enabled in [false, true] {

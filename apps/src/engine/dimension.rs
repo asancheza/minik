@@ -45,11 +45,22 @@ pub(super) struct LengthContext {
     pub width: i32,
     pub height: i32,
 }
-fn evaluate(value: &str, context: LengthContext, depth: usize) -> Option<i64> {
+fn evaluate<'a>(
+    value: &'a str,
+    context: LengthContext,
+    depth: usize,
+    node: u16,
+    pixels_only: bool,
+    resolve: &impl Fn(&'a str, u16, usize) -> Option<(&'a str, u16)>,
+) -> Option<i64> {
     if depth >= 8 {
         return None;
     }
     let value = value.trim();
+    if value.starts_with("var(") {
+        let (value, scope) = resolve(value, node, depth)?;
+        return evaluate(value, context, depth + 1, scope, pixels_only, resolve);
+    }
     let inner = value
         .strip_prefix("calc(")
         .and_then(|v| v.strip_suffix(')'))
@@ -67,8 +78,15 @@ fn evaluate(value: &str, context: LengthContext, depth: usize) -> Option<i64> {
                         && bytes[i - 1].is_ascii_whitespace()
                         && bytes.get(i + 1).is_some_and(u8::is_ascii_whitespace) =>
                 {
-                    let a = evaluate(&inner[..i], context, depth + 1)?;
-                    let b = evaluate(&inner[i + 1..], context, depth + 1)?;
+                    let a = evaluate(&inner[..i], context, depth + 1, node, pixels_only, resolve)?;
+                    let b = evaluate(
+                        &inner[i + 1..],
+                        context,
+                        depth + 1,
+                        node,
+                        pixels_only,
+                        resolve,
+                    )?;
                     return if byte == b'+' {
                         a.checked_add(b)
                     } else {
@@ -81,7 +99,7 @@ fn evaluate(value: &str, context: LengthContext, depth: usize) -> Option<i64> {
     }
     let value = inner.trim();
     if value.starts_with("calc(") {
-        return evaluate(value, context, depth + 1);
+        return evaluate(value, context, depth + 1, node, pixels_only, resolve);
     }
     for (unit, factor, divisor) in [
         ("rem", context.root, 1),
@@ -92,6 +110,9 @@ fn evaluate(value: &str, context: LengthContext, depth: usize) -> Option<i64> {
         ("px", 1, 1),
     ] {
         if let Some(value) = value.strip_suffix(unit) {
+            if pixels_only && unit != "px" {
+                return None;
+            }
             return number(value)?
                 .checked_mul(i64::from(factor))
                 .map(|v| v / divisor);
@@ -101,6 +122,24 @@ fn evaluate(value: &str, context: LengthContext, depth: usize) -> Option<i64> {
     number(value)
 }
 impl Engine<'_> {
+    pub(super) fn fixed_css_length(&self, value: &str, node: u16) -> Option<i32> {
+        let milli = evaluate(
+            value,
+            LengthContext {
+                basis: 0,
+                font: 0,
+                root: 0,
+                width: 0,
+                height: 0,
+            },
+            0,
+            node,
+            true,
+            &|value, scope, depth| self.css_scoped_value(value, scope, depth),
+        )?;
+        let pixels = milli.checked_add(500)? / 1000;
+        (milli >= 0 && (0..=1_000_000).contains(&pixels)).then_some(pixels as i32)
+    }
     pub(super) fn length_value(&self, value: &str, node: u16, basis: i32) -> Option<i32> {
         let context = LengthContext {
             basis,
@@ -109,7 +148,7 @@ impl Engine<'_> {
             width: self.viewport_width,
             height: self.viewport_height,
         };
-        let milli = evaluate(value, context, 0)?;
+        let milli = evaluate(value, context, 0, node, false, &|_, _, _| None)?;
         let pixels = if milli >= 0 {
             milli.checked_add(500)? / 1000
         } else {
@@ -134,6 +173,9 @@ impl Engine<'_> {
                 height: 768,
             },
             0,
+            NONE,
+            false,
+            &|_, _, _| None,
         )?;
         let start = (value.as_ptr() as usize).checked_sub(self.strings.as_ptr() as usize)?;
         if start + value.len() > self.used {
