@@ -1,6 +1,7 @@
 {
   "captured_on": "2026-12-26",
   "capture_source": "QEMU native Minik framebuffer; original PNGs copied without retouching",
+  "profile_scope": "The guest below is the default for earlier captures. Each new app run explicitly records its own native profile; App Store is 1280x800 scale 1, not an upscaled HiDPI capture.",
   "guest": {
     "architecture": "x86_64",
     "cpus": 4,
@@ -47,6 +48,55 @@
       "qualification": "Independent native Music release. Real MP2/AC97 playback and controls, with PCM captured to a private QEMU WAV; not deployed to the live UTM VM and no physical-speaker claim."
     },
     {
+      "id": "notes-desktop",
+      "source_revision": "b92b1ed559d429cf342dabab6ccae4614b884694",
+      "release_revision": "1d40bad89b29420010ab698dae45a7007838a68d",
+      "capture_run": "notes-tnf3v1xe",
+      "minikwm_sha256": "712ac6dcdf7bd6669ab4e3badd3432e2648d59c7ec789e27003a9d417424c230",
+      "minikwm_bytes": 978688,
+      "source_directory": "build/notes/semantic4/notes-tnf3v1xe",
+      "guest": {"architecture": "x86_64", "cpus": 4, "ram_mib": 128, "framebuffer": [2560, 1600], "logical": [1280, 800], "scale": 2, "composition": "Software RGB", "input": "PS/2", "self_quota_pages": 2048},
+      "qualification": "Independent committed Notes unit on the Music base. Final revision changes only the capture harness, not this exact native ELF. Actual private QEMU pixels with synthetic local notes, not a macOS reference or the final five-app integration.",
+      "verified": ["Real PS/2 editing, full-body search beyond the cached preview, save, pin, confirmed Trash/cancel and restore", "Fresh-window, process and genuine VM-reboot persistence; legacy terminal checklist unchanged", "Exact physical Inter glyph pixels at scales 1 and 2; correct VM model retirement and whole-process page reclamation", "Read-only save failure retains draft and prevents F10 exit; corrupt-record errors visible; error-case disk hashes unchanged"],
+      "limitations": ["At most 32 local records, 64-byte printable ASCII titles and 8192-byte ASCII bodies with tabs/newlines; filesystem capacity may be smaller", "Append/backspace title editing, not a rich-text editor; no account or cloud synchronization", "Staged write/flush/rename/flush does not promise extra power-loss durability"]
+    },
+    {
+      "id": "calendar-monitor",
+      "source_revision": "91e1fa3beecc9d7cd37c2f57fd49afbe26d09361",
+      "capture_run": "calendar-monitor-oc46jv1g",
+      "minikwm_sha256": "326da4b91f3728a45aa6e4c973cf24e7ef78d453271e3197f7f4f7fad32cd2e1",
+      "minikwm_bytes": 978688,
+      "source_directory": "build/calendar/commit4/calendar-monitor-oc46jv1g",
+      "guest": {"architecture": "x86_64", "cpus": 4, "ram_mib": 128, "framebuffer": [2560, 1600], "logical": [1280, 800], "scale": 2, "composition": "Software RGB", "input": "PS/2", "self_quota_pages": 2048},
+      "qualification": "Independent committed Calendar/Activity Monitor unit on the Music base; real private QEMU pixels, not the final five-app integration or a deployed UTM guest.",
+      "verified": ["Actual UTC calendar navigation and local event save/edit/delete confirmation/reopen", "Actual kernel process IDs and counters, name/PID search, sort, tabs and sampled history", "Native close/reopen and exact whole-process free-page reclamation"],
+      "limitations": ["Calendar: at most 64 local all-day dates, 64-byte ASCII event titles, years 2000-2099; no accounts or cloud calendar", "Activity Monitor: read-only; boundary execution counters are not calibrated CPU percentages; owned frames include page tables and are not RSS", "GPU, energy and thread data remain explicitly unavailable"]
+    },
+    {
+      "id": "photos-desktop",
+      "source_revision": "1730df8e8c149d27bc91154418d8558433141837",
+      "capture_run": "photos-l_gx9v9m",
+      "minikwm_sha256": "44a32d28f42174e938218c26046cb3abfad054257e3f8004848fc96c1285967b",
+      "minikwm_bytes": 990976,
+      "source_directory": "build/photos/photos-l_gx9v9m",
+      "guest": {"architecture": "x86_64", "cpus": 4, "ram_mib": 128, "framebuffer": [2560, 1600], "logical": [1280, 800], "scale": 2, "composition": "Software RGB", "input": "PS/2", "self_quota_pages": 2048},
+      "qualification": "Independent committed Photos unit on the Music base; original synthetic PNG/JPEG fixtures, not private photos or macOS reference images.",
+      "verified": ["Real directory navigation, thumbnails, image fit/zoom and visible corrupt-file errors", "Actual JPEG decode verified at RGB 220,30,40", "Read-only disk hashes and exact whole-process free-page reclamation"],
+      "limitations": ["Read-only local viewer; PNG/JPEG input at most 256 KiB, raster at most 128 Ki pixels, scratch bounded by actual quota headroom; BMP24/32 at most 512 KiB", "No GIF, WebP, AVIF, EXIF, ICC, editing, uploads or cloud library"]
+    },
+    {
+      "id": "app-store-desktop",
+      "source_revision": "81bb153325f824abb123906b6cccee35f0341f25",
+      "capture_run": "store-6dou5yw0",
+      "minikwm_sha256": "241150afcad067dee4c30ed2a38b12afa16b80a1af8220e478ec13220a0d017f",
+      "minikwm_bytes": 962304,
+      "source_directory": "build/store/head-receipt/store-6dou5yw0",
+      "guest": {"architecture": "x86_64", "cpus": 2, "ram_mib": 128, "framebuffer": [1280, 800], "logical": [1280, 800], "scale": 1, "composition": "Software RGB", "input": "PS/2", "self_quota_pages": 2048},
+      "qualification": "Exact committed App Store frontend, rebooted offline on a private clone of the genuine calc installation receipt. The reused source filename discover-absent.png shows 16 actual verified catalog entries, not an absent catalog.",
+      "verified": ["Existing production-HTTPS package backend completed one genuine calc installation in an earlier private run", "This exact-head offline reboot verified the genuine installed package and then exercised cancellation and confirmed removal through native PS/2 input", "Signed local catalog and actual package-manager errors; exact whole-process free-page reclamation"],
+      "limitations": ["The image shows verified local metadata, not online availability or sixteen verified installations", "Signed manifest has no desktop/console classification; no verified installed graphical-app fixture or dynamic WM plugin protocol", "Launch installed executables by leaving the WM and running pkg run NAME; no physical UTM performance claim"]
+    },
+    {
       "id": "visual-css-web",
       "source_revision": "6054814cbbb4b289297904db6b6b9ff5618044c8",
       "release_revision": "b41f966d7b36ce09a3d7c06deddda370072a29a2",
@@ -63,6 +113,11 @@
     {"file": "desktop-modern-applications.png", "run": "material-refinement", "source": "00-application-grid.png", "sha256": "feb81be01d31f96d2291fc936f9fb9207466056b1fe04de24bcdd3ef71af47ce"},
     {"file": "desktop-music-playing.png", "run": "music-desktop", "source": "music-final-bell-playing.png", "sha256": "c8b43fc3a0fe1bea2cec00cabada50c1b4a8489dbb82503abceb5e8f88a63d14"},
     {"file": "desktop-music-controls.png", "run": "music-desktop", "source": "music-actual-seek-volume.png", "sha256": "d568b49dbf33fdfb430c108809e35f210bb7cb0455123a9711304aae5919205f"},
+    {"file": "desktop-notes.png", "run": "notes-desktop", "source": "notes-created-saved.png", "sha256": "092750da569491133763220d04bee9f84f3a55cba19d8d79d6a3852ece9367b2"},
+    {"file": "desktop-calendar.png", "run": "calendar-monitor", "source": "calendar-reopened-persistent.png", "sha256": "01f61d872245666d5d9478412447c335cbd2f958d86dd7d5c62fee5a50c55ebd"},
+    {"file": "desktop-photos.png", "run": "photos-desktop", "source": "png-jpeg-library-page.png", "sha256": "6394a49ad51456c64b5f7dd7deeee1ebb994aa19557375c1490acab994a9288d"},
+    {"file": "desktop-app-store.png", "run": "app-store-desktop", "source": "discover-absent.png", "sha256": "28d666a1796fa6a6847b6ec0e164cc47123bd5d359695fa43d826068713c046d"},
+    {"file": "desktop-activity-monitor.png", "run": "calendar-monitor", "source": "monitor-real-counters.png", "sha256": "ef76efecad6cdb6f7efa20afbc91bf11a7ca7183cac8faf68cb86c72396ed9f8"},
     {"file": "desktop-modern-search.png", "run": "quick-search", "source": "search-all-applications.png", "sha256": "c46da2bebe303a45cbb6d84858e8b6c750fd1e71c2663f6959ff9143ab1d781e"},
     {"file": "desktop-modern-search-filter.png", "run": "quick-search", "source": "search-terminal-filter.png", "sha256": "67b2c697ef566949e398647d3a0763ddddd85f278e6bc92b292756530de0524d"},
     {"file": "desktop-modern-files-icons.png", "run": "material-refinement", "source": "files-real-icon-view.png", "sha256": "35e61d8a21d8068336168742ece3e624422f8eb3421a2d2b5b8d0b7506ef2436"},
@@ -90,7 +145,11 @@
     "Unsent Mail compose; no live provider delivery claim",
     "Actual shell execution, 64-line terminal history and restart",
     "Single Display lease and exact free-page reclamation",
-    "Independent Music release: three complete CC0 songs, native MP2/AC97 PCM, play/pause/seek/stop/volume/repeat, minimized playback and fresh reopen"
+    "Independent Music release: three complete CC0 songs, native MP2/AC97 PCM, play/pause/seek/stop/volume/repeat, minimized playback and fresh reopen",
+    "Independent Notes unit: actual local editing, full-body search, save/pin/Trash/restore and genuine reboot persistence",
+    "Independent Calendar/Activity Monitor unit: persisted local event and real kernel process counters",
+    "Independent Photos unit: real bounded PNG/JPEG/BMP decode and read-only local navigation",
+    "Independent App Store unit: actual signed local catalog and genuine calc receipt verified/removed offline on the final frontend"
   ],
   "limitations": [
     "Experimental development build, not the published signed-package catalog",
@@ -100,7 +159,9 @@
     "Browser image uses a frozen public page through a private HTTP fixture; CSS rule limits, overlapping navigation and unsupported JavaScript remain visible",
     "No frame-rate or accelerated-composition performance claim",
     "NASA Earth footage has accelerated source motion and intentionally no audio",
-    "Music is a separate release with nine applications and ten Dock shortcuts; its QEMU PCM capture does not establish physical UTM speaker output"
+    "Music is a separate release with nine applications and ten Dock shortcuts; its QEMU PCM capture does not establish physical UTM speaker output",
+    "The five new app captures are independently verified source units, not a combined released desktop or installed graphical-package proof",
+    "App Store is a genuine 1280x800 scale-1, two-CPU capture; per-run profiles override the earlier default guest metadata"
   ],
   "video_credit": {
     "credit": "NASA; no endorsement implied",
