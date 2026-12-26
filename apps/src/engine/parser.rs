@@ -83,6 +83,7 @@ impl Engine<'_> {
         register_styles: bool,
     ) -> Result<(), Error> {
         self.count = 0;
+        self.attribute_count = 0;
         self.used = 0;
         self.rule_count = 0;
         self.paint_count = 0;
@@ -175,6 +176,7 @@ impl Engine<'_> {
             let mut script_language = None;
             let mut script_src = false;
             attributes(&raw[name_end..], |key, value| {
+                let saved = self.record_attribute(id, key, value, entity)?;
                 if is_script {
                     if key.eq_ignore_ascii_case(b"type") {
                         if script_type.is_none() {
@@ -249,7 +251,11 @@ impl Engine<'_> {
                 {
                     return Ok(());
                 }
-                let s = self.decode(value, entity)?;
+                let s = if let Some(saved) = saved {
+                    saved
+                } else {
+                    self.decode(value, entity)?
+                };
                 let n = &mut self.nodes[id as usize];
                 if key.eq_ignore_ascii_case(b"id") {
                     n.id = s;
@@ -339,6 +345,31 @@ impl Engine<'_> {
             depth += 1;
         }
         Ok(())
+    }
+    fn record_attribute(
+        &mut self,
+        node: u16,
+        name: &[u8],
+        value: &[u8],
+        entity: fn(&[u8]) -> Option<u8>,
+    ) -> Result<Option<Span>, Error> {
+        if self.attributes.is_empty() {
+            return Ok(None);
+        }
+        if self.attribute_count == self.attributes.len() {
+            return Err(Error::Attributes);
+        }
+        let name = self.store(name)?;
+        self.strings[name.start as usize..(name.start + name.len) as usize].make_ascii_lowercase();
+        let value = self.decode(value, entity)?;
+        let n = &mut self.nodes[node as usize];
+        if n.attributes.len == 0 {
+            n.attributes.start = self.attribute_count as u32;
+        }
+        n.attributes.len += 1;
+        self.attributes[self.attribute_count] = Attribute { node, name, value };
+        self.attribute_count += 1;
+        Ok(Some(value))
     }
     fn decode(&mut self, bytes: &[u8], entity: fn(&[u8]) -> Option<u8>) -> Result<Span, Error> {
         let start = self.used;

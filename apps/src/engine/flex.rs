@@ -2,7 +2,7 @@ use super::layout::Flow;
 use super::*;
 
 impl Engine<'_> {
-    fn flex_measure(
+    pub(super) fn flex_measure(
         &mut self,
         id: u16,
         width: i32,
@@ -389,7 +389,7 @@ impl Engine<'_> {
                 self.nodes[child as usize].style.width = Some(iw);
                 self.nodes[child as usize].style.height = Some(ih);
                 self.nodes[child as usize].style.margin = [0; 4];
-                if item.style.display != 3 {
+                if item.style.display != 3 && item.style.display != 4 {
                     self.nodes[child as usize].style.display = 2;
                 }
                 let mut inside = Flow {

@@ -99,12 +99,70 @@ fn next_rule(text: &str, at: &mut usize) -> Result<Option<(Span, Span, bool)>, E
     Err(Error::Stylesheet)
 }
 
+fn decimal(value: &str) -> Option<i32> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if value.is_empty()
+        || (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<i32>().ok()?
+    };
+    let mut part = 0;
+    let mut scale = 100;
+    for digit in fraction.bytes().take(3) {
+        part += i32::from(digit - b'0') * scale;
+        scale /= 10;
+    }
+    if fraction.as_bytes().get(3).is_some_and(|b| *b >= b'5') {
+        part += 1;
+    }
+    whole.checked_mul(1000)?.checked_add(part)
+}
 fn length(value: &str) -> Option<i32> {
     let value = value.trim().strip_suffix("px").unwrap_or(value.trim());
-    value.parse::<i32>().ok().filter(|v| (0..=4096).contains(v))
+    decimal(value)
+        .filter(|v| *v <= 4_096_000)
+        .map(|v| (v + 500) / 1000)
 }
 fn color(value: &str) -> Option<u32> {
     let value = value.trim();
+    if let Some(inner) = value.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+        let mut channels = [0; 3];
+        let mut count = 0;
+        let comma = inner.contains(',');
+        for channel in inner.split(|c: char| {
+            if comma {
+                c == ','
+            } else {
+                c.is_ascii_whitespace()
+            }
+        }) {
+            if channel.is_empty() && !comma {
+                continue;
+            }
+            if count == 3 {
+                return None;
+            }
+            let channel = channel.trim();
+            let intensity = if let Some(percent) = channel.strip_suffix('%') {
+                let value = decimal(percent)?.min(100_000);
+                (value * 255 + 50_000) / 100_000
+            } else {
+                (decimal(channel)?.min(255_000) + 500) / 1000
+            };
+            channels[count] = intensity as u32;
+            count += 1;
+        }
+        return (count == 3).then_some(channels[0] << 16 | channels[1] << 8 | channels[2]);
+    }
     if let Some(hex) = value.strip_prefix('#') {
         let n = u32::from_str_radix(hex, 16).ok()?;
         return match hex.len() {
@@ -146,12 +204,271 @@ fn edges(value: &str) -> Option<[i32; 4]> {
     }
 }
 
+fn media_query(query: &str, mut media: Media) -> Option<Media> {
+    let mut query = query.trim();
+    if let Some(rest) = query
+        .strip_prefix("screen")
+        .or_else(|| query.strip_prefix("all"))
+    {
+        query = rest.trim_start();
+        if query.is_empty() {
+            return Some(media);
+        }
+        query = query.strip_prefix("and")?.trim_start();
+    }
+    loop {
+        let end = query.strip_prefix('(')?.find(')')? + 1;
+        let (feature, value) = query[1..end].split_once(':')?;
+        let raw = value.trim();
+        let value = if let Some(px) = raw.strip_suffix("px") {
+            decimal(px)?
+        } else if raw == "0" {
+            0
+        } else {
+            return None;
+        };
+        if value > 16_384_000 {
+            return None;
+        }
+        let value = if feature.trim().starts_with("min-") {
+            (value + 999) / 1000
+        } else {
+            value / 1000
+        };
+        match feature.trim() {
+            "min-width" => media.min_width = media.min_width.max(value),
+            "max-width" => media.max_width = media.max_width.min(value),
+            "min-height" => media.min_height = media.min_height.max(value),
+            "max-height" => media.max_height = media.max_height.min(value),
+            _ => return None,
+        }
+        query = query[end + 1..].trim_start();
+        if query.is_empty() {
+            return Some(media);
+        }
+        query = query.strip_prefix("and")?.trim_start();
+    }
+}
+
+fn selector_tail(selector: &str) -> Option<(&str, &str, u8)> {
+    let selector = selector.trim();
+    if selector.is_empty() {
+        return None;
+    }
+    let bytes = selector.as_bytes();
+    let mut nesting = 0usize;
+    let mut quote = 0;
+    for i in (0..bytes.len()).rev() {
+        if bytes[i] == b'\'' || bytes[i] == b'"' {
+            if quote == 0 {
+                quote = bytes[i];
+            } else if quote == bytes[i] {
+                quote = 0;
+            }
+            continue;
+        }
+        if quote != 0 {
+            continue;
+        }
+        match bytes[i] {
+            b')' | b']' => nesting += 1,
+            b'(' | b'[' => nesting = nesting.checked_sub(1)?,
+            b'>' | b'+' | b'~' if nesting == 0 => {
+                let part = selector[i + 1..].trim();
+                let rest = selector[..i].trim();
+                if part.is_empty() || rest.is_empty() {
+                    return None;
+                }
+                return Some((part, rest, bytes[i]));
+            }
+            b if b.is_ascii_whitespace() && nesting == 0 => {
+                let part = selector[i + 1..].trim();
+                let mut rest = selector[..i].trim();
+                if part.is_empty() {
+                    continue;
+                }
+                let mut relation = b' ';
+                if rest.ends_with(['>', '+', '~']) {
+                    relation = *rest.as_bytes().last()?;
+                    rest = rest[..rest.len() - 1].trim();
+                }
+                if rest.is_empty() {
+                    return None;
+                }
+                return Some((part, rest, relation));
+            }
+            _ => {}
+        }
+    }
+    (nesting == 0 && quote == 0).then_some((selector, "", b' '))
+}
+
+fn selector_list(s: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    let mut quote = '\0';
+    s.split(move |c| {
+        if quote != '\0' {
+            if c == quote {
+                quote = '\0';
+            }
+        } else {
+            match c {
+                '\'' | '"' => quote = c,
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => return true,
+                _ => {}
+            }
+        }
+        false
+    })
+}
+
+fn attribute_selector(s: &str) -> Option<(&str, u8, &str, bool, usize)> {
+    let mut quote = 0;
+    let end = s
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(i, &byte)| {
+            if byte == b'\\' {
+                return None;
+            }
+            if quote != 0 {
+                if byte == quote {
+                    quote = 0;
+                }
+            } else if byte == b'\'' || byte == b'"' {
+                quote = byte;
+            } else if byte == b']' {
+                return Some(i);
+            }
+            None
+        })?;
+    let inner = s[1..end].trim();
+    if inner.contains('\\') {
+        return None;
+    }
+    let name_end = inner
+        .bytes()
+        .position(|b| !b.is_ascii_alphanumeric() && !b"_-".contains(&b))
+        .unwrap_or(inner.len());
+    if name_end == 0 {
+        return None;
+    }
+    let name = &inner[..name_end];
+    let rest = inner[name_end..].trim_start();
+    if rest.is_empty() {
+        return Some((name, 0, "", false, end + 1));
+    }
+    let op = rest.as_bytes()[0];
+    let rest = if op == b'=' {
+        &rest[1..]
+    } else if b"~|^$*".contains(&op) && rest.as_bytes().get(1) == Some(&b'=') {
+        &rest[2..]
+    } else {
+        return None;
+    }
+    .trim_start();
+    let (value, flags) = if rest.starts_with(['\'', '"']) {
+        let quote = rest.as_bytes()[0];
+        let close = rest.as_bytes()[1..].iter().position(|b| *b == quote)? + 1;
+        (&rest[1..close], rest[close + 1..].trim())
+    } else {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let value = &rest[..end];
+        if value.is_empty()
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return None;
+        }
+        (value, rest[end..].trim())
+    };
+    if flags != "" && flags != "i" && flags != "s" {
+        return None;
+    }
+    Some((name, op, value, flags == "i", end + 1))
+}
+
+fn has_nth_argument(s: &str) -> Option<(u16, usize)> {
+    let rest = s.strip_prefix(":has(:nth-child(")?;
+    let end = rest.find("))")?;
+    let number = rest[..end].trim().parse::<u16>().ok().filter(|v| *v > 0)?;
+    Some((number, ":has(:nth-child(".len() + end + 2))
+}
+
+#[derive(Clone, Copy)]
+struct RuleFrame {
+    end: usize,
+    media: Media,
+}
+struct RuleIter {
+    at: usize,
+    end: usize,
+    media: Media,
+    frames: [RuleFrame; 16],
+    depth: usize,
+}
+impl RuleIter {
+    fn new(len: usize) -> Self {
+        Self {
+            at: 0,
+            end: len,
+            media: Media::ALL,
+            frames: [RuleFrame {
+                end: 0,
+                media: Media::ALL,
+            }; 16],
+            depth: 0,
+        }
+    }
+    fn next(&mut self, text: &str) -> Result<Option<(Span, Span, Option<Media>)>, Error> {
+        loop {
+            if let Some((selector, declarations, at_rule)) =
+                next_rule(&text[..self.end], &mut self.at)?
+            {
+                if at_rule {
+                    let header = text
+                        [selector.start as usize..(selector.start + selector.len) as usize]
+                        .trim();
+                    if let Some(query) = header.strip_prefix("@media") {
+                        if let Some(media) = media_query(query, self.media) {
+                            if self.depth == self.frames.len() {
+                                return Err(Error::StylesheetDepth);
+                            }
+                            self.frames[self.depth] = RuleFrame {
+                                end: self.end,
+                                media: self.media,
+                            };
+                            self.depth += 1;
+                            self.at = declarations.start as usize;
+                            self.end = (declarations.start + declarations.len) as usize;
+                            self.media = media;
+                            continue;
+                        }
+                    }
+                    return Ok(Some((selector, declarations, None)));
+                }
+                return Ok(Some((selector, declarations, Some(self.media))));
+            }
+            if self.depth == 0 {
+                return Ok(None);
+            }
+            self.at = self.end + 1;
+            self.depth -= 1;
+            self.end = self.frames[self.depth].end;
+            self.media = self.frames[self.depth].media;
+        }
+    }
+}
+
 impl Engine<'_> {
     pub fn stylesheet(&mut self, source: Span) -> Result<(), Error> {
-        let mut at = 0;
-        while let Some((selector, declarations, unsupported)) =
-            next_rule(self.text(source), &mut at)?
-        {
+        let mut iter = RuleIter::new(source.len as usize);
+        while let Some((selector, declarations, media)) = iter.next(self.text(source))? {
             let selector = Span {
                 start: source.start + selector.start,
                 ..selector
@@ -160,7 +477,7 @@ impl Engine<'_> {
                 start: source.start + declarations.start,
                 ..declarations
             };
-            if unsupported || !Self::valid_selector_text(self.text(selector)) {
+            if media.is_none() || !self.supported_selector_text(self.text(selector)) {
                 self.css_ignored += 1;
             } else {
                 if self.rule_count == self.rules.len() {
@@ -169,6 +486,7 @@ impl Engine<'_> {
                 self.rules[self.rule_count] = Rule {
                     selector,
                     declarations,
+                    media: media.unwrap(),
                 };
                 self.rule_count += 1;
             }
@@ -178,10 +496,10 @@ impl Engine<'_> {
     /// Copy only admitted flat rules; never retain a second full HTTP body.
     pub fn external_stylesheet(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let text = core::str::from_utf8(bytes).map_err(|_| Error::Encoding)?;
-        let mut at = 0;
-        while let Some((selector, declarations, unsupported)) = next_rule(text, &mut at)? {
+        let mut iter = RuleIter::new(text.len());
+        while let Some((selector, declarations, media)) = iter.next(text)? {
             let selector = &text[selector.start as usize..(selector.start + selector.len) as usize];
-            if unsupported || !Self::valid_selector_text(selector) {
+            if media.is_none() || !self.supported_selector_text(selector) {
                 self.css_ignored += 1;
                 continue;
             }
@@ -196,18 +514,132 @@ impl Engine<'_> {
             self.rules[self.rule_count] = Rule {
                 selector,
                 declarations,
+                media: media.unwrap(),
             };
             self.rule_count += 1;
         }
         Ok(())
     }
     fn valid_selector_text(s: &str) -> bool {
-        s.split(',').all(|part| {
-            part.trim() == ":root"
-                || part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-.#* \t\r\n".contains(&b))
+        selector_list(s).all(|part| {
+            let mut part = part.trim();
+            if part.is_empty() {
+                return false;
+            }
+            while let Some((compound, rest, _)) = selector_tail(part) {
+                let mut at = 0;
+                while at < compound.len() {
+                    let bytes = compound.as_bytes();
+                    if bytes[at] == b'[' {
+                        let Some((_, _, _, _, consumed)) = attribute_selector(&compound[at..])
+                        else {
+                            return false;
+                        };
+                        at += consumed;
+                    } else if bytes[at] == b':' {
+                        let tail = &compound[at..];
+                        if tail.starts_with(":has(") {
+                            let Some((_, consumed)) = has_nth_argument(tail) else {
+                                return false;
+                            };
+                            at += consumed;
+                        } else if let Some(rest) = tail.strip_prefix(":nth-child(") {
+                            let Some(end) = rest.find(')') else {
+                                return false;
+                            };
+                            if rest[..end]
+                                .trim()
+                                .parse::<u16>()
+                                .ok()
+                                .filter(|v| *v > 0)
+                                .is_none()
+                            {
+                                return false;
+                            }
+                            at += ":nth-child(".len() + end + 1;
+                        } else if let Some(pseudo) = [
+                            ":first-child",
+                            ":last-child",
+                            ":only-child",
+                            ":empty",
+                            ":root",
+                        ]
+                        .iter()
+                        .find(|pseudo| tail.starts_with(**pseudo))
+                        {
+                            at += pseudo.len();
+                        } else {
+                            return false;
+                        }
+                    } else if bytes[at].is_ascii_alphanumeric() || b"_-.#*".contains(&bytes[at]) {
+                        at += 1;
+                    } else {
+                        return false;
+                    }
+                }
+                if rest.is_empty() {
+                    return true;
+                }
+                part = rest;
+            }
+            false
         })
+    }
+    fn supported_selector_text(&self, s: &str) -> bool {
+        Self::valid_selector_text(s) && (!s.contains('[') || !self.attributes.is_empty())
+    }
+    fn sibling_index(&self, node: u16) -> Option<(u16, u16)> {
+        let parent = self.nodes[node as usize].parent;
+        if parent == NONE {
+            return None;
+        }
+        let mut child = self.nodes[parent as usize].first;
+        let mut index = 0;
+        let mut total = 0;
+        while child != NONE {
+            if self.nodes[child as usize].tag.len != 0 {
+                total += 1;
+                if child == node {
+                    index = total;
+                }
+            }
+            child = self.nodes[child as usize].next;
+        }
+        (index != 0).then_some((index, total))
+    }
+    fn has_nth_child(&self, node: u16, wanted: u16) -> bool {
+        let mut current = node;
+        let mut work = 0;
+        loop {
+            let mut child = self.nodes[current as usize].first;
+            let mut elements = 0;
+            while child != NONE {
+                work += 1;
+                if work > 512 {
+                    self.selector_exhausted.set(true);
+                    return false;
+                }
+                if self.nodes[child as usize].tag.len != 0 {
+                    elements += 1;
+                    if elements == wanted {
+                        return true;
+                    }
+                }
+                child = self.nodes[child as usize].next;
+            }
+            let first = self.nodes[current as usize].first;
+            if first != NONE {
+                current = first;
+            } else {
+                while current != node && self.nodes[current as usize].next == NONE {
+                    current = self.nodes[current as usize].parent;
+                }
+                if current == node {
+                    return false;
+                }
+                current = self.nodes[current as usize].next;
+            }
+        }
     }
     fn compound(&self, node: u16, selector: &str) -> Option<u32> {
         let n = self.nodes[node as usize];
@@ -216,6 +648,96 @@ impl Engine<'_> {
         let mut score = 0;
         while at < bytes.len() {
             let prefix = bytes[at];
+            if prefix == b'[' {
+                let (name, op, wanted, insensitive, consumed) =
+                    attribute_selector(&selector[at..])?;
+                let actual = self.attribute(node, name)?;
+                let a = actual.as_bytes();
+                let w = wanted.as_bytes();
+                let equal = |a: &[u8], b: &[u8]| {
+                    if insensitive {
+                        a.eq_ignore_ascii_case(b)
+                    } else {
+                        a == b
+                    }
+                };
+                let matched = match op {
+                    0 => true,
+                    b'=' => equal(a, w),
+                    b'~' => {
+                        !w.is_empty()
+                            && actual
+                                .split_ascii_whitespace()
+                                .any(|v| equal(v.as_bytes(), w))
+                    }
+                    b'|' => {
+                        equal(a, w)
+                            || (a.len() > w.len() && a[w.len()] == b'-' && equal(&a[..w.len()], w))
+                    }
+                    b'^' => !w.is_empty() && a.len() >= w.len() && equal(&a[..w.len()], w),
+                    b'$' => {
+                        !w.is_empty() && a.len() >= w.len() && equal(&a[a.len() - w.len()..], w)
+                    }
+                    b'*' => !w.is_empty() && a.windows(w.len()).any(|v| equal(v, w)),
+                    _ => false,
+                };
+                if !matched {
+                    return None;
+                }
+                score += 10;
+                at += consumed;
+                continue;
+            }
+            if prefix == b':' {
+                let tail = &selector[at..];
+                let (matched, consumed) = if let Some((wanted, consumed)) = has_nth_argument(tail) {
+                    (self.has_nth_child(node, wanted), consumed)
+                } else if let Some(rest) = tail.strip_prefix(":nth-child(") {
+                    let end = rest.find(')')?;
+                    let wanted = rest[..end].trim().parse::<u16>().ok()?;
+                    (
+                        self.sibling_index(node)
+                            .is_some_and(|(index, _)| index == wanted),
+                        ":nth-child(".len() + end + 1,
+                    )
+                } else {
+                    let pseudo = [
+                        ":first-child",
+                        ":last-child",
+                        ":only-child",
+                        ":empty",
+                        ":root",
+                    ]
+                    .iter()
+                    .find(|pseudo| tail.starts_with(**pseudo))?;
+                    let matched = match *pseudo {
+                        ":first-child" => self.sibling_index(node).is_some_and(|(i, _)| i == 1),
+                        ":last-child" => self.sibling_index(node).is_some_and(|(i, n)| i == n),
+                        ":only-child" => self.sibling_index(node).is_some_and(|(_, n)| n == 1),
+                        ":root" => self.text(n.tag) == "html" || node == 0,
+                        _ => {
+                            let mut child = n.first;
+                            let mut empty = true;
+                            while child != NONE {
+                                let item = self.nodes[child as usize];
+                                if item.tag.len != 0 || item.text.len != 0 {
+                                    empty = false;
+                                    break;
+                                }
+                                child = item.next;
+                            }
+                            empty
+                        }
+                    };
+                    (matched, pseudo.len())
+                };
+                if !matched {
+                    return None;
+                }
+                score += 10;
+                at += consumed;
+                continue;
+            }
             if prefix == b'*' {
                 at += 1;
                 continue;
@@ -227,7 +749,7 @@ impl Engine<'_> {
             };
             let end = bytes[start..]
                 .iter()
-                .position(|&b| b == b'#' || b == b'.')
+                .position(|&b| b == b'#' || b == b'.' || b == b':' || b == b'[')
                 .unwrap_or(bytes.len() - start)
                 + start;
             let value = &selector[start..end];
@@ -259,26 +781,66 @@ impl Engine<'_> {
         Some(score)
     }
     pub fn selector(&self, node: u16, selector: &str) -> Option<u32> {
+        let mut remaining = 512;
+        self.match_selector(node, selector, 0, &mut remaining)
+    }
+    fn match_selector(
+        &self,
+        node: u16,
+        selector: &str,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Option<u32> {
+        if *remaining == 0 {
+            self.selector_exhausted.set(true);
+            return None;
+        }
+        *remaining -= 1;
+        if depth >= 32 {
+            return None;
+        }
         if selector.trim() == ":root" {
             return (node == 0 || self.text(self.nodes[node as usize].tag) == "html").then_some(10);
         }
-        let mut parts = selector.split_whitespace().rev();
-        let mut score = self.compound(node, parts.next()?)?;
-        let mut parent = self.nodes[node as usize].parent;
-        for part in parts {
-            loop {
-                if parent == NONE {
-                    return None;
-                }
-                if let Some(s) = self.compound(parent, part) {
-                    score += s;
-                    parent = self.nodes[parent as usize].parent;
-                    break;
-                }
-                parent = self.nodes[parent as usize].parent;
-            }
+        let (part, rest, relation) = selector_tail(selector)?;
+        let score = self.compound(node, part)?;
+        if rest.is_empty() {
+            return Some(score);
         }
-        Some(score)
+        let mut candidate = if relation == b'+' || relation == b'~' {
+            self.previous_element(node)
+        } else {
+            self.nodes[node as usize].parent
+        };
+        while candidate != NONE {
+            if let Some(parent_score) = self.match_selector(candidate, rest, depth + 1, remaining) {
+                return Some(score + parent_score);
+            }
+            if relation == b'>' || relation == b'+' {
+                break;
+            }
+            candidate = if relation == b'~' {
+                self.previous_element(candidate)
+            } else {
+                self.nodes[candidate as usize].parent
+            };
+        }
+        None
+    }
+    fn previous_element(&self, node: u16) -> u16 {
+        let parent = self.nodes[node as usize].parent;
+        if parent == NONE {
+            return NONE;
+        }
+        let mut child = self.nodes[parent as usize].first;
+        let mut previous = NONE;
+        while child != NONE && child != node {
+            if self.nodes[child as usize].tag.len != 0 {
+                previous = child;
+            }
+            child = self.nodes[child as usize].next;
+        }
+        previous
     }
     fn css_value<'a>(&'a self, value: &'a str, node: u16, depth: usize) -> Option<&'a str> {
         if !value.starts_with("var(") {
@@ -295,72 +857,82 @@ impl Engine<'_> {
         if !name.starts_with("--") {
             return None;
         }
-        // Scoped custom-property cascade is not implemented. Do not substitute
-        // a root value through a known local override.
         let mut ancestor = node;
+        let mut found = None;
         loop {
             let current = self.nodes[ancestor as usize];
-            if self
-                .text(current.inline)
-                .split(';')
-                .any(|d| d.split_once(':').is_some_and(|(k, _)| k.trim() == name))
-            {
-                return None;
-            }
-            for rule in &self.rules[..self.rule_count] {
-                if self
-                    .text(rule.selector)
-                    .split(',')
-                    .any(|s| s.trim() == ":root")
+            let mut winning_rank = 0;
+            for (order, rule) in self.rules[..self.rule_count].iter().enumerate() {
+                if !rule
+                    .media
+                    .matches(self.viewport_width, self.viewport_height)
                 {
                     continue;
                 }
-                if self
-                    .text(rule.selector)
-                    .split(',')
-                    .any(|s| self.selector(ancestor, s.trim()).is_some())
-                    && self
-                        .text(rule.declarations)
-                        .split(';')
-                        .any(|d| d.split_once(':').is_some_and(|(k, _)| k.trim() == name))
-                {
-                    return None;
+                let specificity = selector_list(self.text(rule.selector))
+                    .filter_map(|s| self.selector(ancestor, s.trim()))
+                    .max();
+                if let Some(specificity) = specificity {
+                    for declaration in self.text(rule.declarations).split(';') {
+                        if let Some((key, raw)) = declaration.split_once(':') {
+                            if key.trim() == name {
+                                let raw = raw.trim();
+                                let important = raw.ends_with("!important");
+                                let rank = (u64::from(important) << 63)
+                                    | (u64::from(specificity) << 32)
+                                    | (order + 1) as u64;
+                                if rank >= winning_rank {
+                                    found =
+                                        Some(raw.strip_suffix("!important").unwrap_or(raw).trim());
+                                    winning_rank = rank;
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            for declaration in self.text(current.inline).split(';') {
+                if let Some((key, raw)) = declaration.split_once(':') {
+                    if key.trim() == name {
+                        let raw = raw.trim();
+                        let important = raw.ends_with("!important");
+                        let rank = (u64::from(important) << 63)
+                            | (1000u64 << 32)
+                            | (self.rule_count + 1) as u64;
+                        if rank >= winning_rank {
+                            found = Some(raw.strip_suffix("!important").unwrap_or(raw).trim());
+                            winning_rank = rank;
+                        }
+                    }
+                }
+            }
+            match found {
+                Some("inherit" | "unset") => found = None,
+                Some("initial") => {
+                    found = None;
+                    break;
+                }
+                Some(_) => break,
+                None => {}
             }
             if current.parent == NONE {
                 break;
             }
             ancestor = current.parent;
         }
-        let mut found = None;
-        let mut important = false;
-        for rule in &self.rules[..self.rule_count] {
-            if !self
-                .text(rule.selector)
-                .split(',')
-                .any(|s| s.trim() == ":root")
-            {
-                continue;
-            }
-            for declaration in self.text(rule.declarations).split(';') {
-                if let Some((key, raw)) = declaration.split_once(':') {
-                    if key.trim() == name {
-                        let raw = raw.trim();
-                        let priority = raw.ends_with("!important");
-                        if priority || !important {
-                            found = Some(raw.strip_suffix("!important").unwrap_or(raw).trim());
-                            important = priority;
-                        }
-                    }
-                }
-            }
+        // Resolve an inherited declaration in its defining element's scope.
+        // Cycles and expansion beyond the fixed depth invalidate the property.
+        if let Some(found) = found {
+            self.css_value(found, ancestor, depth + 1)
+                .or_else(|| fallback.and_then(|v| self.css_value(v, node, depth + 1)))
+        } else {
+            fallback.and_then(|v| self.css_value(v, node, depth + 1))
         }
-        self.css_value(found.or(fallback)?, node, depth + 1)
     }
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 36],
+        ranks: &mut [u64; 38],
         span: Span,
         specificity: u32,
         order: usize,
@@ -451,10 +1023,57 @@ impl Engine<'_> {
                             "inline" => Some(1),
                             "block" => Some(2),
                             "flex" => Some(3),
+                            "grid" => Some(4),
                             _ => None,
                         }
                     ),
                     "box-sizing" if value == "border-box" => {}
+                    "grid-template-columns" => {
+                        let mut columns = [0; 4];
+                        let mut count = 0;
+                        let valid = value.split_whitespace().all(|part| {
+                            if count == columns.len() {
+                                return false;
+                            }
+                            let track = if part == "min-content" {
+                                Some(i32::MIN)
+                            } else if let Some(fr) = part.strip_suffix("fr") {
+                                fr.parse::<i32>()
+                                    .ok()
+                                    .filter(|v| (1..=4096).contains(v))
+                                    .map(|v| -v)
+                            } else {
+                                length(part)
+                            };
+                            if let Some(track) = track {
+                                columns[count] = track;
+                                count += 1;
+                                true
+                            } else {
+                                false
+                            }
+                        }) && count != 0;
+                        if rank >= ranks[36] {
+                            style.grid.unsupported =
+                                (style.grid.unsupported & !1) | u8::from(!valid);
+                            if valid {
+                                style.grid.columns = columns;
+                                style.grid.count = count as u8;
+                            }
+                            ranks[36] = rank;
+                        }
+                        recognized = valid;
+                    }
+                    "grid-template-rows" | "grid-auto-flow" | "grid-auto-columns"
+                    | "grid-auto-rows" | "grid-column" | "grid-row" | "grid-area"
+                    | "grid-template" | "grid" => {
+                        // Never silently apply auto-placement when explicit placement was requested.
+                        if rank >= ranks[37] {
+                            style.grid.unsupported |= 2;
+                            ranks[37] = rank;
+                        }
+                        recognized = false;
+                    }
                     "flex-direction" => {
                         let direction = match value {
                             "row" => Some(0),
@@ -624,8 +1243,7 @@ impl Engine<'_> {
                             recognized = false;
                         }
                     }
-                    key if key.starts_with("--")
-                        && (node == 0 || self.text(self.nodes[node as usize].tag) == "html") => {}
+                    key if key.starts_with("--") => {}
                     _ => recognized = false,
                 }
                 if !recognized {
@@ -638,8 +1256,12 @@ impl Engine<'_> {
         }
     }
     pub fn compute(&mut self) {
+        self.selector_exhausted.set(false);
         // DOM is arena-ordered on parse; mutations can reparent later nodes, so traverse the tree.
         self.compute_node(0, Node::EMPTY.style, 0);
+        if self.selector_exhausted.get() {
+            self.css_ignored += 1;
+        }
     }
     fn compute_node(&mut self, node: u16, inherited: Style, depth: usize) {
         if depth >= 32 {
@@ -711,12 +1333,16 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 36];
+        let mut ranks = [0u64; 38];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
-            let score = self
-                .text(rule.selector)
-                .split(',')
+            if !rule
+                .media
+                .matches(self.viewport_width, self.viewport_height)
+            {
+                continue;
+            }
+            let score = selector_list(self.text(rule.selector))
                 .filter_map(|s| self.selector(node, s.trim()))
                 .max();
             if let Some(score) = score {

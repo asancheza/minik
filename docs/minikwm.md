@@ -1004,23 +1004,64 @@ layout, forms, images, Unicode shaping, accessibility tree or iframe.
 Video has a real document-pixel box (320x240 default) for native frame/control
 composition; source/fallback children are not painted as bogus video content.
 
-CSS supports tag/universal/ID/class compound selectors, descendant selectors
-and comma groups. Cascade is per property, specificity then source order;
+CSS supports tag/universal/ID/class compound selectors, descendant, child and
+adjacent/general sibling combinators, and comma groups. Static pseudo-classes
+include `:root`, `:empty`, first/last/only-child, positive integer `:nth-child(n)`
+and the bounded structural `:has(:nth-child(n))` subset. Attribute presence,
+equality, token, language-prefix, prefix/suffix/substring tests and `i`/`s` flags
+require an explicitly supplied optional `Attribute` arena through
+`Engine::with_attributes`; legacy callers diagnose attribute selectors instead.
+Attribute storage exhaustion is an error, and `set_attribute` updates stored
+values without changing default arenas. Cascade is per property, specificity then source order;
 inline declarations and `!important` have explicit priority. Color and font
-size inherit. Supported properties: display (`none`, `block`, `inline`, bounded `flex`), color,
-background(-color), font-size, integer pixel width/height, margin/padding
+size inherit. Supported properties: display (`none`, `block`, `inline`, bounded `flex`/`grid`), color,
+background(-color), font-size, fractional pixel width/height, margin/padding
 shorthands and four edges, solid border/width/color. Colors are #RGB/#RRGGBB
-and a small named palette. Layout is a simplified border-box block flow with
+and a small named palette, plus opaque comma/space `rgb()` with numeric or
+percentage components. Fractional lengths round to the integer native raster.
+Alpha colors remain unsupported. Layout is a simplified border-box block flow with
 word-wrapped inline text and bounded inline decorated boxes, not full CSS
-inline formatting/margin collapsing. No general percentages, grid, floats,
-positioning, transforms, media queries, pseudo-selectors, font families or
+inline formatting/margin collapsing. No general percentages/relative lengths,
+`calc()`, floats, positioning, transforms, dynamic pseudo-selectors, font families or
 animations. Unsupported/invalid CSS declarations are ignored and counted in
 the visible `CSS IGNORED` compatibility diagnostic. Balanced unsupported
-at-rules are skipped as whole units, not flattened into active rules.
-The bounded `:root` custom-property subset supports ordered values,
+at-rules are skipped as whole units except supported `@media` groups.
+Nested conjunctions of pixel min/max width/height with optional `screen`/`all`
+are retained with per-rule conditions, preserving source order across inactive
+groups. `layout` supplies width; hosts call `set_viewport` for actual height.
+Fractional media boundaries use ceiling/floor comparisons, not rounded lengths.
+Media OR lists, `not`/`only`, other features and other grouping rules remain
+explicitly diagnosed, never flattened unconditionally.
+The bounded scoped custom-property subset supports inherited ordered values,
 `!important`, `var(--name, fallback)` and at most eight resolution levels.
-Scoped overrides, cycles, missing values without a supported fallback and
-unsupported value syntax are ignored and counted, not falsely substituted.
+Variables resolve in their defining element's scope and honor matching selectors,
+media conditions, inline mutations and per-element `!important`. Cycles, missing
+values without a supported fallback and unsupported value syntax are counted.
+General token-stream substitution inside larger expressions is not implemented.
+
+Grid supports row-major auto-placement in one to four explicit px, integer-fr
+or min-content columns, row/column gaps, implicit auto-height rows, stretch and
+start/end/center item alignment, and start/end/center/distributed track alignment.
+It measures automatic min-content floors before distributing fractional tracks,
+then lays out actual children and interactive bounds; no paint-only repositioning.
+Explicit placement, spans, repeat/minmax, other intrinsic tracks, explicit rows,
+non-default auto-flow and indefinite fractional intrinsic grid sizing return
+`unsupported grid sizing or placement`. These errors cannot silently become
+auto-placement. Grid and Flex share the unchanged layout/measurement budgets.
+Grid adds only four-track scratch arrays, not per-node/per-depth item arenas.
+Selector backtracking has a 512-step per-match bound with an explicit resource
+error; structural `:has` traversal uses the same numeric bound.
+
+`tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
+Apple markup. Browser measurements at width400 yield column widths
+96.65625/193.34375 and second-column x106.65625; native integer targets are
+96/194 and x106 (less than one pixel apart). Width350 switches to one column
+with item y0/30/70 and following-flow y110, exactly matching the browser.
+Focused tests also cover nesting/media boundaries, mutation, scoped variable
+definition scope, structural matching/backtracking, attributes and resource recovery.
+This unit does not establish Apple image/font/positioning/alpha equivalence or a
+full-page native memory/stack guarantee. No process quota, stack size, page arena
+capacity or global layout-work limit was increased.
 
 The own flex implementation supports single-line row/column containers,
 integer-pixel row/column gaps, integer nonnegative grow/shrink factors, pixel

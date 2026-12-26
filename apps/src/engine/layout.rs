@@ -51,7 +51,11 @@ impl Engine<'_> {
         self.layout_operations = 0;
         self.measured_bytes = 0;
         self.measuring = 0;
+        self.viewport_width = width.clamp(16, 16384);
         self.compute();
+        if self.selector_exhausted.get() {
+            return Err(Error::SelectorOperations);
+        }
         let mut flow = Flow {
             x: 0,
             y: 0,
@@ -93,6 +97,9 @@ impl Engine<'_> {
         };
         if s.display == 3 {
             return self.layout_flex(id, flow, m, interactive, depth);
+        }
+        if s.display == 4 {
+            return self.layout_grid(id, flow, m, interactive, depth);
         }
         if self.text(node.tag) == "video" {
             if flow.line > 0 {

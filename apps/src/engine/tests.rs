@@ -1,5 +1,296 @@
 extern crate std;
 #[test]
+fn responsive_grid_geometry_and_interaction_follow_tracks_and_flow() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/responsive-grid.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for (name, rect) in [
+            (
+                "a",
+                BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: 96,
+                    h: 20,
+                },
+            ),
+            (
+                "b",
+                BoxRect {
+                    x: 106,
+                    y: 0,
+                    w: 194,
+                    h: 30,
+                },
+            ),
+            (
+                "c",
+                BoxRect {
+                    x: 0,
+                    y: 40,
+                    w: 96,
+                    h: 40,
+                },
+            ),
+            (
+                "after",
+                BoxRect {
+                    x: 0,
+                    y: 80,
+                    w: 400,
+                    h: 10,
+                },
+            ),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                rect,
+                "{name}"
+            );
+        }
+        assert_eq!(e.hit(107, 1), e.find_id("b"));
+        e.layout(350, Metrics { advance, height }).unwrap();
+        for (name, y, h) in [("a", 0, 20), ("b", 30, 30), ("c", 70, 40)] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect { x: 0, y, w: 300, h }
+            );
+        }
+        assert_eq!(e.nodes[e.find_id("after").unwrap() as usize].bounds.y, 110);
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 106);
+    });
+}
+
+#[test]
+fn media_nested_conditions_recompute_cascade_without_readmitting_rules() {
+    with_engine(|e, _| {
+        e.parse(b"<style>#a{height:10px} @media(max-width:400px){#a{height:20px!important} @media(min-height:600px){#a{width:80px}}} @media print{#a{height:999px}} #a{height:30px}</style><div id='a'></div>",false,entity).unwrap();
+        assert_eq!(e.rule_count, 4);
+        assert!(e.css_ignored > 0);
+        e.set_viewport(400, 600);
+        e.layout(400, Metrics { advance, height }).unwrap();
+        let a = e.find_id("a").unwrap() as usize;
+        assert_eq!(
+            e.nodes[a].bounds,
+            BoxRect {
+                x: 0,
+                y: 0,
+                w: 80,
+                h: 20
+            }
+        );
+        e.set_viewport(400, 599);
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a].bounds.w, 400);
+        e.layout(401, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a].bounds.h, 30);
+        assert_eq!(e.rule_count, 4);
+        e.external_stylesheet(b"@media(min-width:401px){#a{height:40px}}")
+            .unwrap();
+        e.layout(401, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a].bounds.h, 40);
+    });
+}
+
+#[test]
+fn scoped_variables_use_per_element_cascade_and_definition_scope_after_mutation() {
+    with_engine(|e, _| {
+        e.parse(b"<style>:root{--h:10px;--alias:var(--h)} .local{--h:20px} #a{height:var(--h)} #b{height:var(--alias)} .local{--h:30px!important}</style><div class='local'><div id='a'></div><div id='b'></div></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        let a = e.find_id("a").unwrap();
+        let b = e.find_id("b").unwrap();
+        assert_eq!(e.nodes[a as usize].bounds.h, 30);
+        assert_eq!(e.nodes[b as usize].bounds.h, 10);
+        e.set_style(a, "--h", "40px").unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a as usize].bounds.h, 40);
+        e.set_style(a, "--h", "var(--h)").unwrap();
+        e.set_style(a, "height", "var(--h, 50px)").unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a as usize].bounds.h, 50);
+    });
+}
+
+#[test]
+fn structural_selectors_combinators_and_backtracking_ignore_text_siblings() {
+    with_engine(|e, _| {
+        e.parse(b"<div class='a'><div class='b'><div><div class='b'><i id='target'></i></div></div></div><span id='first'></span>text<span id='last'></span></div>",false,entity).unwrap();
+        let target = e.find_id("target").unwrap();
+        let first = e.find_id("first").unwrap();
+        let last = e.find_id("last").unwrap();
+        assert_eq!(e.selector(target, ".a > .b i"), Some(21));
+        assert_eq!(e.selector(last, ".a > span:last-child"), Some(21));
+        assert_eq!(e.selector(last, "#first + span:nth-child(3)"), Some(111));
+        assert_eq!(e.selector(last, ".b ~ span"), Some(11));
+        assert_eq!(e.selector(first, "span:first-child"), None);
+        assert_eq!(e.selector(target, "i:only-child:empty"), Some(21));
+    });
+}
+
+#[test]
+fn grid_explicit_unsupported_placement_is_an_error_not_fake_auto_placement() {
+    with_engine(|e, _| {
+        for property in [
+            "grid-column:2",
+            "grid-template-columns:repeat(2,1fr)",
+            "grid-auto-flow:column",
+            "grid-column:2;grid-template-columns:1fr",
+        ] {
+            let page = std::format!("<div style='display:grid;{property}'><div>item</div></div>");
+            e.parse(page.as_bytes(), false, entity).unwrap();
+            assert_eq!(
+                e.layout(300, Metrics { advance, height }),
+                Err(Error::GridSizing)
+            );
+            assert!(e.css_ignored > 0);
+        }
+    });
+}
+
+#[test]
+fn optional_attribute_arena_matches_values_and_reports_exhaustion() {
+    let mut nodes = vec![Node::EMPTY; 32];
+    let mut rules = vec![Rule::EMPTY; 8];
+    let mut paints = vec![Paint::EMPTY; 32];
+    let mut strings = vec![0; 8192];
+    let mut attributes = vec![Attribute::EMPTY; 24];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_attributes(&mut attributes);
+    e.parse(b"<style>[data-label='a,b'][data-state~='ready']{height:20px} [DATA-LANG|='en' i]{width:90px}</style><div id='a' data-label='a,b' data-state='new ready' data-lang='EN-us' empty></div>",false,entity).unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    let a = e.find_id("a").unwrap();
+    assert_eq!(
+        e.nodes[a as usize].bounds,
+        BoxRect {
+            x: 0,
+            y: 0,
+            w: 90,
+            h: 20
+        }
+    );
+    for selector in [
+        "[empty]",
+        "[data-label^='a']",
+        "[data-label$='b']",
+        "[data-label*=',']",
+        "[data-lang='EN-us' s]",
+    ] {
+        assert_eq!(e.selector(a, selector), Some(10), "{selector}");
+    }
+    assert_eq!(e.selector(a, "[data-label*='']"), None);
+    assert_eq!(e.selector(a, "[data-lang='en-us' s]"), None);
+    let changed = e.store(b"changed").unwrap();
+    e.nodes[a as usize].id = changed;
+    assert_eq!(e.selector(a, "[id='changed']"), Some(10));
+    assert_eq!(e.selector(a, "[id='a']"), None);
+    e.set_attribute(a, "data-state", "old").unwrap();
+    e.set_attribute(a, "new-flag", "").unwrap();
+    e.set_attribute(a, "id", "").unwrap();
+    assert_eq!(e.selector(a, "[data-state~='ready']"), None);
+    assert_eq!(e.selector(a, "[new-flag]"), Some(10));
+    assert_eq!(e.selector(a, "[id='']"), Some(10));
+    let page = std::format!("<div {}></div>", "a='x' ".repeat(25));
+    assert_eq!(
+        e.parse(page.as_bytes(), false, entity),
+        Err(Error::Attributes)
+    );
+    e.parse(b"<div id='recovered'></div>", false, entity)
+        .unwrap();
+    assert_eq!(e.attribute_count, 1);
+    assert_eq!(
+        e.attribute(e.find_id("recovered").unwrap(), "id"),
+        Some("recovered")
+    );
+    with_engine(|e, _| {
+        e.parse(
+            b"<style>[data-x]{height:999px}</style><div data-x></div>",
+            false,
+            entity,
+        )
+        .unwrap();
+        assert_eq!(e.rule_count, 0);
+        assert!(e.css_ignored > 0);
+    });
+}
+
+#[test]
+fn min_content_grid_and_structural_has_center_a_real_content_group() {
+    with_engine(|e, _| {
+        e.parse(b"<style>.ctas{display:grid;width:200px;justify-content:center;column-gap:10px}.ctas:has(:nth-child(2)){grid-template-columns:min-content min-content}</style><div id='ctas' class='ctas'><a id='a' href='/a'>ABC</a><a id='b' href='/b'>DE</a></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.css_ignored, 0);
+        assert_eq!(
+            e.nodes[e.find_id("a").unwrap() as usize].bounds,
+            BoxRect {
+                x: 75,
+                y: 0,
+                w: 24,
+                h: 18
+            }
+        );
+        assert_eq!(
+            e.nodes[e.find_id("b").unwrap() as usize].bounds,
+            BoxRect {
+                x: 109,
+                y: 0,
+                w: 16,
+                h: 18
+            }
+        );
+        let ctas = e.find_id("ctas").unwrap();
+        assert_eq!(e.selector(ctas, ".ctas:has(:nth-child(3))"), None);
+        e.set_text(ctas, e.nodes[e.find_id("a").unwrap() as usize].text)
+            .unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[ctas as usize].style.grid.count, 1);
+    });
+}
+
+#[test]
+fn pathological_selector_backtracking_returns_an_explicit_resource_error() {
+    with_engine(|e, _| {
+        let page = std::format!(
+            "<style>.missing {} i{{height:10px}}</style>{}<i></i>{}",
+            ".a ".repeat(10),
+            "<div class='a'>".repeat(20),
+            "</div>".repeat(20)
+        );
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        assert_eq!(
+            e.layout(300, Metrics { advance, height }),
+            Err(Error::SelectorOperations)
+        );
+        e.parse(b"<div>Recovered</div>", false, entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+    });
+}
+
+#[test]
+fn fractional_pixel_values_rgb_and_media_boundaries_are_not_integer_only() {
+    with_engine(|e, _| {
+        e.parse(b"<style>#a{width:20.5px;height:10.25px;color:rgb(29,29,31);background:rgb(100% 50% 0%)} @media(max-width:400.5px){#a{height:30px}} @media(min-width:400.5px){#a{height:40px}}</style><div id='a'>A</div>",false,entity).unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        let a = e.find_id("a").unwrap() as usize;
+        assert_eq!(e.nodes[a].bounds.w, 21);
+        assert_eq!(e.nodes[a].bounds.h, 30);
+        assert_eq!(e.nodes[a].style.color, 0x1d1d1f);
+        assert_eq!(e.nodes[a].style.background, Some(0xff8000));
+        e.layout(401, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a].bounds.h, 40);
+        e.set_style(a as u16, "width", "2147483.647px").unwrap();
+        e.layout(401, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[a].bounds.w, 21);
+        assert!(e.css_ignored > 0);
+    });
+}
+
+#[test]
 fn flex_geometry_matches_independent_browser_fixture_and_hitboxes() {
     with_engine(|e, _| {
         e.parse(

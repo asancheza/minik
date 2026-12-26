@@ -1,6 +1,7 @@
 //! Allocation-free native document engine. All page-controlled storage is bounded.
 mod css;
 mod flex;
+mod grid;
 pub mod js;
 mod layout;
 pub mod media;
@@ -26,6 +27,7 @@ pub enum Error {
     Nodes,
     Strings,
     Rules,
+    Attributes,
     Paint,
     Depth,
     Html,
@@ -36,6 +38,8 @@ pub enum Error {
     LayoutSize,
     LayoutMeasurements,
     FlexSizing,
+    GridSizing,
+    SelectorOperations,
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -44,6 +48,7 @@ impl core::fmt::Display for Error {
             Self::Nodes => f.write_str("DOM node budget exceeded"),
             Self::Strings => f.write_str("page string budget exceeded"),
             Self::Rules => f.write_str("CSS rule budget exceeded"),
+            Self::Attributes => f.write_str("HTML attribute budget exceeded"),
             Self::Paint => f.write_str("paint budget exceeded"),
             Self::Depth => f.write_str("DOM nesting budget exceeded"),
             Self::Html => f.write_str("malformed HTML"),
@@ -54,6 +59,8 @@ impl core::fmt::Display for Error {
             Self::LayoutSize => f.write_str("layout extent budget exceeded"),
             Self::LayoutMeasurements => f.write_str("layout measurement budget exceeded"),
             Self::FlexSizing => f.write_str("unsupported intrinsic flex sizing"),
+            Self::GridSizing => f.write_str("unsupported grid sizing or placement"),
+            Self::SelectorOperations => f.write_str("CSS selector operation budget exceeded"),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -70,8 +77,26 @@ pub struct Style {
     pub border: i32,
     pub width: Option<i32>,
     pub height: Option<i32>,
-    pub display: u8, // 0 hidden, 1 inline, 2 block
+    pub display: u8, // 0 hidden, 1 inline, 2 block, 3 flex, 4 grid
     pub flex: Flex,
+    pub grid: Grid,
+}
+
+/// Row-major auto-placement in explicit px/fr/min-content columns.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub columns: [i32; 4], // positive px, negative fr, i32::MIN min-content
+    pub count: u8,
+    pub unsupported: u8,
+}
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            columns: [-1, 0, 0, 0],
+            count: 1,
+            unsupported: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +153,7 @@ pub struct Node {
     pub next: u16,
     pub style: Style,
     pub bounds: BoxRect,
+    pub attributes: Span, // indices in the optional attribute arena, not string bytes
 }
 impl Node {
     pub const EMPTY: Self = Self {
@@ -158,6 +184,11 @@ impl Node {
             height: None,
             display: 1,
             flex: Flex::DEFAULT,
+            grid: Grid {
+                columns: [-1, 0, 0, 0],
+                count: 1,
+                unsupported: 0,
+            },
         },
         bounds: BoxRect {
             x: 0,
@@ -165,6 +196,7 @@ impl Node {
             w: 0,
             h: 0,
         },
+        attributes: Span { start: 0, len: 0 },
     };
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -184,11 +216,34 @@ impl BoxRect {
 pub struct Rule {
     selector: Span,
     declarations: Span,
+    media: Media,
+}
+#[derive(Clone, Copy)]
+struct Media {
+    min_width: i32,
+    max_width: i32,
+    min_height: i32,
+    max_height: i32,
+}
+impl Media {
+    const ALL: Self = Self {
+        min_width: 0,
+        max_width: i32::MAX,
+        min_height: 0,
+        max_height: i32::MAX,
+    };
+    fn matches(self, width: i32, height: i32) -> bool {
+        width >= self.min_width
+            && width <= self.max_width
+            && height >= self.min_height
+            && height <= self.max_height
+    }
 }
 impl Rule {
     pub const EMPTY: Self = Self {
         selector: Span { start: 0, len: 0 },
         declarations: Span { start: 0, len: 0 },
+        media: Media::ALL,
     };
 }
 
@@ -215,11 +270,27 @@ impl Paint {
     };
 }
 
+#[derive(Clone, Copy)]
+pub struct Attribute {
+    pub node: u16,
+    pub name: Span,
+    pub value: Span,
+}
+impl Attribute {
+    pub const EMPTY: Self = Self {
+        node: NONE,
+        name: Span { start: 0, len: 0 },
+        value: Span { start: 0, len: 0 },
+    };
+}
+
 pub struct Engine<'a> {
     pub nodes: &'a mut [Node],
     pub rules: &'a mut [Rule],
     pub paints: &'a mut [Paint],
     pub strings: &'a mut [u8],
+    pub attributes: &'a mut [Attribute],
+    pub attribute_count: usize,
     pub count: usize,
     pub rule_count: usize,
     pub paint_count: usize,
@@ -231,6 +302,9 @@ pub struct Engine<'a> {
     measuring: u8,
     layout_operations: usize,
     measured_bytes: usize,
+    viewport_width: i32,
+    viewport_height: i32,
+    selector_exhausted: core::cell::Cell<bool>,
 }
 impl<'a> Engine<'a> {
     pub fn new(
@@ -244,6 +318,8 @@ impl<'a> Engine<'a> {
             rules,
             paints,
             strings,
+            attributes: &mut [],
+            attribute_count: 0,
             count: 0,
             rule_count: 0,
             paint_count: 0,
@@ -255,7 +331,94 @@ impl<'a> Engine<'a> {
             measuring: 0,
             layout_operations: 0,
             measured_bytes: 0,
+            viewport_width: 1024,
+            viewport_height: 768,
+            selector_exhausted: core::cell::Cell::new(false),
         }
+    }
+    /// CSS viewport dimensions, not scroll extent. Layout supplies the current width.
+    pub fn set_viewport(&mut self, width: i32, height: i32) {
+        self.viewport_width = width.clamp(16, 16384);
+        self.viewport_height = height.clamp(16, 16384);
+    }
+    pub fn with_attributes(mut self, attributes: &'a mut [Attribute]) -> Self {
+        self.attributes = attributes;
+        self
+    }
+    pub fn attribute(&self, node: u16, name: &str) -> Option<&str> {
+        let n = self.nodes[node as usize];
+        let attribute = self.attributes
+            [n.attributes.start as usize..(n.attributes.start + n.attributes.len) as usize]
+            .iter()
+            .find(|a| self.text(a.name).eq_ignore_ascii_case(name));
+        // These fields are also changed directly by the existing DOM mutation API.
+        let span = match name {
+            "id" => Some(n.id),
+            "class" => Some(n.class),
+            "style" => Some(n.inline),
+            "href" if self.text(n.tag) == "a" || attribute.is_some() => Some(n.href),
+            _ => None,
+        };
+        if let Some(span) = span.filter(|s| s.len != 0 || attribute.is_some()) {
+            return Some(self.text(span));
+        }
+        attribute.map(|a| self.text(a.value))
+    }
+    pub fn set_attribute(&mut self, node: u16, name: &str, value: &str) -> Result<(), Error> {
+        if node as usize >= self.count
+            || name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return Err(Error::Html);
+        }
+        let old = self.nodes[node as usize].attributes;
+        let existing = (old.start as usize..(old.start + old.len) as usize).find(|&i| {
+            self.text(self.attributes[i].name)
+                .eq_ignore_ascii_case(name)
+        });
+        let builtin = ["id", "class", "style", "href"]
+            .iter()
+            .any(|v| name.eq_ignore_ascii_case(v));
+        if self.attributes.is_empty() && !builtin {
+            return Err(Error::Attributes);
+        }
+        if !self.attributes.is_empty()
+            && existing.is_none()
+            && self.attribute_count + old.len as usize + 1 > self.attributes.len()
+        {
+            return Err(Error::Attributes);
+        }
+        let value = self.store(value.as_bytes())?;
+        if let Some(i) = existing {
+            self.attributes[i].value = value;
+        } else if !self.attributes.is_empty() {
+            let name = self.store(name.as_bytes())?;
+            self.strings[name.start as usize..(name.start + name.len) as usize]
+                .make_ascii_lowercase();
+            let start = self.attribute_count;
+            for i in 0..old.len as usize {
+                self.attributes[start + i] = self.attributes[old.start as usize + i];
+            }
+            self.attributes[start + old.len as usize] = Attribute { node, name, value };
+            self.attribute_count += old.len as usize + 1;
+            self.nodes[node as usize].attributes = Span {
+                start: start as u32,
+                len: old.len + 1,
+            };
+        }
+        let n = &mut self.nodes[node as usize];
+        if name.eq_ignore_ascii_case("id") {
+            n.id = value;
+        } else if name.eq_ignore_ascii_case("class") {
+            n.class = value;
+        } else if name.eq_ignore_ascii_case("style") {
+            n.inline = value;
+        } else if name.eq_ignore_ascii_case("href") {
+            n.href = value;
+        }
+        Ok(())
     }
     pub fn text(&self, s: Span) -> &str {
         core::str::from_utf8(&self.strings[s.start as usize..(s.start + s.len) as usize])
