@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
     parser.add_argument("--menus", action="store_true")
     parser.add_argument("--widgets", action="store_true")
+    parser.add_argument("--trash", action="store_true")
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
     def pixel(image, x, y):
@@ -205,6 +206,33 @@ def main():
             menu_execute(4, 3)
             shown = screenshot(qmp, root / "desktop-widgets-restored.ppm")
             assert pixel(shown, x, y) == (83, 125, 232), "restored today highlight"
+        trash_node = None
+        if args.trash:
+            terminal_keys(qmp, "t")
+            guest.until("Move selected item to Trash?", timeout=120)
+            terminal_keys(qmp, "esc")
+            terminal_keys(qmp, "t")
+            guest.until("Move selected item to Trash?", timeout=120)
+            terminal_keys(qmp, "ret")
+            moved = guest.until("Moved to Trash and flushed.", timeout=120)
+            identity = re.search(
+                r"trash: metadata durable t[0-9a-f]{24} node=(\d+) source=/data/work/note.txt",
+                moved)
+            assert identity, moved
+            trash_node = int(identity[1])
+            terminal_keys(qmp, "g")
+            guest.until("Trash: U restores", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            screenshot(qmp, root / "desktop-real-trash.ppm")
+            terminal_keys(qmp, "u")
+            guest.until("Restored and flushed without overwriting", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            terminal_keys(qmp, "slash")
+            for value in "/data/work":
+                terminal_keys(qmp, "slash" if value == "/" else value)
+            terminal_keys(qmp, "ret")
+            guest.until("minikwm: repaint complete", timeout=120)
+            screenshot(qmp, root / "desktop-trash-restored.ppm")
         open_grid(1, existing=True)
         point(70, 238)
         click()
@@ -370,6 +398,10 @@ def main():
         stopped = guest.until("minik> ", timeout=120)
         contains(stopped, "display: released")
         contains(guest.command("cat /data/work/copied.txt"), note.read_text().strip())
+        if args.trash:
+            contains(guest.command("cat /data/work/note.txt"), note.read_text().strip())
+            stat = guest.command("control stat /data/work/note.txt")
+            assert int(re.search(r"node=(\d+)", stat)[1]) == trash_node, stat
         contains(guest.command("cat /data/desktop.prefs"), "MDP1")
         assert free_pages(guest.command("mem")) == baseline
         guest.halt()
@@ -383,6 +415,7 @@ def main():
             "audio": "unsupported; NASA fixture has no audio",
             "menus": args.menus,
             "widgets": args.widgets,
+            "trash": args.trash, "trash_source_node": trash_node,
             "launch": launch, "startup": "/data/desktop-startup", "stopped_disk": str(boot_disk),
             "iso": str(args.iso.resolve()), "binary_bytes": binary.stat().st_size}
         (root / "proof.json").write_text(json.dumps(result, indent=2) + "\n")
