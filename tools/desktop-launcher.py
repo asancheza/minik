@@ -17,6 +17,8 @@ Fixture, key, text = (browser[name] for name in ("Fixture", "key", "text"))
 provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
 upgrade = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))["upgrade"]
 APPS = ("Files", "Settings", "Browser", "Video", "Minesweeper", "Tetris", "Mail", "Terminal")
+DOCK = ("Applications", "Files", "Browser", "Video", "Settings", "Minesweeper", "Tetris", "Mail", "Terminal")
+DOCK_X = (1280 - (len(DOCK) * 76 + 24)) // 2
 
 
 def main():
@@ -81,12 +83,12 @@ def main():
         assert grid[:2] == (1280 * args.scale, 800 * args.scale)
         assert pixel(grid, 340, 300) == (60, 82, 96), pixel(grid, 340, 300)
         if args.menus:
-            background = pixel(grid, 390, 726)
+            background = pixel(grid, DOCK_X - 10, 726)
             border = tuple((b * 75 + f * 180 + 127) // 255
                            for b, f in zip(background, (138, 139, 154)))
             translucent = tuple((b * 77 + f * 178 + 127) // 255
                                 for b, f in zip(border, (36, 38, 48)))
-            assert pixel(grid, 404, 726) == translucent, pixel(grid, 404, 726)
+            assert pixel(grid, DOCK_X + 4, 726) == translucent, pixel(grid, DOCK_X + 4, 726)
             assert translucent != (36, 38, 48), "Dock must retain real background contribution"
         if args.widgets:
             match = re.search(r"widgets: utc=(\d+) date=(\d+)-(\d+)-(\d+) weekday=(\d+) time=(\d+):(\d+):(\d+) CPUs: (\d+)", ready)
@@ -256,21 +258,21 @@ def main():
         key(qmp, "ret")
         guest.until("terminal: shell exited status=0", timeout=120)
         # Actual dock reopens an exited terminal as a new shell, rather than a decorative window.
-        point(824, 708)
+        point(DOCK_X + 44 + DOCK.index("Terminal") * 76, 708)
         click()
         guest.until("applications: opened Terminal existing=false", timeout=120)
         guest.until("minikwm: repaint complete", timeout=120)
         # Other clients retain their real models and browser history.
         open_grid(2, existing=True)
         assert server.requests == ["/start","/dir/home"], server.requests
-        for index,name in enumerate(("Files","Browser","Video","Settings","Terminal"),start=1):
-            point(444+index*76,708)
+        for index,name in enumerate(DOCK[1:],start=1):
+            point(DOCK_X+44+index*76,708)
             click()
             guest.until(f"applications: opened {name} existing=true",timeout=120)
             guest.until("minikwm: repaint complete",timeout=120)
             screenshot(qmp,root/f"dock-{name.lower()}.ppm")
-        point(444,708)
-        guest.until("minikwm: cursor=444,708",timeout=120)
+        point(DOCK_X+44,708)
+        guest.until(f"minikwm: cursor={DOCK_X+44},708",timeout=120)
         click()
         guest.until("applications: menu=true",timeout=120)
         guest.until("minikwm: repaint complete",timeout=120)
@@ -366,7 +368,7 @@ def main():
         upgrade(disk,boot_disk,version=4,additions=[f"/data/desktop-startup={startup}"])
         result = {"cpus": args.cpus, "physical": [1280 * args.scale, 800 * args.scale], "scale": args.scale, "opened": opened,
             "grid": "real native 4x2 icon grid and keyboard navigation",
-            "dock": "Applications, Files, Browser, Video, Settings, Terminal; real terminal restart",
+            "dock": ", ".join(DOCK) + "; real terminal restart and retained games/mail",
             "functional": "native file copy, persisted Settings, own-engine HTTP, real MPEG RGB pixels, Mines reveal, Tetris hard-drop, unsent Mail, real shell",
             "lifecycle": "single Display lease; model retention, close/reopen and exact free-page reclamation",
             "audio": "unsupported; NASA fixture has no audio",

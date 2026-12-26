@@ -782,7 +782,7 @@ fn render(
                 for (index, app) in launcher::DOCK.iter().enumerate() {
                     let item = launcher::dock_item(width, height, index);
                     let icon = Rect {
-                        x: item.x + 10,
+                        x: item.x + (item.w - 44) / 2,
                         y: item.y,
                         w: 44,
                         h: 44,
@@ -790,25 +790,30 @@ fn render(
                     row.rounded(icon, 10, 0x394150, 255);
                     let label = if let Some(app) = app {
                         launcher::icon_draw(&mut row, *app, icon);
-                        app.title()
+                        if *app == App::Mines {
+                            "Mines"
+                        } else {
+                            app.title()
+                        }
                     } else {
                         launcher::grid_icon(&mut row, icon);
                         "Apps"
                     };
-                    let label_width = label.len() as i32 * ui::text_advance(12);
+                    let label_size = if item.w < 64 { 8 } else { 12 };
+                    let label_width = label.len() as i32 * ui::text_advance(label_size);
                     row.sized_text(
                         item.x + (item.w - label_width) / 2,
                         item.y + 46,
                         label,
                         0xe5e6ef,
-                        12,
+                        label_size,
                     );
                     if let Some(id) =
                         app.and_then(|app| desktop.apps.iter().position(|current| *current == app))
                     {
                         if !desktop.hidden[id] {
                             row.circle(
-                                item.x + 32,
+                                item.x + item.w / 2,
                                 item.y + 64,
                                 2,
                                 if desktop.order[2] == id {
@@ -819,7 +824,7 @@ fn render(
                             );
                         }
                     } else if app.is_none() && content.launcher.open {
-                        row.circle(item.x + 32, item.y + 64, 2, 0xc8baff);
+                        row.circle(item.x + item.w / 2, item.y + 64, 2, 0xc8baff);
                     }
                 }
             }

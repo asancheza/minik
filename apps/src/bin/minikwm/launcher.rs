@@ -14,12 +14,15 @@ pub const APPS: [App; 8] = [
     App::Mail,
     App::Terminal,
 ];
-pub const DOCK: [Option<App>; 6] = [
+pub const DOCK: [Option<App>; 9] = [
     None,
     Some(App::Files),
     Some(App::Browser),
     Some(App::Video),
     Some(App::Settings),
+    Some(App::Mines),
+    Some(App::Tetris),
+    Some(App::Mail),
     Some(App::Terminal),
 ];
 pub struct Launcher {
@@ -173,19 +176,23 @@ impl Launcher {
     }
 }
 pub fn dock(width: i32, height: i32) -> Rect {
+    let w = dock_step(width) * DOCK.len() as i32 + 24;
     Rect {
-        x: width / 2 - 240,
+        x: (width - w) / 2,
         y: height - 116,
-        w: 480,
+        w,
         h: 84,
     }
+}
+fn dock_step(width: i32) -> i32 {
+    76.min((width - 24) / DOCK.len() as i32)
 }
 pub fn dock_item(width: i32, height: i32, index: usize) -> Rect {
     let dock = dock(width, height);
     Rect {
-        x: dock.x + 12 + index as i32 * 76,
+        x: dock.x + 12 + index as i32 * dock_step(width),
         y: dock.y + 8,
-        w: 64,
+        w: dock_step(width) - 12,
         h: 68,
     }
 }

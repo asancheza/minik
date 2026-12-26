@@ -5,8 +5,11 @@
 `/data/minikwm --desktop-profile apps` opens a native four-column application
 grid: Files, Settings, Browser, Video, Minesweeper, Tetris, Mail and Terminal.
 F1 or the Applications menu opens it; arrows select, Enter opens and Escape
-dismisses. The bottom dock has Applications plus real Files, Browser, Video,
-Settings and Terminal shortcuts, labels and focused/visible indicators.
+dismisses. The bottom dock has nine shortcuts: Applications, Files, Browser,
+Video, Settings, Mines, Tetris, Mail and Terminal, with labels and focused/visible
+indicators. It retains actual game/mail models and restarts an exited shell.
+Its centered width adapts to smaller displays; narrow slots use compact labels
+without allocating a framebuffer cache.
 These open the actual frontend, not a store, installer or mock application.
 
 Models are created lazily, retained on close/reopen, and remember their window
