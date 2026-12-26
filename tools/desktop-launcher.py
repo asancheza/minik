@@ -195,6 +195,10 @@ def main():
             assert pixel(selected, 1000, 254) == first_row
             key(qmp, "up")
             guest.until("minikwm: repaint complete", timeout=120)
+        trash_row = None
+        if args.trash:
+            visible_files = screenshot(qmp, root / "trash-files-before-widget-hide.ppm")
+            trash_row = pixel(visible_files, 1000, 230)
         if args.widgets:
             menu_execute(4, 2)
             menu_execute(4, 3)
@@ -208,6 +212,21 @@ def main():
             assert pixel(shown, x, y) == (83, 125, 232), "restored today highlight"
         trash_node = None
         if args.trash:
+            if args.widgets:
+                guest.pending.clear()
+                terminal_keys(qmp, "t")
+                terminal_keys(qmp, "ret")
+                for _ in range(2):
+                    guest.until("widgets: utc=", timeout=120)
+                    guest.until("\n", timeout=120)
+                assert b"trash: metadata durable" not in guest.transcript, \
+                    "hidden Files must not accept destructive confirmation keys"
+            point(DOCK_X + 44 + DOCK.index("Files") * 76, 708)
+            click()
+            guest.until("applications: opened Files existing=true", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            reopened = screenshot(qmp, root / "trash-files-reopened.ppm")
+            assert pixel(reopened, 1000, 230) == trash_row, "Files must be visible before Trash input"
             terminal_keys(qmp, "t")
             guest.until("Move selected item to Trash?", timeout=120)
             terminal_keys(qmp, "esc")
@@ -223,7 +242,8 @@ def main():
             terminal_keys(qmp, "g")
             guest.until("Trash: U restores", timeout=120)
             guest.until("minikwm: repaint complete", timeout=120)
-            screenshot(qmp, root / "desktop-real-trash.ppm")
+            in_trash = screenshot(qmp, root / "desktop-real-trash.ppm")
+            assert pixel(in_trash, 1000, 230) == trash_row, "Trash row must reach the visible desktop"
             terminal_keys(qmp, "u")
             guest.until("Restored and flushed without overwriting", timeout=120)
             guest.until("minikwm: repaint complete", timeout=120)

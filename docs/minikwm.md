@@ -143,6 +143,8 @@ and the actual HiDPI Trash/Files/Settings flow including206 Inter32 glyph sample
 `tools/desktop-launcher.py --menus --widgets --trash` additionally exercises
 cancel/move/restore inside the complete nine-shortcut desktop, captures real Trash
 with the shared host, and verifies the restored source inode and bytes after exit.
+It rejects destructive keys after Show Desktop and explicitly reopens Files
+through the real Dock before requiring visible Trash row pixels.
 `tools/desktop-coldboot.py --scale 2` verifies the stopped startup pair across
 two real cold boots with explicit32MiB VGA, actual2560 scanout/logical1280
 and shell recovery; its default remains1280/scale1. Source disks are never modified.
