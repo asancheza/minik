@@ -502,6 +502,7 @@ impl Response<'_> {
 pub struct Client {
     headers: &'static mut [u8],
     body: &'static mut [u8],
+    memory_reserve: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -595,6 +596,7 @@ impl Client {
         }
         Ok(Self {
             headers: &mut headers[..HEADER_LIMIT],
+            memory_reserve: body.len(),
             body,
         })
     }
@@ -606,11 +608,16 @@ impl Client {
         let headers = unsafe { core::slice::from_raw_parts_mut(pointer, HEADER_LIMIT) };
         let pointer = crate::allocate_pages(BODY_LIMIT / crate::PAGE_SIZE)?;
         let body = unsafe { core::slice::from_raw_parts_mut(pointer, BODY_LIMIT) };
-        Ok(Self { headers, body })
+        // ALLOC_PAGES eagerly charges this storage; do not reserve it twice.
+        Ok(Self {
+            headers,
+            body,
+            memory_reserve: 0,
+        })
     }
 
     pub fn get(&mut self, input: &str) -> Result<Response<'_>> {
-        fetch(self.headers, self.body, input)
+        fetch(self.headers, self.body, input, self.memory_reserve)
     }
 
     pub fn request(&mut self, input: &str, request: &Request<'_>) -> Result<Response<'_>> {
@@ -620,6 +627,7 @@ impl Client {
             input,
             self.body.len(),
             512 * 1024,
+            self.memory_reserve,
             None,
             Some(request),
             |bytes| {
@@ -641,16 +649,22 @@ impl Client {
 
 pub fn get(input: &str) -> Result<Response<'static>> {
     let client = Client::new()?;
-    fetch(client.headers, client.body, input)
+    fetch(client.headers, client.body, input, client.memory_reserve)
 }
 
-fn fetch<'a>(headers: &'a mut [u8], body: &'a mut [u8], input: &str) -> Result<Response<'a>> {
+fn fetch<'a>(
+    headers: &'a mut [u8],
+    body: &'a mut [u8],
+    input: &str,
+    memory_reserve: usize,
+) -> Result<Response<'a>> {
     let mut offset = 0;
     let (status, url, header_len, body_len) = fetch_with::<1536>(
         headers,
         input,
         body.len(),
         512 * 1024,
+        memory_reserve,
         None,
         None,
         |bytes| {
@@ -693,6 +707,7 @@ pub fn stream_get_resolved(
         input,
         limit,
         STREAM_LIMIT + 512 * 1024,
+        0,
         Some(200),
         None,
         sink,
@@ -705,6 +720,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
     input: &str,
     limit: usize,
     receive_limit: usize,
+    memory_reserve: usize,
     expected_status: Option<u16>,
     api: Option<&Request<'_>>,
     mut sink: impl FnMut(&[u8]) -> Result<()>,
@@ -718,7 +734,11 @@ fn fetch_with<const REQUEST_BYTES: usize>(
         let socket = Socket::new(TCP)?;
         socket.connect(peer, TIMEOUT)?;
         let mut tls = if url.secure {
-            Some(crate::tls::Tls::open(socket.handle(), url.host.text())?)
+            Some(crate::tls::Tls::open(
+                socket.handle(),
+                url.host.text(),
+                memory_reserve,
+            )?)
         } else {
             None
         };

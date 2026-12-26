@@ -20,7 +20,6 @@ budget error rather than demand-faulting the browser. A failed navigation
 retains the previous page and editable URL. Use the explicit desktop profile
 for larger responses; its buffered response ceiling remains 256KiB.
 Other HTTP clients using `Client::with_buffers` retain their 256KiB ceiling.
-
 `tools/apple-snapshot.py` is an opt-in diagnostic capture of unchanged public
 HTML, stylesheets and script responses with the real Minik identity. Its
 manifest preserves HTTP errors, original URLs, MIME types, sizes and SHA256
@@ -41,6 +40,14 @@ are clamped to half the box dimensions. Four-corner/elliptical radii and
 rounded clipping of arbitrary descendant content remain unsupported.
 The existing 64px border limit applies equally to square and rounded borders.
 Compositing reuses the row buffer, without allocating another framebuffer.
+
+The unchanged 512KiB TLS/P256 allocator arena is mapped per operation instead
+of occupying the executable's eager BSS. It is initialized only after the
+existing profile quota has been selected, preflights the known self and ancestor group quotas,
+bounded response storage and 16 runtime pages, and is zeroized then unmapped
+after use. Plain HTTP and subsequent image decoding no longer retain these
+128 pages. Root certificates, certificate verification, ALPN and TLS protocol
+behavior are unchanged; no kernel quota or stack limit is increased.
 
 `tools/css-browser-native.py` includes `/rounded-alpha.html`, checking actual
 blue corner, green border, blended red/blue center and rounded PNG pixels.

@@ -52,6 +52,12 @@ impl From<fmt::Error> for Error {
         Self::Policy("bounded text buffer exceeded")
     }
 }
+fn signature_error(error: os::http::Error) -> Error {
+    match error {
+        os::http::Error::TlsPlatform(..) => Error::Http(error),
+        _ => Error::Policy("catalog signature rejected by pinned publisher key"),
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -275,8 +281,7 @@ fn bundle<'a>(data: &'a [u8], tokens: &mut [Token], check_expiry: bool) -> Resul
     }
     let signature = &data[start + 1..start + 1 + len];
     let catalog = &data[start + 1 + len..];
-    os::crypto::verify_p256(KEY, catalog, signature)
-        .map_err(|_| Error::Policy("catalog signature rejected by pinned publisher key"))?;
+    os::crypto::verify_p256(KEY, catalog, signature).map_err(signature_error)?;
     // Old serial is needed even when its catalog has expired.
     let timestamp = if check_expiry {
         now()?
@@ -322,7 +327,7 @@ fn update() -> Result<i32> {
     }
     let catalog_bytes = response.body();
     os::crypto::verify_p256(KEY, catalog_bytes, &signature[..signature_len])
-        .map_err(|_| Error::Policy("catalog signature rejected by pinned publisher key"))?;
+        .map_err(signature_error)?;
     let catalog = Catalog::parse(text(catalog_bytes)?, tokens, now()?)?;
     if catalog.serial < old {
         return Err(Error::Policy("catalog rollback rejected"));
