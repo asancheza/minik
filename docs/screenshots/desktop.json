@@ -118,6 +118,7 @@
     {"file": "desktop-notes.png", "run": "notes-desktop", "source": "notes-created-saved.png", "sha256": "092750da569491133763220d04bee9f84f3a55cba19d8d79d6a3852ece9367b2"},
     {"file": "desktop-calendar.png", "run": "calendar-monitor", "source": "calendar-reopened-persistent.png", "sha256": "01f61d872245666d5d9478412447c335cbd2f958d86dd7d5c62fee5a50c55ebd"},
     {"file": "desktop-photos-landscapes.png", "run": "photos-desktop", "source": "gallery-six-real-landscapes.png", "sha256": "58d304a918cefcdb0a28b216f314cc989c49ebf592da07541f14be6a4b285a6b"},
+    {"file": "desktop-photos-viewer.png", "run": "photos-desktop", "source": "gallery-04-litli-hrutur-volcano-fit.png", "sha256": "11b183e832fd14041db5f5fca75070d56eb24aa69eb328a9df546b89e7833641"},
     {"file": "desktop-app-store.png", "run": "app-store-desktop", "source": "discover-absent.png", "sha256": "28d666a1796fa6a6847b6ec0e164cc47123bd5d359695fa43d826068713c046d"},
     {"file": "desktop-activity-monitor.png", "run": "calendar-monitor", "source": "monitor-real-counters.png", "sha256": "ef76efecad6cdb6f7efa20afbc91bf11a7ca7183cac8faf68cb86c72396ed9f8"},
     {"file": "desktop-modern-search.png", "run": "quick-search", "source": "search-all-applications.png", "sha256": "c46da2bebe303a45cbb6d84858e8b6c750fd1e71c2663f6959ff9143ab1d781e"},
