@@ -222,67 +222,90 @@ fn grid_track(value: &str) -> Option<(i32, i16)> {
     grid_breadth(value).map(|v| (v, -1))
 }
 
+fn grid_token<'a>(value: &'a str, at: &mut usize) -> Option<&'a str> {
+    let tail = &value[*at..];
+    *at += tail.len() - tail.trim_start().len();
+    let start = *at;
+    let mut depth = 0usize;
+    for b in value[*at..].bytes() {
+        if b == b'(' {
+            depth += 1;
+        }
+        if b == b')' {
+            depth = depth.checked_sub(1)?;
+        }
+        if depth > 8 {
+            return None;
+        }
+        if depth == 0 && b.is_ascii_whitespace() {
+            break;
+        }
+        *at += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(&value[start..*at])
+}
+
 fn grid_tracks(value: &str) -> Option<Grid> {
     let mut grid = Grid::default();
     grid.count = 0;
     let mut at = 0;
     while at < value.len() {
-        let tail = &value[at..];
-        at += tail.len() - tail.trim_start().len();
-        if at == value.len() {
+        let token = grid_token(value, &mut at)?;
+        if token.is_empty() {
             break;
         }
-        let start = at;
-        let mut depth = 0usize;
-        for b in value[at..].bytes() {
-            if b == b'(' {
-                depth += 1;
-            }
-            if b == b')' {
-                depth = depth.checked_sub(1)?;
-            }
-            if depth > 8 {
-                return None;
-            }
-            if depth == 0 && b.is_ascii_whitespace() {
-                break;
-            }
-            at += 1;
-        }
-        if depth != 0 {
-            return None;
-        }
-        let token = &value[start..at];
-        let (repeat, track) = if let Some(inner) = token
+        let track = if let Some(inner) = token
             .strip_prefix("repeat(")
             .and_then(|v| v.strip_suffix(')'))
         {
             let (count, track) = inner.split_once(',')?;
-            let track = grid_track(track)?;
-            let repeat = match count.trim() {
-                "auto-fill" | "auto-fit" => {
-                    if grid.auto_repeat != 0 || (track.1 <= 0 && track.0 <= 0) {
+            if !matches!(count.trim(), "auto-fill" | "auto-fit") {
+                let repeat = count.trim().parse::<u8>().ok()?;
+                if !(1..=8).contains(&repeat) {
+                    return None;
+                }
+                for _ in 0..repeat {
+                    let mut part = 0;
+                    let before = grid.count;
+                    while part < track.len() {
+                        let token = grid_token(track, &mut part)?;
+                        if token.is_empty() {
+                            break;
+                        }
+                        let (width, min) = grid_track(token)?;
+                        let i = usize::from(grid.count);
+                        if i == 8 {
+                            return None;
+                        }
+                        grid.columns[i] = width;
+                        grid.track_min[i] = min;
+                        grid.count += 1;
+                    }
+                    if grid.count == before {
                         return None;
                     }
-                    grid.auto_repeat =
-                        grid.count + 1 | if count.trim() == "auto-fit" { 128 } else { 0 };
-                    1
                 }
-                count => count.parse::<u8>().ok()?,
-            };
-            (repeat, track)
+                continue;
+            }
+            let track = grid_track(track)?;
+            if grid.auto_repeat != 0 || (track.1 <= 0 && track.0 <= 0) {
+                return None;
+            }
+            grid.auto_repeat = grid.count + 1 | if count.trim() == "auto-fit" { 128 } else { 0 };
+            track
         } else {
-            (1, grid_track(token)?)
+            grid_track(token)?
         };
-        if repeat == 0 || usize::from(grid.count) + usize::from(repeat) > 8 {
+        if grid.count == 8 {
             return None;
         }
-        for _ in 0..repeat {
-            let i = usize::from(grid.count);
-            grid.columns[i] = track.0;
-            grid.track_min[i] = track.1;
-            grid.count += 1;
-        }
+        let i = usize::from(grid.count);
+        grid.columns[i] = track.0;
+        grid.track_min[i] = track.1;
+        grid.count += 1;
     }
     (grid.count > 0).then_some(grid)
 }

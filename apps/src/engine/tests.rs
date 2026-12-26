@@ -101,6 +101,127 @@ fn deep_positioned_subtrees_keep_scalar_traversal_and_restore_resolved_sizes() {
 }
 
 #[test]
+fn repeated_grid_patterns_distribute_tracks_and_preserve_rows_and_hits() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/grid-repeated-pattern.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        for (name, x, y, w, h) in [
+            ("a", 0, 0, 20, 10),
+            ("b", 30, 0, 35, 10),
+            ("c", 75, 0, 20, 10),
+            ("d", 105, 0, 35, 10),
+            ("e", 0, 15, 20, 15),
+            ("f", 30, 15, 35, 15),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect { x, y, w, h },
+                "{name}"
+            );
+            assert_eq!(e.hit(x + 1, y + 1), e.find_id(name));
+        }
+        assert_eq!(e.height, 30);
+        e.layout(140, Metrics { advance, height }).unwrap();
+        for (name, x, y, w, h) in [
+            ("a", 0, 0, 20, 10),
+            ("b", 30, 0, 110, 10),
+            ("c", 0, 15, 20, 10),
+            ("d", 30, 15, 110, 10),
+            ("e", 0, 30, 20, 15),
+            ("f", 30, 30, 110, 15),
+        ] {
+            let id = e.find_id(name).unwrap();
+            assert_eq!(
+                e.nodes[id as usize].bounds,
+                BoxRect { x, y, w, h },
+                "mobile {name}"
+            );
+            assert_eq!(e.hit(x + 1, y + 1), Some(id));
+        }
+        assert_eq!(e.height, 45);
+        let grid = e.find_id("grid").unwrap();
+        e.set_style(
+            grid,
+            "grid-template-columns",
+            "10px repeat(2,minmax(20px,1fr) 10px) 20px!important",
+        )
+        .unwrap();
+        e.set_style(grid, "width", "200px").unwrap();
+        e.set_style(grid, "column-gap", "0").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        for (name, x, w) in [
+            ("a", 0, 10),
+            ("b", 10, 75),
+            ("c", 85, 10),
+            ("d", 95, 75),
+            ("e", 170, 10),
+            ("f", 180, 20),
+        ] {
+            assert_eq!(
+                (
+                    e.nodes[e.find_id(name).unwrap() as usize].bounds.x,
+                    e.nodes[e.find_id(name).unwrap() as usize].bounds.w
+                ),
+                (x, w),
+                "surrounding tracks {name}"
+            );
+        }
+        assert_eq!(e.height, 15);
+        e.set_style(grid, "width", "80px").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        for (name, x, w) in [
+            ("a", 0, 10),
+            ("b", 10, 20),
+            ("c", 30, 10),
+            ("d", 40, 20),
+            ("e", 60, 10),
+            ("f", 70, 20),
+        ] {
+            assert_eq!(
+                (
+                    e.nodes[e.find_id(name).unwrap() as usize].bounds.x,
+                    e.nodes[e.find_id(name).unwrap() as usize].bounds.w
+                ),
+                (x, w),
+                "minimum overflow {name}"
+            );
+        }
+        assert_eq!(e.nodes[grid as usize].bounds.w, 80);
+        e.set_style(
+            grid,
+            "grid-template-columns",
+            "repeat(4,10px 20px)!important",
+        )
+        .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[grid as usize].style.grid.count, 8);
+        assert_eq!(e.nodes[e.find_id("f").unwrap() as usize].bounds.x, 70);
+        for columns in [
+            "repeat(3,20px 1fr 10px)",
+            "repeat(2,repeat(2,20px))",
+            "repeat(2,)",
+            "repeat(0,20px 1fr)",
+        ] {
+            let page = std::format!(
+                "<div style='display:grid;grid-template-columns:{columns}'><p>Retained</p></div>"
+            );
+            e.parse(page.as_bytes(), false, entity).unwrap();
+            assert_eq!(
+                e.layout(200, Metrics { advance, height }),
+                Err(Error::GridSizing),
+                "{columns}"
+            );
+            assert!(e.css_ignored > 0);
+        }
+    });
+}
+
+#[test]
 fn reversed_flex_keeps_physical_margins_logical_alignment_and_absolute_static_positions() {
     with_engine(|e, _| {
         e.parse(
@@ -1449,6 +1570,7 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
         include_bytes!("../../../tools/fixtures/translated-layout.html").as_slice(),
         include_bytes!("../../../tools/fixtures/reversed-flex.html").as_slice(),
         include_bytes!("../../../tools/fixtures/nowrap-grid-ctas.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/grid-repeated-pattern.html").as_slice(),
     ] {
         let mut expected = None;
         for enabled in [false, true] {
@@ -2082,7 +2204,7 @@ fn auto_repeat_capacity_alignment_cascade_and_invalid_track_forms_are_explicit()
             "repeat(9,1fr)",
             "repeat(auto-fill,minmax(10px,1fr))",
             "minmax(10px,min-content)",
-            "repeat(2,1fr 1fr)",
+            "repeat(2,repeat(2,1fr))",
         ] {
             let html=std::format!("<div style='display:grid;width:200px;grid-template-columns:{track}'><div>x</div></div>");
             e.parse(html.as_bytes(), false, entity).unwrap();

@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 0 }
+#grid { display: grid; width: 140px; grid-template-columns: repeat(2,20px minmax(0px,1fr)); column-gap: 10px; row-gap: 5px }
+a { display: block; height: 10px; background: red }
+#e, #f { height: 15px }
+@media (max-width: 180px) { #grid { grid-template-columns: repeat(1,20px minmax(0px,1fr)) } }
+</style>
+<div id="grid"><a id="a" href="a"></a><a id="b" href="b"></a><a id="c" href="c"></a><a id="d" href="d"></a><a id="e" href="e"></a><a id="f" href="f"></a></div>

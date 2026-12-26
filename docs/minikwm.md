@@ -1221,8 +1221,8 @@ element, not a descendant's overriding scope. Percentages, font-relative padding
 multiplication/division, cycles and negative padding remain diagnosed.
 
 Grid supports row-major auto-placement in up to eight px, positive decimal-fr
-or min-content columns, single-track fixed `repeat`, and `minmax` with a pixel
-minimum and pixel/fr maximum. Single-track auto-fill/fit repetition uses the
+or min-content columns, fixed `repeat` of one or more tracks, and `minmax` with a
+pixel minimum and pixel/fr maximum. Single-track auto-fill/fit repetition uses the
 actual available width and fixed track minima; auto-fit collapses unused tracks.
 The eight-track bound applies to the remaining tracks, not empty collapsed ones.
 It supports row/column gaps, implicit auto-height rows, `justify-items`,
@@ -1232,8 +1232,9 @@ then lays out actual children and interactive bounds; no paint-only repositionin
 Min/max-content measurement also handles indefinite fractional tracks, including
 Grid inside a Flex automatic-minimum pass. Shared unsupported Flex direction/wrap
 metadata does not reject an element whose final display is Grid.
-Placement beyond the first-cell layers described below, spans, multi-track repeat patterns, unsupported intrinsic
-tracks/minmax forms, explicit rows, explicit auto-flow and excess tracks return
+Placement beyond the first-cell layers described below, spans, multi-track
+auto-repeat patterns, nested repeat, unsupported intrinsic tracks/minmax forms,
+explicit rows, explicit auto-flow and excess tracks return
 `unsupported grid sizing or placement`. These errors cannot silently become
 auto-placement. Grid and Flex share the unchanged layout/measurement budgets.
 Natural row measurements retain item bounds instead of repeating subtree passes.
@@ -1241,6 +1242,16 @@ Auto-height stretch-column Flex uses a direct pass only when bases clamp to
 automatic content minima; definite heights, other alignments and zero explicit
 minima retain the general algorithm. Grid adds only eight-track scratch arrays,
 not per-node/per-depth item arenas.
+Fixed repeat counts are `1..8`, and the fully expanded list still fits the existing
+eight-track arrays. Balanced tokenization retains whitespace inside `minmax`;
+empty patterns, zero counts, nested repeat and excess tracks remain explicit
+errors. `tools/fixtures/grid-repeated-pattern.html` independently checks repeated
+px/fractional pairs, implicit rows, hits and responsive media changes. Browser
+geometry matches all six items at both desktop and 140px viewport widths.
+Mutation also checks surrounding explicit tracks, positive `minmax` floors,
+minimum overflow and the exact eight-track boundary, with cache-on/off parity.
+The retained Apple and EngineerGame sources use only single-track repeat, so this
+general prerequisite adds no claimed new visual correction on those pages.
 Selector backtracking has a 512-step per-match bound with an explicit resource
 error; structural `:has` traversal uses the same numeric bound.
 
