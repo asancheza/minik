@@ -170,7 +170,48 @@ impl Engine<'_> {
             self.append(stack[depth - 1], id)?;
             let mut stylesheet_rel = false;
             let mut stylesheet_allowed = true;
+            let is_script = name.eq_ignore_ascii_case(b"script");
+            let mut script_type = None;
+            let mut script_language = None;
+            let mut script_src = false;
             attributes(&raw[name_end..], |key, value| {
+                if is_script {
+                    if key.eq_ignore_ascii_case(b"type") {
+                        if script_type.is_none() {
+                            let decoded = self.decode(value, entity)?;
+                            script_type =
+                                Some(js::ScriptKind::from_type(self.text(decoded).as_bytes()));
+                        }
+                        return Ok(());
+                    }
+                    if key.eq_ignore_ascii_case(b"language") {
+                        if script_language.is_none() {
+                            let decoded = self.decode(value, entity)?;
+                            script_language =
+                                Some(js::ScriptKind::from_language(self.text(decoded).as_bytes()));
+                        }
+                        return Ok(());
+                    }
+                    if key.eq_ignore_ascii_case(b"async") {
+                        self.nodes[id as usize].script.asynchronous = true;
+                        return Ok(());
+                    }
+                    if key.eq_ignore_ascii_case(b"defer") {
+                        self.nodes[id as usize].script.deferred = true;
+                        return Ok(());
+                    }
+                    if key.eq_ignore_ascii_case(b"href") {
+                        return Ok(());
+                    }
+                    if key.eq_ignore_ascii_case(b"src") {
+                        if !script_src {
+                            self.nodes[id as usize].href = self.decode(value, entity)?;
+                            self.nodes[id as usize].script.external = true;
+                            script_src = true;
+                        }
+                        return Ok(());
+                    }
+                }
                 if key.eq_ignore_ascii_case(b"rel") {
                     stylesheet_rel = value
                         .split(u8::is_ascii_whitespace)
@@ -245,10 +286,15 @@ impl Engine<'_> {
                 }
                 Ok(())
             })?;
+            self.nodes[id as usize].script.kind = script_type
+                .or(script_language)
+                .unwrap_or(js::ScriptKind::Classic);
             self.nodes[id as usize].stylesheet =
                 (stylesheet_rel || name.eq_ignore_ascii_case(b"style")) && stylesheet_allowed;
             if name.eq_ignore_ascii_case(b"link")
-                || (name.eq_ignore_ascii_case(b"script") && self.nodes[id as usize].href.len > 0)
+                || (is_script
+                    && self.nodes[id as usize].script.external
+                    && self.nodes[id as usize].script.kind != js::ScriptKind::Data)
             {
                 self.external_omitted += 1;
             }
@@ -258,7 +304,11 @@ impl Engine<'_> {
                     .windows(name.len() + 2)
                     .position(|s| s.starts_with(b"</") && s[2..].eq_ignore_ascii_case(name))
                     .ok_or(Error::Html)?;
-                let source = self.store(&rest[..end])?;
+                let source = if is_script {
+                    self.store_script(&rest[..end])?
+                } else {
+                    self.store(&rest[..end])?
+                };
                 self.nodes[id as usize].text = source;
                 if name.eq_ignore_ascii_case(b"style") && register_styles && stylesheet_allowed {
                     self.stylesheet(source)?;

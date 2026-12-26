@@ -37,6 +37,29 @@ const DESKTOP_STRINGS: usize = 1024 * 1024;
 const DESKTOP_LINKS: usize = 512;
 const BASIC_BODY: usize = 96 * 1024;
 
+#[derive(Clone, Copy)]
+enum ScriptLoadError {
+    Http(os::http::Error),
+    Source(engine::Error),
+    Mime,
+    Requests,
+    Module,
+    Async,
+    EmptySource,
+}
+impl core::fmt::Display for ScriptLoadError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Http(error) => write!(f, "{}", error),
+            Self::Source(error) => write!(f, "{}", error),
+            Self::Mime => f.write_str("script MIME must be JavaScript"),
+            Self::Requests => f.write_str("script request limit 8"),
+            Self::Module => f.write_str("module execution is unsupported"),
+            Self::Async => f.write_str("async script scheduling is unsupported"),
+            Self::EmptySource => f.write_str("empty script src"),
+        }
+    }
+}
 struct Arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize> {
     headers: [u8; os::http::HEADER_LIMIT],
     body: [u8; BODY],
@@ -166,6 +189,7 @@ pub struct Browser {
     stylesheet_mime_error: bool,
     stylesheet_request_limit: bool,
     stylesheet_requests: usize,
+    script_load_error: Option<ScriptLoadError>,
     frame_limit: u64,
 }
 impl Browser {
@@ -231,6 +255,7 @@ impl Browser {
             stylesheet_mime_error: false,
             stylesheet_request_limit: false,
             stylesheet_requests: if DOM > engine::NODES { 16 } else { 8 },
+            script_load_error: None,
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
         };
         b.status
@@ -311,6 +336,8 @@ impl Browser {
         }
         if let Some(e) = self.engine.script_error {
             write!(self.status, "JS ERROR: {}; ", e).expect("bounded status");
+        } else if let Some(e) = self.script_load_error {
+            write!(self.status, "JS LOAD ERROR: {}; ", e).expect("bounded status");
         }
         write!(
             self.status,
@@ -395,6 +422,7 @@ impl Browser {
             }
         }
         self.vm.reset();
+        self.script_load_error = None;
         self.links = 0;
         self.selected = 0;
         self.scroll = 0;
@@ -428,23 +456,113 @@ impl Browser {
             os::eprintln!("browser: {}", e);
             return Ok(());
         }
-        let original = self.engine.count;
-        for i in 1..original {
-            let n = self.engine.nodes[i];
-            if self.engine.text(n.tag) == "script" && n.href.len == 0 {
-                if let Err(e) = self.vm.run(&mut self.engine, n.text) {
-                    self.engine.script_error = Some(e);
-                    os::eprintln!("browser: JS {}", e);
-                    break;
-                }
-            }
-        }
+        self.load_scripts();
         let base = os::http::Url::parse(self.current.text())?;
         self.relayout();
         self.compatibility();
         self.rebuild_links(&base);
         self.memory_snapshot();
         Ok(())
+    }
+    fn load_scripts(&mut self) {
+        let original = self.engine.count;
+        let mut requests = 0;
+        // The existing host parses DOM before script execution. Only external
+        // deferred classics move after the ordinary document-order scripts.
+        for deferred in [false, true] {
+            for index in 1..original {
+                let node = self.engine.nodes[index];
+                if self.engine.text(node.tag) != "script"
+                    || node.script.kind == engine::js::ScriptKind::Data
+                    || node.script.deferred_classic() != deferred
+                {
+                    continue;
+                }
+                let source = (|| -> Result<engine::Span, ScriptLoadError> {
+                    if node.script.kind == engine::js::ScriptKind::Module {
+                        return Err(ScriptLoadError::Module);
+                    }
+                    if node.script.external && node.script.asynchronous {
+                        return Err(ScriptLoadError::Async);
+                    }
+                    if !node.script.external {
+                        return Ok(node.text);
+                    }
+                    if node.href.len == 0 {
+                        return Err(ScriptLoadError::EmptySource);
+                    }
+                    requests += 1;
+                    if requests > 8 {
+                        return Err(ScriptLoadError::Requests);
+                    }
+                    let base =
+                        os::http::Url::parse(self.current.text()).map_err(ScriptLoadError::Http)?;
+                    let target = base
+                        .resolve(self.engine.text(node.href))
+                        .map_err(ScriptLoadError::Http)?;
+                    let mut address = Buffer::<URL>::default();
+                    write!(address, "{}", target)
+                        .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+                    if self.current.text().starts_with("https:")
+                        && !address.text().starts_with("https:")
+                    {
+                        return Err(ScriptLoadError::Http(os::http::Error::Downgrade));
+                    }
+                    let response = self
+                        .client
+                        .get(address.text())
+                        .map_err(ScriptLoadError::Http)?;
+                    if !(200..300).contains(&response.status) {
+                        return Err(ScriptLoadError::Http(os::http::Error::Status(
+                            response.status,
+                        )));
+                    }
+                    let javascript =
+                        response
+                            .headers()
+                            .split(|&byte| byte == b'\n')
+                            .any(|header| {
+                                header
+                                    .iter()
+                                    .position(|&byte| byte == b':')
+                                    .is_some_and(|colon| {
+                                        header[..colon].eq_ignore_ascii_case(b"content-type")
+                                            && engine::js::javascript_mime(
+                                                header[colon + 1..]
+                                                    .split(|&byte| byte == b';')
+                                                    .next()
+                                                    .unwrap_or_default()
+                                                    .trim_ascii(),
+                                            )
+                                    })
+                            });
+                    if !javascript {
+                        return Err(ScriptLoadError::Mime);
+                    }
+                    self.engine
+                        .store_script(response.body())
+                        .map_err(ScriptLoadError::Source)
+                })();
+                match source {
+                    Ok(source) => {
+                        if node.script.external {
+                            self.engine.external_omitted =
+                                self.engine.external_omitted.saturating_sub(1);
+                        }
+                        if let Err(error) =
+                            self.vm.run_script(&mut self.engine, node.script, source)
+                        {
+                            self.engine.script_error.get_or_insert(error);
+                            os::eprintln!("browser: JS node {}: {}", index, error);
+                        }
+                    }
+                    Err(error) => {
+                        self.script_load_error.get_or_insert(error);
+                        os::eprintln!("browser: JS load node {}: {}", index, error);
+                    }
+                }
+            }
+        }
     }
     fn load_stylesheets(&mut self) {
         self.engine.rule_count = 0;

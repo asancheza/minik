@@ -492,6 +492,176 @@ fn script(e: &mut Engine<'_>, v: &mut js::Vm<'_>, s: &[u8]) -> Result<(), js::Er
     v.run(e, source)
 }
 #[test]
+fn script_metadata_keeps_data_modules_and_external_presence_distinct() {
+    with_engine(|e, _| {
+        e.parse_markup(
+            br#"<script></script>
+<script type="">empty</script>
+<script type="TEXT/JAVASCRIPT">classic</script>
+<script type="application/json" src="/data.json">json</script>
+<script type="application/ld+json">linked</script>
+<script type=" MoDuLe " src="/main.js" defer>module</script>
+<script src="" async="false" defer="false">external</script>
+<script src="/first.js" src="/second.js" type="application/json" type="text/javascript">first</script>
+<script language="JavaScript1.5">legacy</script>
+<script language="python" type="">override</script>
+<script type="text/javascript; charset=utf-8">not-mime-essence</script>
+<script href="/not-src.js" defer async>inline</script>"#,
+            false,
+            entity,
+        )
+        .unwrap();
+        let nodes: Vec<_> = e.nodes[..e.count]
+            .iter()
+            .filter(|n| e.text(n.tag) == "script")
+            .collect();
+        assert_eq!(nodes.len(), 12);
+        assert_eq!(
+            nodes.iter().map(|n| n.script.kind).collect::<Vec<_>>(),
+            vec![
+                js::ScriptKind::Classic,
+                js::ScriptKind::Classic,
+                js::ScriptKind::Classic,
+                js::ScriptKind::Data,
+                js::ScriptKind::Data,
+                js::ScriptKind::Module,
+                js::ScriptKind::Classic,
+                js::ScriptKind::Data,
+                js::ScriptKind::Classic,
+                js::ScriptKind::Classic,
+                js::ScriptKind::Data,
+                js::ScriptKind::Classic,
+            ]
+        );
+        assert!(nodes[6].script.external);
+        assert_eq!(nodes[6].href.len, 0);
+        assert!(nodes[6].script.asynchronous && nodes[6].script.deferred);
+        assert!(!nodes[6].script.deferred_classic());
+        assert_eq!(e.text(nodes[7].href), "/first.js");
+        assert!(!nodes[11].script.external);
+        assert!(!nodes[11].script.deferred_classic());
+        assert_eq!(e.external_omitted, 2);
+    });
+}
+
+#[test]
+fn typed_script_execution_rejects_modules_async_and_preserves_data_before_effects() {
+    with_engine(|e, v| {
+        e.parse_markup(
+            br#"<p id="out">original</p>
+<script type="application/json">{invalid JSON and JavaScript}</script>
+<script type="module">document.getElementById('out').textContent='bad';</script>
+<script src="/async.js" async>document.getElementById('out').textContent='bad';</script>"#,
+            false,
+            entity,
+        )
+        .unwrap();
+        let scripts: Vec<_> = e.nodes[..e.count]
+            .iter()
+            .copied()
+            .filter(|n| e.text(n.tag) == "script")
+            .collect();
+        assert_eq!(v.run_script(e, scripts[0].script, scripts[0].text), Ok(()));
+        for node in &scripts[1..] {
+            assert_eq!(
+                v.run_script(e, node.script, node.text),
+                Err(js::Error::Unsupported)
+            );
+        }
+        assert_eq!(
+            e.text(e.nodes[e.nodes[e.find_id("out").unwrap() as usize].first as usize].text),
+            "original"
+        );
+        script(e, v, b"let preserved=7;").unwrap();
+        assert_eq!(
+            script(e, v, b"preserved=0;import thing from './thing.js';"),
+            Err(js::Error::Unsupported)
+        );
+        script(e, v, b"if(preserved!==7){missing();}").unwrap();
+    });
+}
+
+#[test]
+fn classic_script_order_retains_external_callback_roots_and_resets_navigation() {
+    with_engine(|e, v| {
+        e.parse_markup(
+            br#"<button id="go">go</button>
+<script src="/deferred.js" defer></script>
+<script>let order='inline';</script>
+<script src="/ordinary.js"></script>
+<script defer>order+=' inline-defer';</script>
+<script src="/second.js" defer></script>"#,
+            false,
+            entity,
+        )
+        .unwrap();
+        let scripts: Vec<_> = e.nodes[..e.count]
+            .iter()
+            .copied()
+            .filter(|n| e.text(n.tag) == "script")
+            .collect();
+        for deferred in [false, true] {
+            for node in &scripts {
+                if node.script.deferred_classic() != deferred {
+                    continue;
+                }
+                let source = if node.script.external {
+                    let bytes: &[u8] = match e.text(node.href) {
+                        "/ordinary.js" => b"order+=' ordinary';document.getElementById('go').addEventListener('click',function(){order+=' click';});",
+                        "/deferred.js" => b"order+=' deferred';",
+                        "/second.js" => b"order+=' second';",
+                        _ => unreachable!(),
+                    };
+                    e.store_script(bytes).unwrap()
+                } else {
+                    node.text
+                };
+                v.run_script(e, node.script, source).unwrap();
+            }
+        }
+        script(
+            e,
+            v,
+            b"if(order!=='inline ordinary inline-defer deferred second'){missing();}",
+        )
+        .unwrap();
+        let go = e.find_id("go").unwrap();
+        v.callback(e, NONE - 1, go).unwrap();
+        script(
+            e,
+            v,
+            b"if(order!=='inline ordinary inline-defer deferred second click'){missing();}",
+        )
+        .unwrap();
+        v.reset();
+        e.parse_markup(b"<button id='go'>new page</button>", false, entity)
+            .unwrap();
+        v.callback(e, NONE - 1, e.find_id("go").unwrap()).unwrap();
+        assert_eq!(script(e, v, b"order;"), Err(js::Error::Reference));
+    });
+}
+
+#[test]
+fn script_storage_is_byte_exact_and_capacity_failure_is_atomic() {
+    with_engine(|e, _| {
+        let source = b"let value='raw\x01';\n";
+        let span = e.store_script(source).unwrap();
+        assert_eq!(e.text(span).as_bytes(), source);
+        let used = e.used;
+        assert_eq!(e.store_script(b"\xff"), Err(Error::Encoding));
+        assert_eq!(e.used, used);
+        assert_eq!(e.store_script(&vec![b'a'; STRINGS]), Err(Error::Strings));
+        assert_eq!(e.used, used);
+        e.parse_markup(b"<script>let value='raw\x01';\n</script>", false, entity)
+            .unwrap();
+        let node = e.nodes[..e.count]
+            .iter()
+            .find(|n| e.text(n.tag) == "script")
+            .unwrap();
+        assert_eq!(e.text(node.text).as_bytes(), source);
+    });
+}
+#[test]
 fn nested_dom_cascade_individual_specificity_and_geometry() {
     with_engine(|e, _| {
         e.parse(br##"<style>div{background:#eee;padding:4px;color:blue}.card p{color:red;margin:3px}#title{color:#123456}p{padding:2px} #title{font-size:21px}</style><div class="card"><p id="title" style="color:green">Hello &amp; nested <span>world</span></p><p>Second</p></div>"##,false,entity).unwrap();

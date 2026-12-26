@@ -30,6 +30,40 @@ PAGES = {
                b"<script>function recurse(){return recurse();}recurse();</script>"),
     "/malformed": (b"<p id='out' style='margin:0'>Syntax preserved</p>"
                    b"<script>document.getElementById('out').textContent='bad';let object={broken:};</script>"),
+    "/scripts": (b"<p id='out' style='margin:0'>Waiting</p><button id='go'>Change</button>"
+                 b"<script src='/deferred.js' defer></script>"
+                 b"<script>let order='I';</script>"
+                 b"<script src='/ordinary.js'></script>"
+                 b"<script>order+='J';</script>"
+                 b"<script src='/callback.js' defer></script>"),
+    "/ordinary.js": b"order+='O';",
+    "/deferred.js": b"order+='D';",
+    "/callback.js": (b"order+='K';document.getElementById('out').textContent='Scripts '+order;"
+                     b"document.getElementById('go').addEventListener('click',function(){"
+                     b"document.getElementById('out').textContent='External click';});"),
+    "/typed": (b"<p id='out' style='margin:0'>Types safe</p>"
+               b"<script type='application/json' src='/not-requested.json'>{invalid}</script>"
+               b"<script type='application/ld+json'>{invalid}</script>"
+               b"<script type='module' src='/not-requested-module.js'></script>"
+               b"<script async src='/not-requested-async.js'></script>"
+               b"<script>document.getElementById('out').textContent='Types safe';</script>"),
+    "/mime": (b"<p id='out' style='margin:0'>MIME preserved</p><script src='/wrong.js'></script>"),
+    "/wrong.js": b"document.getElementById('out').textContent='bad';",
+    "/status": (b"<p id='out' style='margin:0'>HTTP preserved</p><script src='/404.js'></script>"),
+    "/404.js": b"document.getElementById('out').textContent='bad';",
+    "/utf8": (b"<p id='out' style='margin:0'>UTF8 preserved</p><script src='/utf8.js'></script>"),
+    "/utf8.js": b"document.getElementById('out').textContent='bad';\xff",
+    "/external-syntax": (b"<p id='out' style='margin:0'>Syntax preserved</p>"
+                         b"<script src='/malformed.js'></script>"),
+    "/malformed.js": b"document.getElementById('out').textContent='bad';import value from './dep.js';",
+    "/reset": b"<p id='out' style='margin:0'>Reset safe</p><button id='go'>No callback</button>",
+    "/capacity": (b"<p id='out' style='margin:0'>Capacity safe</p><script src='/capacity.js'></script>"),
+    "/capacity.js": b" " * (96 * 1024),
+    "/requests": (b"<p id='out' style='margin:0'>Requests safe</p>"
+                  + b"<script src='/empty.js'></script>" * 9),
+    "/empty.js": b"",
+    "/missing-src": (b"<p id='out' style='margin:0'>Source safe</p>"
+                     b"<script src=''>document.getElementById('out').textContent='bad';</script>"),
 }
 
 
@@ -45,7 +79,11 @@ class Handler(socketserver.BaseRequestHandler):
         assert method == b"GET"
         target = target.decode()
         self.server.requests.append(target)
-        self.request.sendall(response(PAGES[target], extra=b"Content-Type: text/html\r\n"))
+        mime = b"application/javascript; charset=utf-8" if target.endswith(".js") else b"text/html"
+        if target == "/wrong.js":
+            mime = b"application/json"
+        self.request.sendall(response(PAGES[target], code=b"404 Not Found" if target == "/404.js" else b"200 OK",
+                                      extra=b"Content-Type: " + mime + b"\r\n"))
 
 
 def words(image, value):
@@ -112,6 +150,30 @@ def main():
         words(screenshot(monitor, root / "02-array-click.ppm"), "Clicked 3")
         page("/depth", "JS ERROR: recursion budget exceeded", "Depth preserved", "03-depth32")
         page("/malformed", "JS ERROR: syntax error", "Syntax preserved", "04-no-prefix-effects")
+        page("/scripts", "status=PAGE LOADED", "Scripts IOJDK", "05-script-order")
+        assert server.requests[-4:] == ["/scripts", "/ordinary.js", "/deferred.js", "/callback.js"]
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("status=PAGE LOADED", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "06-external-click.ppm"), "External click")
+        page("/reset", "status=PAGE LOADED", "Reset safe", "07-reset")
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("status=PAGE LOADED", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "08-no-stale-callback.ppm"), "Reset safe")
+        page("/typed", "JS LOAD ERROR: module execution is unsupported", "Types safe", "09-types")
+        assert all("not-requested" not in path for path in server.requests)
+        page("/mime", "JS LOAD ERROR: script MIME must be JavaScript", "MIME preserved", "10-mime")
+        page("/status", "JS LOAD ERROR: HTTP status rejected (404)", "HTTP preserved", "11-status")
+        page("/utf8", "JS LOAD ERROR: invalid UTF-8", "UTF8 preserved", "12-utf8")
+        page("/external-syntax", "JS ERROR: unsupported syntax/API", "Syntax preserved", "13-external-syntax")
+        assert "/dep.js" not in server.requests
+        page("/capacity", "JS LOAD ERROR: page string budget exceeded", "Capacity safe", "14-capacity")
+        page("/requests", "JS LOAD ERROR: script request limit 8", "Requests safe", "15-requests")
+        assert server.requests.count("/empty.js") == 8
+        page("/missing-src", "JS LOAD ERROR: empty script src", "Source safe", "16-empty-src")
         drain(guest)
         key(monitor, "f10")
         guest.until("minikwm: stopped", timeout=90)
@@ -125,6 +187,13 @@ def main():
                       checks=["object/array/decimal pixels", "PS/2 array mutation callback pixels",
                               "32-depth recursion error preserves native page",
                               "malformed object syntax executes no prefix", "exact process page reclamation"])
+        result["checks"] += ["external classic/defer source order and shared bindings",
+                             "external-source callback pixels survive later fetches",
+                             "navigation removes prior callback roots",
+                             "JSON/LD+JSON are not evaluated or requested",
+                             "module/async reject before network/effects",
+                             "external MIME/status/UTF-8/syntax/capacity errors preserve DOM",
+                             "eight-request cap and empty src does not evaluate inline"]
         (root / "evidence.json").write_text(json.dumps(result, indent=2) + "\n")
         guest.halt()
         print(f"PASS native JS {args.cpus}CPU: {root}", flush=True)

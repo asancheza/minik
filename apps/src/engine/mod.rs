@@ -122,6 +122,7 @@ pub struct Node {
     pub controls: bool,
     pub muted: bool,
     pub stylesheet: bool,
+    pub script: js::Script,
     pub parent: u16,
     pub first: u16,
     pub next: u16,
@@ -141,6 +142,7 @@ impl Node {
         controls: false,
         muted: false,
         stylesheet: false,
+        script: js::Script::EMPTY,
         parent: NONE,
         first: NONE,
         next: NONE,
@@ -281,6 +283,20 @@ impl<'a> Engine<'a> {
             ..s
         };
         Ok(s)
+    }
+    /// Executable source must not use the display text's control-character replacement.
+    pub fn store_script(&mut self, bytes: &[u8]) -> Result<Span, Error> {
+        core::str::from_utf8(bytes).map_err(|_| Error::Encoding)?;
+        if bytes.len() > self.strings.len() - self.used {
+            return Err(Error::Strings);
+        }
+        let source = Span {
+            start: self.used as u32,
+            len: bytes.len() as u32,
+        };
+        self.strings[self.used..self.used + bytes.len()].copy_from_slice(bytes);
+        self.used += bytes.len();
+        Ok(source)
     }
     pub fn element(&mut self, tag: Span) -> Result<u16, Error> {
         if self.count == self.nodes.len() {

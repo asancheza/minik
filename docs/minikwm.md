@@ -1131,9 +1131,43 @@ Safari/Chromium compatibility. The host loads at most eight HTTP(S)
 final redirected page URL. Each response requires 2xx and `text/css`; redirects,
 TLS verification and HTTPS-to-HTTP rejection reuse the existing client.
 Disabled/alternate sheets and unsupported media conditions are not applied;
-empty, `all` and `screen` link/style media are supported. External scripts, CSS imports,
+empty, `all` and `screen` link/style media are supported. CSS imports,
 web fonts and unsupported external resources remain `EXTERNAL NOT LOADED`.
 TLS/network privileges are never exposed to page scripts.
+
+Script elements retain executable type, `src` presence, `async`, and `defer`.
+Absent/empty types and JavaScript MIME types select classic execution; JSON,
+LD+JSON, import maps and other data blocks are retained but never fetched or
+evaluated. Duplicate script attributes use their first value. Explicit empty
+`src` is an error, not permission to execute the inline body.
+
+The host fetches at most eight external classic scripts per navigation using the
+existing HTTP(S) response buffer, final page URL resolution, status/redirect/TLS
+checks and HTTPS-to-HTTP rejection. Responses require a JavaScript MIME essence
+and valid UTF-8; bytes are copied unchanged into the existing bounded string
+arena so AST spans and callbacks survive later fetches. Ordinary classics execute
+in document order, then external deferred classics in document order; inline
+`defer`/`async` have no scheduling effect. This remains a DOM-first synchronous
+host, not parser-blocking browser semantics. Each script is parsed before effects.
+Errors are logged with the script node and reported as `JS ERROR` or
+`JS LOAD ERROR`; independent subsequent scripts still run.
+
+Module environments/import/export and asynchronous script scheduling are not
+implemented on this branch. Module scripts and external async classics explicitly
+fail before fetch or effects; they are never run as classic JavaScript.
+Consequently these prerequisites do not execute Apple's actual module bundles.
+Navigation resets all retained script bindings/callbacks without changing the
+32-depth, 64 KiB stack or default 512-frame quota.
+
+`tools/js-engine-native.py` verifies external/deferred order through framebuffer
+text, a real PS/2 callback from external source after later fetches, navigation
+callback retirement, data/module/async request exclusion, and MIME/status/UTF-8/
+syntax/string/request-capacity errors without prefix effects. Private native
+128 MiB guests passed sequentially with 2 and 4 CPUs, each peaking at 474 owned
+frames. Free-page counts before/after F10 exit were exactly 28361/28361 and
+28345/28345 respectively. The existing 32-depth recursion test passed on both;
+`eval_inner` still has 152 bytes of local allocation plus 48 saved-register
+bytes, not a large recursive scratch frame.
 
 External CSS is scanned from the existing bounded response buffer, copying only
 admitted selectors/declarations into the existing shared arena. It is not a new

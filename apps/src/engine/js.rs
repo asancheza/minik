@@ -11,6 +11,96 @@ pub const LISTENERS: usize = 32;
 pub const EVENTS: usize = 32;
 const OPS: usize = 20000;
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScriptKind {
+    Classic,
+    Module,
+    Data,
+}
+impl ScriptKind {
+    pub fn from_type(value: &[u8]) -> Self {
+        let value = value.trim_ascii();
+        if value.eq_ignore_ascii_case(b"module") {
+            Self::Module
+        } else if value.is_empty() || javascript_mime(value) {
+            Self::Classic
+        } else {
+            Self::Data
+        }
+    }
+    pub fn from_language(value: &[u8]) -> Self {
+        if value.is_empty()
+            || [
+                b"javascript".as_slice(),
+                b"javascript1.0",
+                b"javascript1.1",
+                b"javascript1.2",
+                b"javascript1.3",
+                b"javascript1.4",
+                b"javascript1.5",
+                b"jscript",
+                b"livescript",
+                b"ecmascript",
+                b"x-ecmascript",
+                b"x-javascript",
+            ]
+            .iter()
+            .any(|mime| value.eq_ignore_ascii_case(mime))
+        {
+            Self::Classic
+        } else {
+            Self::Data
+        }
+    }
+}
+pub fn javascript_mime(value: &[u8]) -> bool {
+    [
+        b"application/ecmascript".as_slice(),
+        b"application/javascript",
+        b"application/x-ecmascript",
+        b"application/x-javascript",
+        b"text/ecmascript",
+        b"text/javascript",
+        b"text/javascript1.0",
+        b"text/javascript1.1",
+        b"text/javascript1.2",
+        b"text/javascript1.3",
+        b"text/javascript1.4",
+        b"text/javascript1.5",
+        b"text/jscript",
+        b"text/livescript",
+        b"text/x-ecmascript",
+        b"text/x-javascript",
+    ]
+    .iter()
+    .any(|mime| value.eq_ignore_ascii_case(mime))
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Script {
+    pub kind: ScriptKind,
+    pub external: bool,
+    pub asynchronous: bool,
+    pub deferred: bool,
+}
+impl Script {
+    pub const EMPTY: Self = Self {
+        kind: ScriptKind::Classic,
+        external: false,
+        asynchronous: false,
+        deferred: false,
+    };
+    pub fn deferred_classic(self) -> bool {
+        self.kind == ScriptKind::Classic && self.external && self.deferred && !self.asynchronous
+    }
+    pub fn supported(self) -> Result<(), Error> {
+        if self.kind == ScriptKind::Module
+            || (self.kind == ScriptKind::Classic && self.external && self.asynchronous)
+        {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Error {
     Syntax,
     Unsupported,
@@ -1301,6 +1391,19 @@ impl<'a> Vm<'a> {
             return Err(Error::Syntax);
         }
         Ok(())
+    }
+    /// Data blocks remain DOM data; module/async semantics cannot use classic evaluation.
+    pub fn run_script(
+        &mut self,
+        e: &mut Engine<'_>,
+        script: Script,
+        source: Span,
+    ) -> Result<(), Error> {
+        script.supported()?;
+        if script.kind == ScriptKind::Data {
+            return Ok(());
+        }
+        self.run(e, source)
     }
     /// Invoke an inline handler only after a native user-input activation.
     pub fn run_user_script(&mut self, e: &mut Engine<'_>, source: Span) -> Result<(), Error> {
