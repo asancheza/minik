@@ -35,7 +35,15 @@ const DESKTOP_DOM: usize = 8192;
 const DESKTOP_RULES: usize = 6144;
 const DESKTOP_STRINGS: usize = 1024 * 1024;
 const DESKTOP_LINKS: usize = 512;
+const DESKTOP_ATTRIBUTES: usize = 8192;
 const BASIC_BODY: usize = 96 * 1024;
+
+// Inactive arena slots are zero-valid; admission writes complete records before
+// advancing their counters. Keep these compile-time checks when fields change.
+const _: engine::Node = unsafe { core::mem::zeroed() };
+const _: engine::Rule = unsafe { core::mem::zeroed() };
+const _: engine::Paint = unsafe { core::mem::zeroed() };
+const _: engine::js::Ast = unsafe { core::mem::zeroed() };
 
 #[derive(Clone, Copy)]
 enum ScriptLoadError {
@@ -77,6 +85,7 @@ struct Arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const 
     history: [u8; HISTORY * URL],
     link_lengths: [usize; DESKTOP_LINKS],
     link_nodes: [u16; DESKTOP_LINKS],
+    attributes: [engine::Attribute; DESKTOP_ATTRIBUTES],
     nodes: [engine::Node; DOM],
 }
 impl<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize>
@@ -95,26 +104,10 @@ impl<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usi
                 );
                 error
             })? as *mut Self;
-        // VM_RESERVE supplies zero-filled demand pages, so byte buffers already
-        // contain valid zeros without eagerly charging their full capacities.
-        // Initialize enum-containing fields in place before creating references.
+        // VM_RESERVE supplies zero-filled demand pages. Zero-valid, count-bounded
+        // record arenas stay lazy; storage whose inactive sentinel is consulted
+        // is initialized before creating references.
         unsafe {
-            initialize(
-                core::ptr::addr_of_mut!((*pointer).nodes),
-                engine::Node::EMPTY,
-            );
-            initialize(
-                core::ptr::addr_of_mut!((*pointer).rules),
-                engine::Rule::EMPTY,
-            );
-            initialize(
-                core::ptr::addr_of_mut!((*pointer).paints),
-                engine::Paint::EMPTY,
-            );
-            initialize(
-                core::ptr::addr_of_mut!((*pointer).ast),
-                engine::js::Ast::EMPTY,
-            );
             initialize(
                 core::ptr::addr_of_mut!((*pointer).bindings),
                 engine::js::Binding::EMPTY,
@@ -215,7 +208,12 @@ impl Browser {
                 &mut arenas.rules,
                 &mut arenas.paints,
                 &mut arenas.strings,
-            ),
+            )
+            .with_attributes(&mut arenas.attributes[..if DOM > engine::NODES {
+                DESKTOP_ATTRIBUTES
+            } else {
+                0
+            }]),
             vm: engine::js::Vm::new(
                 &mut arenas.ast,
                 &mut arenas.bindings,
@@ -302,6 +300,7 @@ impl Browser {
     }
     fn relayout(&mut self) {
         self.page_error = None;
+        self.engine.set_viewport(self.width, self.viewport_height);
         if let Err(e) = self.engine.layout(self.width, metrics()) {
             self.page_error = Some(e);
             self.status.clear();

@@ -4,10 +4,14 @@
 
 The explicit `--desktop-profile` still requests 2048 process-owned pages after
 entry, without changing the kernel quota or 64KiB stacks. Its browser maps
-8192 DOM nodes, 6144 CSS rule slots, 1MiB shared document strings and 512
-interactive-link slots; it permits 16 stylesheet requests. These capacities
+8192 DOM nodes, 6144 CSS rule slots, 1MiB shared document strings, 8192
+attribute slots and 512 interactive-link slots; it permits 16 stylesheet requests. These capacities
 do not imply support for every admitted selector, script or media format.
 Paint commands remain bounded to 2048.
+Inactive DOM/rule/paint/AST slots remain zero-backed demand mappings: compile-time
+zero-validity checks protect their types, and admission writes complete records
+before advancing the corresponding counters. This avoids charging all unused
+profile capacity before the first document.
 
 Normal 512-page launches retain the 512-node, 128-rule, 96KiB-string, 64-link
 and eight-stylesheet budgets. Their buffered HTTP responses are now limited
