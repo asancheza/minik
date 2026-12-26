@@ -1,0 +1,17 @@
+{
+  "source": "Browser canvas, overflow-layout.html, 1280px viewport",
+  "boxes": {
+    "frame": [0, 0, 64, 24],
+    "edge": [48, 18, 20, 20],
+    "after": [0, 24, 1280, 10],
+    "axis": [0, 34, 40, 20],
+    "vertical": [0, 52, 10, 10]
+  },
+  "interactive_hits": [
+    [49, 19, "edge"],
+    [61, 19, null],
+    [49, 21, null],
+    [5, 60, "vertical"]
+  ],
+  "native_difference": "Fixed boxes and clickable targets match exactly. The after box fills the tested native viewport (200px), rather than the browser's 1280px viewport."
+}

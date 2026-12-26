@@ -155,6 +155,9 @@ impl Engine<'_> {
         for cache in self.intrinsic_cache.iter_mut().take(self.count) {
             *cache = IntrinsicCache::EMPTY;
         }
+        for node in self.nodes.iter_mut().take(self.count) {
+            node.bounds_ready = 0;
+        }
         self.viewport_width = width.clamp(16, 16384);
         self.compute();
         if self.selector_exhausted.get() {
@@ -174,7 +177,7 @@ impl Engine<'_> {
         let result = self.layout_node(0, &mut flow, metrics, NONE, 0);
         self.height = (flow.y + flow.line).min(1_000_000);
         for node in self.nodes.iter_mut().take(self.count) {
-            node.bounds_ready = 0;
+            node.bounds_ready &= 3;
         }
         for id in 0..self.count {
             if self.nodes[id].style.position < 2 || self.nodes[id].style.display == 5 {
@@ -204,6 +207,14 @@ impl Engine<'_> {
             ),
             Err(error) => Err(error),
         };
+        let result = result.and_then(|()| {
+            if let Some(id) = self.scrolling_overflow() {
+                self.layout_error_node = id;
+                Err(Error::OverflowSizing)
+            } else {
+                Ok(())
+            }
+        });
         let nodes = &*self.nodes;
         let deep = self.deep_stacking;
         self.paints[..self.paint_count].sort_unstable_by(|a, b| {
@@ -221,7 +232,18 @@ impl Engine<'_> {
         self.height = self.paints[..self.paint_count]
             .iter()
             .filter(|p| !p.fixed)
-            .map(|p| p.rect.y + p.rect.h)
+            .filter_map(|p| {
+                let clip = self.paint_clip(p, 0);
+                let right = clip.map_or(p.rect.x + p.rect.w, |r| {
+                    (p.rect.x + p.rect.w).min(r.x + r.w)
+                });
+                let bottom = clip.map_or(p.rect.y + p.rect.h, |r| {
+                    (p.rect.y + p.rect.h).min(r.y + r.h)
+                });
+                let left = clip.map_or(p.rect.x, |r| p.rect.x.max(r.x));
+                let top = clip.map_or(p.rect.y, |r| p.rect.y.max(r.y));
+                (right > left && bottom > top).then_some(bottom)
+            })
             .max()
             .unwrap_or(0)
             .max(self.height)
@@ -477,6 +499,17 @@ impl Engine<'_> {
         }
         let content_left = x + border + s.padding[3];
         let content_right = (x + outer_width - border - s.padding[1]).max(content_left + 1);
+        if self.measuring == 0 {
+            self.nodes[id as usize].bounds = BoxRect {
+                x,
+                y,
+                w: outer_width,
+                h: s.height
+                    .unwrap_or(0)
+                    .max(border * 2 + s.padding[0] + s.padding[2]),
+            };
+            self.nodes[id as usize].bounds_ready |= 1 | u8::from(s.height.is_some()) << 1;
+        }
         let bg = if let Some(color) = s
             .background
             .filter(|_| self.measuring == 0 && s.visibility == 0)

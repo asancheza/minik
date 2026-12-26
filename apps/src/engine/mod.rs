@@ -48,6 +48,7 @@ pub enum Error {
     PositionSizing,
     LayoutStack,
     IntrinsicCache,
+    OverflowSizing,
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -72,6 +73,7 @@ impl core::fmt::Display for Error {
             Self::PositionSizing => f.write_str("unsupported positioned sizing or stacking"),
             Self::LayoutStack => f.write_str("layout stack budget exceeded"),
             Self::IntrinsicCache => f.write_str("intrinsic measurement cache budget exceeded"),
+            Self::OverflowSizing => f.write_str("unsupported nested scrolling overflow"),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -108,6 +110,7 @@ pub struct Style {
     pub max_height: Option<i32>,
     pub clip: [u16; 4], // zero top disables; px + 4097, u16::MAX means auto
     pub visibility: u8,
+    pub overflow: [u8; 2], // x/y: visible, hidden, clip, auto, scroll
 }
 
 /// Row-major auto-placement in explicit px/fr/min-content columns.
@@ -214,7 +217,7 @@ pub struct Node {
     pub attributes: Span, // indices in the optional attribute arena, not string bytes
     pub image: ImageAttrs,
     pub tree_order: u16,
-    pub bounds_ready: u8, // bit 2: this subtree contains an absolute/fixed box
+    pub bounds_ready: u8, // known width/height; absolute ancestry; viewport-fixed box
     aligned_line: u32,
     paint_stacking: [u32; 4],
 }
@@ -273,6 +276,7 @@ impl Node {
             max_height: None,
             clip: [0; 4],
             visibility: 0,
+            overflow: [0; 2],
         },
         bounds: BoxRect {
             x: 0,

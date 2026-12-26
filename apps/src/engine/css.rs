@@ -1191,7 +1191,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 60],
+        ranks: &mut [u64; 63],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1229,6 +1229,41 @@ impl Engine<'_> {
                     };
                 }
                 match key.trim() {
+                    "overflow" => {
+                        let mut values = value.split_whitespace();
+                        let first = values.next();
+                        let second = values.next().or(first);
+                        let parsed = [first, second].map(|v| match v {
+                            Some("visible") => Some(0),
+                            Some("hidden") => Some(1),
+                            Some("clip") => Some(2),
+                            Some("auto") => Some(3),
+                            Some("scroll") => Some(4),
+                            _ => None,
+                        });
+                        if values.next().is_none() && parsed.iter().all(Option::is_some) {
+                            for (axis, v) in parsed.into_iter().enumerate() {
+                                set!(61 + axis, style.overflow[axis], v);
+                            }
+                        } else {
+                            recognized = false;
+                        }
+                    }
+                    "overflow-x" | "overflow-y" => {
+                        let axis = usize::from(key.trim() == "overflow-y");
+                        set!(
+                            61 + axis,
+                            style.overflow[axis],
+                            match value {
+                                "visible" => Some(0),
+                                "hidden" => Some(1),
+                                "clip" => Some(2),
+                                "auto" => Some(3),
+                                "scroll" => Some(4),
+                                _ => None,
+                            }
+                        );
+                    }
                     "border-radius" => set!(
                         52,
                         style.border_radius,
@@ -1831,7 +1866,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 60];
+        let mut ranks = [0u64; 63];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule
@@ -1867,6 +1902,15 @@ impl Engine<'_> {
             self.css_ignored += 1;
         }
         style.line_height = style.line_height.computed(style.font as u16);
+        if style.overflow.iter().any(|v| matches!(v, 1 | 3 | 4)) {
+            for axis in &mut style.overflow {
+                if *axis == 2 {
+                    *axis = 1;
+                } else if *axis == 0 {
+                    *axis = 3;
+                }
+            }
+        }
         self.nodes[node as usize].style = style;
         let mut child = n.first;
         while child != NONE {

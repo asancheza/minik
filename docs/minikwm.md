@@ -1249,8 +1249,27 @@ absolute/fixed boxes, with normal cascade and invalid-value diagnostics.
 `Engine::paint_clip(paint, scroll)` returns their intersected viewport rectangle
 without shifting text/image origins. The host must scissor the original paint
 to this rectangle; hit testing already uses it. Fixed descendants escape clips
-outside their fixed root. `clip-path` and general overflow clipping remain
-unsupported. Eight bytes per node retain clip metadata, not extra paint storage.
+outside their fixed root. `clip-path` remains unsupported.
+Overflow hidden/clip and independent axes clip actual descendant content to the
+padding box, not the element's own background/border or the glyph/image origin.
+Static intermediate overflow boxes do not clip absolute children whose containing
+block lies above them. Clips also constrain hit testing and painted scroll extents.
+Known-axis flags retain definite clipping while a partial auto-height layout
+keeps its unknown vertical extent open; intrinsic scratch is never a final clip.
+Computed visible/clip axes beside a scrollable axis become auto/hidden.
+Auto overflow works where no scrolling is needed; actual scrollbars or scrolling
+overflow report `unsupported nested scrolling overflow`, including unpainted boxes.
+Nested scrolling controls and root/body overflow propagation are not implemented.
+Scrollable overflow removes automatic Flex/Grid minima; clip retains them.
+`overflow-layout.html` and its browser JSON match fixed boxes and linked hits,
+with separate cached/uncached, partial/error recovery and mutation tests.
+Overflow adds four bytes per node (436 to440): default512-node mappings still use
+55 pages, while desktop8192-node mappings add eight pages. Paint/cache sizes and
+quotas are unchanged. Its native ELF remains271 LOAD pages and10,720 BSS bytes;
+Flex/contents/positioned frames are1,352/824/664 bytes, within unchanged guards.
+Unchanged Apple still completes in15,480 operations with531 paints, and
+EngineerGame completes in8,295. Eight bytes per node retain legacy clip metadata,
+not extra paint storage.
 The independent `absolute-flex-clip.html`/geometry JSON matches browser row and
 column static positions exactly, including padding, border, margins and an
 explicit-inset override. Tests retain zero-area screen-reader geometry and

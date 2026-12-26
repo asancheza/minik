@@ -22,6 +22,7 @@ impl Engine<'_> {
             if item.style.display != 0 && item.style.position < 2 {
                 let s = item.style;
                 if s.flex.margin_auto & 10 != 0
+                    || (matches!(s.overflow[1], 1 | 3 | 4) && s.flex.basis.is_some())
                     || (s.flex.basis.is_some()
                         && !(s.flex.basis == Some(0)
                             && s.flex.min_zero & 2 == 0
@@ -65,6 +66,10 @@ impl Engine<'_> {
             w: width,
             h: 0,
         };
+        if self.measuring == 0 {
+            self.nodes[id as usize].bounds = rect;
+            self.nodes[id as usize].bounds_ready |= 1;
+        }
         let background = if let Some(color) = s
             .background
             .filter(|_| self.measuring == 0 && s.visibility == 0)
@@ -230,6 +235,7 @@ impl Engine<'_> {
                         h: entry.h,
                     };
                     self.nodes[id as usize].bounds = rect;
+                    self.nodes[id as usize].bounds_ready &= 4;
                     return Ok(rect);
                 }
             }
@@ -304,6 +310,19 @@ impl Engine<'_> {
             .unwrap_or(flow.right - x - s.margin[1])
             .max(horizontal);
         let cross_width = (width - horizontal).max(1);
+        if self.measuring == 0 {
+            self.nodes[id as usize].bounds = BoxRect {
+                x,
+                y,
+                w: width,
+                h: s.height
+                    .unwrap_or(0)
+                    .min(s.max_height.unwrap_or(1_000_000))
+                    .max(s.min_height.unwrap_or(0))
+                    .max(vertical),
+            };
+            self.nodes[id as usize].bounds_ready |= 1 | u8::from(s.height.is_some()) << 1;
+        }
         let mut prepared = self.formatting_first(id)?;
         while prepared != NONE {
             self.layout_step()?;
@@ -455,6 +474,7 @@ impl Engine<'_> {
                 let base = basis.or(specified).unwrap_or(main).max(0);
                 let minimum = if explicit_minimums
                     || item.style.flex.min_zero & if row { 1 } else { 2 } != 0
+                    || matches!(item.style.overflow[usize::from(!row)], 1 | 3 | 4)
                 {
                     0
                 } else if row {

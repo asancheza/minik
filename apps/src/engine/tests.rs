@@ -1,5 +1,170 @@
 extern crate std;
 #[test]
+fn overflow_shorthands_preserve_important_axes_and_relayout_after_mutation() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='frame' style='width:40px;height:20px;overflow:clip!important;overflow-x:hidden;overflow:invalid visible'><a id='child' href='child' style='display:block;height:30px;background:red'></a></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let frame = e.find_id("frame").unwrap();
+        assert_eq!(e.nodes[frame as usize].style.overflow, [2, 2]);
+        assert!(e.css_ignored > 0);
+        assert_eq!(e.hit(5, 25), None);
+        e.set_style(frame, "overflow-x", "hidden!important")
+            .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[frame as usize].style.overflow,
+            [1, 1],
+            "clip computes to hidden beside a scrollable axis"
+        );
+        e.set_style(frame, "overflow", "visible!important").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.hit(5, 25), e.find_id("child"));
+        assert_eq!(e.height, 30);
+    });
+}
+
+#[test]
+fn overflow_clips_content_not_own_decoration_and_preserves_visible_axes() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/overflow-layout.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let edge = e.find_id("edge").unwrap();
+        let frame = e.find_id("frame").unwrap();
+        let paint = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| p.owner == edge)
+            .unwrap();
+        assert_eq!(
+            paint.rect,
+            BoxRect {
+                x: 48,
+                y: 18,
+                w: 20,
+                h: 20
+            }
+        );
+        assert_eq!(
+            e.paint_clip(paint, 0),
+            Some(BoxRect {
+                x: 4,
+                y: 4,
+                w: 56,
+                h: 16
+            })
+        );
+        assert_eq!(e.hit(49, 19), Some(edge));
+        assert_eq!(e.hit(61, 19), None);
+        assert_eq!(e.hit(49, 21), None);
+        for p in e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| p.owner == frame)
+        {
+            assert_eq!(e.paint_clip(p, 0), None);
+        }
+        assert_eq!(e.nodes[e.find_id("after").unwrap() as usize].bounds.y, 24);
+        assert_eq!(
+            e.hit(5, 60),
+            e.find_id("vertical"),
+            "clip visible must not hide vertical overflow"
+        );
+        assert_eq!(e.height, 62);
+    });
+}
+
+#[test]
+fn partial_overflow_uses_only_known_axes_and_recovers_complete_bounds() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='frame' style='width:40px;overflow:hidden'><a id='first' href='first' style='display:block;height:20px;background:blue'></a><div id='bad' style='display:grid;grid-template-columns:subgrid'></div></div>",false,entity).unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::GridSizing)
+        );
+        assert_eq!(e.hit(5, 5), e.find_id("first"));
+        let bad = e.find_id("bad").unwrap();
+        e.set_style(bad, "display", "none").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let p = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| p.owner == e.find_id("first").unwrap())
+            .unwrap();
+        assert_eq!(
+            e.paint_clip(p, 0),
+            Some(BoxRect {
+                x: 0,
+                y: 0,
+                w: 40,
+                h: 20
+            })
+        );
+    });
+}
+
+#[test]
+fn overflow_respects_positioned_containing_blocks_and_viewport_fixed_escape() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='position:relative;width:100px;height:50px'><div style='width:40px;height:20px;overflow:hidden'><a id='absolute' href='absolute' style='position:absolute;left:80px;top:0;width:20px;height:20px;background:blue'></a><a id='fixed' href='fixed' style='position:fixed;left:0;top:80px;width:20px;height:20px;background:red'></a></div></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.hit(85, 5),
+            e.find_id("absolute"),
+            "a static overflow box is below the absolute containing block"
+        );
+        assert_eq!(e.hit_scrolled(5, 85, 40), e.find_id("fixed"));
+    });
+}
+
+#[test]
+fn auto_overflow_is_supported_without_scrolling_but_real_scroll_requests_diagnose() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='frame' style='width:40px;height:20px;overflow:auto'><div id='child' style='height:10px'></div></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let child = e.find_id("child").unwrap();
+        e.set_style(child, "height", "30px").unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::OverflowSizing),
+            "unpainted boxes can require a real scrollbar"
+        );
+        assert_eq!(e.layout_error_node, e.find_id("frame").unwrap());
+        let frame = e.find_id("frame").unwrap();
+        e.set_style(frame, "overflow", "hidden").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.height, 20,
+            "clipped descendants must not extend document scrolling"
+        );
+        e.set_style(frame, "overflow", "scroll").unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::OverflowSizing)
+        );
+    });
+}
+
+#[test]
+fn scrollable_overflow_removes_automatic_minima_but_clip_keeps_them() {
+    for display in ["flex", "grid;grid-template-columns:1fr"] {
+        for (overflow, width) in [("hidden", 30), ("clip", 80)] {
+            with_engine(|e, _| {
+                let page=std::format!("<div style='display:{display};width:30px;font-size:14px'><a id='item' href='item' style='display:block;overflow:{overflow}'>abcdefghij</a></div>");
+                e.parse(page.as_bytes(), false, entity).unwrap();
+                e.layout(200, Metrics { advance, height }).unwrap();
+                assert_eq!(
+                    e.nodes[e.find_id("item").unwrap() as usize].bounds.w,
+                    width,
+                    "{display}/{overflow}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
 fn definite_intrinsic_extents_do_not_repeat_internal_formatting() {
     with_engine(|e, _| {
         let page = std::format!(
@@ -888,6 +1053,8 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
         include_bytes!("../../../tools/fixtures/display-contents.html").as_slice(),
         include_bytes!("../../../tools/fixtures/responsive-grid.html").as_slice(),
         include_bytes!("../../../tools/fixtures/intrinsic-grid.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/intrinsic-row.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/overflow-layout.html").as_slice(),
     ] {
         let mut expected = None;
         for enabled in [false, true] {

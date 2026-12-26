@@ -128,6 +128,15 @@ impl Engine<'_> {
             .unwrap_or(flow.right - x - s.margin[1])
             .max(horizontal);
         let intrinsic = (self.measuring == 1 || self.measuring == 2) && s.width.is_none();
+        if self.measuring == 0 {
+            self.nodes[id as usize].bounds = BoxRect {
+                x,
+                y,
+                w: width,
+                h: s.height.unwrap_or(0).max(vertical),
+            };
+            self.nodes[id as usize].bounds_ready |= 1 | u8::from(s.height.is_some()) << 1;
+        }
         if s.grid.auto_repeat != 0 {
             let at = usize::from((s.grid.auto_repeat & 127) - 1);
             let gap = s.flex.gap[1];
@@ -206,7 +215,8 @@ impl Engine<'_> {
                 if s.grid.columns[column] == i32::MIN
                     || (s.grid.columns[column] < 0
                         && s.grid.track_min[column] < 0
-                        && item.style.flex.min_zero & 1 == 0)
+                        && item.style.flex.min_zero & 1 == 0
+                        && !matches!(item.style.overflow[0], 1 | 3 | 4))
                 {
                     let minimum = self.flex_measure(child, 1, 2, metrics, depth + 1)?.w;
                     minimums[column] =

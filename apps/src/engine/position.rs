@@ -181,6 +181,10 @@ impl Engine<'_> {
             return Err(Error::LayoutSize);
         }
         let old = self.nodes[id as usize].style;
+        if old.overflow.contains(&4) && (matches!(old.display, 2..=4) || old.position >= 2) {
+            return Err(Error::OverflowSizing);
+        }
+        self.nodes[id as usize].bounds_ready &= 4;
         if old.display == 5 {
             return self.layout_node_contents(id, flow, metrics, interactive, depth);
         }
@@ -253,6 +257,9 @@ impl Engine<'_> {
         self.context_stacking = key.1;
         self.stacking_depth = key.2;
         result?;
+        if self.measuring == 0 {
+            self.nodes[id as usize].bounds_ready |= 3 | u8::from(self.fixed_paint) << 3;
+        }
         let bounds = self.nodes[id as usize].bounds;
         if [
             i64::from(bounds.x),
@@ -560,13 +567,64 @@ impl Engine<'_> {
 
     /// Viewport clipping without changing the original glyph/image paint origin.
     pub fn paint_clip(&self, paint: &Paint, scroll: i32) -> Option<BoxRect> {
+        self.paint_clip_inner(paint, scroll, true)
+    }
+
+    fn paint_clip_inner(&self, paint: &Paint, scroll: i32, auto: bool) -> Option<BoxRect> {
         let mut node = paint.owner;
         let mut clipped: Option<BoxRect> = None;
+        let mut escapes_overflow = false;
         for _ in 0..32 {
             if node == NONE {
                 break;
             }
             let n = self.nodes[node as usize];
+            if n.style.display != 5 && n.style.position != 0 {
+                escapes_overflow = false;
+            }
+            let overflow_box = matches!(n.style.display, 2..=4) || n.style.position >= 2;
+            let own_decoration = paint.owner == node && !paint.image && paint.text.len == 0;
+            if overflow_box && !own_decoration && !escapes_overflow && n.bounds_ready != 0 {
+                let mut rect = BoxRect {
+                    x: -1_000_000,
+                    y: -1_000_000,
+                    w: 2_000_000,
+                    h: 2_000_000,
+                };
+                let mut constrained = false;
+                let border = n.style.border.min(64);
+                if n.style.overflow[0] != 0
+                    && (auto || n.style.overflow[0] != 3)
+                    && n.bounds_ready & 1 != 0
+                {
+                    rect.x = n.bounds.x + border;
+                    rect.w = (n.bounds.w - 2 * border).max(0);
+                    constrained = true;
+                }
+                if n.style.overflow[1] != 0
+                    && (auto || n.style.overflow[1] != 3)
+                    && n.bounds_ready & 2 != 0
+                {
+                    rect.y =
+                        (n.bounds.y + border).saturating_sub(if paint.fixed { 0 } else { scroll });
+                    rect.h = (n.bounds.h - 2 * border).max(0);
+                    constrained = true;
+                }
+                if constrained {
+                    clipped = Some(if let Some(previous) = clipped {
+                        let x = previous.x.max(rect.x);
+                        let y = previous.y.max(rect.y);
+                        BoxRect {
+                            x,
+                            y,
+                            w: ((previous.x + previous.w).min(rect.x + rect.w) - x).max(0),
+                            h: ((previous.y + previous.h).min(rect.y + rect.h) - y).max(0),
+                        }
+                    } else {
+                        rect
+                    });
+                }
+            }
             if n.style.display != 5 && n.style.position >= 2 && n.style.clip[0] != 0 {
                 let edge = |side: usize, auto| {
                     if n.style.clip[side] == u16::MAX {
@@ -599,8 +657,87 @@ impl Engine<'_> {
             if paint.fixed && n.style.display != 5 && n.style.position == 3 {
                 break;
             }
+            if n.style.display != 5 && n.style.position >= 2 {
+                escapes_overflow = true;
+            }
             node = n.parent;
         }
         clipped
+    }
+
+    pub(super) fn scrolling_overflow(&self) -> Option<u16> {
+        for (index, n) in self.nodes[..self.count].iter().enumerate() {
+            if n.bounds_ready & 3 == 3
+                && n.style.display != 0
+                && n.style.display != 5
+                && n.tag.len != 0
+            {
+                let p = Paint {
+                    owner: index as u16,
+                    rect: BoxRect {
+                        w: n.bounds.w + n.style.margin[1].max(0),
+                        h: n.bounds.h + n.style.margin[2].max(0),
+                        ..n.bounds
+                    },
+                    fixed: n.bounds_ready & 8 != 0,
+                    ..Paint::EMPTY
+                };
+                if let Some(id) = self.scroll_for_paint(&p) {
+                    return Some(id);
+                }
+            }
+        }
+        for p in &self.paints[..self.paint_count] {
+            if let Some(id) = self.scroll_for_paint(p) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn scroll_for_paint(&self, paint: &Paint) -> Option<u16> {
+        let clip = self.paint_clip_inner(paint, 0, false);
+        let right = clip.map_or(paint.rect.x + paint.rect.w, |r| {
+            (paint.rect.x + paint.rect.w).min(r.x + r.w)
+        });
+        let bottom = clip.map_or(paint.rect.y + paint.rect.h, |r| {
+            (paint.rect.y + paint.rect.h).min(r.y + r.h)
+        });
+        if right <= clip.map_or(paint.rect.x, |r| paint.rect.x.max(r.x))
+            || bottom <= clip.map_or(paint.rect.y, |r| paint.rect.y.max(r.y))
+        {
+            return None;
+        }
+        let mut id = paint.owner;
+        let mut escapes = false;
+        for _ in 0..32 {
+            if id == NONE {
+                break;
+            }
+            let n = self.nodes[id as usize];
+            if n.style.display != 5 && n.style.position != 0 {
+                escapes = false;
+            }
+            if id != paint.owner && !escapes && n.style.display != 5 {
+                let border = n.style.border.min(64);
+                if (n.style.overflow[0] == 3
+                    && n.bounds_ready & 1 != 0
+                    && right > n.bounds.x + n.bounds.w - border)
+                    || (n.style.overflow[1] == 3
+                        && n.bounds_ready & 2 != 0
+                        && bottom > n.bounds.y + n.bounds.h - border)
+                {
+                    return Some(id);
+                }
+            }
+            if paint.fixed && n.style.display != 5 && n.style.position == 3 {
+                break;
+            }
+            if n.style.display != 5 && n.style.position >= 2 {
+                escapes = true;
+            }
+            id = n.parent;
+        }
+        None
     }
 }
