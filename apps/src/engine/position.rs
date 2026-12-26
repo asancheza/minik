@@ -136,6 +136,28 @@ impl Engine<'_> {
         Ok(())
     }
 
+    #[inline(never)]
+    fn static_anchor(
+        &self,
+        id: u16,
+        flow: &Flow,
+        metrics: Metrics,
+    ) -> Result<BoxRect, Error> {
+        let style = self.nodes[id as usize].style;
+        let inline = style.display == 1;
+        let space = if inline && flow.space {
+            (metrics.scalar(style, self.text(style.font_family), ' ')? + 32) / 64
+        } else {
+            0
+        };
+        Ok(BoxRect {
+            x: if inline { flow.x + space } else { flow.left },
+            y: flow.y + if inline { 0 } else { flow.line },
+            w: 0,
+            h: 0,
+        })
+    }
+
     pub(super) fn layout_node(
         &mut self,
         id: u16,
@@ -151,21 +173,7 @@ impl Engine<'_> {
         if style.display != 0 && style.display != 5 && style.position >= 2 {
             self.layout_step()?;
             // Retain the normal-flow static-position anchor without consuming space.
-            self.nodes[id as usize].bounds = BoxRect {
-                x: if style.display == 1 {
-                    flow.x
-                        + if flow.space {
-                            (metrics.advance)(style.font as u16)
-                        } else {
-                            0
-                        }
-                } else {
-                    flow.left
-                },
-                y: flow.y + if style.display == 1 { 0 } else { flow.line },
-                w: 0,
-                h: 0,
-            };
+            self.nodes[id as usize].bounds = self.static_anchor(id, flow, metrics)?;
             return Ok(());
         }
         // Conservative native frame charges leave 16 KiB for the host/runtime.

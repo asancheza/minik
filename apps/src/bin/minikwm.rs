@@ -969,41 +969,44 @@ fn render_video_frame(
 // Keep large grid initialization temporaries off the live HTTP/TLS call stack.
 #[inline(never)]
 fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
-    let c = Content {
-        terminal: None,
-        terminal_status: Buffer::default(),
-        terminal_exited: false,
-        browser: None,
-        wallpaper: &[],
-        scale,
-        files_app: desktop_apps::Files::new(),
-        settings: desktop_apps::Settings::new(display.info.width, display.info.height, scale),
-        wallpaper_dimensions: (0, 0),
-        mines: None,
-        tetris: None,
-        large_font: &[],
-        inter2: &[],
-        mail: None,
-        video: None,
-        launcher: launcher::Launcher::new(
+    let pages = core::mem::size_of::<Content>().div_ceil(os::PAGE_SIZE);
+    let pointer = os::allocate_pages(pages)?.cast::<Content>();
+    // Initialize in place: even None's Browser payload otherwise retains a large stack temporary.
+    unsafe {
+        core::ptr::addr_of_mut!((*pointer).terminal).write(None);
+        core::ptr::addr_of_mut!((*pointer).terminal_status).write(Buffer::default());
+        core::ptr::addr_of_mut!((*pointer).terminal_exited).write(false);
+        core::ptr::addr_of_mut!((*pointer).browser).write(None);
+        core::ptr::addr_of_mut!((*pointer).wallpaper).write(&[]);
+        core::ptr::addr_of_mut!((*pointer).scale).write(scale);
+        core::ptr::addr_of_mut!((*pointer).files_app).write(desktop_apps::Files::new());
+        core::ptr::addr_of_mut!((*pointer).settings).write(desktop_apps::Settings::new(
+            display.info.width,
+            display.info.height,
+            scale,
+        ));
+        core::ptr::addr_of_mut!((*pointer).wallpaper_dimensions).write((0, 0));
+        core::ptr::addr_of_mut!((*pointer).mines).write(None);
+        core::ptr::addr_of_mut!((*pointer).tetris).write(None);
+        core::ptr::addr_of_mut!((*pointer).large_font).write(&[]);
+        core::ptr::addr_of_mut!((*pointer).inter2).write(&[]);
+        core::ptr::addr_of_mut!((*pointer).mail).write(None);
+        core::ptr::addr_of_mut!((*pointer).video).write(None);
+        core::ptr::addr_of_mut!((*pointer).launcher).write(launcher::Launcher::new(
             false,
             display.info.width as i32 / scale,
             display.info.height as i32 / scale,
-        ),
-        menu: menu::Menu::default(),
-        widgets: widgets::Widgets::default(),
-        app_rects: [Rect {
-            x: 0,
-            y: 0,
-            w: 0,
-            h: 0,
-        }; 8],
-    };
-    let pages = core::mem::size_of::<Content>().div_ceil(os::PAGE_SIZE);
-    let pointer = os::allocate_pages(pages)?.cast::<Content>();
-    // The process owns this bounded arena; exit retires it along with browser arenas.
-    unsafe {
-        pointer.write(c);
+        ));
+        core::ptr::addr_of_mut!((*pointer).menu).write(menu::Menu::default());
+        core::ptr::addr_of_mut!((*pointer).widgets).write(widgets::Widgets::default());
+        core::ptr::addr_of_mut!((*pointer).app_rects).write(
+            [Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            }; 8],
+        );
         Ok(ContentArena(&mut *pointer))
     }
 }

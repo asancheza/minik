@@ -150,6 +150,48 @@ pub fn ui_advance(byte: u8) -> i32 {
         } - 32) as usize],
     )
 }
+fn proportional_byte(character: char) -> Option<u8> {
+    if character == '\u{a0}' {
+        Some(b' ')
+    } else if (' '..='~').contains(&character) {
+        Some(character as u8)
+    } else {
+        None
+    }
+}
+pub fn proportional_advance(character: char, size64: u16) -> Option<i32> {
+    proportional_byte(character).map(|byte| (ui_advance(byte) * i32::from(size64) + 8) / 16)
+}
+pub fn proportional_height(size64: u16) -> i32 {
+    (20 * i32::from(size64) + 16 * 64 - 1) / (16 * 64)
+}
+pub fn proportional_coverage(
+    character: char,
+    size64: u16,
+    scale: i32,
+    atlas: &[u8],
+    x: usize,
+    y: usize,
+) -> u8 {
+    let Some(byte) = proportional_byte(character) else {
+        return 0;
+    };
+    let physical = usize::from(size64) * scale.max(1) as usize;
+    if physical == 0 {
+        return 0;
+    }
+    let source_scale = if atlas.len() == 95 * 40 * 40 / 2 {
+        2
+    } else {
+        1
+    };
+    let sx = x * 16 * 64 * source_scale / physical;
+    let sy = y * 16 * 64 * source_scale / physical;
+    if sx >= 20 * source_scale || sy >= 20 * source_scale {
+        return 0;
+    }
+    ui_scaled_coverage(byte, source_scale as i32, atlas, sx, sy)
+}
 pub fn ui_coverage(byte: u8, x: usize, y: usize) -> u8 {
     let byte = if (32..127).contains(&byte) {
         byte
@@ -287,9 +329,29 @@ pub fn wallpaper_pixel(data: &[u8], w: usize, x: usize, y: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn proportional_fallback_preserves_fractional_widths_and_actual_atlas_pixels() {
+        let size = 40 * 64 + 8;
+        assert!(proportional_advance('i', size) < proportional_advance('W', size));
+        assert!(proportional_advance('W', size) > proportional_advance('W', 40 * 64));
+        assert_eq!(
+            proportional_advance('\u{a0}', size),
+            proportional_advance(' ', size)
+        );
+        assert_eq!(proportional_advance('é', size), None);
+        for y in 0..40 {
+            for x in 0..40 {
+                assert_eq!(
+                    proportional_coverage('W', 16 * 64, 2, INTER2, x, y),
+                    ui_scaled_coverage(b'W', 2, INTER2, x, y)
+                );
+            }
+        }
+        assert_eq!(proportional_coverage('W', 16 * 64, 2, INTER2, 40, 0), 0);
+    }
     #[test]
     fn oversized_web_bitmap_fallback_is_bounded_and_matches_its_declared_metrics() {
-        use super::*;
         assert_eq!((web_text_advance(56), web_text_height(56)), (34, 70));
         assert_eq!(web_text_advance(17), text_advance(17));
         assert_eq!(web_text_height(17), text_height(17));
@@ -327,7 +389,6 @@ mod tests {
             }
         }
     }
-    use super::*;
     #[test]
     fn grayscale_font_has_real_coverage_and_bounded_metrics() {
         assert_eq!((text_advance(16), text_height(16)), (10, 20));

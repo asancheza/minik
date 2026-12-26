@@ -1,9 +1,96 @@
 use super::*;
 
+pub trait TextMetrics {
+    /// Advance in 1/64 CSS pixel. None selects the unchanged bitmap fallback.
+    fn advance(
+        &self,
+        family: &str,
+        weight: u16,
+        size: u16,
+        character: char,
+    ) -> Result<Option<i32>, crate::font::Error>;
+    fn height(
+        &self,
+        family: &str,
+        weight: u16,
+        size: u16,
+    ) -> Result<Option<i32>, crate::font::Error>;
+    fn advance_fixed(
+        &self,
+        family: &str,
+        weight: u16,
+        size: u16,
+        character: char,
+    ) -> Result<Option<i32>, crate::font::Error> {
+        if size % 64 != 0 {
+            return Err(crate::font::Error::Features);
+        }
+        self.advance(family, weight, size / 64, character)
+    }
+    fn height_fixed(
+        &self,
+        family: &str,
+        weight: u16,
+        size: u16,
+    ) -> Result<Option<i32>, crate::font::Error> {
+        if size % 64 != 0 {
+            return Err(crate::font::Error::Features);
+        }
+        self.height(family, weight, size / 64)
+    }
+}
 #[derive(Clone, Copy)]
-pub struct Metrics {
+pub struct Metrics<'a> {
     pub advance: fn(u16) -> i32,
     pub height: fn(u16) -> i32,
+    pub fonts: Option<&'a dyn TextMetrics>,
+}
+impl Metrics<'_> {
+    pub const fn fixed(advance: fn(u16) -> i32, height: fn(u16) -> i32) -> Self {
+        Self {
+            advance,
+            height,
+            fonts: None,
+        }
+    }
+    pub fn scalar(self, style: Style, family: &str, character: char) -> Result<i32, Error> {
+        let advance = match self.fonts {
+            Some(fonts) => fonts
+                .advance_fixed(
+                    family,
+                    style.font_weight,
+                    style.font_size_fixed(),
+                    character,
+                )
+                .map_err(Error::Font)?,
+            None => None,
+        }
+        .unwrap_or_else(|| (self.advance)(style.font as u16) * 64);
+        Ok((advance + style.letter_spacing.fixed_size(style.font_size_fixed())).max(0))
+    }
+    pub fn line_height(self, style: Style, family: &str) -> Result<i32, Error> {
+        let normal = match self.fonts {
+            Some(fonts) => fonts
+                .height_fixed(family, style.font_weight, style.font_size_fixed())
+                .map_err(Error::Font)?,
+            None => None,
+        }
+        .unwrap_or_else(|| (self.height)(style.font as u16));
+        Ok(style
+            .line_height
+            .pixels_fixed(style.font_size_fixed(), normal)
+            .max(0))
+    }
+    pub fn width(self, style: Style, family: &str, text: &str) -> Result<i32, Error> {
+        let mut width = 0i64;
+        for character in text.chars() {
+            width += i64::from(self.scalar(style, family, character)?);
+        }
+        if width > 64 * 1_000_000 {
+            return Err(Error::LayoutSize);
+        }
+        Ok(((width + 32) / 64) as i32)
+    }
 }
 #[derive(Clone, Copy)]
 pub(super) struct Flow {
@@ -374,7 +461,7 @@ impl Engine<'_> {
                 flow.newline();
             }
             if !block && flow.space && flow.x > flow.left {
-                flow.x += (m.advance)(s.font as u16);
+                flow.x += (m.scalar(s, self.text(s.font_family), ' ')? + 32) / 64;
             }
             let rect = BoxRect {
                 x: if block { flow.left } else { flow.x } + s.margin[3],
@@ -425,10 +512,7 @@ impl Engine<'_> {
             return Ok(());
         }
         if self.text(tag) == "br" {
-            flow.line = flow.line.max(
-                s.line_height
-                    .pixels(s.font as u16, (m.height)(s.font as u16)),
-            );
+            flow.line = flow.line.max(m.line_height(s, self.text(s.font_family))?);
             self.newline(flow);
             return Ok(());
         }
@@ -471,7 +555,7 @@ impl Engine<'_> {
             self.newline(flow);
         }
         if !block && flow.space && flow.x > flow.left {
-            flow.x += (m.advance)(s.font as u16);
+            flow.x += (m.scalar(s, self.text(s.font_family), ' ')? + 32) / 64;
             flow.space = false;
         }
         let start_x = if block { flow.left } else { flow.x };
@@ -597,8 +681,9 @@ impl Engine<'_> {
         }
         let style = self.nodes[id as usize].style;
         let font = style.font as u16;
-        let advance = (m.advance)(font).max(1);
-        let height = style.line_height.pixels(font, (m.height)(font)).max(0);
+        let family = self.text(style.font_family);
+        let advance = (m.scalar(style, family, ' ')? + 32) / 64;
+        let height = m.line_height(style, family)?;
         let mut ancestor = self.nodes[id as usize].parent;
         let mut pre = false;
         while ancestor != NONE {
@@ -636,14 +721,14 @@ impl Engine<'_> {
                 at += 1;
             }
             let mut start = start;
-            let word_width = self
-                .text(Span {
+            let word_width = m.width(
+                style,
+                self.text(style.font_family),
+                self.text(Span {
                     start: span.start + start as u32,
                     len: (at - start) as u32,
-                })
-                .chars()
-                .count() as i32
-                * advance;
+                }),
+            )?;
             let gap = if flow.space { advance } else { 0 };
             if style.white_space == 0
                 && flow.x > flow.left
@@ -657,21 +742,25 @@ impl Engine<'_> {
                 flow.space = false;
             }
             while start < at {
-                let fit = ((flow.right - flow.x) / advance).max(1) as usize;
                 let remaining = self.text(Span {
                     start: span.start + start as u32,
                     len: (at - start) as u32,
                 });
-                let count = remaining
-                    .char_indices()
-                    .nth(if self.measuring == 2 || style.white_space != 0 {
-                        usize::MAX
-                    } else {
-                        fit
-                    })
-                    .map(|(offset, _)| offset)
-                    .unwrap_or(remaining.len());
-                let characters = remaining[..count].chars().count();
+                let mut count = 0;
+                let mut width = 0i64;
+                for (offset, character) in remaining.char_indices() {
+                    let next = width
+                        + i64::from(m.scalar(style, self.text(style.font_family), character)?);
+                    if self.measuring != 2
+                        && style.white_space == 0
+                        && count != 0
+                        && (next + 32) / 64 > i64::from((flow.right - flow.x).max(0))
+                    {
+                        break;
+                    }
+                    width = next;
+                    count = offset + character.len_utf8();
+                }
                 let text = Span {
                     start: span.start + start as u32,
                     len: count as u32,
@@ -679,7 +768,7 @@ impl Engine<'_> {
                 let rect = BoxRect {
                     x: flow.x,
                     y: flow.y,
-                    w: characters as i32 * advance,
+                    w: ((width + 32) / 64) as i32,
                     h: height,
                 };
                 let paint = Paint {
@@ -702,8 +791,12 @@ impl Engine<'_> {
                     if previous.font == paint.font
                         && self.nodes[previous.text_node as usize].style.font_family
                             == style.font_family
+                        && self.nodes[previous.text_node as usize].style.font_delta
+                            == style.font_delta
                         && self.nodes[previous.text_node as usize].style.font_weight
                             == style.font_weight
+                        && self.nodes[previous.text_node as usize].style.letter_spacing
+                            == style.letter_spacing
                         && previous.color == paint.color
                         && previous.node == paint.node
                         && previous.owner == paint.owner

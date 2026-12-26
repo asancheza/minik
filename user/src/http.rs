@@ -68,7 +68,7 @@ impl Url {
     pub fn same_origin(&self, other: &Self) -> bool {
         self.secure == other.secure
             && self.port == other.port
-            && self.host.text() == other.host.text()
+            && self.host.text().eq_ignore_ascii_case(other.host.text())
     }
     pub fn normalized(&self) -> Result<Self> {
         self.resolve(self.target.text())
@@ -304,6 +304,7 @@ struct Head<'a> {
     length: Option<usize>,
     chunked: bool,
     location: Option<&'a str>,
+    no_referrer: bool,
 }
 
 fn header(line: &str) -> Result<(&str, &str)> {
@@ -347,6 +348,7 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>> {
         length: None,
         chunked: false,
         location: None,
+        no_referrer: false,
     };
     for line in lines {
         if line.is_empty() {
@@ -372,6 +374,10 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>> {
             return Err(Error::Encoding);
         } else if name.eq_ignore_ascii_case("location") && head.location.replace(value).is_some() {
             return Err(Error::Response);
+        } else if name.eq_ignore_ascii_case("referrer-policy") {
+            head.no_referrer |= value
+                .split(',')
+                .any(|policy| policy.trim().eq_ignore_ascii_case("no-referrer"));
         }
     }
     if head.chunked && head.length.is_some() {
@@ -528,7 +534,12 @@ pub struct Request<'a> {
     pub prefer_text: bool,
 }
 
-fn request_head(url: &Url, api: Option<&Request<'_>>, out: &mut impl Write) -> Result<()> {
+fn request_head(
+    url: &Url,
+    api: Option<&Request<'_>>,
+    referrer: Option<&Url>,
+    out: &mut impl Write,
+) -> Result<()> {
     if let Some(api) = api {
         if !url.secure
             || api.body.len() > BODY_LIMIT
@@ -556,17 +567,31 @@ fn request_head(url: &Url, api: Option<&Request<'_>>, out: &mut impl Write) -> R
     } else {
         "GET"
     };
-    write!(
-        out,
-        "{} {} HTTP/1.1\r\nHost: {}",
-        method,
-        url.target.text(),
-        url.host.text()
-    )?;
+    write!(out, "{} ", method)?;
+    for byte in url.target.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=/:?@%".contains(byte) {
+            out.write_char(char::from(*byte))?;
+        } else {
+            write!(out, "%{:02X}", byte)?;
+        }
+    }
+    write!(out, " HTTP/1.1\r\nHost: {}", url.host.text())?;
     if url.port != url.default_port() {
         write!(out, ":{}", url.port)?;
     }
     out.write_str("\r\nUser-Agent: Minik/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")?;
+    if let Some(source) = referrer.filter(|source| source.same_origin(url)) {
+        write!(
+            out,
+            "Referer: {}://{}",
+            if source.secure { "https" } else { "http" },
+            source.host.text()
+        )?;
+        if source.port != source.default_port() {
+            write!(out, ":{}", source.port)?;
+        }
+        out.write_str("/\r\n")?;
+    }
     if let Some(api) = api {
         if let Some(token) = api.bearer {
             write!(out, "Authorization: Bearer {}\r\n", token)?;
@@ -627,6 +652,34 @@ impl Client {
     pub fn get(&mut self, input: &str) -> Result<Response<'_>> {
         fetch(self.headers, self.body, input, self.memory_reserve)
     }
+    /// Conservative resource context: same-origin origin only, no credentials/query/fragment.
+    /// Pass None when the document or resource forbids a referrer.
+    pub fn get_resource(&mut self, input: &str, referrer: Option<&str>) -> Result<Response<'_>> {
+        let mut offset = 0;
+        let (status, url, header_len, body_len) = fetch_with::<2048>(
+            self.headers,
+            input,
+            self.body.len(),
+            512 * 1024,
+            self.memory_reserve,
+            None,
+            None,
+            referrer,
+            |bytes| {
+                self.body[offset..offset + bytes.len()].copy_from_slice(bytes);
+                offset += bytes.len();
+                Ok(())
+            },
+        )?;
+        Ok(Response {
+            headers: self.headers,
+            body: self.body,
+            header_len,
+            body_len,
+            status,
+            url,
+        })
+    }
 
     pub fn request(&mut self, input: &str, request: &Request<'_>) -> Result<Response<'_>> {
         let mut offset = 0;
@@ -638,6 +691,7 @@ impl Client {
             self.memory_reserve,
             None,
             Some(request),
+            None,
             |bytes| {
                 self.body[offset..offset + bytes.len()].copy_from_slice(bytes);
                 offset += bytes.len();
@@ -673,6 +727,7 @@ fn fetch<'a>(
         body.len(),
         512 * 1024,
         memory_reserve,
+        None,
         None,
         None,
         |bytes| {
@@ -718,9 +773,16 @@ pub fn stream_get_resolved(
         0,
         Some(200),
         None,
+        None,
         sink,
     )?;
     Ok((length, url))
+}
+
+fn redirect_referrer(source: &mut Option<Url>, current: &Url, next: &Url, no_referrer: bool) {
+    if no_referrer || !current.same_origin(next) {
+        *source = None;
+    }
 }
 
 fn fetch_with<const REQUEST_BYTES: usize>(
@@ -731,12 +793,14 @@ fn fetch_with<const REQUEST_BYTES: usize>(
     memory_reserve: usize,
     expected_status: Option<u16>,
     api: Option<&Request<'_>>,
+    referrer: Option<&str>,
     mut sink: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<(u16, Url, usize, usize)> {
     let mut url = Url::parse(input)?;
     // Ordinary GETs retain their smaller frame on the native 64-KiB stack.
     let mut request = Buffer::<REQUEST_BYTES>::default();
-    request_head(&url, api, &mut request)?;
+    let mut referrer = referrer.map(Url::parse).transpose()?;
+    request_head(&url, api, referrer.as_ref(), &mut request)?;
     for redirects in 0..=5 {
         let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
         let socket = Socket::new(TCP)?;
@@ -792,6 +856,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
             if url.secure && !next.secure {
                 return Err(Error::Downgrade);
             }
+            redirect_referrer(&mut referrer, &url, &next, head.no_referrer);
             if let Some(tls) = &mut tls {
                 tls.close()?;
             }
@@ -799,7 +864,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
             socket.close()?;
             url = next;
             request.clear();
-            request_head(&url, None, &mut request)?;
+            request_head(&url, None, referrer.as_ref(), &mut request)?;
             continue;
         }
         let status = head.status;
@@ -815,4 +880,73 @@ fn fetch_with<const REQUEST_BYTES: usize>(
         return Ok((status, url, header_len, body_len));
     }
     Err(Error::Redirects)
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    #[test]
+    fn resource_referrer_is_same_origin_only_and_excludes_private_url_data() {
+        let source = Url::parse("https://Example.com/private?token=secret#fragment").unwrap();
+        for (target, expected) in [
+            (
+                "https://example.com/font.woff2",
+                Some("https://example.com/"),
+            ),
+            ("https://example.com:443/font", Some("https://example.com/")),
+            ("https://other.example/font", None),
+            ("https://example.com:8443/font", None),
+            ("http://example.com/font", None),
+        ] {
+            let target = Url::parse(target).unwrap();
+            let mut out = Buffer::<2048>::default();
+            request_head(&target, None, Some(&source), &mut out).unwrap();
+            if let Some(origin) = expected {
+                assert!(out
+                    .text()
+                    .contains(&std::format!("\r\nReferer: {origin}\r\n")));
+            } else {
+                assert!(!out.text().contains("Referer:"));
+            }
+            assert!(
+                !out.text().contains("secret")
+                    && !out.text().contains("private")
+                    && !out.text().contains("fragment")
+            );
+            out.clear();
+            request_head(&target, None, None, &mut out).unwrap();
+            assert!(!out.text().contains("Referer:"));
+        }
+        assert!(Url::parse("https://user:secret@example.com/private").is_err());
+    }
+    #[test]
+    fn resource_uri_encoding_preserves_queries_and_existing_escapes() {
+        let url =
+            Url::parse("https://example.com/wss/fonts?families=SF+Pro,v3|SF+Pro+Icons,v3&x=%20")
+                .unwrap();
+        let mut out = Buffer::<2048>::default();
+        request_head(&url, None, None, &mut out).unwrap();
+        assert!(out
+            .text()
+            .starts_with("GET /wss/fonts?families=SF+Pro,v3%7CSF+Pro+Icons,v3&x=%20 HTTP/1.1"));
+    }
+    #[test]
+    fn redirects_never_restore_stripped_resource_referrer() {
+        let a = Url::parse("https://example.com/font").unwrap();
+        let b = Url::parse("https://other.example/font").unwrap();
+        for policy in [true, false] {
+            let mut source = Some(Url::parse("https://example.com/private?token=secret").unwrap());
+            let head=parse_head(b"HTTP/1.1 302 Found\r\nReferrer-Policy: origin, NO-REFERRER\r\nLocation: /font\r\n\r\n").unwrap();
+            assert!(head.no_referrer);
+            if policy {
+                redirect_referrer(&mut source, &a, &a, head.no_referrer);
+            } else {
+                redirect_referrer(&mut source, &a, &b, false);
+                redirect_referrer(&mut source, &b, &a, false);
+            }
+            let mut out = Buffer::<2048>::default();
+            request_head(&a, None, source.as_ref(), &mut out).unwrap();
+            assert!(!out.text().contains("Referer:") && !out.text().contains("secret"));
+        }
+    }
 }

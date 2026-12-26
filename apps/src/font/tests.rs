@@ -33,7 +33,7 @@ fn outline(points: &[(i16, i16, bool)]) -> Vec<u8> {
 }
 
 /// Original geometric glyphs, generated here, not acquired/copied font artwork.
-fn fixture() -> Vec<u8> {
+pub(crate) fn fixture() -> Vec<u8> {
     let a = outline(&[(0, 0, true), (1000, 0, true), (500, 1000, true)]);
     let b = outline(&[
         (0, 0, true),
@@ -210,6 +210,128 @@ fn cache_eviction_reset_and_failed_loads_do_not_publish_pixels() {
 }
 
 #[test]
+#[ignore = "uses an explicitly supplied runtime-downloaded WOFF2 resource, never a repository font substitution"]
+fn runtime_woff2_variable_resource_changes_metrics_and_pixels() {
+    let path = std::env::var("MINIK_FONT_RESOURCE").expect("set MINIK_FONT_RESOURCE");
+    let input = std::fs::read(path).unwrap();
+    let size = container::decoded_size(&input).unwrap();
+    let mut output = vec![0; size];
+    let mut scratch = vec![0; container::WOFF2_SCRATCH];
+    let (length, peak) = container::decode_with_scratch(&input, &mut output, &mut scratch).unwrap();
+    let original = output.clone();
+    let dictionary = include_bytes!(concat!(env!("OUT_DIR"), "/brotli-dictionary.bin"));
+    assert_eq!(
+        container::decode_with_dictionary(&input, &mut output, &mut scratch, dictionary)
+            .unwrap()
+            .0,
+        length
+    );
+    assert_eq!(output, original);
+    let mut unaligned = vec![0; container::WOFF2_SCRATCH + 1];
+    let (unaligned_length, unaligned_peak) =
+        container::decode_with_dictionary(&input, &mut output, &mut unaligned[1..], dictionary)
+            .unwrap();
+    assert_eq!(unaligned_length, length);
+    assert!(unaligned_peak <= container::WOFF2_SCRATCH);
+    assert_eq!(output, original);
+    assert_eq!(
+        container::decode_with_dictionary(&input, &mut output, &mut scratch, &dictionary[..1]),
+        Err(Error::Dictionary)
+    );
+    assert!(peak <= scratch.len());
+    if let Ok(path) = std::env::var("MINIK_FONT_OUTPUT") {
+        std::fs::write(path, &output[..length]).unwrap();
+    }
+
+    let font = Font::parse_web(&output[..length]).unwrap();
+    let regular = font.design(400, 56).unwrap();
+    let bold = font.design(700, 56).unwrap();
+    let widths = (
+        regular.advance('i', 56).unwrap(),
+        regular.advance('W', 56).unwrap(),
+    );
+    assert!(widths.0 < widths.1);
+    let mut edges = vec![Edge::EMPTY; EDGES];
+    let mut a = vec![0; GLYPH_PIXELS];
+    let mut b = vec![0; GLYPH_PIXELS];
+    let first = regular.rasterize('W', 56, &mut a, &mut edges).unwrap();
+    let second = bold.rasterize('W', 56, &mut b, &mut edges).unwrap();
+    let a = &a[..usize::from(first.width) * usize::from(first.height)];
+    let b = &b[..usize::from(second.width) * usize::from(second.height)];
+    assert!(a.iter().any(|v| *v != 0));
+    assert!(a != b || first != second);
+    std::println!(
+        "font resource={} decoded={} arena_peak={} i={} W={} regular={:?} bold={:?}",
+        input.len(),
+        length,
+        peak,
+        widths.0,
+        widths.1,
+        first,
+        second
+    );
+    let heavy = font.design_at(750, 40.128).unwrap();
+    let heavier = font.design_at(800, 40.128).unwrap();
+    assert_ne!(
+        heavy.advance_at('W', 40.128).unwrap(),
+        heavier.advance_at('W', 40.128).unwrap()
+    );
+    assert!(regular.advance_at('W', 40.128).unwrap() > regular.advance('W', 40).unwrap());
+    assert_eq!(regular.advance_at('W', f32::NAN), Err(Error::GlyphLimit));
+    assert_eq!(
+        container::decode_with_scratch(&input, &mut output, &mut [0; 32]),
+        Err(Error::Storage)
+    );
+    assert_eq!(
+        container::decode_with_scratch(&input[..input.len() - 1], &mut output, &mut scratch),
+        Err(Error::Malformed)
+    );
+}
+
+#[test]
+#[ignore = "uses two explicitly supplied advertised static faces, never repository font substitutions"]
+fn runtime_woff2_static_faces_have_distinct_real_metrics_and_pixels() {
+    let inputs = [
+        std::env::var("MINIK_FONT_REGULAR").expect("set MINIK_FONT_REGULAR"),
+        std::env::var("MINIK_FONT_SEMIBOLD").expect("set MINIK_FONT_SEMIBOLD"),
+    ];
+    let mut widths = Vec::new();
+    let mut pixels = Vec::new();
+    for (path, weight) in inputs.iter().zip([400, 600]) {
+        let input = std::fs::read(path).unwrap();
+        let mut output = vec![0; container::decoded_size(&input).unwrap()];
+        let mut scratch = vec![0; container::WOFF2_SCRATCH];
+        let (length, peak) = container::decode_with_dictionary(
+            &input,
+            &mut output,
+            &mut scratch,
+            include_bytes!(concat!(env!("OUT_DIR"), "/brotli-dictionary.bin")),
+        )
+        .unwrap();
+        let font = Font::parse_web(&output[..length])
+            .unwrap()
+            .design_at(weight, 56.)
+            .unwrap();
+        assert!(font.advance_at('i', 56.).unwrap() < font.advance_at('W', 56.).unwrap());
+        let mut edges = vec![Edge::EMPTY; EDGES];
+        let mut pixels_for_face = vec![0; GLYPH_PIXELS];
+        let glyph = font
+            .rasterize_at('W', 56., &mut pixels_for_face, &mut edges)
+            .unwrap();
+        pixels_for_face.truncate(usize::from(glyph.width) * usize::from(glyph.height));
+        assert!(pixels_for_face.iter().any(|v| *v != 0));
+        widths.push(font.advance_at('W', 56.).unwrap());
+        pixels.push(pixels_for_face);
+        std::println!(
+            "static face weight={weight} input={} decoded={length} peak={peak} W={glyph:?}",
+            input.len()
+        );
+    }
+    assert_ne!(widths[0], widths[1]);
+    assert_ne!(pixels[0], pixels[1]);
+}
+
+#[test]
 fn composite_cycles_and_unsupported_attachment_do_not_enter_decoder_recursion() {
     let bytes = fixture();
     let raw = Face::parse(&bytes, 0).unwrap();
@@ -234,4 +356,57 @@ fn composite_cycles_and_unsupported_attachment_do_not_enter_decoder_recursion() 
     let mut variable = bytes.clone();
     variable[12..16].copy_from_slice(b"fvar");
     assert!(matches!(Font::parse(&variable), Err(Error::Variable)));
+}
+
+#[test]
+fn woff1_reconstructs_real_original_font_and_rejects_bad_compression() {
+    let sfnt = fixture();
+    let count = 7;
+    let mut input = vec![0; 44 + count * 20];
+    input[..4].copy_from_slice(b"wOFF");
+    u32_at(&mut input, 4, 0x10000);
+    u16_at(&mut input, 12, count as u16);
+    u32_at(&mut input, 16, sfnt.len() as u32);
+    let compressed = [
+        120, 156, 99, 96, 100, 96, 96, 96, 101, 192, 9, 0, 0, 198, 0, 7,
+    ];
+    let mut compressed_start = 0;
+    for index in 0..count {
+        let record = &sfnt[12 + index * 16..28 + index * 16];
+        let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+        let original = u32::from_be_bytes(record[12..16].try_into().unwrap()) as usize;
+        let data = if &record[..4] == b"maxp" {
+            &compressed[..]
+        } else {
+            &sfnt[offset..offset + original]
+        };
+        let at = 44 + index * 20;
+        input[at..at + 4].copy_from_slice(&record[..4]);
+        let start = input.len();
+        if &record[..4] == b"maxp" {
+            compressed_start = start;
+        }
+        u32_at(&mut input, at + 4, start as u32);
+        u32_at(&mut input, at + 8, data.len() as u32);
+        u32_at(&mut input, at + 12, original as u32);
+        input.extend_from_slice(data);
+        while input.len() % 4 != 0 {
+            input.push(0);
+        }
+    }
+    let length = input.len();
+    u32_at(&mut input, 8, length as u32);
+    let mut output = vec![0; sfnt.len()];
+    assert_eq!(container::decode(&input, &mut output), Ok(sfnt.len()));
+    let font = Font::parse_web(&output).unwrap();
+    assert_eq!(font.advance('A', 20).unwrap(), 22.);
+    assert_eq!(font.advance('B', 20).unwrap(), 14.);
+    assert_eq!(container::decode(&input, &mut [0; 16]), Err(Error::Storage));
+    input[compressed_start + compressed.len() - 1] ^= 1;
+    assert_eq!(
+        container::decode(&input, &mut output),
+        Err(Error::Malformed)
+    );
+    u32_at(&mut input, 16, FONT_BYTES as u32 + 1);
+    assert_eq!(container::decoded_size(&input), Err(Error::FontLimit));
 }

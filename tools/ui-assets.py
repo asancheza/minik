@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline MinikWM asset conversion. Requires Pillow only on the conversion host."""
 import argparse
+import hashlib
 from pathlib import Path
 import struct
 
@@ -65,6 +66,15 @@ def fontlarge(source, target):
             data.extend(image.tobytes())
     target.write_bytes(packed(data))
 
+def decoderdata(source, target):
+    """Stage generated public Brotli decoder data, never a website font."""
+    if source.stat().st_size != 122784:
+        raise ValueError("Brotli dictionary must be exactly 122784 bytes")
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != "20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70":
+        raise ValueError("Brotli dictionary SHA256 does not match the licensed decoder source")
+    target.write_bytes(data)
+
 def landscape(source, target):
     """Original mathematical dusk landscape, row-indexed RGB565 runs; no acquired art."""
     import math
@@ -102,7 +112,7 @@ def landscape(source, target):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("font", "fontlarge", "inter", "inter2", "wallpaper", "landscape"))
+    parser.add_argument("kind", choices=("font", "fontlarge", "inter", "inter2", "wallpaper", "landscape", "decoderdata"))
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
     args = parser.parse_args()

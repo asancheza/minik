@@ -687,6 +687,9 @@ impl RuleIter {
                     let header = text
                         [selector.start as usize..(selector.start + selector.len) as usize]
                         .trim();
+                    if header == "@font-face" {
+                        return Ok(Some((selector, declarations, Some(self.media))));
+                    }
                     if let Some(query) = header.strip_prefix("@media") {
                         if let Some(media) = media_query(query, self.media) {
                             if self.depth == self.frames.len() {
@@ -719,6 +722,41 @@ impl RuleIter {
 }
 
 impl Engine<'_> {
+    fn font_face(&mut self, declarations: Span, base: Span, media: Media) {
+        let result = (|| -> Result<FontFace, crate::font::Error> {
+            if self.font_face_count == self.font_faces.len() {
+                return Err(crate::font::Error::FontLimit);
+            }
+            let rule = crate::font::web::face_rule(self.text(declarations))?;
+            let span = |value: &str| Span {
+                start: (value.as_ptr() as usize - self.strings.as_ptr() as usize) as u32,
+                len: value.len() as u32,
+            };
+            Ok(FontFace {
+                family: span(rule.family),
+                sources: span(rule.sources),
+                ranges: if rule.ranges.is_empty() {
+                    Span::default()
+                } else {
+                    span(rule.ranges)
+                },
+                base,
+                weight: rule.weight,
+                weight_end: rule.weight_end,
+                media,
+            })
+        })();
+        match result {
+            Ok(face) => {
+                self.font_faces[self.font_face_count] = face;
+                self.font_face_count += 1;
+            }
+            Err(error) => {
+                self.font_face_error.get_or_insert(error);
+                self.css_ignored += 1;
+            }
+        }
+    }
     pub fn stylesheet(&mut self, source: Span) -> Result<(), Error> {
         let mut iter = RuleIter::new(source.len as usize);
         while let Some((selector, declarations, media)) = iter.next(self.text(source))? {
@@ -730,6 +768,12 @@ impl Engine<'_> {
                 start: source.start + declarations.start,
                 ..declarations
             };
+            if self.text(selector).trim() == "@font-face" {
+                if let Some(media) = media {
+                    self.font_face(declarations, Span::default(), media);
+                }
+                continue;
+            }
             if media.is_none() || !self.supported_selector_text(self.text(selector)) {
                 self.css_ignored += 1;
             } else {
@@ -748,10 +792,32 @@ impl Engine<'_> {
     }
     /// Copy only admitted flat rules; never retain a second full HTTP body.
     pub fn external_stylesheet(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.external_stylesheet_with_base(bytes, "")
+    }
+    pub fn external_stylesheet_with_base(&mut self, bytes: &[u8], base: &str) -> Result<(), Error> {
         let text = core::str::from_utf8(bytes).map_err(|_| Error::Encoding)?;
+        let mut font_base = None;
         let mut iter = RuleIter::new(text.len());
         while let Some((selector, declarations, media)) = iter.next(text)? {
             let selector = &text[selector.start as usize..(selector.start + selector.len) as usize];
+            if selector.trim() == "@font-face" {
+                if let Some(media) = media {
+                    let declarations = self.store(
+                        &bytes[declarations.start as usize
+                            ..(declarations.start + declarations.len) as usize],
+                    )?;
+                    let base = match font_base {
+                        Some(base) => base,
+                        None => {
+                            let span = self.store(base.as_bytes())?;
+                            font_base = Some(span);
+                            span
+                        }
+                    };
+                    self.font_face(declarations, base, media);
+                }
+                continue;
+            }
             if media.is_none() || !self.supported_selector_text(selector) {
                 self.css_ignored += 1;
                 continue;
@@ -1429,11 +1495,9 @@ impl Engine<'_> {
                             recognized = false;
                         }
                     }
-                    "font-size" => set!(
-                        2,
-                        style.font,
-                        length(value).filter(|v| (7..=256).contains(v))
-                    ),
+                    "font-size" => {
+                        set!(2, (style.font, style.font_delta), fonts::size_fixed(value))
+                    }
                     "font-family" => {
                         let family = if value == "inherit" {
                             Some(self.nodes[node as usize].parent)
@@ -1450,6 +1514,22 @@ impl Engine<'_> {
                             None
                         };
                         set!(38, style.font_family, family);
+                    }
+                    "letter-spacing" => {
+                        let parent = self.nodes[node as usize].parent;
+                        set!(
+                            60,
+                            style.letter_spacing,
+                            if value == "inherit" {
+                                Some(if parent == NONE {
+                                    fonts::LetterSpacing::Normal
+                                } else {
+                                    self.nodes[parent as usize].style.letter_spacing
+                                })
+                            } else {
+                                fonts::LetterSpacing::parse(value)
+                            }
+                        );
                     }
                     "font-weight" => {
                         let parent = self.nodes[node as usize].parent;
@@ -1927,8 +2007,10 @@ impl Engine<'_> {
         let mut style = Style {
             color: inherited.color,
             font: inherited.font,
+            font_delta: inherited.font_delta,
             font_family: inherited.font_family,
             font_weight: inherited.font_weight,
+            letter_spacing: inherited.letter_spacing,
             line_height: inherited.line_height,
             text_align: inherited.text_align,
             visibility: inherited.visibility,
@@ -1947,16 +2029,19 @@ impl Engine<'_> {
         }
         if tag == "body" {
             style.font = 14;
+            style.font_delta = 0;
         }
         if tag == "p" {
             style.margin = [7, 0, 7, 0];
         }
         if tag == "h1" {
             style.font = 28;
+            style.font_delta = 0;
             style.margin = [7, 0, 7, 0];
         }
         if tag == "h2" {
             style.font = 21;
+            style.font_delta = 0;
             style.margin = [7, 0, 7, 0];
         }
         if tag == "a" {
@@ -2009,7 +2094,8 @@ impl Engine<'_> {
             style.display = 2;
             self.css_ignored += 1;
         }
-        style.line_height = style.line_height.computed(style.font as u16);
+        style.line_height = style.line_height.computed_fixed(style.font_size_fixed());
+        style.letter_spacing = style.letter_spacing.computed_fixed(style.font_size_fixed());
         if style.overflow.iter().any(|v| matches!(v, 1 | 3 | 4)) {
             for axis in &mut style.overflow {
                 if *axis == 2 {

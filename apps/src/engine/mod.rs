@@ -11,7 +11,7 @@ pub mod media;
 mod parser;
 mod position;
 mod transform;
-pub use layout::Metrics;
+pub use layout::{Metrics, TextMetrics};
 pub use parser::attributes;
 #[cfg(test)]
 mod tests;
@@ -51,6 +51,7 @@ pub enum Error {
     IntrinsicCache,
     OverflowSizing,
     TransformSizing,
+    Font(crate::font::Error),
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -77,6 +78,7 @@ impl core::fmt::Display for Error {
             Self::IntrinsicCache => f.write_str("intrinsic measurement cache budget exceeded"),
             Self::OverflowSizing => f.write_str("unsupported nested scrolling overflow"),
             Self::TransformSizing => f.write_str("unsupported translation or transform extent"),
+            Self::Font(error) => write!(f, "font: {}", error),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -90,8 +92,10 @@ pub struct Style {
     pub border_radius: u16,
     pub border_color: u32,
     pub font: i32,
+    pub font_delta: i16,
     pub font_family: Span,
     pub font_weight: u16,
+    pub letter_spacing: fonts::LetterSpacing,
     pub line_height: fonts::LineHeight,
     pub margin: [i32; 4],
     pub padding: [i32; 4],
@@ -116,6 +120,11 @@ pub struct Style {
     pub white_space: u8,   // normal, nowrap; whitespace still collapses
     pub overflow: [u8; 2], // x/y: visible, hidden, clip, auto, scroll
     pub transform: Span,
+}
+impl Style {
+    pub fn font_size_fixed(self) -> u16 {
+        (self.font * 64 + i32::from(self.font_delta)) as u16
+    }
 }
 
 /// Row-major auto-placement in explicit px/fr/min-content columns.
@@ -251,8 +260,10 @@ impl Node {
             border_radius: 0,
             border_color: 0,
             font: 7,
+            font_delta: 0,
             font_family: Span { start: 0, len: 0 },
             font_weight: 400,
+            letter_spacing: fonts::LetterSpacing::Normal,
             line_height: fonts::LineHeight::Normal,
             margin: [0; 4],
             padding: [0; 4],
@@ -435,6 +446,30 @@ impl IntrinsicCache {
     };
 }
 
+#[derive(Clone, Copy)]
+pub struct FontFace {
+    pub family: Span,
+    pub sources: Span,
+    pub ranges: Span,
+    pub base: Span,
+    pub weight: u16,
+    pub weight_end: u16,
+    media: Media,
+}
+impl FontFace {
+    pub const EMPTY: Self = Self {
+        family: Span { start: 0, len: 0 },
+        sources: Span { start: 0, len: 0 },
+        ranges: Span { start: 0, len: 0 },
+        base: Span { start: 0, len: 0 },
+        weight: 400,
+        weight_end: 400,
+        media: Media::ALL,
+    };
+    pub fn active(self, width: i32, height: i32) -> bool {
+        self.media.matches(width, height)
+    }
+}
 pub struct Engine<'a> {
     pub nodes: &'a mut [Node],
     pub rules: &'a mut [Rule],
@@ -446,6 +481,9 @@ pub struct Engine<'a> {
     pub intrinsic_cache_hits: usize,
     pub count: usize,
     pub rule_count: usize,
+    pub font_faces: [FontFace; crate::font::web::DESCRIPTORS],
+    pub font_face_count: usize,
+    pub font_face_error: Option<crate::font::Error>,
     pub paint_count: usize,
     pub used: usize,
     pub height: i32,
@@ -489,6 +527,9 @@ impl<'a> Engine<'a> {
             intrinsic_cache_hits: 0,
             count: 0,
             rule_count: 0,
+            font_faces: [FontFace::EMPTY; crate::font::web::DESCRIPTORS],
+            font_face_count: 0,
+            font_face_error: None,
             paint_count: 0,
             used: 0,
             height: 0,

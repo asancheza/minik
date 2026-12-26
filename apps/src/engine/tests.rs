@@ -8,7 +8,7 @@ fn authored_nowrap_grid_ctas_measure_full_labels_and_logical_padding() {
             entity,
         )
         .unwrap();
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         for (name, x, w) in [("learn", 92, 144), ("shop", 253, 154)] {
             let id = e.find_id(name).unwrap();
             assert_eq!(e.nodes[id as usize].bounds, BoxRect { x, y: 0, w, h: 44 });
@@ -32,7 +32,7 @@ fn authored_nowrap_grid_ctas_measure_full_labels_and_logical_padding() {
         );
         e.set_style(e.find_id("learn").unwrap(), "white-space", "normal")
             .unwrap();
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         assert!(e.nodes[e.find_id("learn").unwrap() as usize].bounds.w < 144);
     });
 }
@@ -41,17 +41,17 @@ fn authored_nowrap_grid_ctas_measure_full_labels_and_logical_padding() {
 fn logical_padding_retains_scope_cascade_and_diagnoses_unsupported_lengths() {
     with_engine(|e, _| {
         e.parse(b"<div style='--space:22px;--edge:1px;--axis:calc(var(--space) - var(--edge));white-space:nowrap'><a id='child' style='--space:100px;display:block;white-space:normal!important;white-space:nowrap;padding-inline:var(--axis);padding-block:3px 5px;padding-left:7px!important;padding-inline:calc(10% - 1px)'>x</a></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let id = e.find_id("child").unwrap();
         assert_eq!(e.nodes[id as usize].style.padding, [3, 21, 5, 7]);
         assert_eq!(e.nodes[id as usize].style.white_space, 0);
         assert!(e.css_ignored > 0);
         e.set_style(id, "padding-inline", "2px 4px!important")
             .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[id as usize].style.padding, [3, 4, 5, 2]);
         e.parse(b"<div style='--a:calc(var(--a) - 1px);padding-inline:var(--a);padding-block:calc(-1px);white-space:pre-wrap'>retained</div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert!(e.css_ignored >= 3);
     });
 }
@@ -67,14 +67,14 @@ fn deep_positioned_subtrees_keep_scalar_traversal_and_restore_resolved_sizes() {
             "</div>".repeat(12)
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let leaf = e.find_id("leaf").unwrap();
         let rect = e.nodes[leaf as usize].bounds;
         assert_eq!((rect.x, rect.y, rect.w, rect.h), (19, 19, 10, 10));
         assert_eq!(e.hit(20, 20), Some(leaf));
         assert_eq!(e.layout_stack, 0);
         e.parse(b"<div style='width:100px;height:40px'><a id='child' href='child' style='display:block;position:relative;left:5px;width:50%;height:50%;background:red'></a></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let child = e.find_id("child").unwrap();
         assert_eq!(
             e.nodes[child as usize].bounds,
@@ -87,7 +87,7 @@ fn deep_positioned_subtrees_keep_scalar_traversal_and_restore_resolved_sizes() {
         );
         assert_eq!(e.nodes[child as usize].style.width, None);
         assert_eq!(e.nodes[child as usize].style.height, None);
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[child as usize].bounds,
             BoxRect {
@@ -109,7 +109,7 @@ fn repeated_grid_patterns_distribute_tracks_and_preserve_rows_and_hits() {
             entity,
         )
         .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         for (name, x, y, w, h) in [
             ("a", 0, 0, 20, 10),
             ("b", 30, 0, 35, 10),
@@ -126,7 +126,7 @@ fn repeated_grid_patterns_distribute_tracks_and_preserve_rows_and_hits() {
             assert_eq!(e.hit(x + 1, y + 1), e.find_id(name));
         }
         assert_eq!(e.height, 30);
-        e.layout(140, Metrics { advance, height }).unwrap();
+        e.layout(140, Metrics::fixed(advance, height)).unwrap();
         for (name, x, y, w, h) in [
             ("a", 0, 0, 20, 10),
             ("b", 30, 0, 110, 10),
@@ -153,7 +153,7 @@ fn repeated_grid_patterns_distribute_tracks_and_preserve_rows_and_hits() {
         .unwrap();
         e.set_style(grid, "width", "200px").unwrap();
         e.set_style(grid, "column-gap", "0").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         for (name, x, w) in [
             ("a", 0, 10),
             ("b", 10, 75),
@@ -173,7 +173,7 @@ fn repeated_grid_patterns_distribute_tracks_and_preserve_rows_and_hits() {
         }
         assert_eq!(e.height, 15);
         e.set_style(grid, "width", "80px").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         for (name, x, w) in [
             ("a", 0, 10),
             ("b", 10, 20),
@@ -198,7 +198,7 @@ fn repeated_grid_patterns_distribute_tracks_and_preserve_rows_and_hits() {
             "repeat(4,10px 20px)!important",
         )
         .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[grid as usize].style.grid.count, 8);
         assert_eq!(e.nodes[e.find_id("f").unwrap() as usize].bounds.x, 70);
         for columns in [
@@ -212,7 +212,7 @@ fn repeated_grid_patterns_distribute_tracks_and_preserve_rows_and_hits() {
             );
             e.parse(page.as_bytes(), false, entity).unwrap();
             assert_eq!(
-                e.layout(200, Metrics { advance, height }),
+                e.layout(200, Metrics::fixed(advance, height)),
                 Err(Error::GridSizing),
                 "{columns}"
             );
@@ -230,7 +230,7 @@ fn reversed_flex_keeps_physical_margins_logical_alignment_and_absolute_static_po
             entity,
         )
         .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         for (name, x, y, w, h) in [
             ("row-a", 67, 6, 20, 10),
             ("row-b", 30, 6, 30, 10),
@@ -252,15 +252,15 @@ fn reversed_flex_keeps_physical_margins_logical_alignment_and_absolute_static_po
         assert_eq!(e.height, 150);
         let row = e.find_id("row").unwrap();
         e.set_style(row, "justify-content", "flex-end").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("row-a").unwrap() as usize].bounds.x, 43);
         assert_eq!(e.nodes[e.find_id("row-b").unwrap() as usize].bounds.x, 6);
         e.set_style(row, "flex-direction", "row").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("row-a").unwrap() as usize].bounds.x, 33);
         assert_eq!(e.nodes[e.find_id("row-b").unwrap() as usize].bounds.x, 64);
         e.parse(b"<div style='display:grid;width:100px;grid-template-columns:20px;justify-content:end'><a id='grid-end' href='grid' style='height:10px;background:red'></a></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("grid-end").unwrap() as usize].bounds.x,
             80
@@ -273,7 +273,7 @@ fn reversed_flex_keeps_physical_margins_logical_alignment_and_absolute_static_po
 fn translation_mutation_inline_exclusions_and_implicit_stacking() {
     with_engine(|e, _| {
         e.parse(b"<div id='box' style='width:20px;height:20px;transform:translateX(10px)!important;transform:translateX(90px);background:red'></div><span id='inline' style='transform:translateX(30px)'>x</span><div id='contents' style='display:contents;transform:translateY(30px)'><div id='child' style='height:20px'></div></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let id = e.find_id("box").unwrap();
         assert_eq!(e.nodes[id as usize].bounds.x, 10);
         assert_eq!(e.nodes[e.find_id("inline").unwrap() as usize].bounds.x, 0);
@@ -285,28 +285,28 @@ fn translation_mutation_inline_exclusions_and_implicit_stacking() {
             "translateY(70px)",
         )
         .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[id as usize].bounds.x, 0);
         assert_eq!(
             e.nodes[e.find_id("child").unwrap() as usize].bounds.y,
             child_y
         );
         e.parse(b"<div style='width:20px;height:20px;transform:translateZ(0);z-index:999'><a href='child' style='position:absolute;top:0;left:0;width:20px;height:20px;z-index:100;background:red'></a></div><a id='next' href='next' style='position:absolute;top:0;left:0;width:20px;height:20px;z-index:1;background:blue'></a>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.hit(5, 5),
             e.find_id("next"),
             "static transformed z-index does not let descendants escape their implicit context"
         );
         e.parse(b"<div style='width:30px;height:20px;overflow:hidden;transform:translate(10px,10px)'><a id='clipped' href='clipped' style='position:fixed;top:15px;left:20px;width:20px;height:20px;background:red'></a></div><a id='viewport' href='viewport' style='position:fixed;top:50px;left:0;width:10px;height:10px;background:blue'></a>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.hit_scrolled(35, 17, 10), e.find_id("clipped"));
         assert_eq!(e.hit(45, 27), None);
         assert_eq!(e.hit(35, 32), None);
         assert_eq!(e.hit_scrolled(5, 55, 100), e.find_id("viewport"));
         assert_eq!(e.height, 30);
         e.parse(b"<div style='width:20px;height:20px;transform:translate(10px,10px)'><div id='hidden' style='display:none'></div><div id='contents' style='display:contents'><div id='child' style='width:10px;height:10px;background:red'></div></div></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("hidden").unwrap() as usize].bounds,
             BoxRect::default()
@@ -330,7 +330,7 @@ fn translation_updates_real_boxes_and_transformed_fixed_containing_blocks() {
         )
         .unwrap();
         e.set_viewport(400, 200);
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for (name, rect) in [
             (
                 "outer",
@@ -442,12 +442,12 @@ fn translation_preserves_original_overflow_and_rejects_unsupported_functions() {
     with_engine(|e, _| {
         e.parse(b"<div style='height:20px;overflow:auto'><div style='height:30px;transform:translateY(-20px);background:red'></div></div>",false,entity).unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::OverflowSizing),
             "a transform cannot shrink the original scrollable overflow"
         );
         e.parse(b"<div id='box' style='width:100px;height:20px;transform:matrix(1,0,0,1,10,15);background:red'></div><div id='bad' style='width:100px;height:20px;transform:scale(2);background:blue'></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("box").unwrap() as usize].bounds,
             BoxRect {
@@ -460,7 +460,7 @@ fn translation_preserves_original_overflow_and_rejects_unsupported_functions() {
         assert_eq!(e.nodes[e.find_id("bad").unwrap() as usize].bounds.y, 20);
         assert!(e.css_ignored > 0);
         e.parse(b"<div style='width:100px;height:20px;background:red;transform:translateY(40px)'></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.height, 60);
     });
 }
@@ -470,7 +470,7 @@ fn translation_errors_leave_original_paint_and_geometry_consistent() {
     with_engine(|e, _| {
         e.parse(b"<div id='box' style='position:relative;left:10px;width:20px;height:20px;background:red;transform:translate(999999px,0)'></div>",false,entity).unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::TransformSizing)
         );
         let id = e.find_id("box").unwrap();
@@ -478,11 +478,11 @@ fn translation_errors_leave_original_paint_and_geometry_consistent() {
         assert!(e.paints[..e.paint_count].iter().all(|p| p.rect.x == 10));
         e.parse(b"<div style='width:20px;height:20px;transform:translateX(2147483647px);background:red'></div>",false,entity).unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::TransformSizing)
         );
         e.parse(b"<div id='box' style='width:100px;height:20px;transform:translate(10px,0);background:red'><a href='a'>x</a></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let bounds = e.nodes[..e.count]
             .iter()
             .map(|n| n.bounds)
@@ -515,21 +515,21 @@ fn translation_errors_leave_original_paint_and_geometry_consistent() {
 fn overflow_shorthands_preserve_important_axes_and_relayout_after_mutation() {
     with_engine(|e, _| {
         e.parse(b"<div id='frame' style='width:40px;height:20px;overflow:clip!important;overflow-x:hidden;overflow:invalid visible'><a id='child' href='child' style='display:block;height:30px;background:red'></a></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let frame = e.find_id("frame").unwrap();
         assert_eq!(e.nodes[frame as usize].style.overflow, [2, 2]);
         assert!(e.css_ignored > 0);
         assert_eq!(e.hit(5, 25), None);
         e.set_style(frame, "overflow-x", "hidden!important")
             .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[frame as usize].style.overflow,
             [1, 1],
             "clip computes to hidden beside a scrollable axis"
         );
         e.set_style(frame, "overflow", "visible!important").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.hit(5, 25), e.find_id("child"));
         assert_eq!(e.height, 30);
     });
@@ -544,7 +544,7 @@ fn overflow_clips_content_not_own_decoration_and_preserves_visible_axes() {
             entity,
         )
         .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let edge = e.find_id("edge").unwrap();
         let frame = e.find_id("frame").unwrap();
         let paint = e.paints[..e.paint_count]
@@ -593,13 +593,13 @@ fn partial_overflow_uses_only_known_axes_and_recovers_complete_bounds() {
     with_engine(|e, _| {
         e.parse(b"<div id='frame' style='width:40px;overflow:hidden'><a id='first' href='first' style='display:block;height:20px;background:blue'></a><div id='bad' style='display:grid;grid-template-columns:subgrid'></div></div>",false,entity).unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::GridSizing)
         );
         assert_eq!(e.hit(5, 5), e.find_id("first"));
         let bad = e.find_id("bad").unwrap();
         e.set_style(bad, "display", "none").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let p = e.paints[..e.paint_count]
             .iter()
             .find(|p| p.owner == e.find_id("first").unwrap())
@@ -620,7 +620,7 @@ fn partial_overflow_uses_only_known_axes_and_recovers_complete_bounds() {
 fn overflow_respects_positioned_containing_blocks_and_viewport_fixed_escape() {
     with_engine(|e, _| {
         e.parse(b"<div style='position:relative;width:100px;height:50px'><div style='width:40px;height:20px;overflow:hidden'><a id='absolute' href='absolute' style='position:absolute;left:80px;top:0;width:20px;height:20px;background:blue'></a><a id='fixed' href='fixed' style='position:fixed;left:0;top:80px;width:20px;height:20px;background:red'></a></div></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.hit(85, 5),
             e.find_id("absolute"),
@@ -634,25 +634,25 @@ fn overflow_respects_positioned_containing_blocks_and_viewport_fixed_escape() {
 fn auto_overflow_is_supported_without_scrolling_but_real_scroll_requests_diagnose() {
     with_engine(|e, _| {
         e.parse(b"<div id='frame' style='width:40px;height:20px;overflow:auto'><div id='child' style='height:10px'></div></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let child = e.find_id("child").unwrap();
         e.set_style(child, "height", "30px").unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::OverflowSizing),
             "unpainted boxes can require a real scrollbar"
         );
         assert_eq!(e.layout_error_node, e.find_id("frame").unwrap());
         let frame = e.find_id("frame").unwrap();
         e.set_style(frame, "overflow", "hidden").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.height, 20,
             "clipped descendants must not extend document scrolling"
         );
         e.set_style(frame, "overflow", "scroll").unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::OverflowSizing)
         );
     });
@@ -665,7 +665,7 @@ fn scrollable_overflow_removes_automatic_minima_but_clip_keeps_them() {
             with_engine(|e, _| {
                 let page=std::format!("<div style='display:{display};width:30px;font-size:14px'><a id='item' href='item' style='display:block;overflow:{overflow}'>abcdefghij</a></div>");
                 e.parse(page.as_bytes(), false, entity).unwrap();
-                e.layout(200, Metrics { advance, height }).unwrap();
+                e.layout(200, Metrics::fixed(advance, height)).unwrap();
                 assert_eq!(
                     e.nodes[e.find_id("item").unwrap() as usize].bounds.w,
                     width,
@@ -684,7 +684,7 @@ fn definite_intrinsic_extents_do_not_repeat_internal_formatting() {
             "<span>content </span>".repeat(30)
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert!(
             e.paints[..e.paint_count]
                 .iter()
@@ -696,7 +696,7 @@ fn definite_intrinsic_extents_do_not_repeat_internal_formatting() {
         let id = e.find_id("box").unwrap();
         let before = e.layout_work().0;
         let rect = e
-            .flex_measure(id, 200, 3, Metrics { advance, height }, 1)
+            .flex_measure(id, 200, 3, Metrics::fixed(advance, height), 1)
             .unwrap();
         assert_eq!((rect.w, rect.h), (100, 20));
         assert!(
@@ -719,7 +719,7 @@ fn deep_stacking_uses_real_context_ancestry_without_wider_paint_keys() {
         }
         page.push_str("<a id='outside' href='outside' style='position:fixed;z-index:2;left:0;top:0;width:100px;height:30px;background:yellow'></a>");
         e.parse(page.as_bytes(), false, entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.hit(5, 5),
             e.find_id("outside"),
@@ -727,7 +727,7 @@ fn deep_stacking_uses_real_context_ancestry_without_wider_paint_keys() {
         );
         let outside = e.find_id("outside").unwrap();
         e.set_style(outside, "display", "none").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.hit(5, 5),
             e.find_id("high"),
@@ -742,7 +742,7 @@ fn static_flex_and_grid_items_isolate_z_index_and_keep_click_order() {
         with_engine(|e, _| {
             let page = std::format!("<div style='position:relative;display:{display};width:100px;height:30px'><a id='cta' href='cta' style='display:grid;width:100px;height:30px;z-index:3;background:red'>cta</a><a id='image' href='image' style='position:absolute;left:0;top:0;width:100px;height:30px;background:blue'></a></div>");
             e.parse(page.as_bytes(), false, entity).unwrap();
-            e.layout(200, Metrics { advance, height }).unwrap();
+            e.layout(200, Metrics::fixed(advance, height)).unwrap();
             let cta = e.find_id("cta").unwrap();
             let image = e.find_id("image").unwrap();
             let first_image = e.paints[..e.paint_count]
@@ -759,7 +759,7 @@ fn static_flex_and_grid_items_isolate_z_index_and_keep_click_order() {
     }
     with_engine(|e, _| {
         e.parse(b"<div style='position:relative;width:100px;height:30px'><a id='cta' href='cta' style='display:block;width:100px;height:30px;z-index:3;background:red'></a><a id='image' href='image' style='position:absolute;left:0;top:0;width:100px;height:30px;background:blue'></a></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.hit(5, 5),
             e.find_id("image"),
@@ -1166,10 +1166,7 @@ fn intrinsic_row_uses_min_content_constraint_and_keeps_definite_children() {
         .unwrap();
         e.layout(
             200,
-            Metrics {
-                advance: |_| 6,
-                height: |_| 12,
-            },
+            Metrics::fixed(|_| 6, |_| 12),
         )
         .unwrap();
         for (name, rect) in [
@@ -1229,7 +1226,7 @@ fn intrinsic_row_uses_min_content_constraint_and_keeps_definite_children() {
     with_engine(|e, _| {
         e.parse(b"<div style='display:flex;width:100px;height:20px'><div id='bad' style='display:grid;width:100px;height:20px;grid-template-columns:subgrid'></div></div>",false,entity).unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::GridSizing)
         );
         assert_eq!(e.layout_error_node,e.find_id("bad").unwrap(),"definite-size optimization must still perform real layout and report unsupported children");
@@ -1246,15 +1243,15 @@ fn associative_cache_reuses_alternating_modes_widths_and_exact_resolved_heights(
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_intrinsic_cache(&mut cache);
     e.parse(b"<div id='parent'><div id='box' style='width:100px;height:100%'>aa bb cc dd</div><div id='words'>aa bb cc dd</div></div>",false,entity).unwrap();
-    e.layout(200, Metrics { advance, height }).unwrap();
+    e.layout(200, Metrics::fixed(advance, height)).unwrap();
     let words = e.find_id("words").unwrap();
     for (mode, width) in [(1, 16384), (2, 1), (3, 32)] {
-        e.flex_measure(words, width, mode, Metrics { advance, height }, 1)
+        e.flex_measure(words, width, mode, Metrics::fixed(advance, height), 1)
             .unwrap();
     }
     for (mode, width) in [(1, 16384), (2, 1), (3, 32), (1, 16384), (2, 1), (3, 32)] {
         let hits = e.intrinsic_cache_hits;
-        e.flex_measure(words, width, mode, Metrics { advance, height }, 1)
+        e.flex_measure(words, width, mode, Metrics::fixed(advance, height), 1)
             .unwrap();
         assert_eq!(
             e.intrinsic_cache_hits,
@@ -1265,7 +1262,7 @@ fn associative_cache_reuses_alternating_modes_widths_and_exact_resolved_heights(
     let parent = e.find_id("parent").unwrap();
     let child = e.find_id("box").unwrap();
     let natural = e
-        .flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        .flex_measure(child, 100, 3, Metrics::fixed(advance, height), 1)
         .unwrap()
         .h;
     assert!(natural > 0);
@@ -1273,7 +1270,7 @@ fn associative_cache_reuses_alternating_modes_widths_and_exact_resolved_heights(
         e.nodes[parent as usize].style.height = Some(h);
         let hits = e.intrinsic_cache_hits;
         assert_eq!(
-            e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+            e.flex_measure(child, 100, 3, Metrics::fixed(advance, height), 1)
                 .unwrap()
                 .h,
             h
@@ -1283,7 +1280,7 @@ fn associative_cache_reuses_alternating_modes_widths_and_exact_resolved_heights(
     e.nodes[child as usize].style.height = Some(80);
     let hits = e.intrinsic_cache_hits;
     assert_eq!(
-        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        e.flex_measure(child, 100, 3, Metrics::fixed(advance, height), 1)
             .unwrap()
             .h,
         80
@@ -1332,7 +1329,7 @@ fn partial_layout_preserves_stacking_and_extent_without_hiding_the_error() {
     with_engine(|e, _| {
         e.parse(b"<div id='high' style='position:relative;z-index:3;height:10px;background:red'></div><div id='low' style='position:relative;z-index:1;height:10px;background:blue'></div><div id='bad' style='display:grid;grid-template-columns:subgrid'></div>",false,entity).unwrap();
         assert_eq!(
-            e.layout(200, Metrics { advance, height }),
+            e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::GridSizing)
         );
         let high = e.find_id("high").unwrap();
@@ -1606,7 +1603,7 @@ fn inherited_visibility_suppresses_paint_not_layout_and_visible_children_can_ove
         with_engine(|e, _| {
             let page=std::format!("<div id='parent' style='display:{display};visibility:hidden;width:100px;background:red;border:1px solid red'><a id='hidden' href='hidden' style='display:block;height:10px;background:yellow'>x</a><a id='visible' href='visible' style='display:block;visibility:visible;height:20px;background:blue'>x</a></div><div id='after' style='height:10px'></div>");
             e.parse(page.as_bytes(), false, entity).unwrap();
-            e.layout(200, Metrics { advance, height }).unwrap();
+            e.layout(200, Metrics::fixed(advance, height)).unwrap();
             let hidden = e.find_id("hidden").unwrap();
             let visible = e.find_id("visible").unwrap();
             let parent = e.find_id("parent").unwrap();
@@ -1623,7 +1620,7 @@ fn inherited_visibility_suppresses_paint_not_layout_and_visible_children_can_ove
                 "hidden parent background must not overwrite the first visible child's paint"
             );
             e.set_style(parent, "visibility", "visible").unwrap();
-            e.layout(200, Metrics { advance, height }).unwrap();
+            e.layout(200, Metrics::fixed(advance, height)).unwrap();
             assert_eq!(e.nodes[parent as usize].bounds, bounds);
             assert_eq!(e.hit(5, 2), Some(hidden));
         });
@@ -1639,7 +1636,7 @@ fn display_contents_flattens_real_flex_grid_and_normal_boxes_and_preserves_links
             entity,
         )
         .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for (name, x, y, w, h) in [
             ("a", 0, 10, 40, 20),
             ("b", 50, 10, 40, 20),
@@ -1666,10 +1663,10 @@ fn display_contents_flattens_real_flex_grid_and_normal_boxes_and_preserves_links
         assert_eq!(e.hit(1, 12), Some(link));
         let wrapper = e.find_id("flex-wrap").unwrap();
         e.set_style(wrapper, "display", "block").unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_ne!(e.nodes[wrapper as usize].bounds, BoxRect::default());
         e.set_style(wrapper, "display", "contents").unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.hit(1, 12), Some(link));
     });
 }
@@ -1679,7 +1676,7 @@ fn contents_empty_siblings_and_replaced_elements_do_not_create_grid_or_flex_item
     with_engine(|e, _| {
         let page=std::format!("<style>.wrap{{display:contents}}</style><div style='display:flex;gap:10px'>{}<img class='wrap' width='100' height='100'><div id='a' style='width:20px;height:10px'></div><div id='b' style='width:20px;height:10px'></div></div>","<div class='wrap'></div>".repeat(64));
         e.parse(page.as_bytes(), false, entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 30);
         assert!(!e.paints[..e.paint_count].iter().any(|p| p.image));
     });
@@ -1689,7 +1686,7 @@ fn contents_empty_siblings_and_replaced_elements_do_not_create_grid_or_flex_item
 fn absolute_children_through_contents_use_the_real_flex_static_position() {
     with_engine(|e, _| {
         e.parse(b"<div style='display:flex;position:relative;width:200px;height:40px;align-items:center'><span style='display:contents;position:absolute;top:200px'><a id='abs' href='x' style='position:absolute;width:20px;height:10px;background:red'>x</a></span></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("abs").unwrap() as usize].bounds,
             BoxRect {
@@ -1707,7 +1704,7 @@ fn boxless_fixed_position_does_not_escape_the_real_fixed_ancestors_clip() {
     with_engine(|e, _| {
         e.parse(b"<div style='position:fixed;width:200px;height:40px;clip:rect(0px,100px,30px,0px)'><span style='display:contents;position:fixed;clip:rect(0px,0px,0px,0px)'><a id='child' href='x' style='display:block;width:200px;height:40px;background:red'></a></span></div>",false,entity).unwrap();
         e.set_viewport(300, 200);
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let child = e.find_id("child").unwrap();
         let paint = e.paints[..e.paint_count]
             .iter()
@@ -1757,7 +1754,7 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
             };
             e.parse(page, false, entity).unwrap();
             e.set_viewport(400, 200);
-            e.layout(400, Metrics { advance, height }).unwrap();
+            e.layout(400, Metrics::fixed(advance, height)).unwrap();
             let geometry = (
                 e.nodes[..e.count]
                     .iter()
@@ -1798,15 +1795,15 @@ fn percentage_cache_keys_preserve_width_modes_and_indefinite_height_transitions(
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_intrinsic_cache(&mut cache);
     e.parse(b"<div id='parent'><div id='height' style='width:100px;height:100%'>aa bb cc dd</div><div id='width' style='width:100%'>aa bb cc dd</div></div>",false,entity).unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     let parent = e.find_id("parent").unwrap();
     let child = e.find_id("height").unwrap();
     let natural = e
-        .flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        .flex_measure(child, 100, 3, Metrics::fixed(advance, height), 1)
         .unwrap();
     let hits = e.intrinsic_cache_hits;
     assert_eq!(
-        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        e.flex_measure(child, 100, 3, Metrics::fixed(advance, height), 1)
             .unwrap(),
         natural
     );
@@ -1814,7 +1811,7 @@ fn percentage_cache_keys_preserve_width_modes_and_indefinite_height_transitions(
     e.nodes[parent as usize].style.height = Some(80);
     let hits = e.intrinsic_cache_hits;
     assert_eq!(
-        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        e.flex_measure(child, 100, 3, Metrics::fixed(advance, height), 1)
             .unwrap()
             .h,
         80
@@ -1825,18 +1822,18 @@ fn percentage_cache_keys_preserve_width_modes_and_indefinite_height_transitions(
     );
     e.nodes[parent as usize].style.height = None;
     assert_eq!(
-        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        e.flex_measure(child, 100, 3, Metrics::fixed(advance, height), 1)
             .unwrap(),
         natural
     );
     let child = e.find_id("width").unwrap();
     for (mode, width) in [(1, 16384), (2, 1), (3, 32), (3, 80)] {
         let expected = e
-            .flex_measure(child, width, mode, Metrics { advance, height }, 1)
+            .flex_measure(child, width, mode, Metrics::fixed(advance, height), 1)
             .unwrap();
         let hits = e.intrinsic_cache_hits;
         assert_eq!(
-            e.flex_measure(child, width, mode, Metrics { advance, height }, 1)
+            e.flex_measure(child, width, mode, Metrics::fixed(advance, height), 1)
                 .unwrap(),
             expected
         );
@@ -1857,16 +1854,16 @@ fn natural_cache_distinguishes_available_width_and_resolved_relative_dimensions(
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_intrinsic_cache(&mut cache);
     e.parse(b"<style>body{font-size:14px;line-height:12px}</style><div id='box'>aa bb cc dd</div><div id='relative' style='width:50%'>aa bb cc dd</div>",false,entity).unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     let id = e.find_id("box").unwrap();
     for width in [32, 80, 32, 80] {
         let measured = e
-            .flex_measure(id, width, 3, Metrics { advance, height }, 1)
+            .flex_measure(id, width, 3, Metrics::fixed(advance, height), 1)
             .unwrap();
         let before = e.intrinsic_cache_hits;
         assert_eq!(measured.h, if width == 32 { 48 } else { 24 });
         assert_eq!(
-            e.flex_measure(id, width, 3, Metrics { advance, height }, 1)
+            e.flex_measure(id, width, 3, Metrics::fixed(advance, height), 1)
                 .unwrap(),
             measured
         );
@@ -1877,11 +1874,11 @@ fn natural_cache_distinguishes_available_width_and_resolved_relative_dimensions(
     for width in [32, 80, 32] {
         e.nodes[id as usize].style.width = Some(width);
         let measured = e
-            .flex_measure(id, 100, 3, Metrics { advance, height }, 1)
+            .flex_measure(id, 100, 3, Metrics::fixed(advance, height), 1)
             .unwrap();
         let before = e.intrinsic_cache_hits;
         assert_eq!(
-            e.flex_measure(id, 100, 3, Metrics { advance, height }, 1)
+            e.flex_measure(id, 100, 3, Metrics::fixed(advance, height), 1)
                 .unwrap(),
             measured
         );
@@ -1889,7 +1886,7 @@ fn natural_cache_distinguishes_available_width_and_resolved_relative_dimensions(
     }
     e.nodes[id as usize].style.width = None;
     let before = e.intrinsic_cache_hits;
-    e.flex_measure(id, 100, 3, Metrics { advance, height }, 1)
+    e.flex_measure(id, 100, 3, Metrics::fixed(advance, height), 1)
         .unwrap();
     assert_eq!(
         e.intrinsic_cache_hits, before,
@@ -1907,17 +1904,17 @@ fn natural_cache_does_not_reuse_relative_vertical_containing_block_work() {
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_intrinsic_cache(&mut cache);
     e.parse(b"<div id='parent' style='height:100px'><div id='child' style='position:relative;top:4000%'>x</div></div>",false,entity).unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     let id = e.find_id("child").unwrap();
     let before = e.intrinsic_cache_hits;
-    e.flex_measure(id, 100, 3, Metrics { advance, height }, 2)
+    e.flex_measure(id, 100, 3, Metrics::fixed(advance, height), 2)
         .unwrap();
-    e.flex_measure(id, 100, 3, Metrics { advance, height }, 2)
+    e.flex_measure(id, 100, 3, Metrics::fixed(advance, height), 2)
         .unwrap();
     assert_eq!(e.intrinsic_cache_hits, before);
     e.nodes[e.find_id("parent").unwrap() as usize].style.height = Some(30000);
     assert_eq!(
-        e.flex_measure(id, 100, 3, Metrics { advance, height }, 2),
+        e.flex_measure(id, 100, 3, Metrics::fixed(advance, height), 2),
         Err(Error::LayoutSize)
     );
 }
@@ -1926,7 +1923,7 @@ fn natural_cache_does_not_reuse_relative_vertical_containing_block_work() {
 fn image_dimensions_are_low_priority_hints_and_survive_intrinsic_metadata_updates() {
     with_engine(|e, _| {
         e.parse(b"<style>#styled{width:100px;height:auto}</style><img id='default' width='240' height='120'><img id='styled' width='240' height='120'>",false,entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let styled = e.find_id("styled").unwrap();
         let default = e.find_id("default").unwrap();
         assert_eq!(
@@ -1938,7 +1935,7 @@ fn image_dimensions_are_low_priority_hints_and_survive_intrinsic_metadata_update
         );
         e.nodes[styled as usize].image.natural = [400, 400];
         e.nodes[default as usize].image.natural = [400, 400];
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             (
                 e.nodes[styled as usize].bounds.w,
@@ -1954,7 +1951,7 @@ fn image_dimensions_are_low_priority_hints_and_survive_intrinsic_metadata_update
             (240, 120)
         );
         e.set_style(styled, "width", "auto").unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             (
                 e.nodes[styled as usize].bounds.w,
@@ -1974,7 +1971,7 @@ fn single_cell_grid_layers_share_the_real_area_and_keep_partial_cascade() {
             entity,
         )
         .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for name in ["back", "front"] {
             assert_eq!(
                 e.nodes[e.find_id(name).unwrap() as usize].bounds,
@@ -1991,14 +1988,14 @@ fn single_cell_grid_layers_share_the_real_area_and_keep_partial_cascade() {
             .any(|p| p.image && p.rect.w == 180 && p.rect.h == 100));
         let back = e.find_id("back").unwrap();
         e.set_style(back, "grid-area", "2/1").unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[back as usize].bounds.y, 0,
             "important grid-row must survive the later area shorthand"
         );
         e.set_style(e.find_id("front").unwrap(), "grid-area", "1/1/2/2")
             .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("front").unwrap() as usize].bounds.y, 0);
     });
 }
@@ -2011,12 +2008,12 @@ fn unsupported_layer_placement_and_mixed_auto_flow_diagnose_and_recover() {
         for area in ["auto", "2/1", "1/1/span 2/2", "named-area"] {
             e.set_style(b, "grid-area", area).unwrap();
             assert_eq!(
-                e.layout(400, Metrics { advance, height }),
+                e.layout(400, Metrics::fixed(advance, height)),
                 Err(Error::GridSizing)
             );
         }
         e.set_style(b, "grid-area", "1/1").unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[b as usize].bounds.h, 100);
     });
 }
@@ -2025,7 +2022,7 @@ fn unsupported_layer_placement_and_mixed_auto_flow_diagnose_and_recover() {
 fn zero_height_auto_grid_rows_still_receive_separate_stretched_tracks() {
     with_engine(|e, _| {
         e.parse(b"<div style='display:grid;width:180px;height:100px'><div id='a'></div><div id='b'></div></div>", false, entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for (name, y) in [("a", 0), ("b", 50)] {
             assert_eq!(
                 e.nodes[e.find_id(name).unwrap() as usize].bounds,
@@ -2049,7 +2046,7 @@ fn absolute_flex_static_positions_use_content_box_and_leave_siblings_in_flow() {
             entity,
         )
         .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for (name, x, y) in [("row-child", 80, 40), ("column-child", 144, 140)] {
             let id = e.find_id(name).unwrap();
             assert_eq!(e.nodes[id as usize].bounds, BoxRect { x, y, w: 40, h: 20 });
@@ -2057,7 +2054,7 @@ fn absolute_flex_static_positions_use_content_box_and_leave_siblings_in_flow() {
         assert_eq!(e.nodes[e.find_id("column").unwrap() as usize].bounds.y, 100);
         e.set_style(e.find_id("column-child").unwrap(), "left", "5px")
             .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let rect = e.nodes[e.find_id("column-child").unwrap() as usize].bounds;
         assert_eq!((rect.x, rect.y), (11, 140));
     });
@@ -2072,7 +2069,7 @@ fn nested_legacy_clips_filter_hits_without_moving_text_origins() {
             entity,
         )
         .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let clipped = e.find_id("clipped").unwrap();
         let paint = e.paints[..e.paint_count]
             .iter()
@@ -2097,12 +2094,12 @@ fn nested_legacy_clips_filter_hits_without_moving_text_origins() {
             "rect(99999px,auto,auto,auto)",
         ] {
             e.set_style(clipped, "clip", invalid).unwrap();
-            e.layout(400, Metrics { advance, height }).unwrap();
+            e.layout(400, Metrics::fixed(advance, height)).unwrap();
             assert!(e.css_ignored > ignored);
             assert_eq!(e.hit_scrolled(24, 12, 200), None);
         }
         e.set_style(clipped, "clip", "auto").unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.hit_scrolled(24, 12, 200), Some(clipped));
     });
 }
@@ -2119,7 +2116,7 @@ fn clipped_screen_reader_labels_and_fixed_descendants_keep_real_layout() {
             </style><div id='box'><a id='hidden' href='hidden'>hidden</a></div>
             <div id='visible'><a id='fixed' href='fixed'>fixed</a></div>"#, false, entity).unwrap();
         e.set_viewport(400, 300);
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let hidden = e.find_id("hidden").unwrap();
         assert_eq!(e.nodes[hidden as usize].bounds.h, 44);
         let paint = e.paints[..e.paint_count]
@@ -2154,16 +2151,16 @@ fn optional_intrinsic_cache_bounds_nested_work_and_resets_after_font_mutation() 
         "</div>".repeat(10)
     );
     e.parse(page.as_bytes(), false, entity).unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     assert!(e.intrinsic_cache_hits > 0);
     assert!(e.layout_work().0 < 20_000);
     let leaf = e.find_id("leaf").unwrap();
     e.set_style(leaf, "font-size", "24px").unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     assert_eq!(e.nodes[leaf as usize].bounds.w, 98);
     e.set_style(leaf, "font-size", "10px").unwrap();
     e.set_style(leaf, "line-height", "30px").unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     assert_eq!(
         (
             e.nodes[leaf as usize].bounds.w,
@@ -2198,7 +2195,7 @@ fn intrinsic_cache_preserves_fixture_geometry_and_paints_across_resize() {
         for width in ["330px", "100px"] {
             e.set_style(e.find_id("fit").unwrap(), "width", width)
                 .unwrap();
-            e.layout(400, Metrics { advance, height }).unwrap();
+            e.layout(400, Metrics::fixed(advance, height)).unwrap();
             versions.push((
                 e.nodes[..e.count]
                     .iter()
@@ -2240,7 +2237,7 @@ fn intrinsic_cache_keys_distinguish_explicit_zero_and_capacity_errors_recover() 
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_intrinsic_cache(&mut cache);
     e.parse(b"<span id='box'>xx</span>", false, entity).unwrap();
-    e.layout(100, Metrics { advance, height }).unwrap();
+    e.layout(100, Metrics::fixed(advance, height)).unwrap();
     let id = e.find_id("box").unwrap();
     for (width, maximum, expected) in [
         (None, None, 16),
@@ -2251,7 +2248,7 @@ fn intrinsic_cache_keys_distinguish_explicit_zero_and_capacity_errors_recover() 
         e.nodes[id as usize].style.width = width;
         e.nodes[id as usize].style.max_width = maximum;
         assert_eq!(
-            e.flex_measure(id, 16384, 1, Metrics { advance, height }, 1)
+            e.flex_measure(id, 16384, 1, Metrics::fixed(advance, height), 1)
                 .unwrap()
                 .w,
             expected
@@ -2259,12 +2256,12 @@ fn intrinsic_cache_keys_distinguish_explicit_zero_and_capacity_errors_recover() 
     }
     e.intrinsic_cache = &mut e.intrinsic_cache[..2];
     assert_eq!(
-        e.layout(100, Metrics { advance, height }),
+        e.layout(100, Metrics::fixed(advance, height)),
         Err(Error::IntrinsicCache)
     );
     assert_eq!(e.paint_count, 0);
     e.parse(b"<br>", false, entity).unwrap();
-    e.layout(100, Metrics { advance, height }).unwrap();
+    e.layout(100, Metrics::fixed(advance, height)).unwrap();
 }
 #[test]
 fn intrinsic_grid_real_tracks_and_alignment_match_independent_geometry() {
@@ -2275,7 +2272,7 @@ fn intrinsic_grid_real_tracks_and_alignment_match_independent_geometry() {
             entity,
         )
         .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for (name, x, y, w, h) in [
             ("button", 0, 0, 38, 38),
             ("icon", 13, 14, 12, 10),
@@ -2305,7 +2302,7 @@ fn intrinsic_grid_real_tracks_and_alignment_match_independent_geometry() {
         }
         let fit = e.find_id("fit").unwrap();
         e.set_style(fit, "width", "100px").unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("fit2").unwrap() as usize].bounds,
             BoxRect {
@@ -2322,7 +2319,7 @@ fn intrinsic_grid_real_tracks_and_alignment_match_independent_geometry() {
 fn intrinsic_grid_auto_minima_and_max_content_fraction_are_not_indefinite_errors() {
     with_engine(|e, _| {
         e.parse(b"<div style='display:flex;width:300px;font-size:10px'><div id='g' style='display:grid;grid-template-columns:1fr 2fr'><span id='a'>xx yy</span><span id='b'>zz</span></div></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let g = e.find_id("g").unwrap();
         assert_eq!(e.nodes[g as usize].bounds.w, 90);
         assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.w, 30);
@@ -2334,7 +2331,7 @@ fn intrinsic_grid_auto_minima_and_max_content_fraction_are_not_indefinite_errors
 fn auto_column_uses_natural_minima_and_preserves_zero_minimum_basis_behavior() {
     with_engine(|e, _| {
         e.parse(b"<div id='col' style='display:flex;flex-direction:column;box-sizing:border-box;width:100px;padding:5px;border:1px solid red;gap:3px;background:red'><div id='a' style='height:10px;margin:2px'></div><div id='b' style='height:20px'></div></div><div id='next' style='height:5px'></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         for (name, x, y, w, h) in [
             ("col", 0, 0, 100, 49),
             ("a", 8, 8, 84, 10),
@@ -2358,7 +2355,7 @@ fn auto_column_uses_natural_minima_and_preserves_zero_minimum_basis_behavior() {
         ] {
             let html=std::format!("<div style='display:flex;flex-direction:column;width:100px'><div id='auto' style='flex:1;{minimum}'><div style='height:20px'></div></div></div>");
             e.parse(html.as_bytes(), false, entity).unwrap();
-            e.layout(200, Metrics { advance, height }).unwrap();
+            e.layout(200, Metrics::fixed(advance, height)).unwrap();
             assert_eq!(
                 e.nodes[e.find_id("auto").unwrap() as usize].bounds.h,
                 expected
@@ -2379,13 +2376,13 @@ fn auto_repeat_capacity_alignment_cascade_and_invalid_track_forms_are_explicit()
             let html=std::format!("<div style='display:grid;width:200px;grid-template-columns:{track}'><div>x</div></div>");
             e.parse(html.as_bytes(), false, entity).unwrap();
             assert_eq!(
-                e.layout(200, Metrics { advance, height }),
+                e.layout(200, Metrics::fixed(advance, height)),
                 Err(Error::GridSizing),
                 "{track}"
             );
         }
         e.parse(b"<style>#g{justify-items:end!important;align-items:end}.g{place-items:center}</style><div id='g' class='g' style='display:grid;width:100px;height:30px'><div id='a' style='width:20px;height:10px'></div></div>",false,entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("a").unwrap() as usize].bounds,
             BoxRect {
@@ -2470,7 +2467,7 @@ fn retained_snapshot_layout_probe() {
         }
     }
     e.set_viewport(1056, 446);
-    let result = e.layout(1056, Metrics { advance, height });
+    let result = e.layout(1056, Metrics::fixed(advance, height));
     std::println!(
         "snapshot result={result:?} nodes={} rules={} paints={} work={:?} error_node={}",
         e.count,
@@ -2574,7 +2571,7 @@ fn positioned_boxes_use_real_containing_blocks_preserve_flow_and_fixed_paints() 
         )
         .unwrap();
         e.set_viewport(400, 200);
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for (name, rect) in [
             (
                 "container",
@@ -2663,7 +2660,7 @@ fn positioned_boxes_use_real_containing_blocks_preserve_flow_and_fixed_paints() 
             .map(|p| (p.rect.x, p.rect.y, p.rect.w))
             .collect();
         assert_eq!(lines, [(16, 158, 18), (7, 172, 36)]);
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("fixed").unwrap() as usize].bounds.w, 300);
     });
 }
@@ -2673,7 +2670,7 @@ fn relative_lengths_calc_and_indefinite_percent_heights_recompute_after_mutation
     with_engine(|e, _| {
         e.parse(b"<style>html,body{font-size:10px} #out{width:200px;height:100px} #a{width:calc(50% + 2rem);height:50%} #b{width:10vw;height:10vh} #c{height:50%}</style><div id='out'><div id='a'></div></div><div id='b'></div><div><div id='c'>C</div></div>",false,entity).unwrap();
         e.set_viewport(400, 200);
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let a = e.find_id("a").unwrap();
         let b = e.find_id("b").unwrap();
         assert_eq!(e.nodes[a as usize].bounds.w, 120);
@@ -2684,7 +2681,7 @@ fn relative_lengths_calc_and_indefinite_percent_heights_recompute_after_mutation
         e.set_style(e.find_id("out").unwrap(), "width", "300px")
             .unwrap();
         e.set_viewport(500, 300);
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a as usize].bounds.w, 170);
         assert_eq!(
             e.nodes[b as usize].bounds,
@@ -2696,7 +2693,7 @@ fn relative_lengths_calc_and_indefinite_percent_heights_recompute_after_mutation
             }
         );
         e.set_style(a, "width", "calc(100% - 100% + 10px)").unwrap();
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a as usize].bounds.w, 10);
     });
 }
@@ -2705,7 +2702,7 @@ fn relative_lengths_calc_and_indefinite_percent_heights_recompute_after_mutation
 fn flex_limits_relative_children_and_out_of_flow_items_do_not_corrupt_targets() {
     with_engine(|e, _| {
         e.parse(b"<div id='row' style='display:flex;width:200px;min-height:40px;align-items:center'><a id='a' style='width:50px;max-width:60px;height:10px;flex-grow:1;min-width:0;position:relative;left:5px'></a><a id='b' style='width:50px;height:10px;flex-grow:1;min-width:0'></a><a id='fixed' style='position:fixed;left:0;top:0;width:10px;height:10px'></a></div>",false,entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("row").unwrap() as usize].bounds.h, 40);
         assert_eq!(
             e.nodes[e.find_id("a").unwrap() as usize].bounds,
@@ -2732,7 +2729,7 @@ fn flex_limits_relative_children_and_out_of_flow_items_do_not_corrupt_targets() 
 fn positioning_stretches_insets_and_preserves_equal_z_context_tree_order() {
     with_engine(|e, _| {
         e.parse(b"<div style='position:relative;width:200px;height:100px'><a id='stretch' href='/s' style='position:absolute;left:10px;right:20px;top:5px;bottom:15px;background:red'></a></div><div style='position:fixed;left:0;top:0;width:20px;height:20px;z-index:0'><a href='/first' style='position:absolute;left:0;top:0;width:20px;height:20px;z-index:10;background:blue'></a></div><a id='last' href='/last' style='position:fixed;left:0;top:0;width:20px;height:20px;z-index:0;background:green'></a>",false,entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("stretch").unwrap() as usize].bounds,
             BoxRect {
@@ -2749,12 +2746,12 @@ fn positioning_stretches_insets_and_preserves_equal_z_context_tree_order() {
             "</div>".repeat(5)
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "deep"));
         e.parse(b"<div>recovered</div>", false, entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
     });
 }
 
@@ -2762,7 +2759,7 @@ fn positioning_stretches_insets_and_preserves_equal_z_context_tree_order() {
 fn signed_margins_auto_centering_and_grid_percent_sizes_have_real_geometry() {
     with_engine(|e, _| {
         e.parse(b"<div id='center' style='width:100px;height:20px;margin:0 auto'></div><div id='negative' style='height:20px;margin-left:-5px'></div><div style='display:grid;width:200px;height:40px;grid-template-columns:1fr'><a id='item' style='width:50%;height:50%;margin:auto'></a></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("center").unwrap() as usize].bounds,
             BoxRect {
@@ -2792,11 +2789,11 @@ fn signed_margins_auto_centering_and_grid_percent_sizes_have_real_geometry() {
         )
         .unwrap();
         assert_eq!(
-            e.layout(300, Metrics { advance, height }),
+            e.layout(300, Metrics::fixed(advance, height)),
             Err(Error::LayoutSize)
         );
         e.parse(b"<div>Recovered</div>", false, entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
     });
 }
 
@@ -2810,7 +2807,7 @@ fn pathological_grid_recursion_reports_stack_budget_before_native_stack_overflow
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
         assert_eq!(
-            e.layout(300, Metrics { advance, height }),
+            e.layout(300, Metrics::fixed(advance, height)),
             Err(Error::LayoutStack)
         );
         e.parse(
@@ -2819,7 +2816,7 @@ fn pathological_grid_recursion_reports_stack_budget_before_native_stack_overflow
             entity,
         )
         .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
     });
 }
 #[test]
@@ -2838,7 +2835,7 @@ fn background_alpha_aliases_clamp_and_opaque_overrides_do_not_retain_transparenc
             entity,
         )
         .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         for (color, alpha) in [(0x010203, 255), (0xff0000, 255), (0x00ff00, 64)] {
             assert!(e.paints[..e.paint_count]
                 .iter()
@@ -2869,7 +2866,7 @@ fn translucent_backgrounds_and_rounded_borders_preserve_cascade_and_all_layout_m
         #column {display:flex;flex-direction:column;width:40px;background:#f008;border-radius:7px;border:2px solid green}
         #clear {background:rgba(255,0,0,-.5)}
         </style><div id="round" class="round"></div><div id="flex"></div><div id="grid"></div><div id="column"><span>X</span></div><div id="clear"></div>"#, false, entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         for (id, color, alpha, radius, stroke) in [
             ("round", 0xff0000, 128, 10, 6),
             ("flex", 0x00ff00, 64, 8, 2),
@@ -2896,7 +2893,7 @@ fn translucent_backgrounds_and_rounded_borders_preserve_cascade_and_all_layout_m
         assert!(e.css_ignored >= 2);
         e.parse(b"<div id='fresh'>fresh</div>", false, entity)
             .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let fresh = e.nodes[e.find_id("fresh").unwrap() as usize].style;
         assert_eq!(fresh.background_alpha, None);
         assert_eq!(fresh.border_radius, 0);
@@ -2926,6 +2923,7 @@ fn typography_cascades_and_keeps_line_boxes_and_utf8_hit_geometry() {
             Metrics {
                 advance: crate::ui::web_text_advance,
                 height: crate::ui::web_text_height,
+                fonts: None,
             },
         )
         .unwrap();
@@ -2949,7 +2947,7 @@ fn typography_cascades_and_keeps_line_boxes_and_utf8_hit_geometry() {
             fonts::LineHeight::Pixels(20)
         );
         e.parse(b"<p id='fresh'>fresh</p>", false, entity).unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let fresh = e.nodes[e.find_id("fresh").unwrap() as usize].style;
         assert_eq!(fresh.font_family, Span::default());
         assert_eq!(fresh.font_weight, 400);
@@ -2968,7 +2966,7 @@ fn invalid_font_metadata_preserves_inherited_values_and_reports_ignored_css() {
             entity,
         )
         .unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         let child = e.nodes[e.find_id("child").unwrap() as usize].style;
         assert_eq!(child.font_weight, 700);
         assert_eq!(child.line_height, fonts::LineHeight::Pixels(32));
@@ -2986,7 +2984,7 @@ fn responsive_grid_geometry_and_interaction_follow_tracks_and_flow() {
             entity,
         )
         .unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         for (name, rect) in [
             (
                 "a",
@@ -3032,7 +3030,7 @@ fn responsive_grid_geometry_and_interaction_follow_tracks_and_flow() {
             );
         }
         assert_eq!(e.hit(107, 1), e.find_id("b"));
-        e.layout(350, Metrics { advance, height }).unwrap();
+        e.layout(350, Metrics::fixed(advance, height)).unwrap();
         for (name, y, h) in [("a", 0, 20), ("b", 30, 30), ("c", 70, 40)] {
             assert_eq!(
                 e.nodes[e.find_id(name).unwrap() as usize].bounds,
@@ -3040,7 +3038,7 @@ fn responsive_grid_geometry_and_interaction_follow_tracks_and_flow() {
             );
         }
         assert_eq!(e.nodes[e.find_id("after").unwrap() as usize].bounds.y, 110);
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 106);
     });
 }
@@ -3052,7 +3050,7 @@ fn media_nested_conditions_recompute_cascade_without_readmitting_rules() {
         assert_eq!(e.rule_count, 4);
         assert!(e.css_ignored > 0);
         e.set_viewport(400, 600);
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let a = e.find_id("a").unwrap() as usize;
         assert_eq!(
             e.nodes[a].bounds,
@@ -3064,14 +3062,14 @@ fn media_nested_conditions_recompute_cascade_without_readmitting_rules() {
             }
         );
         e.set_viewport(400, 599);
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a].bounds.w, 400);
-        e.layout(401, Metrics { advance, height }).unwrap();
+        e.layout(401, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a].bounds.h, 30);
         assert_eq!(e.rule_count, 4);
         e.external_stylesheet(b"@media(min-width:401px){#a{height:40px}}")
             .unwrap();
-        e.layout(401, Metrics { advance, height }).unwrap();
+        e.layout(401, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a].bounds.h, 40);
     });
 }
@@ -3080,17 +3078,17 @@ fn media_nested_conditions_recompute_cascade_without_readmitting_rules() {
 fn scoped_variables_use_per_element_cascade_and_definition_scope_after_mutation() {
     with_engine(|e, _| {
         e.parse(b"<style>:root{--h:10px;--alias:var(--h)} .local{--h:20px} #a{height:var(--h)} #b{height:var(--alias)} .local{--h:30px!important}</style><div class='local'><div id='a'></div><div id='b'></div></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let a = e.find_id("a").unwrap();
         let b = e.find_id("b").unwrap();
         assert_eq!(e.nodes[a as usize].bounds.h, 30);
         assert_eq!(e.nodes[b as usize].bounds.h, 10);
         e.set_style(a, "--h", "40px").unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a as usize].bounds.h, 40);
         e.set_style(a, "--h", "var(--h)").unwrap();
         e.set_style(a, "height", "var(--h, 50px)").unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a as usize].bounds.h, 50);
     });
 }
@@ -3125,7 +3123,7 @@ fn grid_explicit_unsupported_placement_is_an_error_not_fake_auto_placement() {
             );
             e.parse(page.as_bytes(), false, entity).unwrap();
             assert_eq!(
-                e.layout(300, Metrics { advance, height }),
+                e.layout(300, Metrics::fixed(advance, height)),
                 Err(Error::GridSizing)
             );
             if child.is_empty() {
@@ -3138,7 +3136,7 @@ fn grid_explicit_unsupported_placement_is_an_error_not_fake_auto_placement() {
             entity,
         )
         .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
     });
 }
 
@@ -3152,7 +3150,7 @@ fn optional_attribute_arena_matches_values_and_reports_exhaustion() {
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_attributes(&mut attributes);
     e.parse(b"<style>[data-label='a,b'][data-state~='ready']{height:20px} [DATA-LANG|='en' i]{width:90px}</style><div id='a' data-label='a,b' data-state='new ready' data-lang='EN-us' empty></div>",false,entity).unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     let a = e.find_id("a").unwrap();
     assert_eq!(
         e.nodes[a as usize].bounds,
@@ -3237,7 +3235,7 @@ fn retained_attribute_overflow_preserves_body_rendering_queries_and_reset() {
     assert_eq!(e.attribute(visible, "missing"), None);
     assert_eq!(e.selector(visible, "[data-label='a&b'][empty]"), Some(20));
     assert_eq!(e.attribute(visible, "href"), Some("/next"));
-    e.layout(1056, Metrics { advance, height }).unwrap();
+    e.layout(1056, Metrics::fixed(advance, height)).unwrap();
     assert!(e.paints[..e.paint_count]
         .iter()
         .any(|p| e.text(p.text) == "visible"));
@@ -3298,7 +3296,7 @@ fn retained_attribute_default_snapshot_probe() {
             e.stylesheet(e.nodes[id].text).unwrap();
         }
     }
-    e.layout(1056, Metrics { advance, height }).unwrap();
+    e.layout(1056, Metrics::fixed(advance, height)).unwrap();
     assert!(e.paint_count > 0);
     assert!(e.nodes[..e.count].iter().any(|n| e.text(n.tag) == "body"));
     let links = e.nodes[..e.count]
@@ -3315,7 +3313,7 @@ fn retained_attribute_default_snapshot_probe() {
 fn min_content_grid_and_structural_has_center_a_real_content_group() {
     with_engine(|e, _| {
         e.parse(b"<style>#ctas{font-family:serif;font-weight:600}.ctas{display:grid;width:200px;justify-content:center;column-gap:10px}.ctas:has(:nth-child(2)){grid-template-columns:min-content min-content}</style><div id='ctas' class='ctas'><a id='a' href='/a'>ABC</a><a id='b' href='/b'>DE</a></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.css_ignored, 0);
         let ctas = e.find_id("ctas").unwrap();
         assert_eq!(e.text(e.nodes[ctas as usize].style.font_family), "serif");
@@ -3342,7 +3340,7 @@ fn min_content_grid_and_structural_has_center_a_real_content_group() {
         assert_eq!(e.selector(ctas, ".ctas:has(:nth-child(3))"), None);
         e.set_text(ctas, e.nodes[e.find_id("a").unwrap() as usize].text)
             .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[ctas as usize].style.grid.count, 1);
     });
 }
@@ -3358,11 +3356,11 @@ fn pathological_selector_backtracking_returns_an_explicit_resource_error() {
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
         assert_eq!(
-            e.layout(300, Metrics { advance, height }),
+            e.layout(300, Metrics::fixed(advance, height)),
             Err(Error::SelectorOperations)
         );
         e.parse(b"<div>Recovered</div>", false, entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
     });
 }
 
@@ -3370,21 +3368,21 @@ fn pathological_selector_backtracking_returns_an_explicit_resource_error() {
 fn fractional_pixel_values_rgb_and_media_boundaries_are_not_integer_only() {
     with_engine(|e, _| {
         e.parse(b"<style>#a{width:20.5px;height:10.25px;color:rgb(29,29,31);background:rgb(100% 50% 0%)} @media(max-width:400.5px){#a{height:30px}} @media(min-width:400.5px){#a{height:40px}}</style><div id='a'>A</div>",false,entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let a = e.find_id("a").unwrap() as usize;
         assert_eq!(e.nodes[a].bounds.w, 21);
         assert_eq!(e.nodes[a].bounds.h, 30);
         assert_eq!(e.nodes[a].style.color, 0x1d1d1f);
         assert_eq!(e.nodes[a].style.background, Some(0xff8000));
-        e.layout(401, Metrics { advance, height }).unwrap();
+        e.layout(401, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a].bounds.h, 40);
         e.set_style(a as u16, "width", "2147483.647px").unwrap();
         assert_eq!(
-            e.layout(401, Metrics { advance, height }),
+            e.layout(401, Metrics::fixed(advance, height)),
             Err(Error::LayoutSize)
         );
         e.set_style(a as u16, "width", "21px").unwrap();
-        e.layout(401, Metrics { advance, height }).unwrap();
+        e.layout(401, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a].bounds.w, 21);
     });
 }
@@ -3398,7 +3396,7 @@ fn flex_geometry_matches_independent_browser_fixture_and_hitboxes() {
             entity,
         )
         .unwrap();
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         for (id, expected) in [
             (
                 "a",
@@ -3478,7 +3476,7 @@ fn flex_geometry_matches_independent_browser_fixture_and_hitboxes() {
 fn flex_growth_auto_margins_hidden_items_and_unsafe_overflow_are_real() {
     with_engine(|e, _| {
         e.parse(b"<style>.row{display:flex;width:200px;height:40px;gap:0} .row div{height:20px;min-width:0} #a{width:40px;flex-grow:1} #b{width:60px;flex-grow:3} #hidden{display:none}</style><div class='row'><div id='a'>A</div><div id='hidden'>hidden</div><div id='b'>B</div></div>",false,entity).unwrap();
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.w, 65);
         assert_eq!(
             e.nodes[e.find_id("b").unwrap() as usize].bounds,
@@ -3490,10 +3488,10 @@ fn flex_growth_auto_margins_hidden_items_and_unsafe_overflow_are_real() {
             }
         );
         e.parse(b"<div style='display:flex;width:200px;height:40px'><div id='a' style='width:40px;height:20px'>A</div><div id='b' style='width:40px;height:20px;margin-left:auto'>B</div></div>",false,entity).unwrap();
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 160);
         e.parse(b"<div style='display:flex;width:200px;height:40px;justify-content:center'><div id='a' style='width:150px;height:20px;flex-shrink:0'>A</div><div id='b' style='width:150px;height:20px;flex-shrink:0'>B</div></div>",false,entity).unwrap();
-        e.layout(500, Metrics { advance, height }).unwrap();
+        e.layout(500, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.x, -50);
         assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 100);
     });
@@ -3512,7 +3510,7 @@ fn unsupported_wrapping_or_alignment_does_not_claim_flex_layout() {
                 "<div id='out' style='display:flex;{property}'><p>Preserved</p></div>"
             );
             e.parse(page.as_bytes(), false, entity).unwrap();
-            e.layout(300, Metrics { advance, height }).unwrap();
+            e.layout(300, Metrics::fixed(advance, height)).unwrap();
             assert_eq!(
                 e.nodes[e.find_id("out").unwrap() as usize].style.display,
                 2,
@@ -3521,14 +3519,14 @@ fn unsupported_wrapping_or_alignment_does_not_claim_flex_layout() {
             assert!(e.css_ignored > 0);
         }
         e.parse(b"<div id='out' style='display:flex;flex-wrap:wrap;flex-wrap:nowrap;gap:4px invalid'><p>Preserved</p></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("out").unwrap() as usize].style.display, 3);
         assert_eq!(
             e.nodes[e.find_id("out").unwrap() as usize].style.flex.gap,
             [0; 2]
         );
         e.parse(b"<div id='out' style='display:flex;flex-direction:row-reverse!important;flex-direction:row'>Preserved</div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("out").unwrap() as usize].style.display, 3);
         assert_eq!(
             e.nodes[e.find_id("out").unwrap() as usize]
@@ -3548,7 +3546,7 @@ fn flex_measurement_does_not_consume_or_overwrite_the_real_paint_budget() {
     let mut strings = [0; 4096];
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
     e.parse(b"<p>Before</p><div style='display:flex;width:200px;height:40px'><span>A</span><span>B</span></div>",false,entity).unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     assert_eq!(e.paint_count, 3);
     assert_eq!(e.text(e.paints[0].text), "Before");
     assert_eq!(e.text(e.paints[1].text), "A");
@@ -3565,7 +3563,7 @@ fn pathological_nested_flex_exhausts_bounded_work_and_can_reset() {
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
         assert_eq!(
-            e.layout(300, Metrics { advance, height }),
+            e.layout(300, Metrics::fixed(advance, height)),
             Err(Error::LayoutOperations)
         );
         assert_eq!(e.layout_work().0, 20_001);
@@ -3575,7 +3573,7 @@ fn pathological_nested_flex_exhausts_bounded_work_and_can_reset() {
             entity,
         )
         .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "Recovered"));
@@ -3587,7 +3585,7 @@ fn pathological_nested_flex_exhausts_bounded_work_and_can_reset() {
         );
         e.parse(page.as_bytes(), false, entity).unwrap();
         assert_eq!(
-            e.layout(300, Metrics { advance, height }),
+            e.layout(300, Metrics::fixed(advance, height)),
             Err(Error::LayoutMeasurements)
         );
     });
@@ -3597,16 +3595,16 @@ fn pathological_nested_flex_exhausts_bounded_work_and_can_reset() {
 fn flex_automatic_minimum_preserves_words_across_inline_nodes_and_zero_sizes() {
     with_engine(|e, _| {
         e.parse(b"<div style='display:flex;width:30px;font-size:16px'><div id='item'><span>ABCD</span><span>EFGH</span></div></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("item").unwrap() as usize].bounds.w,
             8 * advance(16)
         );
         e.parse(b"<div style='display:flex;width:0px;height:20px'><div id='item' style='width:80px;min-width:0;height:20px'>A</div></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("item").unwrap() as usize].bounds.w, 0);
         e.parse(b"<div style='display:flex;width:150px;height:20px;font-size:16px'><div id='a' style='flex-grow:1;flex-basis:0px'>ABCDEFGH</div><div id='b' style='width:100px;min-width:0'>B</div></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.w, 72);
         assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.w, 78);
     });
@@ -3617,11 +3615,11 @@ fn indefinite_nested_flexible_intrinsics_reject_instead_of_approximating() {
     with_engine(|e, _| {
         e.parse(b"<div style='display:flex'><div style='display:flex'><span style='flex:1'>A</span></div></div>",false,entity).unwrap();
         assert_eq!(
-            e.layout(300, Metrics { advance, height }),
+            e.layout(300, Metrics::fixed(advance, height)),
             Err(Error::FlexSizing)
         );
         e.parse(b"<div style='display:flex'><div style='display:flex;width:100px;min-width:0'><span style='flex:1'>A</span></div></div>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
     });
 }
 
@@ -3648,7 +3646,7 @@ fn host_markup_keeps_dom_complete_despite_invalid_or_exhausted_inline_css() {
             .unwrap()
             .text;
         assert_eq!(e.stylesheet(source), Err(Error::Rules));
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "Preserved" && p.color == 0xff0000));
@@ -3658,7 +3656,7 @@ fn host_markup_keeps_dom_complete_despite_invalid_or_exhausted_inline_css() {
             entity,
         )
         .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "Preserved"));
@@ -3676,7 +3674,7 @@ fn utf8_storage_preserves_js_code_unit_queries_without_invalid_spans() {
     with_engine(|e, v| {
         e.parse(b"<p id='out'>before</p>", false, entity).unwrap();
         script(e,v,"let s='Aá😀Z';if(s.length!==5||s[0]!=='A'||s[1]!=='á'||s[4]!=='Z'||s[5]!==undefined){missing();}document.getElementById('out').textContent=s[1];".as_bytes()).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "á"));
@@ -3699,12 +3697,15 @@ fn contiguous_unicode_runs_share_capacity_without_changing_spaces_or_wrapping() 
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
     e.parse("<p>uno guía diagnóstico</p>".as_bytes(), false, entity)
         .unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     assert_eq!(e.text(e.paints[0].text), "uno guía diagnóstico");
-    assert_eq!(e.layout(40, Metrics { advance, height }), Err(Error::Paint));
+    assert_eq!(
+        e.layout(40, Metrics::fixed(advance, height)),
+        Err(Error::Paint)
+    );
     e.parse(b"<p>uno  dos</p>", false, entity).unwrap();
     assert_eq!(
-        e.layout(300, Metrics { advance, height }),
+        e.layout(300, Metrics::fixed(advance, height)),
         Err(Error::Paint)
     );
 }
@@ -3717,7 +3718,7 @@ fn invisible_backgrounds_do_not_exhaust_real_text_paint_capacity() {
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
     e.parse("<div>x</div>".repeat(8).as_bytes(), false, entity)
         .unwrap();
-    e.layout(300, Metrics { advance, height }).unwrap();
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
     assert_eq!(
         e.paints[..e.paint_count]
             .iter()
@@ -3738,12 +3739,13 @@ fn external_css_is_ordered_bounded_and_does_not_flatten_at_rules() {
         e.external_stylesheet(b"/*outer*/@media print{#out{display:none}}@font-face{src:url('a}b')} :root{--ink:blue}.box{padding:14px;color:var(--ink)}").unwrap();
         let later = e.store(b"#out{color:#1a2b3c}").unwrap();
         e.stylesheet(later).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let out = e.find_id("out").unwrap() as usize;
         assert_eq!(e.nodes[out].style.color, 0x1a2b3c);
         assert_eq!(e.nodes[out].style.padding, [14; 4]);
         assert_ne!(e.nodes[out].style.display, 0);
-        assert!(e.css_ignored >= 2);
+        assert!(e.css_ignored >= 1);
+        assert_eq!(e.font_face_error, Some(crate::font::Error::Malformed));
         assert_eq!(
             e.external_stylesheet(b"p{color:red"),
             Err(Error::Stylesheet)
@@ -3759,10 +3761,126 @@ fn external_css_is_ordered_bounded_and_does_not_flatten_at_rules() {
     });
 }
 #[test]
+fn font_faces_keep_redirect_bases_ranges_media_and_reset_errors() {
+    with_engine(|e, _| {
+        e.parse(b"<p>AB</p>", false, entity).unwrap();
+        e.external_stylesheet_with_base(b"@media(min-width:500px){@font-face{font-family:'Genuine';font-weight:400 700;src:url('font;a.woff2') format('woff2');unicode-range:U+00??}}",
+                    "https://example.org/fonts/final.css").unwrap();
+        assert_eq!(e.font_face_count, 1);
+        let face = e.font_faces[0];
+        assert_eq!(e.text(face.family), "Genuine");
+        assert_eq!(e.text(face.base), "https://example.org/fonts/final.css");
+        assert!(face.active(600, 400));
+        assert!(!face.active(400, 400));
+        let source = crate::font::web::source(e.text(face.sources)).unwrap();
+        assert_eq!(source.url, "font;a.woff2");
+        assert_eq!((face.weight, face.weight_end), (400, 700));
+        assert!(crate::font::web::in_ranges(e.text(face.ranges), 'Á'));
+        assert!(!crate::font::web::in_ranges(e.text(face.ranges), '中'));
+        e.external_stylesheet(b"@font-face{font-family:X;src:url(x);unicode-range:U+?A}")
+            .unwrap();
+        assert_eq!(e.font_face_error, Some(crate::font::Error::Malformed));
+        for _ in 1..crate::font::web::DESCRIPTORS {
+            e.external_stylesheet(b"@font-face{font-family:X;src:url(x)}")
+                .unwrap();
+        }
+        e.font_face_error = None;
+        e.external_stylesheet(b"@font-face{font-family:X;src:url(x)}")
+            .unwrap();
+        assert_eq!(e.font_face_error, Some(crate::font::Error::FontLimit));
+        e.parse(b"<p>New</p>", false, entity).unwrap();
+        assert_eq!(e.font_face_count, 0);
+        assert_eq!(e.font_face_error, None);
+    });
+}
+#[test]
+fn genuine_font_provider_changes_width_wrap_and_unicode_link_geometry() {
+    struct Provider<'a>(crate::font::Font<'a>);
+    impl TextMetrics for Provider<'_> {
+        fn advance(
+            &self,
+            f: &str,
+            w: u16,
+            s: u16,
+            c: char,
+        ) -> Result<Option<i32>, crate::font::Error> {
+            self.advance_fixed(f, w, s * 64, c)
+        }
+        fn height(&self, f: &str, w: u16, s: u16) -> Result<Option<i32>, crate::font::Error> {
+            self.height_fixed(f, w, s * 64)
+        }
+        fn advance_fixed(
+            &self,
+            f: &str,
+            w: u16,
+            s: u16,
+            c: char,
+        ) -> Result<Option<i32>, crate::font::Error> {
+            if !crate::font::web::family_matches(f, "Genuine") || !self.0.has_glyph(c) {
+                return Ok(None);
+            }
+            let size = f32::from(s) / 64.;
+            Ok(Some(
+                (self.0.design_at(w, size)?.advance_at(c, size)? * 64. + 0.5) as i32,
+            ))
+        }
+        fn height_fixed(&self, f: &str, w: u16, s: u16) -> Result<Option<i32>, crate::font::Error> {
+            if !crate::font::web::family_matches(f, "Genuine") {
+                return Ok(None);
+            }
+            let size = f32::from(s) / 64.;
+            let (a, d, g) = self.0.design_at(w, size)?.line_metrics_at(size)?;
+            Ok(Some(libm::ceilf(a - d + g) as i32))
+        }
+    }
+    let bytes = crate::font::tests::fixture();
+    let provider = Provider(crate::font::Font::parse(&bytes).unwrap());
+    with_engine(|e, _| {
+        e.parse(b"<div style=\"width:70px;font-family:'Genuine',monospace;font-size:20.125px;line-height:1.5;letter-spacing:-.69696px\"><a id='link' href='/x'>AA BB</a></div>",
+                    false,entity).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.paint_count, 1);
+        let metrics = Metrics {
+            fonts: Some(&provider),
+            ..Metrics::fixed(advance, height)
+        };
+        e.layout(300, metrics).unwrap();
+        assert_eq!(e.paint_count, 2);
+        let link = e.find_id("link").unwrap();
+        let style = e.nodes[link as usize].style;
+        assert_eq!(style.font_size_fixed(), 20 * 64 + 8);
+        assert_eq!(
+            metrics
+                .width(style, e.text(style.font_family), "AA")
+                .unwrap(),
+            43
+        );
+        assert_eq!(
+            metrics
+                .width(style, e.text(style.font_family), "BB")
+                .unwrap(),
+            27
+        );
+        for paint in &e.paints[..e.paint_count] {
+            assert_eq!(paint.rect.h, 30);
+            assert_eq!(e.hit(paint.rect.x + 1, paint.rect.y + 1), Some(link));
+        }
+        assert!(e.paints[1].rect.y >= e.paints[0].rect.y + 30);
+        assert!(
+            metrics
+                .scalar(style, e.text(style.font_family), 'Á')
+                .unwrap()
+                > metrics
+                    .scalar(style, e.text(style.font_family), 'B')
+                    .unwrap()
+        );
+    });
+}
+#[test]
 fn root_variables_fallback_priority_cycles_and_scoped_rejection_are_explicit() {
     with_engine(|e, _| {
         e.parse(b"<style>:root{--ink:red!important;--cycle:var(--cycle)}:root{--ink:blue}p{color:var(--ink)}.local{--ink:green;color:var(--ink)}.fallback{background:var(--absent,#abcdef)}</style><p id='one'>a</p><p id='two' class='local'>b</p><p id='three' class='fallback' style='color:var(--cycle)'>c</p>",false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(
             e.nodes[e.find_id("one").unwrap() as usize].style.color,
             0xff0000
@@ -3789,7 +3907,7 @@ fn utf8_scalars_and_inline_box_spaces_survive_without_splitting_codepoints() {
             entity,
         )
         .unwrap();
-        e.layout(40, Metrics { advance, height }).unwrap();
+        e.layout(40, Metrics::fixed(advance, height)).unwrap();
         for paint in &e.paints[..e.paint_count] {
             assert!(core::str::from_utf8(
                 &e.strings[paint.text.start as usize..(paint.text.start + paint.text.len) as usize]
@@ -3809,7 +3927,7 @@ fn utf8_scalars_and_inline_box_spaces_survive_without_splitting_codepoints() {
             entity,
         )
         .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let a = e.paints[..e.paint_count]
             .iter()
             .find(|p| e.text(p.text) == "a")
@@ -3831,7 +3949,7 @@ fn html_references_preserve_unicode_text_attributes_and_unknown_names() {
             e.text(text),
             "\u{201c}Gu\u{ed}a\u{201d} \u{2014} \u{e9} \u{2019} \u{1f600} &unknown; &#xD800; &#x+E9;"
         );
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text).contains('\u{201c}')));
@@ -3847,20 +3965,20 @@ fn legacy_stylesheet_delimiters_preserve_rules_strings_and_real_errors() {
             entity,
         )
         .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let node = e.find_id("box").unwrap() as usize;
         assert_eq!(e.nodes[node].style.color, 0xff0000);
         e.external_stylesheet(b"<!--#box{color:blue;content:'<!-- -->'}-->")
             .unwrap();
         assert_eq!(e.rule_count, 2);
         assert!(e.text(e.rules[1].declarations).contains("'<!-- -->'"));
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[node].style.color, 0x0000ff);
         assert_eq!(
             e.external_stylesheet(b"<!--#box{color:red}/*"),
             Err(Error::Stylesheet)
         );
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[node].style.color, 0xff0000);
     });
 }
@@ -3891,7 +4009,7 @@ use super::*;
 fn images_preserve_picture_sources_geometry_and_link_hitboxes() {
     with_engine(|e, _| {
         e.parse(b"<a id='link' href='/go'><picture><source srcset='small 1x, large 2x' media='(max-width:734px)'><img id='photo' src='fallback' width='80' height='40' style='object-fit:cover'></picture></a>", false, |_| None).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let photo = e.find_id("photo").unwrap();
         let node = e.nodes[photo as usize];
         assert_eq!(node.bounds.w, 80);
@@ -4277,7 +4395,7 @@ fn external_parse_failure_retires_only_fresh_source_and_preserves_runtime_roots(
 fn nested_dom_cascade_individual_specificity_and_geometry() {
     with_engine(|e, _| {
         e.parse(br##"<style>div{background:#eee;padding:4px;color:blue}.card p{color:red;margin:3px}#title{color:#123456}p{padding:2px} #title{font-size:21px}</style><div class="card"><p id="title" style="color:green">Hello &amp; nested <span>world</span></p><p>Second</p></div>"##,false,entity).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         let title = e.find_id("title").unwrap();
         assert_eq!(e.nodes[title as usize].style.color, 0x008000);
         assert_eq!(e.nodes[title as usize].style.padding, [2; 4]);
@@ -4322,13 +4440,13 @@ fn javascript_functions_loops_dom_creation_and_real_callback() {
         "##,
         )
         .unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "Sum 10"));
         let go = e.find_id("go").unwrap();
         v.callback(e, e.nodes[go as usize].callback, go).unwrap();
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "Clicked 11"));
@@ -4352,7 +4470,7 @@ fn javascript_parses_before_effects_and_enforces_limits() {
             ),
             Err(js::Error::Syntax)
         );
-        e.layout(300, Metrics { advance, height }).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "Original"));
@@ -4375,7 +4493,7 @@ fn js_for_const_and_selector_mutation() {
         e.parse(b"<p class='target'>old</p>", false, entity)
             .unwrap();
         script(e,v,b"let n=0; for(let i=0;i<4;i++){n+=i;} const p=document.querySelector('.target'); p.textContent='Value '+n;").unwrap();
-        e.layout(200, Metrics { advance, height }).unwrap();
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| e.text(p.text) == "Value 6"));
@@ -4562,7 +4680,7 @@ fn media_example_is_parsed_and_wired_to_the_typed_host_queue() {
                 v.run(e, e.nodes[i].text).unwrap();
             }
         }
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let action = v.take_media_action().unwrap();
         assert_eq!(action.node, e.find_id("video").unwrap());
         assert_eq!(action.kind, media::MediaActionKind::Load);
@@ -4665,7 +4783,7 @@ fn click_listeners_identity_removal_and_gesture_does_not_escape_to_timer() {
 fn video_source_layout_native_actions_and_real_completion_events() {
     with_engine(|e, v| {
         e.parse(b"<video id='v' controls width='280' height='160'><source src='clip.mpg'></video><p id='out'>waiting</p>", false, entity).unwrap();
-        e.layout(400, Metrics { advance, height }).unwrap();
+        e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let video = e.find_id("v").unwrap();
         assert_eq!(e.nodes[video as usize].bounds.w, 280);
         assert_eq!(e.nodes[video as usize].bounds.h, 160);

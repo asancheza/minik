@@ -35,12 +35,13 @@ The document engine retains bounded `font-family` lists and weights, including
 inheritance and the existing CSS cascade. `line-height` supports normal,
 pixels, unitless numbers, em and percentages. Numbers inherit relative to the
 child's font size; em/percentages compute to a length before inheritance.
-Line boxes and interactive rectangles use the specified height. The browser
-still renders its explicitly labelled mono/Latin bitmap fallback, including
-enlargement for sizes above the bundled 32px atlas; retaining a family/weight
-does **not** mean that face or weight was rendered.
+Font size and signed pixel/em letter spacing retain 1/64 CSS-pixel precision.
+Line boxes and interactive rectangles use the same matched font advances as
+painting. Unavailable Helvetica/Arial/sans-serif lists use the existing bundled
+Inter proportional atlas, with a regular-only diagnostic; other unsupported
+families/glyphs retain the mono/Latin bitmap. Neither is renamed as SF Pro.
 
-`apps/src/font.rs` separately provides genuine static TrueType `glyf` metrics,
+`apps/src/font.rs` provides genuine TrueType `glyf` metrics,
 quadratic/composite outlines and grayscale coverage using `ttf-parser`
 (MIT OR Apache-2.0). Its cache borrows caller-owned font bytes, entries, edge
 storage and pixels: no heap or static font/glyph arena. Limits are 512KiB per
@@ -52,12 +53,81 @@ entries and resets on capacity exhaustion; errors never publish a cached glyph.
 Original geometric test glyphs verify distinct advances, quadratics and
 composite accent pixels without distributing acquired fonts.
 
-This module is **not yet connected** to browser font fetching, family selection,
-layout metrics or scanline painting. WOFF/WOFF2, CFF, variable fonts, hinting,
-shaping and kerning are unsupported. Direct Apple font CSS and the referenced
-SF Pro Display TTF requests returned HTTP 403 during development; no identity,
-proxy or denial bypass was used, and no Apple font is included in this repository.
-The current browser must not be described as rendering SF Pro.
+Real native font loading requires the explicit Cargo feature `web-fonts` and
+the existing `--desktop-profile` launch option. The default build keeps the
+512-page browser without the large decoder/rasterizer backend; requested web
+faces fail explicitly rather than producing a false font-loading success.
+The rich build rejects browser startup without `--desktop-profile`.
+Build it with `--features web-fonts` added to the existing native MinikWM
+Cargo command; retain the default and rich executables separately before
+another build overwrites the shared target filename.
+
+The rich browser fetches needed `@font-face` resources through the existing
+HTTP/TLS client, resolving URLs against the final redirected stylesheet URL.
+Thirty-two descriptors, eight mapped faces and eight source attempts per descriptor are bounded; family,
+normal style, weight ranges, unicode ranges and media activation are retained.
+TTF, WOFF1 and WOFF2 containers are supported; variable `wght` and `opsz` axes
+affect genuine metrics and outlines. Selected FreeType/Brotli C decoder sources
+use a fallible aligned per-operation arena with free-block reuse/coalescing and
+bounded traversal, not a host font library or full web engine.
+Decoded mappings use their validated actual length. Scratch grows geometrically
+from at most 512KiB to at most 2MiB, retiring the previous mapping before retry.
+Native glyph caches lazily map 128 records and 256KiB of pixels in rich desktop
+mode. Admitted navigation resets faces/pixels; rejected navigation preserves
+the existing page. Failed descriptors are not refetched
+on every repaint, and style/viewport changes can load newly required faces.
+
+Loading is synchronous; `font-display` timing, CFF/CFF2, italic synthesis,
+hinting, OpenType shaping/kerning and point-attached composites remain unsupported.
+Glyph origins snap to physical pixels; integer box geometry is not browser
+subpixel-layout equivalence. Font, transport and budget failures are visible.
+The existing 512/2048-page profiles and 64KiB stacks are unchanged. A measured
+static-backend default launch owned 356 pages: its remaining 156 pages could
+not satisfy the unchanged 168-page HTTPS preflight. This is why rich typography
+is build-gated rather than silently breaking default HTTPS. Content initializes
+directly into its existing mapped arena, avoiding a retained 48KiB temporary.
+Font admission also reserves the subsequent 208-page desktop TLS/body budget.
+
+Native rich builds generate `brotli-dictionary.bin` in the Cargo build OUT_DIR.
+Install its exact 122784 bytes at `/data/brotli-dictionary.bin`; it is public
+MIT-licensed decoder data, not a proprietary font. The native reader rejects
+missing, truncated or hash-mismatched resources. Stage it with the existing
+asset tool (`decoderdata` needs no Pillow), then include it beside the executable
+in the normal stopped-disk GUI installation or rich distribution:
+
+```sh
+python3 tools/ui-assets.py decoderdata \
+  target/x86_64-unknown-none/release/build/minik-apps-OUT/out/brotli-dictionary.bin \
+  build/brotli-dictionary.bin
+python3 tools/upgrade-image.py stopped-base.img rich-gui.img \
+  --add /data/minikwm=build/minikwm-rich \
+  --add /data/brotli-dictionary.bin=build/brotli-dictionary.bin
+```
+
+Replace `minik-apps-OUT` with the actual generated directory. SHA256:
+`20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70`.
+The default build does not require this asset. No executable decoder module or
+host-rendered font image is used.
+
+Resource requests preserve Minik's identity and certificate checks, serialize
+illegal request-target bytes normally (`|` becomes `%7C`), and send only a
+same-origin origin Referer, without credentials/path/query/fragment. Explicit
+no-referrer page/meta/link/redirect policies and cross-origin redirects strip
+that context. No hidden fallback font fetch is performed.
+
+`tools/web-fonts-native.py` accepts an explicitly supplied runtime-downloaded
+variable font, and checks native variable-weight pixels, proportional layout,
+redirect resolution, malformed/404 errors, reset and exact exit reclamation.
+No acquired site font is committed. Normal same-origin resource context returned
+Apple's advertised CSS and SF Pro Display regular/semibold WOFF2 with HTTP200 in
+host probes; genuine decoder tests show distinct advances/pixels for the two
+static faces within the unchanged 2MiB scratch cap. This alone is not native
+Apple-page rendering evidence or a claim of browser-equivalent typography.
+The standalone live Apple probe loaded nine stylesheets and real Apple Legacy
+Chevron faces, then exhausted the existing recursive-layout stack before a
+finished page. It did not establish SF Pro Display/Text loading. Combined
+validation with the separately implemented layout-stack guard and inspection
+of the page's selected font families/catalog remain required.
 
 Build using the existing toolchain:
 

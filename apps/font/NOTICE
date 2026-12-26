@@ -1,0 +1,33 @@
+The WOFF1 inflater uses the existing stb_image.h under its bundled MIT/public
+domain license (apps/image/NOTICE).
+
+WOFF2 reconstruction uses selected FreeType 2.13.3 source files, under the
+FreeType Project License, and Brotli 1.1.0 C decoder sources, under the MIT
+license. Their original notices and license files must be retained in vendor/.
+The bridge supplies fallible per-operation allocation; no host font library,
+stdio, browser engine, global heap or proprietary font is required.
+Its aligned caller-owned arena reuses and coalesces freed blocks, validates
+reallocations, caps traversal work, and retires all storage after each operation.
+
+Portions of this software are copyright (c) 1996-2024 The FreeType Project
+(www.freetype.org). All rights reserved.
+
+Pinned source archives:
+FreeType VER-2-13-3 SHA256
+bc5c898e4756d373e0d991bab053036c5eb2aa7c0d5c67e8662ddc6da40c4103
+Brotli v1.1.0 SHA256
+e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
+
+The selected FreeType sfwoff2.c is modified to use caller-supplied Brotli
+allocation, require exact decompressed input/output consumption, cap SFNT
+reconstruction at 512KiB, and calculate glyf length relative to glyf_start
+(the table's copied destination offset has not been assigned at that point).
+Decoder state receives per-operation dictionary metadata; native builds generate
+the public 122784-byte Brotli dictionary as a separate trusted resource instead
+of adding its bytes to eager ELF LOAD segments. Install it as
+/data/brotli-dictionary.bin. SHA256:
+20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70.
+The bridge replaces qsort with bounded allocation-free insertion sorting.
+Encoder/tool sources, full FreeType font drivers and rendering engines are not
+included. FreeType only reconstructs WOFF2; ttf-parser and Minik's own bounded
+outline rasterizer perform glyph parsing and painting.

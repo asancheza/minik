@@ -1093,8 +1093,9 @@ Graphical page text preserves valid UTF-8 and measures/wraps Unicode scalars.
 ASCII and a bounded DejaVu Latin supplement cover Spanish accents and selected
 punctuation; unsupported scalars draw one `?`, and nonbreaking spaces retain
 their advance without becoming break opportunities. Unsafe control scalars
-become one `?`; invalid UTF-8 fails visibly. This does not add Unicode shaping
-or web-font loading, and never injects terminal commands. Non-HTTP links are not selectable.
+become one `?`; invalid UTF-8 fails visibly. Matched runtime fonts can supply
+additional cmap glyphs; full Unicode shaping remains unsupported. Text never
+injects terminal commands. Non-HTTP links are not selectable.
 
 The fixed budgets are **256 KiB buffered HTTP body**, **4 KiB HTTP headers**,
 **512 DOM nodes by default**, **128 CSS rules**, **2048 paint operations**, **96 KiB shared
@@ -1732,14 +1733,23 @@ Safari/Chromium compatibility. The host loads at most eight HTTP(S)
 final redirected page URL. Each response requires 2xx and `text/css`; redirects,
 TLS verification and HTTPS-to-HTTP rejection reuse the existing client.
 Disabled/alternate sheets and unsupported media conditions are not applied;
-empty, `all` and `screen` link/style media are supported. CSS imports,
-web fonts and unsupported external resources remain `EXTERNAL NOT LOADED`.
-TLS/network privileges are never exposed to page scripts. Runtime insertion of
-script/style/link resources and string-valued event-handler attributes explicitly
-fail before attachment/mutation; use supported function handlers and listeners.
-Video setAttribute(src) uses the existing generation/action path; empty sources
-and unsupported source removal fail rather than leaving a success-shaped stale
-decoder state.
+empty, `all` and `screen` link/style media are supported. CSS imports
+and unsupported external resources remain `EXTERNAL NOT LOADED`. Supported
+`@font-face` resources use the bounded native TTF/WOFF/WOFF2 path described in
+`apps/README.md` only in the explicit `web-fonts` build launched with
+`--desktop-profile`. Default builds retain 512-page browsing and diagnose
+disabled font loading; the rich browser rejects a launch without that profile.
+Rich GUI installation/distribution must include the build-generated public
+`/data/brotli-dictionary.bin` companion asset; the existing `tools/ui-assets.py
+decoderdata` staging path verifies its exact length/hash. No proprietary font
+is bundled. Missing resources and transport/format/budget failures retain
+explicit fallback diagnostics.
+TLS/network privileges are never exposed to page scripts.
+Runtime insertion of script/style/link resources and string-valued event-handler
+attributes explicitly fail before attachment/mutation; use supported function
+handlers and listeners. Video setAttribute(src) uses the existing
+generation/action path; empty sources and unsupported source removal fail rather
+than leaving a success-shaped stale decoder state.
 
 Script elements retain executable type, `src` presence, `async`, `defer` and `nomodule`.
 Absent/empty types and JavaScript MIME types select classic execution; JSON,
@@ -1989,13 +1999,16 @@ actual framebuffer; earlier runtime effects are retained, not rolled back.
 Text-only content replacements reuse the existing leaf node, so ordinary
 timeupdate labels do not allocate a new DOM node on every frame.
 
-`Engine::layout(width, Metrics { advance, height })` accepts shared
-`fn(u16)->i32` font metrics. Paint records expose pixel bounds, color, string
+`Engine::layout(width, Metrics::fixed(advance, height))` accepts legacy shared
+`fn(u16)->i32` metrics; optional `fonts: Some(&dyn TextMetrics)` supplies matched
+Unicode advances and line metrics at 1/64 CSS-pixel font sizes. Paint records expose pixel bounds, color, string
 span, requested font size and interactive node. The adapter derives its viewport
 from `Rect` and clips both horizontal scanline and vertical viewport; scrolling
 and hit testing use the same document-pixel coordinates. The integrated adapter
-uses `ui::text_advance`, `ui::text_height` and `Row::sized_text` together; page
-fonts are quantized monospace, not proportional Inter. `Browser::viewport(Rect)`
+uses the same font catalog for layout and genuine grayscale outline painting.
+Unsupported/unavailable faces use the diagnosed mono/Latin bitmap.
+This does not establish identical shaping, hinting or full site typography.
+`Browser::viewport(Rect)`
 is called before first load and whenever width or height changes, including
 maximize/restore and F11. The title is 40px; URL entry starts at window+48px,
 page content at window+76px, with 78px reserved below the viewport.

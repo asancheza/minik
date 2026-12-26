@@ -1,6 +1,8 @@
-//! Static TrueType outlines and metrics, using caller-owned bounded storage.
-//! No shaping, hinting, font synthesis, CFF, variable fonts, or WOFF decoding.
-use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
+//! TrueType/variable glyf outlines and metrics in caller-owned bounded storage.
+//! No shaping, hinting, synthesis or CFF; container decoding is separate.
+use ttf_parser::{Face, GlyphId, OutlineBuilder, RawFace, RawFaceTables, Tag};
+pub mod container;
+pub mod web;
 
 pub const FONT_BYTES: usize = 512 * 1024;
 pub const EDGES: usize = 512;
@@ -19,16 +21,20 @@ pub enum Error {
     RasterLimit,
     CompositeLimit,
     UnsupportedComposite,
+    Features,
     Storage,
+    Dictionary,
+    DecoderLimit,
+    Disabled,
 }
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Self::Format => "unsupported font container (need static glyf TrueType)",
-            Self::Malformed => "malformed TrueType font",
+            Self::Format => "unsupported font container or SFNT flavor",
+            Self::Malformed => "malformed font container or TrueType font",
             Self::FontLimit => "font byte/table/glyph limit exceeded",
             Self::UnsupportedOutlines => "unsupported font outlines (need glyf/loca)",
-            Self::Variable => "variable fonts unsupported",
+            Self::Variable => "unsupported or malformed font variation",
             Self::MissingGlyph => "font does not contain requested Unicode glyph",
             Self::GlyphLimit => "glyph dimensions or pixel size exceed 256",
             Self::EdgeLimit => "glyph flattened edge limit exceeded",
@@ -37,7 +43,11 @@ impl core::fmt::Display for Error {
             Self::UnsupportedComposite => {
                 "point-attached/scaled-offset composite glyph unsupported"
             }
+            Self::Features => "unsupported font-face descriptor, local source, style or escape",
             Self::Storage => "caller font/glyph storage exhausted",
+            Self::Dictionary => "Brotli decoder dictionary missing or invalid",
+            Self::DecoderLimit => "font decoder allocation/work invariant or limit exceeded",
+            Self::Disabled => "native web fonts disabled: build with --features web-fonts and launch with --desktop-profile",
         })
     }
 }
@@ -54,9 +64,36 @@ pub struct GlyphMetrics {
 
 pub struct Font<'a> {
     face: Face<'a>,
+    raw: RawFace<'a>,
+}
+struct Bounds;
+impl OutlineBuilder for Bounds {
+    fn move_to(&mut self, _x: f32, _y: f32) {}
+    fn line_to(&mut self, _x: f32, _y: f32) {}
+    fn quad_to(&mut self, _x1: f32, _y1: f32, _x: f32, _y: f32) {}
+    fn curve_to(&mut self, _x1: f32, _y1: f32, _x2: f32, _y2: f32, _x: f32, _y: f32) {}
+    fn close(&mut self) {}
 }
 impl<'a> Font<'a> {
+    fn outline(
+        &self,
+        glyph: GlyphId,
+        builder: &mut dyn OutlineBuilder,
+    ) -> Option<ttf_parser::Rect> {
+        let glyf = self.face.tables().glyf?;
+        if let Some(gvar) = &self.face.tables().gvar {
+            gvar.outline(glyf, self.face.variation_coordinates(), glyph, builder)
+        } else {
+            glyf.outline(glyph, builder)
+        }
+    }
     pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        Self::parse_inner(bytes, false)
+    }
+    pub fn parse_web(bytes: &'a [u8]) -> Result<Self, Error> {
+        Self::parse_inner(bytes, true)
+    }
+    fn parse_inner(bytes: &'a [u8], variable: bool) -> Result<Self, Error> {
         if bytes.len() > FONT_BYTES {
             return Err(Error::FontLimit);
         }
@@ -96,9 +133,30 @@ impl<'a> Font<'a> {
                 }
             }
         }
-        let face = Face::parse(bytes, 0).map_err(|_| Error::Malformed)?;
-        if face.raw_face().table(Tag::from_bytes(b"fvar")).is_some() {
+        let raw = RawFace::parse(bytes, 0).map_err(|_| Error::Malformed)?;
+        let table = |name| raw.table(Tag::from_bytes(name));
+        let face = Face::from_raw_tables(RawFaceTables {
+            head: table(b"head").ok_or(Error::Malformed)?,
+            hhea: table(b"hhea").ok_or(Error::Malformed)?,
+            maxp: table(b"maxp").ok_or(Error::Malformed)?,
+            glyf: table(b"glyf"),
+            loca: table(b"loca"),
+            cmap: table(b"cmap"),
+            hmtx: table(b"hmtx"),
+            os2: table(b"OS/2"),
+            fvar: table(b"fvar"),
+            gvar: table(b"gvar"),
+            avar: table(b"avar"),
+            hvar: table(b"HVAR"),
+            mvar: table(b"MVAR"),
+            ..RawFaceTables::default()
+        })
+        .map_err(|_| Error::Malformed)?;
+        if !variable && raw.table(Tag::from_bytes(b"fvar")).is_some() {
             return Err(Error::Variable);
+        }
+        if variable && raw.table(Tag::from_bytes(b"fvar")).is_some() && !face.is_variable() {
+            return Err(Error::Malformed);
         }
         if face.tables().glyf.is_none() {
             return Err(Error::UnsupportedOutlines);
@@ -107,15 +165,14 @@ impl<'a> Font<'a> {
             return Err(Error::FontLimit);
         }
         for tag in [b"cmap", b"hmtx", b"loca"] {
-            if face.raw_face().table(Tag::from_bytes(tag)).is_none() {
+            if raw.table(Tag::from_bytes(tag)).is_none() {
                 return Err(Error::Malformed);
             }
         }
-        let font = Self { face };
+        let font = Self { face, raw };
         let mut previous = 0;
         let glyf = font
-            .face
-            .raw_face()
+            .raw
             .table(Tag::from_bytes(b"glyf"))
             .ok_or(Error::Malformed)?;
         for index in 0..=font.face.number_of_glyphs() {
@@ -127,8 +184,37 @@ impl<'a> Font<'a> {
         }
         Ok(font)
     }
+    pub fn design(&self, weight: u16, size: u16) -> Result<Self, Error> {
+        self.design_at(weight, f32::from(size))
+    }
+    pub fn design_at(&self, weight: u16, size: f32) -> Result<Self, Error> {
+        if !(1..=1000).contains(&weight) || !(1.0..=256.0).contains(&size) {
+            return Err(Error::Features);
+        }
+        let mut face = self.face.clone();
+        for (tag, value) in [
+            (Tag::from_bytes(b"wght"), f32::from(weight)),
+            (Tag::from_bytes(b"opsz"), size),
+        ] {
+            if face
+                .variation_axes()
+                .into_iter()
+                .any(|axis| axis.tag == tag)
+                && face.set_variation(tag, value).is_none()
+            {
+                return Err(Error::Variable);
+            }
+        }
+        Ok(Self {
+            face,
+            raw: self.raw.clone(),
+        })
+    }
 
     pub fn line_metrics(&self, size: u16) -> Result<(f32, f32, f32), Error> {
+        self.line_metrics_at(f32::from(size))
+    }
+    pub fn line_metrics_at(&self, size: f32) -> Result<(f32, f32, f32), Error> {
         let scale = self.scale(size)?;
         Ok((
             f32::from(self.face.ascender()) * scale,
@@ -136,11 +222,21 @@ impl<'a> Font<'a> {
             f32::from(self.face.line_gap()) * scale,
         ))
     }
-    fn scale(&self, size: u16) -> Result<f32, Error> {
-        if !(1..=256).contains(&size) {
+    pub fn advance(&self, character: char, size: u16) -> Result<f32, Error> {
+        self.advance_at(character, f32::from(size))
+    }
+    pub fn advance_at(&self, character: char, size: f32) -> Result<f32, Error> {
+        let glyph = self.glyph(character)?;
+        Ok(
+            f32::from(self.face.glyph_hor_advance(glyph).ok_or(Error::Malformed)?)
+                * self.scale(size)?,
+        )
+    }
+    fn scale(&self, size: f32) -> Result<f32, Error> {
+        if !(1.0..=256.0).contains(&size) {
             return Err(Error::GlyphLimit);
         }
-        Ok(f32::from(size) / f32::from(self.face.units_per_em()))
+        Ok(size / f32::from(self.face.units_per_em()))
     }
     fn glyph(&self, character: char) -> Result<GlyphId, Error> {
         self.face
@@ -148,8 +244,11 @@ impl<'a> Font<'a> {
             .filter(|id| id.0 != 0)
             .ok_or(Error::MissingGlyph)
     }
+    pub fn has_glyph(&self, character: char) -> bool {
+        self.face.glyph_index(character).is_some_and(|id| id.0 != 0)
+    }
     fn glyph_offset(&self, index: u16) -> Result<usize, Error> {
-        let raw = self.face.raw_face();
+        let raw = &self.raw;
         let head = raw
             .table(Tag::from_bytes(b"head"))
             .ok_or(Error::Malformed)?;
@@ -175,8 +274,7 @@ impl<'a> Font<'a> {
             return Err(Error::Malformed);
         }
         let glyf = self
-            .face
-            .raw_face()
+            .raw
             .table(Tag::from_bytes(b"glyf"))
             .ok_or(Error::Malformed)?;
         glyf.get(self.glyph_offset(glyph.0)?..self.glyph_offset(glyph.0 + 1)?)
@@ -246,12 +344,15 @@ impl<'a> Font<'a> {
         }
     }
     pub fn metrics(&self, character: char, size: u16) -> Result<GlyphMetrics, Error> {
+        self.metrics_at(character, f32::from(size))
+    }
+    pub fn metrics_at(&self, character: char, size: f32) -> Result<GlyphMetrics, Error> {
         let glyph = self.glyph(character)?;
         self.validate_outline(glyph, 0, &mut 64)?;
         let scale = self.scale(size)?;
         let advance =
             f32::from(self.face.glyph_hor_advance(glyph).ok_or(Error::Malformed)?) * scale;
-        let Some(bounds) = self.face.glyph_bounding_box(glyph) else {
+        let Some(bounds) = self.outline(glyph, &mut Bounds) else {
             let data = self.glyph_data(glyph)?;
             if !data.is_empty() && data.get(..2) != Some(&[0, 0][..]) {
                 return Err(Error::Malformed);
@@ -306,7 +407,16 @@ impl<'a> Font<'a> {
         pixels: &mut [u8],
         edges: &mut [Edge],
     ) -> Result<GlyphMetrics, Error> {
-        let metrics = self.metrics(character, size)?;
+        self.rasterize_at(character, f32::from(size), pixels, edges)
+    }
+    pub fn rasterize_at(
+        &self,
+        character: char,
+        size: f32,
+        pixels: &mut [u8],
+        edges: &mut [Edge],
+    ) -> Result<GlyphMetrics, Error> {
+        let metrics = self.metrics_at(character, size)?;
         let length = usize::from(metrics.width) * usize::from(metrics.height);
         if length > GLYPH_PIXELS || length > pixels.len() {
             return Err(Error::Storage);
@@ -325,9 +435,7 @@ impl<'a> Font<'a> {
             left: f32::from(metrics.left),
             top: f32::from(metrics.top),
         };
-        let bounds = self
-            .face
-            .outline_glyph(self.glyph(character)?, &mut outline);
+        let bounds = self.outline(self.glyph(character)?, &mut outline);
         if outline.overflow {
             return Err(Error::EdgeLimit);
         }
@@ -551,4 +659,4 @@ impl<'font, 'storage> GlyphCache<'font, 'storage> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

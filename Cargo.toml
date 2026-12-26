@@ -19,3 +19,6 @@ opt-level = "s"
 
 [profile.release.package.minik-user]
 opt-level = "s"
+
+[profile.release.package.ttf-parser]
+opt-level = "z"

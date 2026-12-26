@@ -6,6 +6,8 @@ use minik_apps::{
     ui,
 };
 use minik_user::{self as os, buffer::Buffer};
+#[path = "browser_fonts.rs"]
+mod fonts;
 #[path = "browser_images.rs"]
 mod images;
 
@@ -153,11 +155,18 @@ unsafe fn initialize<T: Copy, const N: usize>(array: *mut [T; N], empty: T) {
         unsafe { array.cast::<T>().add(index).write(empty) };
     }
 }
-pub fn metrics() -> Metrics {
-    Metrics {
-        advance: ui::web_text_advance,
-        height: ui::web_text_height,
-    }
+pub fn metrics() -> Metrics<'static> {
+    Metrics::fixed(ui::web_text_advance, ui::web_text_height)
+}
+fn no_referrer(headers: &[u8]) -> bool {
+    headers.split(|b| *b == b'\n').any(|line| {
+        line.iter().position(|b| *b == b':').is_some_and(|at| {
+            line[..at].eq_ignore_ascii_case(b"referrer-policy")
+                && line[at + 1..]
+                    .split(|b| *b == b',')
+                    .any(|value| value.trim_ascii().eq_ignore_ascii_case(b"no-referrer"))
+        })
+    })
 }
 
 pub struct Browser {
@@ -197,9 +206,15 @@ pub struct Browser {
     images: &'static mut images::Cache,
     image_limited: bool,
     device_scale: u32,
+    fonts: core::cell::RefCell<&'static mut fonts::Cache>,
+    referrer_allowed: bool,
 }
 impl Browser {
     pub fn new(profile: bool, device_scale: i32) -> Result<Self, os::http::Error> {
+        if cfg!(feature = "web-fonts") && !profile {
+            os::eprintln!("browser: web-fonts build requires --desktop-profile; use the default build for 512-page browsing");
+            return Err(os::http::Error::System(os::INVALID));
+        }
         let mut browser = if profile {
             Self::from_arenas(Arenas::<
                 DESKTOP_DOM,
@@ -234,6 +249,7 @@ impl Browser {
                 .with_intrinsic_cache(unsafe { &mut *pointer });
         }
         browser.device_scale = device_scale.clamp(1, 4) as u32;
+        browser.fonts.get_mut().scale(device_scale);
         Ok(browser)
     }
     fn from_arenas<
@@ -308,6 +324,8 @@ impl Browser {
             module_requests: 0,
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
             images: images::Cache::new(DOM > engine::NODES)?,
+            fonts: core::cell::RefCell::new(fonts::Cache::new(DOM > engine::NODES, 1)?),
+            referrer_allowed: true,
             image_limited: false,
             device_scale: 1,
         };
@@ -357,10 +375,50 @@ impl Browser {
             }
         }
     }
+    fn permits_referrer(&self) -> bool {
+        self.referrer_allowed
+            && !self.engine.nodes[..self.engine.count]
+                .iter()
+                .enumerate()
+                .any(|(index, node)| {
+                    let id = index as u16;
+                    (self.engine.text(node.tag).eq_ignore_ascii_case("meta")
+                        && self
+                            .engine
+                            .attribute(id, "name")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("referrer"))
+                        && self
+                            .engine
+                            .attribute(id, "content")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("no-referrer")))
+                        || (self.engine.text(node.tag).eq_ignore_ascii_case("link")
+                            && self
+                                .engine
+                                .attribute(id, "referrerpolicy")
+                                .is_some_and(|v| v.trim().eq_ignore_ascii_case("no-referrer")))
+                })
+    }
     fn relayout(&mut self) {
         self.page_error = None;
         self.engine.set_viewport(self.width, self.viewport_height);
-        if let Err(e) = self.engine.layout(self.width, metrics()) {
+        self.engine.compute();
+        let referrer = self.permits_referrer();
+        self.fonts.get_mut().load(
+            &self.engine,
+            &mut self.client,
+            self.current.text(),
+            self.width,
+            self.viewport_height,
+            referrer.then(|| self.current.text()),
+        );
+        let fonts = self.fonts.borrow();
+        if let Err(e) = self.engine.layout(
+            self.width,
+            engine::Metrics {
+                fonts: Some(&**fonts),
+                ..metrics()
+            },
+        ) {
             self.page_error = Some(e);
             self.status.clear();
             write!(self.status, "PAGE ERROR: {}", e).expect("bounded engine diagnostic");
@@ -374,6 +432,35 @@ impl Browser {
             self.engine.layout_error_node,
             self.engine.intrinsic_cache_hits
         );
+        if self.fonts.borrow().has_text_metrics() {
+            for paint in self.engine.paints[..self.engine.paint_count]
+                .iter()
+                .filter(|p| p.text_node != NONE)
+                .enumerate()
+                .filter(|(index, paint)| {
+                    *index < 4
+                        || matches!(
+                            self.engine
+                                .text(self.engine.nodes[paint.text_node as usize].tag),
+                            "h1" | "h2"
+                        )
+                })
+                .map(|(_, paint)| paint)
+            {
+                let style = self.engine.nodes[paint.text_node as usize].style;
+                os::println!(
+                    "browser: font text family={} weight={} size64={} rect={},{},{},{} text={}",
+                    self.engine.text(style.font_family),
+                    style.font_weight,
+                    style.font_size_fixed(),
+                    paint.rect.x,
+                    paint.rect.y,
+                    paint.rect.w,
+                    paint.rect.h,
+                    self.engine.text(paint.text)
+                );
+            }
+        }
         self.scroll = self
             .scroll
             .clamp(0, (self.engine.height - self.viewport_height).max(0));
@@ -401,13 +488,29 @@ impl Browser {
         }
         write!(
             self.status,
-            "CSS IGNORED {}; STYLES OK {} FAIL {}; EXTERNAL NOT LOADED {}; BITMAP MONO/LATIN FALLBACK: WEB FONTS/WEIGHTS NOT RENDERED",
+            "CSS IGNORED {}; STYLES OK {} FAIL {}; EXTERNAL NOT LOADED {}",
             self.engine.css_ignored,
             self.stylesheet_loaded,
             self.stylesheet_failures,
             self.engine.external_omitted
         )
         .expect("bounded status");
+        {
+            let fonts = self.fonts.borrow();
+            write!(
+                self.status,
+                "; FONTS OK {} FAIL {}; BITMAP FALLBACK {}",
+                fonts.loaded,
+                fonts.failed,
+                fonts.fallback.get()
+            )
+            .expect("bounded font status");
+            if let Some(error) = fonts.error {
+                write!(self.status, "; FONT ERROR: {}", error).expect("bounded font error");
+            } else if let Some(error) = self.engine.font_face_error {
+                write!(self.status, "; FONT CSS ERROR: {}", error).expect("bounded font CSS error");
+            }
+        }
         if self.images.failed > 0 {
             write!(
                 self.status,
@@ -487,6 +590,7 @@ impl Browser {
     }
     fn load(&mut self, url: &str) -> Result<(), Error> {
         let response = self.client.get(url)?;
+        let allowed = !no_referrer(response.headers());
         let mut plain = false;
         for h in response.headers().split(|&b| b == b'\n') {
             if let Some(colon) = h.iter().position(|&b| b == b':') {
@@ -514,6 +618,7 @@ impl Browser {
         self.vm.reset();
         self.module_fetches.fill((engine::Span::default(), NONE));
         self.module_requests = 0;
+        self.fonts.get_mut().reset();
         self.script_load_error = None;
         self.links = 0;
         self.selected = 0;
@@ -523,6 +628,7 @@ impl Browser {
         let parsed = self
             .engine
             .parse_markup(response.body(), plain, os::html::entity);
+        self.referrer_allowed = allowed && parsed.is_ok();
         self.current.clear();
         write!(self.current, "{}", response.url)?;
         self.address.clear();
@@ -979,6 +1085,8 @@ impl Browser {
     }
     fn load_stylesheets(&mut self) {
         self.engine.rule_count = 0;
+        self.engine.font_face_count = 0;
+        self.engine.font_face_error = None;
         self.engine.css_ignored = 0;
         self.stylesheet_loaded = 0;
         self.stylesheet_failures = 0;
@@ -1022,7 +1130,10 @@ impl Browser {
                 {
                     return Err(os::http::Error::Downgrade);
                 }
-                let response = self.client.get(address.text())?;
+                let allowed = self.permits_referrer();
+                let response = self
+                    .client
+                    .get_resource(address.text(), allowed.then(|| self.current.text()))?;
                 if !(200..300).contains(&response.status) {
                     return Err(os::http::Error::Status(response.status));
                 }
@@ -1044,7 +1155,13 @@ impl Browser {
                     self.stylesheet_mime_error = true;
                     return Err(os::http::Error::Encoding);
                 }
-                match self.engine.external_stylesheet(response.body()) {
+                self.referrer_allowed &= !no_referrer(response.headers());
+                let mut font_base = Buffer::<URL>::default();
+                write!(font_base, "{}", response.url)?;
+                match self
+                    .engine
+                    .external_stylesheet_with_base(response.body(), font_base.text())
+                {
                     Ok(()) => {
                         self.stylesheet_loaded += 1;
                         self.engine.external_omitted =
@@ -1465,12 +1582,20 @@ impl Browser {
                             clipped.rect(rect, if active { 0x167b80 } else { 0x435d70 });
                         }
                         let color = if selected { 0xffffff } else { p.color };
-                        clipped.web_text(
-                            rect.x,
-                            rect.y + (rect.h - ui::web_text_height(p.font as u16)) / 2,
+                        let id = if p.text_node == engine::NONE {
+                            p.owner
+                        } else {
+                            p.text_node
+                        };
+                        let mut style = self.engine.nodes[id as usize].style;
+                        style.font = p.font;
+                        self.fonts.borrow_mut().draw(
+                            &mut clipped,
+                            rect,
                             self.engine.text(p.text),
+                            style,
+                            self.engine.text(style.font_family),
                             color,
-                            u16::try_from(p.font).expect("bounded engine font"),
                         );
                     }
                 }

@@ -9,29 +9,97 @@ pub enum LineHeight {
     Relative(u16), // em/percentage; resolved before inheritance
 }
 
-fn decimal(value: &str) -> Option<u32> {
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-    if whole.is_empty() && fraction.is_empty()
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || !fraction.bytes().all(|b| b.is_ascii_digit())
-        || fraction.len() > 3
-    {
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub enum LetterSpacing {
+    #[default]
+    Normal,
+    Pixels(i32),
+    Em(i32),
+}
+impl LetterSpacing {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value == "normal" {
+            return Some(Self::Normal);
+        }
+        let (sign, value) = value.strip_prefix('-').map_or((1, value), |v| (-1, v));
+        let (value, em) = if let Some(value) = value.strip_suffix("px") {
+            (value, false)
+        } else if let Some(value) = value.strip_suffix("em") {
+            (value, true)
+        } else if value == "0" {
+            return Some(Self::Pixels(0));
+        } else {
+            return None;
+        };
+        let number = Self::decimal_micro(value)?;
+        if number > if em { 16_000_000 } else { 4_096_000_000 } {
+            return None;
+        }
+        Some(if em {
+            Self::Em(number as i32 * sign)
+        } else {
+            Self::Pixels(((number * 64 + 500_000) / 1_000_000) as i32 * sign)
+        })
+    }
+    pub fn fixed(self, size: u16) -> i32 {
+        self.fixed_size(size * 64)
+    }
+    pub fn fixed_size(self, size: u16) -> i32 {
+        match self {
+            Self::Normal => 0,
+            Self::Pixels(value) => value,
+            Self::Em(value) => {
+                let value = i64::from(value) * i64::from(size);
+                ((value + value.signum() * 500_000) / 1_000_000) as i32
+            }
+        }
+    }
+    fn decimal_micro(value: &str) -> Option<u64> {
+        let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+        if whole.is_empty() && fraction.is_empty()
+            || fraction.len() > 6
+            || !whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let whole = if whole.is_empty() {
+            0
+        } else {
+            whole.parse::<u64>().ok()?
+        };
+        let fraction = if fraction.is_empty() {
+            0
+        } else {
+            fraction.parse::<u64>().ok()? * 10u64.pow((6 - fraction.len()) as u32)
+        };
+        whole.checked_mul(1_000_000)?.checked_add(fraction)
+    }
+    pub fn computed(self, size: u16) -> Self {
+        self.computed_fixed(size * 64)
+    }
+    pub fn computed_fixed(self, size: u16) -> Self {
+        match self {
+            Self::Em(_) => Self::Pixels(self.fixed_size(size)),
+            other => other,
+        }
+    }
+}
+pub fn size_fixed(value: &str) -> Option<(i32, i16)> {
+    let value = value.strip_suffix("px").unwrap_or(value);
+    let micro = LetterSpacing::decimal_micro(value)?;
+    if !(7_000_000..=256_000_000).contains(&micro) {
         return None;
     }
-    let whole = if whole.is_empty() {
-        0
-    } else {
-        whole.parse::<u32>().ok()?
-    };
-    let mut fraction_value = if fraction.is_empty() {
-        0
-    } else {
-        fraction.parse::<u32>().ok()?
-    };
-    for _ in fraction.len()..3 {
-        fraction_value *= 10;
-    }
-    whole.checked_mul(1000)?.checked_add(fraction_value)
+    let fixed = ((micro * 64 + 500_000) / 1_000_000) as i32;
+    let integer = (fixed + 32) / 64;
+    Some((integer, (fixed - integer * 64) as i16))
+}
+fn decimal(value: &str) -> Option<u32> {
+    let micro = LetterSpacing::decimal_micro(value)?;
+    u32::try_from(micro.checked_add(500)? / 1000).ok()
 }
 
 impl LineHeight {
@@ -66,20 +134,26 @@ impl LineHeight {
     }
 
     pub fn computed(self, size: u16) -> Self {
+        self.computed_fixed(size * 64)
+    }
+    pub fn computed_fixed(self, size: u16) -> Self {
         match self {
             Self::Relative(ratio) => {
-                Self::Pixels(((u32::from(size) * u32::from(ratio) + 500) / 1000) as u16)
+                Self::Pixels(((u32::from(size) * u32::from(ratio) + 32000) / 64000) as u16)
             }
             other => other,
         }
     }
 
     pub fn pixels(self, size: u16, normal: i32) -> i32 {
+        self.pixels_fixed(size * 64, normal)
+    }
+    pub fn pixels_fixed(self, size: u16, normal: i32) -> i32 {
         match self {
             Self::Normal => normal,
             Self::Pixels(px) => i32::from(px),
             Self::Ratio(ratio) | Self::Relative(ratio) => {
-                (i32::from(size) * i32::from(ratio) + 500) / 1000
+                (i32::from(size) * i32::from(ratio) + 32000) / 64000
             }
         }
     }
@@ -175,9 +249,42 @@ pub fn valid_families(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fractional_typography_is_bounded_and_rounds_at_sixty_fourths() {
+        assert_eq!(size_fixed("40.128px"), Some((40, 8)));
+        assert_eq!(size_fixed("34.848px"), Some((35, -10)));
+        assert_eq!(
+            LetterSpacing::parse("-1.40448px"),
+            Some(LetterSpacing::Pixels(-90))
+        );
+        assert_eq!(
+            LetterSpacing::parse("-.69696px"),
+            Some(LetterSpacing::Pixels(-45))
+        );
+        assert_eq!(
+            LetterSpacing::parse(".007812px"),
+            Some(LetterSpacing::Pixels(0))
+        );
+        assert_eq!(
+            LetterSpacing::parse(".007813px"),
+            Some(LetterSpacing::Pixels(1))
+        );
+        assert_eq!(
+            LetterSpacing::parse("-.025em")
+                .unwrap()
+                .fixed_size(40 * 64 + 8),
+            -64
+        );
+        for invalid in ["40.1234567px", "NaNpx", "1e20px", "-12px", "257px"] {
+            assert_eq!(size_fixed(invalid), None);
+        }
+        assert_eq!(LineHeight::Ratio(1500).pixels_fixed(40 * 64 + 8, 60), 60);
+    }
 
     #[test]
     fn line_height_distinguishes_inherited_numbers_and_lengths() {
+        assert_eq!(LineHeight::parse("1.17648").unwrap().pixels(17, 0), 20);
+        assert_eq!(LineHeight::parse("18446744073709.551615"), None);
         assert_eq!(
             LineHeight::parse("1.25")
                 .unwrap()
@@ -203,7 +310,7 @@ mod tests {
         for invalid in [
             "-1",
             "NaN",
-            "1.2345",
+            "1.2345678",
             "17",
             "4097px",
             "999999999999999999%",
