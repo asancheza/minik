@@ -1271,6 +1271,33 @@ Transient Flex percentage dimensions are restored instead of leaking between
 measurements. Focused tests compare cached/uncached fixture geometry and paints,
 resize and font mutation, explicit zero keys and resource recovery.
 
+The three existing 28-byte records now form a fully associative LRU working set,
+with the measurement mode encoded in spare flag bits. Exact noncanonical widths
+can reuse an entry rather than repeating an entire subtree, without growing the
+84-byte node cache or changing any arena or work budget. Pending percentage
+heights retain their exact containing-height reference; equivalent resolved and
+definite heights share a key, while zero and indefinite heights remain distinct.
+No failed measurement is cached.
+
+Intrinsic row Flex min-content passes constrain their children to min-content,
+not the max-content width. Fixed-size non-replaced children avoid a redundant
+intrinsic maximum pass, and definite nonshrinking rows avoid unused automatic
+minimum passes. Actual child layout still runs and reports unsupported
+descendants. `intrinsic-row.html` and its browser geometry JSON show a nested
+min-content row at30.015625px (native30px) and exact40/60px fixed children.
+On the unchanged full Apple snapshot, these changes correct the second promo
+column to x534 and reach node1555 with414 paints; layout still reports the
+20,000-operation limit. Unchanged EngineerGame completes in13,315 operations.
+These host probes use the parser-only scripting-disabled mode and do not claim
+complete Apple rendering or native visual equivalence.
+
+This unit's freestanding ELF has1,088,461 text bytes,3,280 data bytes and10,720
+BSS bytes, with271 page-rounded LOAD pages. Inspected native frames including
+saved registers are248 bytes for measurement,1,048 for Flex,824 for node
+contents and1,288 for positioned traversal; the existing shared48KiB guard
+and64KiB stack are unchanged. These are static measurements, not a full-page
+native memory/stack proof.
+
 On the retained full Apple source with original image/font prerequisites,
 cache reuse removes the20k nested-header Flex failure. With genuine absolute-Flex
 static positioning, unchanged source progresses to17101 operations,21047 measured

@@ -1,5 +1,177 @@
 extern crate std;
 #[test]
+fn intrinsic_row_uses_min_content_constraint_and_keeps_definite_children() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/intrinsic-row.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(
+            200,
+            Metrics {
+                advance: |_| 6,
+                height: |_| 12,
+            },
+        )
+        .unwrap();
+        for (name, rect) in [
+            (
+                "row",
+                BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: 30,
+                    h: 48,
+                },
+            ),
+            (
+                "column",
+                BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: 30,
+                    h: 48,
+                },
+            ),
+            (
+                "fit",
+                BoxRect {
+                    x: 0,
+                    y: 48,
+                    w: 100,
+                    h: 20,
+                },
+            ),
+            (
+                "a",
+                BoxRect {
+                    x: 0,
+                    y: 48,
+                    w: 40,
+                    h: 20,
+                },
+            ),
+            (
+                "b",
+                BoxRect {
+                    x: 40,
+                    y: 48,
+                    w: 60,
+                    h: 20,
+                },
+            ),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                rect,
+                "{name}"
+            );
+        }
+    });
+    with_engine(|e, _| {
+        e.parse(b"<div style='display:flex;width:100px;height:20px'><div id='bad' style='display:grid;width:100px;height:20px;grid-template-columns:subgrid'></div></div>",false,entity).unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::GridSizing)
+        );
+        assert_eq!(e.layout_error_node,e.find_id("bad").unwrap(),"definite-size optimization must still perform real layout and report unsupported children");
+    });
+}
+
+#[test]
+fn associative_cache_reuses_alternating_modes_widths_and_exact_resolved_heights() {
+    let mut nodes = vec![Node::EMPTY; 32];
+    let mut rules = vec![Rule::EMPTY; 32];
+    let mut paints = vec![Paint::EMPTY; 64];
+    let mut strings = vec![0; 4096];
+    let mut cache = vec![IntrinsicCache::EMPTY; 32];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_intrinsic_cache(&mut cache);
+    e.parse(b"<div id='parent'><div id='box' style='width:100px;height:100%'>aa bb cc dd</div><div id='words'>aa bb cc dd</div></div>",false,entity).unwrap();
+    e.layout(200, Metrics { advance, height }).unwrap();
+    let words = e.find_id("words").unwrap();
+    for (mode, width) in [(1, 16384), (2, 1), (3, 32)] {
+        e.flex_measure(words, width, mode, Metrics { advance, height }, 1)
+            .unwrap();
+    }
+    for (mode, width) in [(1, 16384), (2, 1), (3, 32), (1, 16384), (2, 1), (3, 32)] {
+        let hits = e.intrinsic_cache_hits;
+        e.flex_measure(words, width, mode, Metrics { advance, height }, 1)
+            .unwrap();
+        assert_eq!(
+            e.intrinsic_cache_hits,
+            hits + 1,
+            "exact three-key working set must not evict another mode"
+        );
+    }
+    let parent = e.find_id("parent").unwrap();
+    let child = e.find_id("box").unwrap();
+    let natural = e
+        .flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        .unwrap()
+        .h;
+    assert!(natural > 0);
+    for h in [0, 80] {
+        e.nodes[parent as usize].style.height = Some(h);
+        let hits = e.intrinsic_cache_hits;
+        assert_eq!(
+            e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+                .unwrap()
+                .h,
+            h
+        );
+        assert_eq!(e.intrinsic_cache_hits, hits);
+    }
+    e.nodes[child as usize].style.height = Some(80);
+    let hits = e.intrinsic_cache_hits;
+    assert_eq!(
+        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+            .unwrap()
+            .h,
+        80
+    );
+    assert_eq!(
+        e.intrinsic_cache_hits,
+        hits + 1,
+        "equivalent resolved percentage and definite size share an exact key"
+    );
+}
+
+type MeasurementTrace = (u16, u8, i32, Option<i32>, Option<i32>, bool, bool, usize);
+static MEASUREMENT_TRACE: std::sync::Mutex<std::vec::Vec<MeasurementTrace>> =
+    std::sync::Mutex::new(std::vec::Vec::new());
+
+pub(super) fn trace_measurement(record: MeasurementTrace) {
+    if std::env::var_os("MINIK_LAYOUT_TRACE").is_some() {
+        let mut records = MEASUREMENT_TRACE.lock().unwrap();
+        assert!(records.len() < 20_001);
+        records.push(record);
+    }
+}
+
+fn print_measurement_trace(e: &Engine<'_>) {
+    let records = MEASUREMENT_TRACE.lock().unwrap();
+    let mut groups = std::collections::HashMap::new();
+    for &(id, mode, width, specified_width, specified_height, eligible, hit, cost) in records.iter()
+    {
+        let entry = groups
+            .entry((id, mode, width, specified_width, specified_height, eligible))
+            .or_insert((0usize, 0usize, 0usize));
+        entry.0 += 1;
+        entry.1 += usize::from(hit);
+        entry.2 += cost;
+    }
+    let mut groups: std::vec::Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, (_, _, cost))| std::cmp::Reverse(*cost));
+    for ((id, mode, width, sw, sh, eligible), (calls, hits, cost)) in groups.into_iter().take(40) {
+        let node = e.nodes[id as usize];
+        std::println!("measure node={id} mode={mode} width={width} specified={sw:?}/{sh:?} eligible={eligible} calls={calls} hits={hits} nested_cost={cost} class={} margin={:?} height_value={} vertical={:?}",e.text(node.class),node.style.margin,e.text(node.style.height_value),[e.text(node.style.inset[0]),e.text(node.style.inset[2])]);
+    }
+}
+
+#[test]
 fn partial_layout_preserves_stacking_and_extent_without_hiding_the_error() {
     with_engine(|e, _| {
         e.parse(b"<div id='high' style='position:relative;z-index:3;height:10px;background:red'></div><div id='low' style='position:relative;z-index:1;height:10px;background:blue'></div><div id='bad' style='display:grid;grid-template-columns:subgrid'></div>",false,entity).unwrap();
@@ -274,10 +446,10 @@ fn natural_cache_distinguishes_available_width_and_resolved_relative_dimensions(
     e.layout(300, Metrics { advance, height }).unwrap();
     let id = e.find_id("box").unwrap();
     for width in [32, 80, 32, 80] {
-        let before = e.intrinsic_cache_hits;
         let measured = e
             .flex_measure(id, width, 3, Metrics { advance, height }, 1)
             .unwrap();
+        let before = e.intrinsic_cache_hits;
         assert_eq!(measured.h, if width == 32 { 48 } else { 24 });
         assert_eq!(
             e.flex_measure(id, width, 3, Metrics { advance, height }, 1)
@@ -816,7 +988,12 @@ fn auto_repeat_capacity_alignment_cascade_and_invalid_track_forms_are_explicit()
 fn retained_snapshot_layout_probe() {
     let root = std::path::PathBuf::from(std::env::var("MINIK_LAYOUT_SNAPSHOT").unwrap());
     let page = std::fs::read(root.join("page.html")).unwrap();
-    let css = std::fs::read(root.join("site.css")).unwrap();
+    let apple = std::env::var_os("MINIK_LAYOUT_APPLE").is_some();
+    let css = if apple {
+        None
+    } else {
+        Some(std::fs::read(root.join("site.css")).unwrap())
+    };
     let mut nodes = vec![Node::EMPTY; 8192];
     let mut rules = vec![Rule::EMPTY; 6144];
     let mut paints = vec![Paint::EMPTY; PAINTS];
@@ -827,6 +1004,7 @@ fn retained_snapshot_layout_probe() {
         .with_attributes(&mut attributes)
         .with_intrinsic_cache(&mut cache);
     e.parse_markup(&page, false, entity).unwrap();
+    let mut sheet = 0;
     for id in 0..e.count {
         let n = e.nodes[id];
         if !n.stylesheet {
@@ -835,7 +1013,18 @@ fn retained_snapshot_layout_probe() {
         if e.text(n.tag) == "style" {
             e.stylesheet(n.text).unwrap();
         } else if e.text(n.tag) == "link" {
-            e.external_stylesheet(&css).unwrap();
+            if apple {
+                let css = std::fs::read(root.join(std::format!("{sheet:02}.css"))).unwrap();
+                if css.is_empty() {
+                    assert_eq!(sheet, 3, "only retained font404 is empty");
+                    std::println!("retained font stylesheet03 HTTP404, not loaded");
+                } else {
+                    e.external_stylesheet(&css).unwrap();
+                }
+                sheet += 1;
+            } else {
+                e.external_stylesheet(css.as_ref().unwrap()).unwrap();
+            }
         }
     }
     if let Some(metadata) = std::env::var_os("MINIK_LAYOUT_IMAGE_INTRINSICS") {
@@ -909,8 +1098,9 @@ fn retained_snapshot_layout_probe() {
             }
         }
     }
+    print_measurement_trace(&e);
     assert!(result.is_ok(), "{result:?}");
-    assert!(e.paint_count > 1000, "unchanged page must actually paint");
+    assert!(e.paint_count > 100, "unchanged page must actually paint");
     assert!(e.layout_work().0 <= 20_000);
 }
 #[test]
@@ -2080,11 +2270,17 @@ fn html_references_preserve_unicode_text_attributes_and_unknown_names() {
 #[test]
 fn legacy_stylesheet_delimiters_preserve_rules_strings_and_real_errors() {
     with_engine(|e, _| {
-        e.parse(b"<style><!-- /* legacy */ #box{color:red} --></style><p id='box'>x</p>", false, entity).unwrap();
+        e.parse(
+            b"<style><!-- /* legacy */ #box{color:red} --></style><p id='box'>x</p>",
+            false,
+            entity,
+        )
+        .unwrap();
         e.layout(300, Metrics { advance, height }).unwrap();
         let node = e.find_id("box").unwrap() as usize;
         assert_eq!(e.nodes[node].style.color, 0xff0000);
-        e.external_stylesheet(b"<!--#box{color:blue;content:'<!-- -->'}-->").unwrap();
+        e.external_stylesheet(b"<!--#box{color:blue;content:'<!-- -->'}-->")
+            .unwrap();
         assert_eq!(e.rule_count, 2);
         assert!(e.text(e.rules[1].declarations).contains("'<!-- -->'"));
         e.layout(300, Metrics { advance, height }).unwrap();

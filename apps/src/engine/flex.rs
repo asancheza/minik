@@ -156,53 +156,82 @@ impl Engine<'_> {
         metrics: Metrics,
         depth: usize,
     ) -> Result<BoxRect, Error> {
+        #[cfg(test)]
+        let started = self.layout_operations;
         let style = self.nodes[id as usize].style;
         let enabled = !self.intrinsic_cache.is_empty();
         let percentage_width = enabled && self.text(style.width_value).contains('%');
-        let indefinite_percentage = enabled
-            && style.height.is_none()
-            && self.text(style.height_value).contains('%')
-            && self.containing_height(id)?.is_none();
+        let percentage_height =
+            enabled && style.height.is_none() && self.text(style.height_value).contains('%');
+        let reference_height = if percentage_height {
+            self.containing_height(id)?
+        } else {
+            None
+        };
+        let key_height = style.height.or_else(|| {
+            reference_height.and_then(|height| {
+                self.length_value(self.text(style.height_value), id, height)
+                    .map(|height| height.max(0))
+            })
+        });
         let cached = enabled
-            && ((mode == 1 && width == 16384) || (mode == 2 && width == 1) || mode == 3)
+            && (1..=3).contains(&mode)
             && style.position < 2
             && style.margin == [0; 4]
             && (style.width_value.len == 0 || style.width.is_some() || percentage_width)
-            && (style.height_value.len == 0 || style.height.is_some() || indefinite_percentage)
+            && (style.height_value.len == 0 || style.height.is_some() || percentage_height)
             && (style.position == 0 || (style.inset[0].len == 0 && style.inset[2].len == 0));
         let mut key = IntrinsicMeasure::default();
         if cached {
             key = IntrinsicMeasure {
                 available: width.max(1),
                 width: style.width.unwrap_or(0),
-                height: style.height.unwrap_or(0),
+                height: key_height.or(reference_height).unwrap_or(0),
                 maximum: style.max_width.map(i32::from).unwrap_or(0),
                 display: style.display,
                 flags: 1
                     | u8::from(style.width.is_some()) << 1
-                    | u8::from(style.height.is_some()) << 2
+                    | u8::from(key_height.is_some()) << 2
                     | u8::from(style.max_width.is_some()) << 3
-                    | u8::from(style.position == 1) << 4,
+                    | u8::from(style.position == 1) << 4
+                    | u8::from(reference_height.is_some() && key_height.is_none()) << 5
+                    | mode << 6,
                 ..IntrinsicMeasure::default()
             };
-            let entry = self.intrinsic_cache[id as usize].entries[usize::from(mode - 1)];
-            if entry.flags == key.flags
-                && entry.display == key.display
-                && entry.width == key.width
-                && entry.height == key.height
-                && entry.maximum == key.maximum
-                && entry.available == key.available
-            {
-                self.layout_step()?;
-                self.intrinsic_cache_hits += 1;
-                let rect = BoxRect {
-                    x: 0,
-                    y: 0,
-                    w: entry.w,
-                    h: entry.h,
-                };
-                self.nodes[id as usize].bounds = rect;
-                return Ok(rect);
+            for index in 0..3 {
+                let entry = self.intrinsic_cache[id as usize].entries[index];
+                if entry.flags == key.flags
+                    && entry.display == key.display
+                    && entry.width == key.width
+                    && entry.height == key.height
+                    && entry.maximum == key.maximum
+                    && entry.available == key.available
+                {
+                    self.layout_step()?;
+                    self.intrinsic_cache_hits += 1;
+                    let entries = &mut self.intrinsic_cache[id as usize].entries;
+                    entries.copy_within(0..index, 1);
+                    entries[0] = entry;
+                    #[cfg(test)]
+                    super::tests::trace_measurement((
+                        id,
+                        mode,
+                        width,
+                        style.width,
+                        style.height,
+                        cached,
+                        true,
+                        self.layout_operations - started,
+                    ));
+                    let rect = BoxRect {
+                        x: 0,
+                        y: 0,
+                        w: entry.w,
+                        h: entry.h,
+                    };
+                    self.nodes[id as usize].bounds = rect;
+                    return Ok(rect);
+                }
             }
         }
         let previous = self.measuring;
@@ -220,6 +249,17 @@ impl Engine<'_> {
         };
         let result = self.layout_node(id, &mut flow, metrics, NONE, depth);
         self.measuring = previous;
+        #[cfg(test)]
+        super::tests::trace_measurement((
+            id,
+            mode,
+            width,
+            style.width,
+            style.height,
+            cached,
+            false,
+            self.layout_operations - started,
+        ));
         result?;
         let mut rect = self.nodes[id as usize].bounds;
         if self.nodes[id as usize].tag.len == 0 {
@@ -229,7 +269,9 @@ impl Engine<'_> {
         if cached {
             key.w = rect.w;
             key.h = rect.h;
-            self.intrinsic_cache[id as usize].entries[usize::from(mode - 1)] = key;
+            let entries = &mut self.intrinsic_cache[id as usize].entries;
+            entries.copy_within(0..2, 1);
+            entries[0] = key;
         }
         Ok(rect)
     }
@@ -288,6 +330,43 @@ impl Engine<'_> {
             prepared = self.formatting_next(id, prepared)?;
         }
         let gap = s.flex.gap[usize::from(row)];
+        let intrinsic_row =
+            row && (self.measuring == 1 || self.measuring == 2) && s.width.is_none();
+        let mut explicit_minimums = row;
+        if explicit_minimums {
+            let mut total = 0i64;
+            let mut items = 0i32;
+            let mut next = self.formatting_first(id)?;
+            while next != NONE {
+                self.layout_step()?;
+                let item = self.nodes[next as usize];
+                if item.style.display != 0
+                    && item.style.position < 2
+                    && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
+                {
+                    let padding = item.style.padding[1]
+                        + item.style.padding[3]
+                        + 2 * item.style.border.min(64);
+                    if let Some(w) = item.style.width {
+                        if w < padding || item.style.flex.basis.is_some_and(|basis| basis != w) {
+                            explicit_minimums = false;
+                            break;
+                        }
+                        total += i64::from(w)
+                            + i64::from(item.style.margin[1])
+                            + i64::from(item.style.margin[3]);
+                        items += 1;
+                    } else {
+                        explicit_minimums = false;
+                        break;
+                    }
+                }
+                next = self.formatting_next(id, next)?;
+            }
+            explicit_minimums &= intrinsic_row
+                || total + i64::from(gap) * i64::from((items - 1).max(0))
+                    <= i64::from((width - horizontal).max(0));
+        }
         let mut count = 0i32;
         let mut bases = 0i32;
         let mut hypothetical = 0i32;
@@ -312,19 +391,54 @@ impl Engine<'_> {
                 {
                     return Err(Error::FlexSizing);
                 }
-                let max = self.flex_measure(
-                    child,
-                    if row { 16384 } else { cross_width },
-                    if intrinsic {
-                        self.measuring
-                    } else if row {
-                        1
-                    } else {
-                        3
-                    },
-                    metrics,
-                    depth + 1,
-                )?;
+                let definite = match (item.style.width, item.style.height) {
+                    (Some(w), Some(h))
+                        if item.tag.len != 0
+                            && !matches!(self.text(item.tag), "img" | "svg" | "video") =>
+                    {
+                        Some(BoxRect {
+                            w: w.min(item.style.max_width.unwrap_or(1_000_000)).max(
+                                item.style.padding[1]
+                                    + item.style.padding[3]
+                                    + 2 * item.style.border.min(64),
+                            ),
+                            h: h.min(item.style.max_height.unwrap_or(1_000_000))
+                                .max(item.style.min_height.unwrap_or(0))
+                                .max(
+                                    item.style.padding[0]
+                                        + item.style.padding[2]
+                                        + 2 * item.style.border.min(64),
+                                ),
+                            ..BoxRect::default()
+                        })
+                    }
+                    _ => None,
+                };
+                let max = if let Some(rect) = definite {
+                    rect
+                } else {
+                    self.flex_measure(
+                        child,
+                        if row {
+                            if intrinsic && self.measuring == 2 {
+                                1
+                            } else {
+                                16384
+                            }
+                        } else {
+                            cross_width
+                        },
+                        if intrinsic {
+                            self.measuring
+                        } else if row {
+                            1
+                        } else {
+                            3
+                        },
+                        metrics,
+                        depth + 1,
+                    )?
+                };
                 let main = if row { max.w } else { max.h };
                 let specified = if row {
                     item.style.width
@@ -339,7 +453,9 @@ impl Engine<'_> {
                     item.style.flex.basis
                 };
                 let base = basis.or(specified).unwrap_or(main).max(0);
-                let minimum = if item.style.flex.min_zero & if row { 1 } else { 2 } != 0 {
+                let minimum = if explicit_minimums
+                    || item.style.flex.min_zero & if row { 1 } else { 2 } != 0
+                {
                     0
                 } else if row {
                     let saved = self.nodes[child as usize].style.width;
