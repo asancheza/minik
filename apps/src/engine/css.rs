@@ -1562,6 +1562,8 @@ impl Engine<'_> {
                         let direction = match value {
                             "row" => Some(0),
                             "column" => Some(1),
+                            "row-reverse" => Some(2),
+                            "column-reverse" => Some(3),
                             _ => None,
                         };
                         if rank >= ranks[22] {
@@ -1583,8 +1585,10 @@ impl Engine<'_> {
                     }
                     "justify-content" => {
                         let justify = match value {
-                            "normal" | "flex-start" | "start" => Some(0),
-                            "flex-end" | "end" => Some(1),
+                            "normal" | "flex-start" => Some(0),
+                            "flex-end" => Some(1),
+                            "start" => Some(6),
+                            "end" => Some(7),
                             "center" => Some(2),
                             "space-between" => Some(3),
                             "space-around" => Some(4),

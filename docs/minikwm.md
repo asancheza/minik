@@ -1220,6 +1220,18 @@ diagnosed, not treated as supported. Fixed-pixel min-height/max-width/max-height
 constraints, signed pixel margins and block/Flex/Grid auto margins are supported.
 Flex freezes maximum as well as minimum violations; relative item offsets do not
 alter distributed targets.
+Single-line Flex also supports row-reverse/column-reverse without changing DOM
+painting order. Reversed placement preserves physical margins and distributes
+auto margins on the correct main-axis edge; logical start/end remain distinct
+from flex-start/flex-end in the horizontal-LTR subset. Absolute sole-item static
+alignment follows the same reversed axis. `reversed-flex.html` matches all nine
+browser targets, with cached/uncached, mutation and linked-hit checks. No larger
+node, Style, Paint or intrinsic cache is needed. Wrapping remains unsupported.
+With reverse-direction support the unchanged Apple snapshot still completes:
+15,900 operations/10,938 measured bytes/531 paints/449 cache hits. EngineerGame
+remains at8,301 operations/1,163 paints/373 hits. Native text is1,104,221 bytes,
+with unchanged data/BSS and frame sizes;275 page-rounded LOAD pages add one
+page over the translation unit. No QEMU run or complete visual parity is claimed.
 
 Relative positioning offsets actual layout origins while preserving flow.
 Absolute/fixed elements are excluded from normal/Flex/Grid flow, then laid out

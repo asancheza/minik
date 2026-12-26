@@ -451,8 +451,9 @@ impl Engine<'_> {
                 .then_some(parent);
             let static_height = if let Some(parent) = static_flex {
                 let flex = self.nodes[parent as usize].style.flex;
-                let needs_height = (flex.direction == 0 && [2, 3].contains(&flex.align))
-                    || (flex.direction == 1 && [1, 2, 4, 5].contains(&flex.justify));
+                let needs_height = (flex.direction & 1 == 0 && [2, 3].contains(&flex.align))
+                    || (flex.direction & 1 != 0
+                        && ([1, 2, 4, 5, 7].contains(&flex.justify) || flex.direction >= 2));
                 if top.is_none() && bottom.is_none() && needs_height && used.height.is_none() {
                     self.nodes[id as usize].style = used;
                     let measured =
@@ -505,11 +506,23 @@ impl Engine<'_> {
                     - static_height.unwrap_or(0)
                     - s.margin[0]
                     - s.margin[2];
-                let main = |free: i32| match ps.flex.justify {
-                    1 => free,
-                    2 => free / 2,
-                    4 | 5 => free.max(0) / 2,
-                    _ => 0,
+                let main = |free: i32| {
+                    match ps.flex.justify {
+                        6 => return 0,
+                        7 => return free,
+                        _ => {}
+                    }
+                    let offset = match ps.flex.justify {
+                        1 => free,
+                        2 => free / 2,
+                        4 | 5 => free.max(0) / 2,
+                        _ => 0,
+                    };
+                    if ps.flex.direction >= 2 {
+                        free - offset
+                    } else {
+                        offset
+                    }
                 };
                 let cross = |free: i32| match ps.flex.align {
                     2 => free,
@@ -520,7 +533,7 @@ impl Engine<'_> {
                     x = parent.bounds.x
                         + border
                         + ps.padding[3]
-                        + if ps.flex.direction == 0 {
+                        + if ps.flex.direction & 1 == 0 {
                             main(free_x)
                         } else {
                             cross(free_x)
@@ -530,7 +543,7 @@ impl Engine<'_> {
                     y = parent.bounds.y
                         + border
                         + ps.padding[0]
-                        + if ps.flex.direction == 0 {
+                        + if ps.flex.direction & 1 == 0 {
                             cross(free_y)
                         } else {
                             main(free_y)

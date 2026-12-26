@@ -1,5 +1,53 @@
 extern crate std;
 #[test]
+fn reversed_flex_keeps_physical_margins_logical_alignment_and_absolute_static_positions() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/reversed-flex.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        for (name, x, y, w, h) in [
+            ("row-a", 67, 6, 20, 10),
+            ("row-b", 30, 6, 30, 10),
+            ("column-a", 0, 77, 10, 10),
+            ("column-b", 0, 50, 10, 20),
+            ("absolute", 80, 90, 20, 10),
+            ("logical-a", 30, 110, 20, 10),
+            ("logical-b", 0, 110, 30, 10),
+            ("automatic-a", 73, 130, 20, 10),
+            ("automatic-b", 0, 130, 30, 10),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect { x, y, w, h },
+                "{name}"
+            );
+            assert_eq!(e.hit(x + 1, y + 1), e.find_id(name), "{name}");
+        }
+        assert_eq!(e.height, 150);
+        let row = e.find_id("row").unwrap();
+        e.set_style(row, "justify-content", "flex-end").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("row-a").unwrap() as usize].bounds.x, 43);
+        assert_eq!(e.nodes[e.find_id("row-b").unwrap() as usize].bounds.x, 6);
+        e.set_style(row, "flex-direction", "row").unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("row-a").unwrap() as usize].bounds.x, 33);
+        assert_eq!(e.nodes[e.find_id("row-b").unwrap() as usize].bounds.x, 64);
+        e.parse(b"<div style='display:grid;width:100px;grid-template-columns:20px;justify-content:end'><a id='grid-end' href='grid' style='height:10px;background:red'></a></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("grid-end").unwrap() as usize].bounds.x,
+            80
+        );
+        assert_eq!(e.hit(81, 1), e.find_id("grid-end"));
+    });
+}
+
+#[test]
 fn translation_mutation_inline_exclusions_and_implicit_stacking() {
     with_engine(|e, _| {
         e.parse(b"<div id='box' style='width:20px;height:20px;transform:translateX(10px)!important;transform:translateX(90px);background:red'></div><span id='inline' style='transform:translateX(30px)'>x</span><div id='contents' style='display:contents;transform:translateY(30px)'><div id='child' style='height:20px'></div></div>",false,entity).unwrap();
@@ -1298,6 +1346,7 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
         include_bytes!("../../../tools/fixtures/intrinsic-row.html").as_slice(),
         include_bytes!("../../../tools/fixtures/overflow-layout.html").as_slice(),
         include_bytes!("../../../tools/fixtures/translated-layout.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/reversed-flex.html").as_slice(),
     ] {
         let mut expected = None;
         for enabled in [false, true] {
@@ -2954,11 +3003,11 @@ fn flex_growth_auto_margins_hidden_items_and_unsafe_overflow_are_real() {
 }
 
 #[test]
-fn unsupported_wrapping_or_reverse_direction_does_not_claim_flex_layout() {
+fn unsupported_wrapping_or_alignment_does_not_claim_flex_layout() {
     with_engine(|e, _| {
         for property in [
             "flex-wrap:wrap",
-            "flex-direction:row-reverse",
+            "flex-direction:sideways",
             "align-items:baseline",
             "justify-content:safe center",
         ] {
@@ -2983,7 +3032,14 @@ fn unsupported_wrapping_or_reverse_direction_does_not_claim_flex_layout() {
         );
         e.parse(b"<div id='out' style='display:flex;flex-direction:row-reverse!important;flex-direction:row'>Preserved</div>",false,entity).unwrap();
         e.layout(300, Metrics { advance, height }).unwrap();
-        assert_eq!(e.nodes[e.find_id("out").unwrap() as usize].style.display, 2);
+        assert_eq!(e.nodes[e.find_id("out").unwrap() as usize].style.display, 3);
+        assert_eq!(
+            e.nodes[e.find_id("out").unwrap() as usize]
+                .style
+                .flex
+                .direction,
+            2
+        );
     });
 }
 

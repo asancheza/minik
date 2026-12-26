@@ -299,7 +299,8 @@ impl Engine<'_> {
         if self.auto_column(id)? {
             return self.layout_auto_column(id, flow, metrics, interactive, depth);
         }
-        let row = s.flex.direction == 0;
+        let row = s.flex.direction & 1 == 0;
+        let reverse = s.flex.direction >= 2;
         let x = flow.left + s.margin[3];
         let y = flow.y + s.margin[0];
         let border = s.border.min(64);
@@ -688,6 +689,8 @@ impl Engine<'_> {
         } else {
             match s.flex.justify {
                 1 => (free, 0),
+                6 => (if reverse { free } else { 0 }, 0),
+                7 => (if reverse { 0 } else { free }, 0),
                 2 => (free / 2, 0),
                 3 if count > 1 && free >= 0 => (0, count - 1),
                 4 if count > 0 && free >= 0 => (free / (2 * count), count),
@@ -735,8 +738,28 @@ impl Engine<'_> {
                 && item.style.position < 2
                 && !(item.tag.len == 0 && self.text(item.text).trim().is_empty())
             {
-                let before = if row { 3 } else { 0 };
-                let after = if row { 1 } else { 2 };
+                let before = if row {
+                    if reverse {
+                        1
+                    } else {
+                        3
+                    }
+                } else if reverse {
+                    2
+                } else {
+                    0
+                };
+                let after = if row {
+                    if reverse {
+                        3
+                    } else {
+                        1
+                    }
+                } else if reverse {
+                    0
+                } else {
+                    2
+                };
                 cursor += item.style.margin[before];
                 if item.style.flex.margin_auto & (1 << before) != 0 && auto_left > 0 {
                     let share = auto_free / auto_left;
@@ -785,9 +808,14 @@ impl Engine<'_> {
                             _ => 0,
                         }
                     };
+                let main_offset = if reverse {
+                    available - cursor - item.bounds.w
+                } else {
+                    cursor
+                };
                 let (ix, iy, iw, ih) = if row {
                     (
-                        x + border + s.padding[3] + cursor,
+                        x + border + s.padding[3] + main_offset,
                         y + border + s.padding[0] + offset,
                         item.bounds.w,
                         cross_size,
@@ -795,7 +823,7 @@ impl Engine<'_> {
                 } else {
                     (
                         x + border + s.padding[3] + offset,
-                        y + border + s.padding[0] + cursor,
+                        y + border + s.padding[0] + main_offset,
                         cross_size,
                         item.bounds.w,
                     )

@@ -326,7 +326,7 @@ impl Engine<'_> {
         let tracks: i32 = widths[..count].iter().sum();
         let free = width - horizontal - tracks - s.flex.gap[1] * (count as i32 - 1);
         let offset = match s.flex.justify {
-            1 => free,
+            1 | 7 => free,
             2 => free / 2,
             4 if free >= 0 => free / (count as i32 * 2),
             5 if free >= 0 => free / (count as i32 + 1),
