@@ -233,6 +233,15 @@ def main():
             assert "PAGE LOADED" in status and "VISIBLE IMAGES PRIORITIZED 8" in status,status
             assert pixel(image,140*args.scale,212*args.scale)==(220,30,40)
             result["late_large_image_admitted_after_16_icons"]=True
+            if not args.profile:
+                address("/basic-large.html")
+                status=guest.until("edit=true status=ERROR (PAGE UNCHANGED):",timeout=90)
+                status+=guest.until("\n",timeout=30)
+                guest.until("minikwm: repaint complete",timeout=90)
+                assert "HTTP size or receive budget exceeded" in status,status
+                image=screenshot(qmp,root/"image-preserved-after-failed-navigation.ppm")
+                assert pixel(image,140*args.scale,212*args.scale)==(220,30,40)
+                result["failed_navigation_preserves_cached_image"]=True
         if args.flex or args.flex_baseline:
             status,image=load("/flex.html","04-flex-geometry")
             assert "PAGE LOADED" in status,status

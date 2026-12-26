@@ -42,15 +42,42 @@ impl Size {
         Ok(n)
     }
     /// Fit a raster into the fixed cache budget while preserving its ratio.
-    pub fn bounded(mut self) -> Result<Self, Error> {
+    pub fn bounded(self) -> Result<Self, Error> {
+        self.bounded_to(PIXELS)
+    }
+    pub fn bounded_to(self, limit: usize) -> Result<Self, Error> {
         if self.width == 0 || self.height == 0 || self.width > 16384 || self.height > 16384 {
             return Err(Error::Capacity);
         }
-        while self.width as u64 * self.height as u64 > PIXELS as u64 {
-            self.width = self.width.div_ceil(2);
-            self.height = self.height.div_ceil(2);
+        if limit == 0 || limit > PIXELS {
+            return Err(Error::Capacity);
         }
-        Ok(self)
+        if self.width as u64 * self.height as u64 <= limit as u64 {
+            return Ok(self);
+        }
+        let landscape = self.width >= self.height;
+        let (long, short) = if landscape {
+            (self.width, self.height)
+        } else {
+            (self.height, self.width)
+        };
+        let mut low = 1;
+        let mut high = long;
+        while low < high {
+            let candidate = low + (high - low).div_ceil(2);
+            let other = (u64::from(candidate) * u64::from(short)).div_ceil(u64::from(long));
+            if u64::from(candidate) * other <= limit as u64 {
+                low = candidate;
+            } else {
+                high = candidate - 1;
+            }
+        }
+        let other = (u64::from(low) * u64::from(short)).div_ceil(u64::from(long)) as u32;
+        Ok(if landscape {
+            Self { width: low, height: other }
+        } else {
+            Self { width: other, height: low }
+        })
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +155,57 @@ pub enum Fit {
     Cover,
     None,
     ScaleDown,
+}
+pub struct Rgba<'a> {
+    pixels: &'a [u8],
+    size: Size,
+}
+impl<'a> Rgba<'a> {
+    pub fn new(pixels: &'a [u8], size: Size) -> Result<Self, Error> {
+        if size.pixels()? * 4 > pixels.len() {
+            return Err(Error::Capacity);
+        }
+        Ok(Self { pixels, size })
+    }
+    pub fn sample(&self, source: Size, target: Size, x: u32, y: u32, fit: Fit) -> Option<[u8; 4]> {
+        let (sx, sy) = sample(source, target, x, y, fit)?;
+        fn coordinate(position: u32, raster: u32, source: u32) -> (usize, usize, u64) {
+            let numerator = (u64::from(position) * 2 + 1) * u64::from(raster);
+            let denominator = u64::from(source) * 2;
+            let scaled = (numerator / denominator * 65536
+                + numerator % denominator * 65536 / denominator)
+                .saturating_sub(32768)
+                .min(u64::from(raster - 1) * 65536);
+            let first = (scaled / 65536) as usize;
+            (first, (first + 1).min(raster as usize - 1), scaled % 65536)
+        }
+        let (x0, x1, fx) = coordinate(sx, self.size.width, source.width);
+        let (y0, y1, fy) = coordinate(sy, self.size.height, source.height);
+        let points = [
+            (x0, y0, (65536 - fx) * (65536 - fy)),
+            (x1, y0, fx * (65536 - fy)),
+            (x0, y1, (65536 - fx) * fy),
+            (x1, y1, fx * fy),
+        ];
+        let mut alpha = 0;
+        let mut channels = [0u64; 3];
+        for (x, y, weight) in points {
+            let at = (y * self.size.width as usize + x) * 4;
+            let a = u64::from(self.pixels[at + 3]) * weight;
+            alpha += a;
+            for (channel, sum) in channels.iter_mut().enumerate() {
+                *sum += u64::from(self.pixels[at + channel]) * a;
+            }
+        }
+        let mut color = [0; 4];
+        if alpha > 0 {
+            for (channel, sum) in channels.into_iter().enumerate() {
+                color[channel] = ((sum + alpha / 2) / alpha) as u8;
+            }
+            color[3] = ((alpha + (1 << 31)) >> 32) as u8;
+        }
+        Some(color)
+    }
 }
 /// Integer object-fit mapping in shared logical coordinates, centered by default.
 pub fn sample(size: Size, box_size: Size, x: u32, y: u32, fit: Fit) -> Option<(u32, u32)> {
@@ -458,6 +536,34 @@ mod tests {
             ),
             Err(Error::Capacity)
         );
+    }
+    #[test]
+    fn proportional_rasters_use_the_budget_without_power_of_two_waste() {
+        let source = Size { width: 1068, height: 570 };
+        let raster = source.bounded().unwrap();
+        assert_eq!(raster, Size { width: 494, height: 264 });
+        assert!(raster.pixels().unwrap() > PIXELS * 99 / 100);
+        let weighted = source.bounded_to(121 * 1024).unwrap();
+        assert!(weighted.pixels().unwrap() <= 121 * 1024);
+        assert!(weighted.width > 470);
+        let portrait = Size { width: 570, height: 1068 }.bounded().unwrap();
+        assert_eq!(portrait, Size { width: raster.height, height: raster.width });
+        assert_eq!(Size { width: 16, height: 16 }.bounded_to(1024).unwrap(), Size { width: 16, height: 16 });
+        assert_eq!(source.bounded_to(0), Err(Error::Capacity));
+        assert_eq!(source.bounded_to(PIXELS + 1), Err(Error::Capacity));
+    }
+    #[test]
+    fn bilinear_raster_sampling_preserves_alpha_and_object_fit_edges() {
+        let size = Size { width: 2, height: 1 };
+        let source = Size { width: 4, height: 1 };
+        let raster = Rgba::new(&[255, 0, 0, 255, 0, 0, 255, 255], size).unwrap();
+        assert_eq!(raster.sample(source, source, 0, 0, Fit::Fill), Some([255, 0, 0, 255]));
+        assert_eq!(raster.sample(source, source, 1, 0, Fit::Fill), Some([191, 0, 64, 255]));
+        assert_eq!(raster.sample(source, source, 3, 0, Fit::Fill), Some([0, 0, 255, 255]));
+        assert_eq!(raster.sample(source, source, 4, 0, Fit::Fill), None);
+        let transparent = Rgba::new(&[255, 0, 0, 255, 0, 0, 0, 0], size).unwrap();
+        assert_eq!(transparent.sample(source, source, 1, 0, Fit::Fill), Some([255, 0, 0, 191]));
+        assert_eq!(Rgba::new(&[0; 4], size).err(), Some(Error::Capacity));
     }
     #[test]
     fn own_jpeg_and_png_decode_actual_pixels_scaled_and_bounded() {

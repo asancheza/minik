@@ -53,6 +53,48 @@ remain literal; this is not the complete HTML5 named-reference table.
 Decoded characters outside the bundled font coverage still use the diagnosed
 bitmap fallback.
 
+Image rasters use a ratio-preserving integer search instead of repeatedly
+halving both axes: a 1068x570 box can use 494x264 pixels within the unchanged
+128Ki-pixel limit, rather than only 267x143. The visible eight-image working
+set shares page-aligned cache capacity by clipped visible area, leaving a
+runtime/decoder reserve and crediting reclaimable cached mappings. Total
+cache capacity remains 512KiB; failed admission remains an explicit error.
+Drawing uses bilinear, alpha-premultiplied sampling, so enlargement is smoother
+without dark transparent edges. This does not invent source detail or promise
+one stored pixel per display pixel for arbitrarily large photographs.
+
+`tools/web-reference.mjs` captures the installed Chrome browser in a separate
+temporary profile, at an explicit viewport/DPR, and records font/box/resource
+metadata. Its output is labeled reference-only, never Minik output. Optional
+`--html`, `--css` and `--css-url` supply unchanged retained public bytes at
+their original URLs, with SHA256 recorded; other resources remain live.
+DOM readiness, used fonts and visible images are awaited; resource/decode
+failures and whether the full load event fired remain in the evidence.
+Rejected main documents exit with an error and retain `failure.json`; a
+HTTP403/429 screenshot is not a successful website comparison.
+For example:
+
+```sh
+node tools/web-reference.mjs --url https://www.engineergame.com/ \
+  --out build/web-reference/engineergame --width 1056 --height 446
+```
+
+`tools/web-compare.py` (Python with Pillow) crops the native scale1 framebuffer
+to the same page viewport without rescaling. Supply its native `preview.json`
+or frozen-proof result JSON and the reference metadata. It writes a labeled
+side-by-side image, amplified absolute RGB differences and descriptive pixel
+metrics. It rejects mismatched viewports and unsuccessful reference documents.
+Live-source differences and resource failures remain explicit; these metrics
+are not compatibility percentages or evidence of perfect rendering.
+
+```sh
+python3 tools/web-compare.py --native NATIVE/live-web.png \
+  --native-metadata NATIVE/preview.json \
+  --reference REFERENCE/reference.png \
+  --reference-metadata REFERENCE/reference.json \
+  --out build/web-comparison
+```
+
 ### Translucent backgrounds and rounded boxes
 
 Background colors support `transparent`, RGB/RGBA functional colors with comma

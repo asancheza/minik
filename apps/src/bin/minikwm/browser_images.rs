@@ -147,6 +147,15 @@ impl Cache {
         }
         Err(os::http::Error::System(os::UNAVAILABLE))
     }
+    pub fn raster_pages(&self) -> Result<usize, Error> {
+        let reclaimable: usize = self.entries.iter().flatten()
+            .filter_map(|entry| entry.pixels.as_ref())
+            .map(|mapping| mapping.pages * os::PAGE_SIZE)
+            .sum();
+        let available = self.available()?.saturating_add(reclaimable);
+        Ok((available.saturating_sub(64 * 1024) / 2 / os::PAGE_SIZE)
+            .min(image::PIXELS * 4 / os::PAGE_SIZE))
+    }
     fn source<'a>(
         engine: &'a engine::Engine<'_>,
         node: u16,
@@ -198,13 +207,14 @@ impl Cache {
         node: u16,
         viewport: Size,
         dpr: u32,
+        pixel_limit: usize,
     ) -> Result<bool, Error> {
         let n = engine.nodes[node as usize];
         let size = Size {
             width: (n.bounds.w.max(1) as u32).saturating_mul(dpr),
             height: (n.bounds.h.max(1) as u32).saturating_mul(dpr),
         }
-        .bounded()
+        .bounded_to(pixel_limit)
         .map_err(Error::Decode)?;
         let mut url = Buffer::<URL>::default();
         let mut density = 1.;
@@ -366,6 +376,15 @@ impl Cache {
         let changed = match result {
             Ok(decoded) => {
                 self.loaded += 1;
+                os::println!(
+                    "browser: image node {} raster={}x{} natural={}x{} bytes={}",
+                    node,
+                    decoded.raster.width,
+                    decoded.raster.height,
+                    decoded.natural.width,
+                    decoded.natural.height,
+                    bytes
+                );
                 entry.decoded = Some(decoded);
                 let previous = engine.nodes[node as usize].image.natural;
                 engine.nodes[node as usize].image.natural = [
@@ -400,6 +419,13 @@ impl Cache {
         let (Some(pixels), Some(decoded)) = (&entry.pixels, entry.decoded) else {
             return;
         };
+        let raster = match image::Rgba::new(pixels.bytes(), decoded.raster) {
+            Ok(raster) => raster,
+            Err(error) => {
+                os::eprintln!("browser: invalid cached image raster: {}", error);
+                return;
+            }
+        };
         let scale = row.scale;
         let left = (rect.x * scale).max(row.x);
         let right = ((rect.x + rect.w) * scale).min(row.x + row.pixels.len() as i32);
@@ -423,7 +449,7 @@ impl Cache {
             height: (decoded.natural.height as f32 / entry.density * scale as f32).max(1.) as u32,
         };
         for x in left..right {
-            let Some((sx, sy)) = image::sample(
+            let Some(source) = raster.sample(
                 intrinsic,
                 box_size,
                 (x - rect.x * scale) as u32,
@@ -432,10 +458,6 @@ impl Cache {
             ) else {
                 continue;
             };
-            let sx = sx as u64 * decoded.raster.width as u64 / intrinsic.width as u64;
-            let sy = sy as u64 * decoded.raster.height as u64 / intrinsic.height as u64;
-            let at = (sy as usize * decoded.raster.width as usize + sx as usize) * 4;
-            let source = &pixels.bytes()[at..at + 4];
             let target = &mut row.pixels[(x - row.x) as usize];
             let alpha = source[3] as u32;
             let mut value = 0;

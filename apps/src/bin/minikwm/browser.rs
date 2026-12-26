@@ -476,7 +476,6 @@ impl Browser {
         self.selected = self.selected.min(self.links.saturating_sub(1));
     }
     fn load(&mut self, url: &str) -> Result<(), Error> {
-        self.images.reset();
         let response = self.client.get(url)?;
         let mut plain = false;
         for h in response.headers().split(|&b| b == b'\n') {
@@ -501,6 +500,7 @@ impl Browser {
                 }
             }
         }
+        self.images.reset();
         self.vm.reset();
         self.script_load_error = None;
         self.links = 0;
@@ -711,8 +711,28 @@ impl Browser {
             );
         }
         // Sixteen images cycling through eight slots evict every cache hit.
+        let mut raster_pages = [0; images::ENTRIES];
+        let pages = match self.images.raster_pages() {
+            Ok(pages) if pages >= count => pages,
+            result => {
+                self.images.failed = self.images.failed.saturating_add(1);
+                match result {
+                    Ok(_) => os::eprintln!("browser: visible image raster memory budget exceeded"),
+                    Err(error) => os::eprintln!("browser: visible image raster admission: {}", error),
+                }
+                return;
+            }
+        };
+        let total_area: i64 = areas[..count].iter().sum();
+        for i in 0..count {
+            raster_pages[i] = 1 + ((pages - count) as i64 * areas[i] / total_area) as usize;
+        }
+        let assigned: usize = raster_pages[..count].iter().sum();
+        for slot in raster_pages[..count].iter_mut().take(pages - assigned) {
+            *slot += 1;
+        }
         let mut changed = false;
-        for &index in &selected[..count] {
+        for (slot, &index) in selected[..count].iter().enumerate() {
             let paint = self.engine.paints[index as usize];
             match self.images.ensure(
                 &mut self.engine,
@@ -724,9 +744,11 @@ impl Browser {
                     height: self.viewport_height.max(1) as u32,
                 },
                 self.device_scale,
+                raster_pages[slot] * (os::PAGE_SIZE / 4),
             ) {
                 Ok(update) => changed |= update,
                 Err(error) => {
+                    self.images.failed = self.images.failed.saturating_add(1);
                     os::eprintln!("browser: image request node {}: {}", paint.node, error)
                 }
             }
