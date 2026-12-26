@@ -46,6 +46,7 @@ pub enum Error {
     SelectorOperations,
     PositionSizing,
     LayoutStack,
+    IntrinsicCache,
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -69,6 +70,7 @@ impl core::fmt::Display for Error {
             Self::SelectorOperations => f.write_str("CSS selector operation budget exceeded"),
             Self::PositionSizing => f.write_str("unsupported positioned sizing or stacking"),
             Self::LayoutStack => f.write_str("layout stack budget exceeded"),
+            Self::IntrinsicCache => f.write_str("intrinsic measurement cache budget exceeded"),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -375,6 +377,36 @@ impl Attribute {
     };
 }
 
+#[derive(Clone, Copy, Default)]
+struct IntrinsicMeasure {
+    width: i32,
+    height: i32,
+    maximum: i32,
+    w: i32,
+    h: i32,
+    display: u8,
+    flags: u8,
+}
+
+/// Optional, exact-key min/max-content extents. No default arena allocation.
+#[derive(Clone, Copy)]
+pub struct IntrinsicCache {
+    entries: [IntrinsicMeasure; 2],
+}
+impl IntrinsicCache {
+    pub const EMPTY: Self = Self {
+        entries: [IntrinsicMeasure {
+            width: 0,
+            height: 0,
+            maximum: 0,
+            w: 0,
+            h: 0,
+            display: 0,
+            flags: 0,
+        }; 2],
+    };
+}
+
 pub struct Engine<'a> {
     pub nodes: &'a mut [Node],
     pub rules: &'a mut [Rule],
@@ -382,6 +414,8 @@ pub struct Engine<'a> {
     pub strings: &'a mut [u8],
     pub attributes: &'a mut [Attribute],
     pub attribute_count: usize,
+    intrinsic_cache: &'a mut [IntrinsicCache],
+    pub intrinsic_cache_hits: usize,
     pub count: usize,
     pub rule_count: usize,
     pub paint_count: usize,
@@ -421,6 +455,8 @@ impl<'a> Engine<'a> {
             strings,
             attributes: &mut [],
             attribute_count: 0,
+            intrinsic_cache: &mut [],
+            intrinsic_cache_hits: 0,
             count: 0,
             rule_count: 0,
             paint_count: 0,
@@ -454,6 +490,10 @@ impl<'a> Engine<'a> {
     }
     pub fn with_attributes(mut self, attributes: &'a mut [Attribute]) -> Self {
         self.attributes = attributes;
+        self
+    }
+    pub fn with_intrinsic_cache(mut self, cache: &'a mut [IntrinsicCache]) -> Self {
+        self.intrinsic_cache = cache;
         self
     }
     pub fn attribute(&self, node: u16, name: &str) -> Option<&str> {

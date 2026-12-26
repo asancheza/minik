@@ -147,6 +147,13 @@ impl Engine<'_> {
         self.align_serial = 0;
         self.layout_stack = 0;
         self.layout_error_node = NONE;
+        self.intrinsic_cache_hits = 0;
+        if !self.intrinsic_cache.is_empty() && self.intrinsic_cache.len() < self.count {
+            return Err(Error::IntrinsicCache);
+        }
+        for cache in self.intrinsic_cache.iter_mut().take(self.count) {
+            *cache = IntrinsicCache::EMPTY;
+        }
         self.viewport_width = width.clamp(16, 16384);
         self.compute();
         if self.selector_exhausted.get() {

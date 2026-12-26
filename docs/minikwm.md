@@ -1194,6 +1194,25 @@ arenas, reports the first failing node and matched declarations, and checks real
 painting within existing work limits. It is not bundled site-specific fallback
 markup and does not establish identical native Apple rendering.
 
+`Engine::with_intrinsic_cache` accepts an optional borrowed arena of
+`IntrinsicCache::EMPTY` entries, one per admitted node. No arena is allocated by
+legacy/default callers. A profile owner can map8192 entries (384KiB) after its
+explicit quota setup. A too-small enabled arena is an explicit resource error.
+Entries contain exact specified width/height/maximum/display keys and min/max
+extents, never hashes. Reuse is limited to standard intrinsic constraints with
+zero margins and no relative dimension expressions; every hit costs a layout
+operation, and every layout clears entries before computing mutated styles.
+Transient Flex percentage dimensions are restored instead of leaking between
+measurements. Focused tests compare cached/uncached fixture geometry and paints,
+resize and font mutation, explicit zero keys and resource recovery.
+
+On the retained full Apple source with original image/font prerequisites,
+cache reuse removes the20k nested-header Flex failure:486 hits,15216 operations
+and20867 measured bytes. The next diagnosed blocker is the absolutely positioned,
+clipped screen-reader label `span.globalnav-link-text` under a Flex link, which
+still requires genuine static-position alignment and clipping. This is not a
+claim that the complete page rendered successfully.
+
 `tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
 Apple markup. Browser measurements at width400 yield column widths
 96.65625/193.34375 and second-column x106.65625; native integer targets are

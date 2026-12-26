@@ -1,5 +1,132 @@
 extern crate std;
 #[test]
+fn optional_intrinsic_cache_bounds_nested_work_and_resets_after_font_mutation() {
+    let mut nodes = vec![Node::EMPTY; 64];
+    let mut rules = vec![Rule::EMPTY; 32];
+    let mut paints = vec![Paint::EMPTY; 256];
+    let mut strings = vec![0; 8192];
+    let mut cache = vec![IntrinsicCache::EMPTY; 64];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_intrinsic_cache(&mut cache);
+    let page = std::format!(
+        "{}<span id='leaf'>content</span>{}",
+        "<div style='display:flex'>".repeat(10),
+        "</div>".repeat(10)
+    );
+    e.parse(page.as_bytes(), false, entity).unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    assert!(e.intrinsic_cache_hits > 0);
+    assert!(e.layout_work().0 < 20_000);
+    let leaf = e.find_id("leaf").unwrap();
+    e.set_style(leaf, "font-size", "24px").unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    assert_eq!(e.nodes[leaf as usize].bounds.w, 98);
+    e.set_style(leaf, "font-size", "10px").unwrap();
+    e.set_style(leaf, "line-height", "30px").unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    assert_eq!(
+        (
+            e.nodes[leaf as usize].bounds.w,
+            e.nodes[leaf as usize].bounds.h
+        ),
+        (42, 30)
+    );
+}
+
+#[test]
+fn intrinsic_cache_preserves_fixture_geometry_and_paints_across_resize() {
+    let mut expected = None;
+    for cached in [false, true] {
+        let mut nodes = vec![Node::EMPTY; NODES];
+        let mut rules = vec![Rule::EMPTY; RULES];
+        let mut paints = vec![Paint::EMPTY; PAINTS];
+        let mut strings = vec![0; STRINGS];
+        let mut cache = vec![IntrinsicCache::EMPTY; NODES];
+        let e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
+        let mut e = if cached {
+            e.with_intrinsic_cache(&mut cache)
+        } else {
+            e
+        };
+        e.parse(
+            include_bytes!("../../../tools/fixtures/intrinsic-grid.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        let mut versions = std::vec::Vec::new();
+        for width in ["330px", "100px"] {
+            e.set_style(e.find_id("fit").unwrap(), "width", width)
+                .unwrap();
+            e.layout(400, Metrics { advance, height }).unwrap();
+            versions.push((
+                e.nodes[..e.count]
+                    .iter()
+                    .map(|n| n.bounds)
+                    .collect::<std::vec::Vec<_>>(),
+                e.paints[..e.paint_count]
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.rect,
+                            p.color,
+                            p.text,
+                            p.font,
+                            p.node,
+                            p.fixed,
+                            p.owner,
+                            p.image,
+                            p.text_node,
+                        )
+                    })
+                    .collect::<std::vec::Vec<_>>(),
+            ));
+        }
+        if let Some(expected) = &expected {
+            assert_eq!(versions, *expected);
+        } else {
+            expected = Some(versions);
+        }
+    }
+}
+
+#[test]
+fn intrinsic_cache_keys_distinguish_explicit_zero_and_capacity_errors_recover() {
+    let mut nodes = vec![Node::EMPTY; 16];
+    let mut rules = vec![Rule::EMPTY; 16];
+    let mut paints = vec![Paint::EMPTY; 32];
+    let mut strings = vec![0; 4096];
+    let mut cache = vec![IntrinsicCache::EMPTY; 16];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_intrinsic_cache(&mut cache);
+    e.parse(b"<span id='box'>xx</span>", false, entity).unwrap();
+    e.layout(100, Metrics { advance, height }).unwrap();
+    let id = e.find_id("box").unwrap();
+    for (width, maximum, expected) in [
+        (None, None, 16),
+        (Some(0), None, 0),
+        (None, Some(0), 0),
+        (None, None, 16),
+    ] {
+        e.nodes[id as usize].style.width = width;
+        e.nodes[id as usize].style.max_width = maximum;
+        assert_eq!(
+            e.flex_measure(id, 16384, 1, Metrics { advance, height }, 1)
+                .unwrap()
+                .w,
+            expected
+        );
+    }
+    e.intrinsic_cache = &mut e.intrinsic_cache[..2];
+    assert_eq!(
+        e.layout(100, Metrics { advance, height }),
+        Err(Error::IntrinsicCache)
+    );
+    assert_eq!(e.paint_count, 0);
+    e.parse(b"<br>", false, entity).unwrap();
+    e.layout(100, Metrics { advance, height }).unwrap();
+}
+#[test]
 fn intrinsic_grid_real_tracks_and_alignment_match_independent_geometry() {
     with_engine(|e, _| {
         e.parse(
@@ -141,8 +268,10 @@ fn retained_snapshot_layout_probe() {
     let mut paints = vec![Paint::EMPTY; PAINTS];
     let mut strings = vec![0; 1024 * 1024];
     let mut attributes = vec![Attribute::EMPTY; 32768];
+    let mut cache = vec![IntrinsicCache::EMPTY; 8192];
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
-        .with_attributes(&mut attributes);
+        .with_attributes(&mut attributes)
+        .with_intrinsic_cache(&mut cache);
     e.parse_markup(&page, false, entity).unwrap();
     for id in 0..e.count {
         let n = e.nodes[id];
@@ -165,6 +294,7 @@ fn retained_snapshot_layout_probe() {
         e.layout_work(),
         e.layout_error_node
     );
+    std::println!("intrinsic cache hits={}", e.intrinsic_cache_hits);
     if e.layout_error_node != NONE {
         let id = e.layout_error_node;
         let n = e.nodes[id as usize];

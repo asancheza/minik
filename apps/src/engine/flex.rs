@@ -173,6 +173,46 @@ impl Engine<'_> {
         metrics: Metrics,
         depth: usize,
     ) -> Result<BoxRect, Error> {
+        let style = self.nodes[id as usize].style;
+        let cached = !self.intrinsic_cache.is_empty()
+            && ((mode == 1 && width == 16384) || (mode == 2 && width == 1))
+            && style.position < 2
+            && style.margin == [0; 4]
+            && style.width_value.len == 0
+            && style.height_value.len == 0;
+        let mut key = IntrinsicMeasure::default();
+        if cached {
+            key = IntrinsicMeasure {
+                width: style.width.unwrap_or(0),
+                height: style.height.unwrap_or(0),
+                maximum: style.max_width.map(i32::from).unwrap_or(0),
+                display: style.display,
+                flags: 1
+                    | u8::from(style.width.is_some()) << 1
+                    | u8::from(style.height.is_some()) << 2
+                    | u8::from(style.max_width.is_some()) << 3
+                    | u8::from(style.position == 1) << 4,
+                ..IntrinsicMeasure::default()
+            };
+            let entry = self.intrinsic_cache[id as usize].entries[usize::from(mode - 1)];
+            if entry.flags == key.flags
+                && entry.display == key.display
+                && entry.width == key.width
+                && entry.height == key.height
+                && entry.maximum == key.maximum
+            {
+                self.layout_step()?;
+                self.intrinsic_cache_hits += 1;
+                let rect = BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: entry.w,
+                    h: entry.h,
+                };
+                self.nodes[id as usize].bounds = rect;
+                return Ok(rect);
+            }
+        }
         let previous = self.measuring;
         self.measuring = mode;
         let mut flow = Flow {
@@ -193,6 +233,11 @@ impl Engine<'_> {
         if self.nodes[id as usize].tag.len == 0 {
             rect.w = flow.used_right;
             rect.h = flow.y + flow.line;
+        }
+        if cached {
+            key.w = rect.w;
+            key.h = rect.h;
+            self.intrinsic_cache[id as usize].entries[usize::from(mode - 1)] = key;
         }
         Ok(rect)
     }
@@ -669,6 +714,17 @@ impl Engine<'_> {
         }
         self.paint_border(rect, s, interactive)?;
         self.nodes[id as usize].bounds = rect;
+        let mut child = node.first;
+        while child != NONE {
+            let item = &mut self.nodes[child as usize];
+            if item.style.width_value.len != 0 {
+                item.style.width = None;
+            }
+            if item.style.height_value.len != 0 {
+                item.style.height = None;
+            }
+            child = item.next;
+        }
         flow.y = y + rect.h + s.margin[2];
         flow.x = flow.left;
         flow.line = 0;
