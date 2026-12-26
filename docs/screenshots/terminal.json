@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "captured_on": "2026-12-26",
+  "guest": {
+    "architecture": "x86_64",
+    "cpus": 2,
+    "memory_mib": 128,
+    "network": false,
+    "disk": "New private MinikFSv4 disk with explicit demo fixtures",
+    "source_revision": "b41f966d7b36ce09a3d7c06deddda370072a29a2",
+    "iso_sha256": "21298254d547e02484b7da7f6d01f9877ccc68efbde31bbe26529d2efbb370fb",
+    "kernel_sha256": "feb6d74d6e868cd99b0250dd7b5597a1810e469d66b27cdf6361beceb6039f4e"
+  },
+  "rendering": {
+    "source": "Actual serial output decoded into ANSI terminal cells by pyte",
+    "columns": 80,
+    "rows": 24,
+    "image_width": 1600,
+    "image_height": 960,
+    "device_scale_factor": 2,
+    "qualification": "Host-rasterized guest cells using a monospace font; not invented output, a browser OS, guest framebuffer capture or live UTM screenshot."
+  },
+  "capture_directory": "build/terminal-gallery-20261226",
+  "capture_tool": "tools/capture-native-apps.py --all-apps",
+  "render_tool": "tools/render-native-captures.cjs",
+  "binary_sha256": {
+    "nano": "8019079e82066fb1edac2e2112789aefb6254d0a7486d29a82501b99fddd9b12",
+    "kilo": "68d63dbd190faf30efe7f5781d95590320c70320af8d77d59902c273434af01d",
+    "jq": "8f24c28f8087a8eb5541d26070d68fa95dd057fb70572047e3a2cc8e68c72b88",
+    "calc": "7b35cd6bc9ed9ba3bc463f0a788daedded214d0ce8a1cc14bf748ba23fd5b13a",
+    "json": "98827de53a9d6e7d94b92f6676ac5507b347e08a19fa89ab63c67ebe2ce33f88",
+    "mdview": "654178d423fad0eebd0f5e874e2490e19ac668d3eff31092aa87f7d204eca162",
+    "sysmon": "be28394616a67f85b66abc9feec148f91f32fc80d538649ccef18c61148410c7",
+    "tetris": "9b28a40b095f13173c6987f3af41329515ed4780f33ca84de2ff9c96fd0f16bf",
+    "2048": "c52321fbd75ea3b5dc60dd58204118b44c6d79f21942507f8eb9092b534e3d67",
+    "sudoku": "cb273dcb2f57b70fd2860c396791f9541138e5c480e3714f8500a073d2f46957",
+    "less": "f46cbfb420389f3bc1439cbb75d5265d3e0f9b833a2e18e2593bbeeec5ce8f57",
+    "notes": "9734b810b081ccee6adf6907d856d174b17f8ba1cdac80feeaf43cc0cacdf646",
+    "edit": "a29034308aaa1dad4bc7a293b2c67d23d04c1411e4524a7f2b33ec256bf1fcb5"
+  },
+  "embedded_tools": ["top", "snake", "mines", "connect4"],
+  "screenshots": [
+    {"name": "top", "file": "terminal-top.png", "command": "top", "sha256": "4fc61be15b38cd392de63042e0a1935549777257699eb9078c1e2db60bed33b8"},
+    {"name": "sysmon", "file": "terminal-sysmon.png", "command": "/data/sysmon", "sha256": "71c37485fc58f572f906febe91311c8bbdaa4419110d11baa36c466834294888"},
+    {"name": "tetris", "file": "terminal-tetris.png", "command": "/data/tetris", "sha256": "84e245e79afb8861fc46f8fd0398171fe735fadb14215172cb550993413b41a6"},
+    {"name": "snake", "file": "terminal-snake.png", "command": "snake", "sha256": "38d21521a285ef8db78283edbc6ad941e681a1283b7cc177b16d12aa197728e8"},
+    {"name": "2048", "file": "terminal-2048.png", "command": "/data/2048", "sha256": "e4f8b90fa9ecc8fc3e1ea06bf8e525735efafe6dba84b85fa3d17685f3ef1e9a"},
+    {"name": "mines", "file": "terminal-mines.png", "command": "mines", "sha256": "0551ae0ac53ae8a996b1a9d06e8c39e7547315544a90e2f26727faa5f0972b48"},
+    {"name": "connect4", "file": "terminal-connect4.png", "command": "connect4", "sha256": "95c3d6af1f3dd610ac9452c8d8a38ed006ace66a295d74a8cdc273fab2bb9cde"},
+    {"name": "sudoku", "file": "terminal-sudoku.png", "command": "/data/sudoku", "sha256": "df41440ee5824842e6ede1d2b51db5dbdb699dee69a8a049b29f2e48a10680e2"},
+    {"name": "notes", "file": "terminal-notes.png", "command": "/data/notes", "sha256": "f94cf90903cb86ba6d8180d04d2d8a03b3a950b0000b4d3aa22f6fdc71351bad"},
+    {"name": "nano", "file": "terminal-nano.png", "command": "/data/nano /data/prueba.txt", "sha256": "34d22071b959f3f41ea735e7bfed5fc3caa41c5fdcc96754cc52c4fa66584888"},
+    {"name": "kilo", "file": "terminal-kilo.png", "command": "/data/kilo /data/prueba.txt", "sha256": "d0fde79f8ee25d9a32113909446e370980b3f6d3577bc903e36390a0c14fe7d1"},
+    {"name": "edit", "file": "terminal-edit.png", "command": "/data/edit /data/prueba.txt", "sha256": "fbae886d9cd87c3aea29480f1db88ab5f06b638a13f022d06fbbed816b5cfb8c"},
+    {"name": "less", "file": "terminal-less.png", "command": "/data/less /data/gallery-lines.txt", "sha256": "e29ba5f2f16121e3f0ba756b2e042fee93e2603d83ad0687e257d7da8cdb23f4"},
+    {"name": "jq", "file": "terminal-jq.png", "command": "/data/jq -M -n '{\"os\":\"Minik\",\"ports\":[\"nano\",\"kilo\",\"jq\"]}'", "sha256": "811a30c28ae1990b4fc1e0f2df6080f66d5a1facbe389f36c8dd13672928928a"},
+    {"name": "json", "file": "terminal-json.png", "command": "/data/json /data/gallery.json", "sha256": "f279093fb2916c07c154ac1b39329d1c2e7af20ffcd91b1516b2d7ff9f1b41da"},
+    {"name": "mdview", "file": "terminal-mdview.png", "command": "/data/mdview /data/gallery.md", "sha256": "4db0690c6d9f951b122fe35ece2b0173561f14fa5f6aa7567b1519c99f8b02e4"},
+    {"name": "calc", "file": "terminal-calc.png", "command": "/data/calc 6*7+100/4", "sha256": "abb04a2b0e2e9f2fd1008eff53478ed72e8010008e40ba63a020849880651fcf"}
+  ],
+  "verification": [
+    "Genuine guest execution with real serial keyboard input.",
+    "Interactive tools and games exited and recovered their exact free-page baselines.",
+    "Nano and kilo genuinely saved and reread the shared private-disk fixture.",
+    "Standalone application hashes match the published package catalog.",
+    "No protected UTM VM, live disk or shared runtime source was modified."
+  ],
+  "limitations": [
+    "top reports cumulative boundary counters, not calibrated CPU utilization or physical-device latency.",
+    "sysmon does not provide per-process CPU or RSS estimates.",
+    "These are still captures, not frame-rate or input-latency measurements.",
+    "No native tmux or Herdr execution is claimed.",
+    "Live terminal resize is not implemented in the editor ports."
+  ]
+}

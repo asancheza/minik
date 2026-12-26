@@ -118,8 +118,9 @@ h1 > span { color: var(--muted); }
 .capture-meta span { padding: 6px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); }
 .app-capture--featured { grid-column: 1 / -1; padding: 12px; border-radius: 18px; background: var(--raised); }
 .app-capture--featured figcaption { padding: 20px 12px 12px; font-size: 13px; }
-.capture-grid--desktop .app-capture > a { display: block; }
-.capture-grid--desktop .app-capture > a:hover img, .capture-grid--desktop .app-capture > a:focus-visible img { border-color: var(--accent); }
+.capture-grid--terminal .app-capture--featured img { max-height: 360px; object-fit: cover; object-position: top; }
+.capture-grid .app-capture > a { display: block; }
+.capture-grid .app-capture > a:hover img, .capture-grid .app-capture > a:focus-visible img { border-color: var(--accent); }
 #app-search { display: block; width: min(100%, 440px); margin-top: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); }
 @media (max-width: 700px) { .app-grid { grid-template-columns: 1fr; } .apps-intro { padding-top: 40px; } .app-card { padding: 24px; } .app-view-tabs { column-gap: 20px; } }
 .section-heading { display: grid; grid-template-columns: 1.1fr 1fr; gap: 100px; align-items: end; margin-bottom: 42px; }
