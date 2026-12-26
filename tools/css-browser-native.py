@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Frozen public bytes through the actual shipping browser; no host-rendered output."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import runpy
+import socketserver
+import subprocess
+import tempfile
+import threading
+import time
+
+from commands import response
+from smoke import Minik, ROOT, free_pages
+from minikwm import Monitor, provision, upgrade, screenshot, send, pixel
+
+helpers = runpy.run_path(str(ROOT / "tools/graphical-browser.py"))
+key, text = helpers["key"], helpers["text"]
+latin = runpy.run_path(str(ROOT / "tools/generate-latin-font.py"))["CHARACTERS"]
+
+def find_latin(image, scale, word="Guía", color=(26,43,60)):
+    width, height, pixels = image
+    mono = (ROOT / "apps/assets/mono-gray.bin").read_bytes()
+    supplement = (ROOT / "apps/assets/latin-gray.bin").read_bytes()
+    size=16*scale
+    cell_width,cell_height=(size*3+4)//5,size+(size+3)//4
+    cells=cell_width*cell_height
+    font_offset=16150 if scale==1 else 77900
+    latin_offset=len(latin)*(5*10+8*15+(10*20+15*30 if scale==2 else 0))
+    points = []
+    for index, character in enumerate(word):
+        if character.isascii():
+            data, offset = mono, font_offset + (ord(character)-32)*cells
+        else:
+            data = supplement
+            offset = latin_offset + latin.index(character)*cells
+        for y in range(cell_height):
+            for x in range(cell_width):
+                at = offset+y*cell_width+x
+                value = (data[at//2] >> 4 if at%2==0 else data[at//2]&15)
+                if value == 15:
+                    points.append((index*cell_width+x,y))
+    for y in range(172*scale,min(height-20*scale,600*scale)):
+        for x in range(112*scale,min(width-len(word)*cell_width,1160*scale)):
+            if all(pixel(image,x+dx,y+dy)==color for dx,dy in points):
+                return [x,y]
+    raise AssertionError(f"native {word} glyphs not found")
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso",type=Path,required=True)
+    parser.add_argument("--binary",type=Path,required=True)
+    parser.add_argument("--snapshot",type=Path,required=True)
+    parser.add_argument("--evidence",type=Path,required=True)
+    parser.add_argument("--cpus",type=int,choices=(2,4),required=True)
+    parser.add_argument("--scale",type=int,choices=(1,2),default=1)
+    parser.add_argument("--profile",action="store_true")
+    parser.add_argument("--https-smoke",action="store_true",help="Unmodified public HTTPS transport; 403 is not bypassed")
+    parser.add_argument("--phase",choices=("before","after"),required=True)
+    args = parser.parse_args()
+    if args.scale==2 and not args.profile:
+        parser.error("native scale2 requires the existing --desktop-profile")
+    launch_command="/data/minikwm browser --trace"+(" --desktop-profile" if args.profile else "")+(" --scale 2" if args.scale==2 else "")
+    if args.scale==2:
+        original=subprocess.Popen
+        def hidpi(command,**kwargs):
+            if command[0]=="qemu-system-x86_64":
+                command=command[:1]+["-vga","std","-global","VGA.vgamem_mb=32",
+                    "-global","VGA.xres=2560","-global","VGA.yres=1600"]+command[1:]
+            return original(command,**kwargs)
+        subprocess.Popen=hidpi
+    args.evidence.mkdir(parents=True,exist_ok=True)
+    root=Path(tempfile.mkdtemp(prefix=f"css-{args.phase}-{args.cpus}-{args.scale}-",dir=args.evidence)).resolve()
+    html=(args.snapshot/"page.html").read_bytes()
+    css=(args.snapshot/"site.css").read_bytes()
+    fixture=("<p id='out' class='box' style='font-size:16px'>Guía Diagnóstico</p>"
+             "<style>#out{color:red}</style><link rel='STYLESHEET' href='../styles/start.css'>"
+             "<style>#out{color:#1a2b3c}</style>").encode()
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(20); request=bytearray()
+            while b"\r\n\r\n" not in request:
+                data=self.request.recv(1024)
+                if not data: return
+                request.extend(data); assert len(request)<=4096
+            target=bytes(request).split(b" ",2)[1].decode()
+            self.server.requests.append(target)
+            if target=="/": result=response(html,extra=b"Content-Type: text/html; charset=utf-8\r\n")
+            elif target=="/web/assets/site-BOSYSq0Q.css": result=response(css,extra=b"Content-Type: text/css; charset=utf-8\r\n")
+            elif target=="/start": result=response(b"",b"302 Found",b"Location: /pages/fixture.html\r\n")
+            elif target=="/pages/fixture.html": result=response(fixture,extra=b"Content-Type: text/html; charset=utf-8\r\n")
+            elif target=="/styles/start.css": result=response(b"",b"302 Found",b"Location: /css/main.css\r\n")
+            elif target=="/css/main.css": result=response(b":root{--ink:blue}.box{padding:14px;background:#eaf2ff;color:var(--ink)}",extra=b"Content-Type: text/css\r\n")
+            elif target=="/inline-bad.html": result=response(b"<style>p{</style><p id='out'>Before</p><script>document.getElementById('out').textContent='Preserved';</script>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/limit.html": result=response(b"<p>Preserved</p>"+b"<link rel='stylesheet' href='/small.css'>"*9,extra=b"Content-Type: text/html\r\n")
+            elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
+            elif target in ("/mime.html","/bad.html","/slow.html"):
+                name=target.removesuffix(".html")
+                result=response(f"<p>Preserved</p><link rel='stylesheet' href='{name}.css'>".encode(),
+                                extra=b"Content-Type: text/html\r\n")
+            elif target=="/mime.css": result=response(b"p{color:red}",extra=b"Content-Type: text/html\r\n")
+            elif target=="/bad.css": result=response(b"p{color:red}",b"404 Not Found",b"Content-Type: text/css\r\n")
+            elif target=="/slow.css":
+                self.server.slow.set()
+                time.sleep(2); result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
+            else: result=response(b"Missing",b"404 Not Found")
+            try: self.request.sendall(result)
+            except (BrokenPipeError,ConnectionResetError): pass
+    server=socketserver.ThreadingTCPServer(("127.0.0.1",0),Handler)
+    server.daemon_threads=True;server.requests=[]
+    server.slow=threading.Event()
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    blank,disk=root/"blank.img",root/"browser.img"; provision(blank)
+    guest=Minik(iso=args.iso,disk=blank,network=False,cpus=args.cpus)
+    try: guest.until("minik> ",timeout=90);guest.halt()
+    finally: guest.close()
+    binary=root/"minikwm.elf"
+    subprocess.run(["x86_64-linux-gnu-objcopy","--strip-all",args.binary,binary],check=True)
+    upgrade(blank,disk,additions=[f"/data/minikwm={binary}",
+        f"/data/mono-large.bin={ROOT/'apps/assets/mono-large.bin'}",
+        f"/data/inter-gray-32.bin={ROOT/'apps/assets/inter-gray-32.bin'}"])
+    guest=Minik(iso=args.iso,disk=disk,cpus=args.cpus,qmp=root/"qmp.sock",
+                capture=str(root.relative_to(ROOT/"build")/"network.pcap"))
+    qmp=None
+    try:
+        guest.until("minik> ",timeout=90);baseline=free_pages(guest.command("mem"))
+        qmp=Monitor(root/"qmp.sock")
+        send(guest,launch_command)
+        ready=guest.until("browser: ready",timeout=90)
+        assert f"minikwm: scale={args.scale} logical=1280x800" in ready,ready
+        def address(path):
+            key(qmp,"ctrl","l")
+            guest.until("edit=true status=ENTER",timeout=90)
+            guest.until("minikwm: repaint complete",timeout=90)
+            target=path if path.startswith("https://") else f"http://10.0.2.2:{server.server_address[1]}{path}"
+            for character in target:
+                text(qmp,character)
+                guest.until("minikwm: repaint complete",timeout=90)
+            key(qmp,"ret")
+        def load(path,label):
+            address(path)
+            output=guest.until("edit=false status=" if path.startswith("https://") else "edit=false status=PAGE",timeout=120)
+            output+=guest.until("\n",timeout=30)
+            guest.until("minikwm: repaint complete",timeout=90)
+            image=screenshot(qmp,root/f"{label}.ppm")
+            assert image[:2]==((1280,800) if args.scale==1 else (2560,1600))
+            return output,image
+        output,real=load("/","01-frozen-real-page")
+        assert "200" in output,output
+        if args.phase=="before" or not args.profile: assert "DOM node budget exceeded" in output,output
+        else: assert "DOM node budget exceeded" not in output,output
+        if args.phase=="after": assert "/web/assets/site-BOSYSq0Q.css" in server.requests,server.requests
+        else: assert server.requests==["/"],server.requests
+        result={"phase":args.phase,"cpus":args.cpus,"scale":args.scale,"profile":args.profile,
+                "html_sha256":hashlib.sha256(html).hexdigest(),"css_sha256":hashlib.sha256(css).hexdigest(),
+                "binary_sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),"real_status":output}
+        output,image=load("/start","02-order-redirect-utf8")
+        assert "PAGE LOADED" in output,output
+        if args.phase=="after":
+            assert server.requests[-4:]==["/start","/pages/fixture.html","/styles/start.css","/css/main.css"]
+            result["latin_native_pixels"]=find_latin(image,args.scale)
+            assert sum(pixel(image,x,y)==(234,242,255) for x in range(112*args.scale,400*args.scale)
+                       for y in range(172*args.scale,270*args.scale))>500*args.scale
+            for path in ("/mime.html","/bad.html"):
+                status,_=load(path,path[1:-5]); assert "CSS ERROR" in status,status
+            status,image=load("/inline-bad.html","inline-error-preserved-dom")
+            assert "PAGE LOADED" in status and "CSS ERROR: malformed stylesheet" in status,status
+            result["css_error_preserved_js_pixels"]=find_latin(image,args.scale,"Preserved",(21,52,72))
+            start=len(server.requests)
+            status,_=load("/limit.html","request-budget")
+            assert "CSS ERROR: stylesheet request limit 8" in status,status
+            assert server.requests[start:].count("/small.css")==8,server.requests[start:]
+        if args.https_smoke:
+            status,_=load("https://www.engineergame.com/","public-https")
+            assert re.search(r"browser: state HTTP=(200|403) ",status),status
+            result["public_https_status"]=status.rsplit("browser: state",1)[-1]
+        key(qmp,"f10");guest.until("minik> ",timeout=90)
+        assert free_pages(guest.command("mem"))==baseline
+        if args.phase=="after":
+            send(guest,launch_command+" &")
+            started=guest.until("browser: ready",timeout=90)
+            pid=int(re.search(r"display: acquired pid=(\d+)",started)[1])
+            address("/slow.html")
+            assert server.slow.wait(30),"CSS request never reached pending transport"
+            killed=guest.command(f"kill {pid}",timeout=90)
+            if "done 137" not in killed:
+                guest.until("done 137",timeout=90)
+                guest.until("minik> ",timeout=90)
+            assert free_pages(guest.command("mem"))==baseline
+            send(guest,launch_command)
+            guest.until("browser: ready",timeout=90)
+            _,image=load("/start","03-kill-recovery")
+            result["recovered_latin_native_pixels"]=find_latin(image,args.scale)
+            key(qmp,"f10");guest.until("minik> ",timeout=90)
+            assert free_pages(guest.command("mem"))==baseline
+            result["pending_css_kill_recovery"]=True
+        samples=[int(n) for n in re.findall(rb"owned=(\d+) name=minikwm ",guest.transcript)]
+        assert samples and max(samples)<=(2048 if args.profile else 512),samples
+        result.update(requests=server.requests,owned_samples=samples,peak_sampled_owned=max(samples),
+                      baseline_free_pages=baseline,final_free_pages=baseline,native_stack_bytes=65536)
+        (root/"evidence.json").write_text(json.dumps(result,indent=2)+"\n")
+        guest.halt();print(f"PASS native CSS: {root}",flush=True)
+    finally:
+        if qmp:qmp.close()
+        (root/"serial.log").write_bytes(guest.transcript);guest.close()
+        server.shutdown();server.server_close();thread.join(timeout=5)
+
+if __name__=="__main__": main()

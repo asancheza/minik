@@ -141,6 +141,10 @@ impl Engine<'_> {
         if block && flow.line > 0 {
             flow.newline();
         }
+        if !block && flow.space && flow.x > flow.left {
+            flow.x += (m.advance)(s.font as u16);
+            flow.space = false;
+        }
         let start_x = if block { flow.left } else { flow.x };
         let x = start_x + s.margin[3];
         let y = flow.y + s.margin[0];
@@ -150,21 +154,21 @@ impl Engine<'_> {
         let outer_width = width.min(natural);
         let content_left = x + border + s.padding[3];
         let content_right = (x + outer_width - border - s.padding[1]).max(content_left + 1);
-        let bg = self.paint(Paint {
-            rect: BoxRect {
-                x,
-                y,
-                w: outer_width,
-                h: 0,
-            },
-            color: s.background.unwrap_or(0xffffff),
-            node: interactive,
-            ..Paint::EMPTY
-        })?;
-        // Inline backgrounds are painted only when requested; reserve then patch dimensions.
-        if s.background.is_none() {
-            self.paints[bg].rect.w = 0;
-        }
+        let bg = if let Some(color) = s.background {
+            Some(self.paint(Paint {
+                rect: BoxRect {
+                    x,
+                    y,
+                    w: outer_width,
+                    h: 0,
+                },
+                color,
+                node: interactive,
+                ..Paint::EMPTY
+            })?)
+        } else {
+            None
+        };
         let mut inside = Flow {
             x: content_left,
             y: y + border + s.padding[0],
@@ -196,7 +200,7 @@ impl Engine<'_> {
             h: height,
         };
         self.nodes[id as usize].bounds = rect;
-        if s.background.is_some() {
+        if let Some(bg) = bg {
             self.paints[bg].rect = rect;
         }
         if border > 0 {
@@ -282,7 +286,14 @@ impl Engine<'_> {
                 at += 1;
             }
             let mut start = start;
-            let word_width = (at - start) as i32 * advance;
+            let word_width = self
+                .text(Span {
+                    start: span.start + start as u32,
+                    len: (at - start) as u32,
+                })
+                .chars()
+                .count() as i32
+                * advance;
             let gap = if flow.space { advance } else { 0 };
             if flow.x > flow.left && flow.x + gap + word_width > flow.right {
                 flow.newline();
@@ -293,7 +304,16 @@ impl Engine<'_> {
             }
             while start < at {
                 let fit = ((flow.right - flow.x) / advance).max(1) as usize;
-                let count = fit.min(at - start);
+                let remaining = self.text(Span {
+                    start: span.start + start as u32,
+                    len: (at - start) as u32,
+                });
+                let count = remaining
+                    .char_indices()
+                    .nth(fit)
+                    .map(|(offset, _)| offset)
+                    .unwrap_or(remaining.len());
+                let characters = remaining[..count].chars().count();
                 let text = Span {
                     start: span.start + start as u32,
                     len: count as u32,
@@ -301,16 +321,43 @@ impl Engine<'_> {
                 let rect = BoxRect {
                     x: flow.x,
                     y: flow.y,
-                    w: count as i32 * advance,
+                    w: characters as i32 * advance,
                     h: height,
                 };
-                self.paint(Paint {
+                let paint = Paint {
                     rect,
                     color: self.nodes[id as usize].style.color,
                     text,
                     font: font as i32,
                     node: interactive,
-                })?;
+                };
+                let mut merged = false;
+                if self.paint_count > 0 {
+                    let previous = self.paints[self.paint_count - 1];
+                    let end = previous.text.start + previous.text.len;
+                    let gap = rect.x - previous.rect.x - previous.rect.w;
+                    let separator = text.start.checked_sub(end);
+                    // Only contiguous source runs with an actual single space can share a paint.
+                    if previous.font == paint.font
+                        && previous.color == paint.color
+                        && previous.node == paint.node
+                        && previous.rect.y == rect.y
+                        && previous.rect.h == rect.h
+                        && previous.text.len > 0
+                        && ((gap == 0 && separator == Some(0))
+                            || (gap == advance
+                                && separator == Some(1)
+                                && self.strings[end as usize] == b' '))
+                    {
+                        let previous = &mut self.paints[self.paint_count - 1];
+                        previous.text.len = text.start + text.len - previous.text.start;
+                        previous.rect.w = rect.x + rect.w - previous.rect.x;
+                        merged = true;
+                    }
+                }
+                if !merged {
+                    self.paint(paint)?;
+                }
                 flow.x += rect.w;
                 flow.line = flow.line.max(height);
                 start += count;

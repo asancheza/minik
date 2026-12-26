@@ -34,6 +34,23 @@ Source SHA256: `0f5db4f1749979d961019838b160bec74abdf7f9eca69553fe1aa856bbff49a4
 
 Atlas SHA256: `12c9cb28f9dc1f30b41f1e45ba4a85f0b1c1ef6afc2d55e68abcf56a8d894d0e`
 
+`latin-gray.bin` is a 21060-byte supplement from the same DejaVu Sans Mono
+source/hash and `DEJAVU-LICENSE`, rasterized at8/12/16/24/32px with cached
+ImageMagick/FreeType by `tools/generate-latin-font.py`. It covers Spanish accents
+and selected punctuation declared in `ui::LATIN_CHARACTERS`, not general Unicode.
+Coverage is packed high-nibble first as above. Scale2 uses genuine physical
+rasters through32px; larger Latin characters resample the corresponding logical
+raster rather than adding an unbounded font cache. The existing independently
+rasterized48/64px ASCII resources remain unchanged.
+
+Supplement SHA256: `f6b80d6cdd1654efbdd7e58444cb5cd3724e6022d518b24e9910590028db1578`
+
+Reproduce offline with cached ImageMagick and the licensed source:
+
+```sh
+python3 tools/generate-latin-font.py --out apps/assets/latin-gray.bin
+```
+
 ## Photograph
 
 `earthrise.mwp` is a cropped/downsampled RGB565 rendition of NASA Apollo 8
@@ -61,7 +78,8 @@ python3 tools/ui-assets.py wallpaper earthrise.jpg apps/assets/earthrise.mwp
 ```
 
 Normal native builds need neither Pillow nor network access. Font atlases
-contain printable ASCII only. Total atlas storage is 96,045 bytes
+contain printable ASCII only, apart from the bounded Latin supplement above.
+Original atlas storage is 96,045 bytes
 (76,950 monospace + 19,095 Inter including advances). Each coverage byte packs
 two pixels, high nibble first; drawing expands a nibble by multiplication by 17.
 Wallpaper is 320x200 (128,008 bytes); native rendering scales

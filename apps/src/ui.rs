@@ -1,6 +1,8 @@
 //! Native UI font metrics and bounded RGB565 wallpaper format, independent of display ABI.
 // Two coverage pixels per byte, high nibble first; Inter prefixes 95 advance bytes.
 pub const FONT: &[u8] = include_bytes!("../assets/mono-gray.bin");
+pub const LATIN_CHARACTERS: &str = "¡¿ÁÉÍÑÓÚÜáéíñóúü°·©–—‘’“”…";
+const LATIN: &[u8] = include_bytes!("../assets/latin-gray.bin");
 pub const INTER: &[u8] = include_bytes!("../assets/inter-gray.bin");
 #[cfg(test)]
 pub const INTER2: &[u8] = include_bytes!("../assets/inter-gray-32.bin");
@@ -25,6 +27,56 @@ pub fn text_advance(size: u16) -> i32 {
 pub fn text_height(size: u16) -> i32 {
     let size = i32::from(font_size(size));
     size + (size + 3) / 4
+}
+pub fn text_character_supported(character: char) -> bool {
+    character.is_ascii() || character == '\u{a0}' || LATIN_CHARACTERS.contains(character)
+}
+pub fn character_coverage(
+    character: char,
+    size: u16,
+    scale: i32,
+    large: &[u8],
+    x: usize,
+    y: usize,
+) -> u8 {
+    if character == '\u{a0}' {
+        return 0;
+    }
+    let Some(index) = LATIN_CHARACTERS.chars().position(|c| c == character) else {
+        return scaled_coverage(
+            if character.is_ascii() {
+                character as u8
+            } else {
+                b'?'
+            },
+            size,
+            scale,
+            large,
+            x,
+            y,
+        );
+    };
+    let physical = font_size(size) * scale as u16;
+    let (size, x, y) = if physical <= 32 {
+        (physical, x, y)
+    } else {
+        (font_size(size), x / scale as usize, y / scale as usize)
+    };
+    let width = text_advance(size) as usize;
+    let height = text_height(size) as usize;
+    if x >= width || y >= height {
+        return 0;
+    }
+    let mut offset = 0;
+    for smaller in [8, 12, 16, 24, 32] {
+        if smaller == size {
+            break;
+        }
+        offset += LATIN_CHARACTERS.chars().count()
+            * text_advance(smaller) as usize
+            * text_height(smaller) as usize;
+    }
+    unpack(LATIN, offset + index * width * height + y * width + x)
 }
 /// Offset in logical coverage pixels, before nibble packing.
 pub fn font_offset(size: u16) -> usize {

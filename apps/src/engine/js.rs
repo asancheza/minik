@@ -1062,10 +1062,22 @@ impl<'a> Vm<'a> {
                 if n as u32 >= s.len {
                     return Ok(Value::Undefined);
                 }
-                Ok(Value::String(Span {
-                    start: s.start + n as u32,
-                    len: 1,
-                }))
+                let mut unit = 0;
+                for (offset, character) in e.text(s).char_indices() {
+                    self.tick()?;
+                    let units = character.len_utf16() as i32;
+                    if n < unit + units {
+                        if units != 1 {
+                            return Err(Error::Unsupported);
+                        }
+                        return Ok(Value::String(Span {
+                            start: s.start + offset as u32,
+                            len: character.len_utf8() as u32,
+                        }));
+                    }
+                    unit += units;
+                }
+                Ok(Value::Undefined)
             }
             _ => Err(Error::Type),
         }
@@ -1841,7 +1853,14 @@ impl<'a> Vm<'a> {
                     _ => Err(Error::Unsupported),
                 }
             }
-            Value::String(s) if key == "length" => Ok(Value::Number(s.len as i32)),
+            Value::String(s) if key == "length" => {
+                let mut length = 0;
+                for character in e.text(s).chars() {
+                    self.tick()?;
+                    length += character.len_utf16() as i32;
+                }
+                Ok(Value::Number(length))
+            }
             _ => Err(Error::Type),
         }
     }

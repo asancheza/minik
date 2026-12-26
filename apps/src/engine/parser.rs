@@ -64,6 +64,24 @@ impl Engine<'_> {
         plain: bool,
         entity: fn(&[u8]) -> Option<u8>,
     ) -> Result<(), Error> {
+        self.parse_inner(bytes, plain, entity, true)
+    }
+    /// Hosts compile styles separately so CSS failures cannot truncate HTML parsing.
+    pub fn parse_markup(
+        &mut self,
+        bytes: &[u8],
+        plain: bool,
+        entity: fn(&[u8]) -> Option<u8>,
+    ) -> Result<(), Error> {
+        self.parse_inner(bytes, plain, entity, false)
+    }
+    fn parse_inner(
+        &mut self,
+        bytes: &[u8],
+        plain: bool,
+        entity: fn(&[u8]) -> Option<u8>,
+        register_styles: bool,
+    ) -> Result<(), Error> {
         self.count = 0;
         self.used = 0;
         self.rule_count = 0;
@@ -73,6 +91,7 @@ impl Engine<'_> {
         self.script_error = None;
         let root = self.store(b"body")?;
         self.element(root)?;
+        core::str::from_utf8(bytes).map_err(|_| Error::Encoding)?;
         if plain {
             let tag = self.store(b"pre")?;
             let node = self.element(tag)?;
@@ -149,7 +168,46 @@ impl Engine<'_> {
             self.strings[tag.start as usize..(tag.start + tag.len) as usize].make_ascii_lowercase();
             let id = self.element(tag)?;
             self.append(stack[depth - 1], id)?;
+            let mut stylesheet_rel = false;
+            let mut stylesheet_allowed = true;
             attributes(&raw[name_end..], |key, value| {
+                if key.eq_ignore_ascii_case(b"rel") {
+                    stylesheet_rel = value
+                        .split(u8::is_ascii_whitespace)
+                        .any(|word| word.eq_ignore_ascii_case(b"stylesheet"))
+                        && !value
+                            .split(u8::is_ascii_whitespace)
+                            .any(|word| word.eq_ignore_ascii_case(b"alternate"));
+                    return Ok(());
+                }
+                if key.eq_ignore_ascii_case(b"disabled") {
+                    stylesheet_allowed = false;
+                    return Ok(());
+                }
+                if key.eq_ignore_ascii_case(b"media") {
+                    let media = value.trim_ascii();
+                    stylesheet_allowed &= media.is_empty()
+                        || media.eq_ignore_ascii_case(b"all")
+                        || media.eq_ignore_ascii_case(b"screen");
+                    return Ok(());
+                }
+                if ![
+                    b"id".as_slice(),
+                    b"class",
+                    b"style",
+                    b"href",
+                    b"onclick",
+                    b"src",
+                    b"controls",
+                    b"muted",
+                    b"width",
+                    b"height",
+                ]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+                {
+                    return Ok(());
+                }
                 let s = self.decode(value, entity)?;
                 let n = &mut self.nodes[id as usize];
                 if key.eq_ignore_ascii_case(b"id") {
@@ -187,6 +245,8 @@ impl Engine<'_> {
                 }
                 Ok(())
             })?;
+            self.nodes[id as usize].stylesheet =
+                (stylesheet_rel || name.eq_ignore_ascii_case(b"style")) && stylesheet_allowed;
             if name.eq_ignore_ascii_case(b"link")
                 || (name.eq_ignore_ascii_case(b"script") && self.nodes[id as usize].href.len > 0)
             {
@@ -200,7 +260,7 @@ impl Engine<'_> {
                     .ok_or(Error::Html)?;
                 let source = self.store(&rest[..end])?;
                 self.nodes[id as usize].text = source;
-                if name.eq_ignore_ascii_case(b"style") {
+                if name.eq_ignore_ascii_case(b"style") && register_styles && stylesheet_allowed {
                     self.stylesheet(source)?;
                 }
                 i += end;
@@ -237,14 +297,20 @@ impl Engine<'_> {
             if bytes[i] == b'&' {
                 if let Some(end) = bytes[i..].iter().take(16).position(|&b| b == b';') {
                     if let Some(b) = entity(&bytes[i + 1..i + end]) {
-                        self.store(&[b])?;
+                        let mut encoded = [0; 4];
+                        self.store(char::from(b).encode_utf8(&mut encoded).as_bytes())?;
                         i += end + 1;
                         continue;
                     }
                 }
             }
-            self.store(&bytes[i..i + 1])?;
-            i += 1;
+            let end = bytes[i + 1..]
+                .iter()
+                .position(|&b| b == b'&')
+                .map(|n| i + 1 + n)
+                .unwrap_or(bytes.len());
+            self.store(&bytes[i..end])?;
+            i = end;
         }
         Ok(Span {
             start: start as u32,

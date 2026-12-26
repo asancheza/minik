@@ -1,5 +1,104 @@
 use super::*;
 
+fn next_rule(text: &str, at: &mut usize) -> Result<Option<(Span, Span, bool)>, Error> {
+    let bytes = text.as_bytes();
+    loop {
+        while *at < bytes.len() && bytes[*at].is_ascii_whitespace() {
+            *at += 1;
+        }
+        if bytes.get(*at..).is_some_and(|s| s.starts_with(b"/*")) {
+            let end = text[*at + 2..].find("*/").ok_or(Error::Stylesheet)?;
+            *at += end + 4;
+        } else {
+            break;
+        }
+    }
+    if *at == bytes.len() {
+        return Ok(None);
+    }
+    let start = *at;
+    let mut quote = 0;
+    let mut parentheses = 0usize;
+    let mut open = None;
+    while *at < bytes.len() {
+        let byte = bytes[*at];
+        if quote != 0 {
+            if byte == b'\\' {
+                *at += 1;
+            } else if byte == quote {
+                quote = 0;
+            }
+        } else if byte == b'\'' || byte == b'"' {
+            quote = byte;
+        } else if bytes[*at..].starts_with(b"/*") {
+            let end = text[*at + 2..].find("*/").ok_or(Error::Stylesheet)?;
+            *at += end + 3;
+        } else if byte == b'(' {
+            parentheses += 1;
+        } else if byte == b')' {
+            parentheses = parentheses.checked_sub(1).ok_or(Error::Stylesheet)?;
+        } else if parentheses == 0 && byte == b';' && bytes[start] == b'@' {
+            *at += 1;
+            return Ok(Some((
+                Span {
+                    start: start as u32,
+                    len: (*at - start) as u32,
+                },
+                Span::default(),
+                true,
+            )));
+        } else if parentheses == 0 && byte == b'{' {
+            open = Some(*at);
+            *at += 1;
+            break;
+        } else if byte == b'}' {
+            return Err(Error::Stylesheet);
+        }
+        *at += 1;
+    }
+    let open = open.ok_or(Error::Stylesheet)?;
+    let mut depth = 1usize;
+    while *at < bytes.len() {
+        let byte = bytes[*at];
+        if quote != 0 {
+            if byte == b'\\' {
+                *at += 1;
+            } else if byte == quote {
+                quote = 0;
+            }
+        } else if byte == b'\'' || byte == b'"' {
+            quote = byte;
+        } else if bytes[*at..].starts_with(b"/*") {
+            let end = text[*at + 2..].find("*/").ok_or(Error::Stylesheet)?;
+            *at += end + 3;
+        } else if byte == b'{' {
+            depth += 1;
+            if depth > 32 {
+                return Err(Error::StylesheetDepth);
+            }
+        } else if byte == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                let end = *at;
+                *at += 1;
+                return Ok(Some((
+                    Span {
+                        start: start as u32,
+                        len: (open - start) as u32,
+                    },
+                    Span {
+                        start: (open + 1) as u32,
+                        len: (end - open - 1) as u32,
+                    },
+                    bytes[start] == b'@',
+                )));
+            }
+        }
+        *at += 1;
+    }
+    Err(Error::Stylesheet)
+}
+
 fn length(value: &str) -> Option<i32> {
     let value = value.trim().strip_suffix("px").unwrap_or(value.trim());
     value.parse::<i32>().ok().filter(|v| (0..=4096).contains(v))
@@ -50,40 +149,18 @@ fn edges(value: &str) -> Option<[i32; 4]> {
 impl Engine<'_> {
     pub fn stylesheet(&mut self, source: Span) -> Result<(), Error> {
         let mut at = 0;
-        while at < source.len as usize {
-            let text = self.text(source);
-            let rest = &text[at..];
-            if rest.trim().is_empty() {
-                break;
-            }
-            if rest.trim_start().starts_with("/*") {
-                let start = rest.find("/*").unwrap();
-                if let Some(end) = rest[start + 2..].find("*/") {
-                    at += start + end + 4;
-                    continue;
-                }
-                self.css_ignored += 1;
-                break;
-            }
-            let Some(open) = rest.find('{') else {
-                self.css_ignored += 1;
-                break;
-            };
-            let Some(close) = rest[open + 1..].find('}') else {
-                self.css_ignored += 1;
-                break;
-            };
-            let begin = at + open + 1;
-            let end = begin + close;
+        while let Some((selector, declarations, unsupported)) =
+            next_rule(self.text(source), &mut at)?
+        {
             let selector = Span {
-                start: source.start + at as u32,
-                len: open as u32,
+                start: source.start + selector.start,
+                ..selector
             };
             let declarations = Span {
-                start: source.start + begin as u32,
-                len: close as u32,
+                start: source.start + declarations.start,
+                ..declarations
             };
-            if self.text(selector).trim().starts_with('@') || !self.valid_selector(selector) {
+            if unsupported || !Self::valid_selector_text(self.text(selector)) {
                 self.css_ignored += 1;
             } else {
                 if self.rule_count == self.rules.len() {
@@ -95,14 +172,42 @@ impl Engine<'_> {
                 };
                 self.rule_count += 1;
             }
-            at = end + 1;
         }
         Ok(())
     }
-    fn valid_selector(&self, s: Span) -> bool {
-        self.text(s)
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-.#*, \t\r\n".contains(&b))
+    /// Copy only admitted flat rules; never retain a second full HTTP body.
+    pub fn external_stylesheet(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let text = core::str::from_utf8(bytes).map_err(|_| Error::Encoding)?;
+        let mut at = 0;
+        while let Some((selector, declarations, unsupported)) = next_rule(text, &mut at)? {
+            let selector = &text[selector.start as usize..(selector.start + selector.len) as usize];
+            if unsupported || !Self::valid_selector_text(selector) {
+                self.css_ignored += 1;
+                continue;
+            }
+            if self.rule_count == self.rules.len() {
+                return Err(Error::Rules);
+            }
+            let selector = self.store(selector.as_bytes())?;
+            let declarations = self.store(
+                &bytes
+                    [declarations.start as usize..(declarations.start + declarations.len) as usize],
+            )?;
+            self.rules[self.rule_count] = Rule {
+                selector,
+                declarations,
+            };
+            self.rule_count += 1;
+        }
+        Ok(())
+    }
+    fn valid_selector_text(s: &str) -> bool {
+        s.split(',').all(|part| {
+            part.trim() == ":root"
+                || part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.#* \t\r\n".contains(&b))
+        })
     }
     fn compound(&self, node: u16, selector: &str) -> Option<u32> {
         let n = self.nodes[node as usize];
@@ -154,6 +259,9 @@ impl Engine<'_> {
         Some(score)
     }
     pub fn selector(&self, node: u16, selector: &str) -> Option<u32> {
+        if selector.trim() == ":root" {
+            return (node == 0 || self.text(self.nodes[node as usize].tag) == "html").then_some(10);
+        }
         let mut parts = selector.split_whitespace().rev();
         let mut score = self.compound(node, parts.next()?)?;
         let mut parent = self.nodes[node as usize].parent;
@@ -172,6 +280,83 @@ impl Engine<'_> {
         }
         Some(score)
     }
+    fn css_value<'a>(&'a self, value: &'a str, node: u16, depth: usize) -> Option<&'a str> {
+        if !value.starts_with("var(") {
+            return Some(value);
+        }
+        if depth == 8 {
+            return None;
+        }
+        let inner = value.strip_prefix("var(")?.strip_suffix(')')?;
+        let (name, fallback) = inner
+            .split_once(',')
+            .map_or((inner, None), |(a, b)| (a, Some(b.trim())));
+        let name = name.trim();
+        if !name.starts_with("--") {
+            return None;
+        }
+        // Scoped custom-property cascade is not implemented. Do not substitute
+        // a root value through a known local override.
+        let mut ancestor = node;
+        loop {
+            let current = self.nodes[ancestor as usize];
+            if self
+                .text(current.inline)
+                .split(';')
+                .any(|d| d.split_once(':').is_some_and(|(k, _)| k.trim() == name))
+            {
+                return None;
+            }
+            for rule in &self.rules[..self.rule_count] {
+                if self
+                    .text(rule.selector)
+                    .split(',')
+                    .any(|s| s.trim() == ":root")
+                {
+                    continue;
+                }
+                if self
+                    .text(rule.selector)
+                    .split(',')
+                    .any(|s| self.selector(ancestor, s.trim()).is_some())
+                    && self
+                        .text(rule.declarations)
+                        .split(';')
+                        .any(|d| d.split_once(':').is_some_and(|(k, _)| k.trim() == name))
+                {
+                    return None;
+                }
+            }
+            if current.parent == NONE {
+                break;
+            }
+            ancestor = current.parent;
+        }
+        let mut found = None;
+        let mut important = false;
+        for rule in &self.rules[..self.rule_count] {
+            if !self
+                .text(rule.selector)
+                .split(',')
+                .any(|s| s.trim() == ":root")
+            {
+                continue;
+            }
+            for declaration in self.text(rule.declarations).split(';') {
+                if let Some((key, raw)) = declaration.split_once(':') {
+                    if key.trim() == name {
+                        let raw = raw.trim();
+                        let priority = raw.ends_with("!important");
+                        if priority || !important {
+                            found = Some(raw.strip_suffix("!important").unwrap_or(raw).trim());
+                            important = priority;
+                        }
+                    }
+                }
+            }
+        }
+        self.css_value(found.or(fallback)?, node, depth + 1)
+    }
     fn declarations(
         &mut self,
         style: &mut Style,
@@ -179,6 +364,7 @@ impl Engine<'_> {
         span: Span,
         specificity: u32,
         order: usize,
+        node: u16,
     ) {
         // Ranks are per property; a high-specificity color must not suppress another rule's padding.
         let mut offset = 0;
@@ -190,7 +376,12 @@ impl Engine<'_> {
             if let Some((key, raw)) = decl.split_once(':') {
                 let raw = raw.trim();
                 let important = raw.ends_with("!important");
-                let value = raw.strip_suffix("!important").unwrap_or(raw).trim();
+                let raw_value = raw.strip_suffix("!important").unwrap_or(raw).trim();
+                let Some(value) = self.css_value(raw_value, node, 0) else {
+                    self.css_ignored += 1;
+                    offset += consumed;
+                    continue;
+                };
                 let rank =
                     (u64::from(important) << 63) | ((specificity as u64) << 32) | order as u64;
                 let mut recognized = true;
@@ -207,7 +398,20 @@ impl Engine<'_> {
                     };
                 }
                 match key.trim() {
-                    "color" => set!(0, style.color, color(value)),
+                    "color" => set!(
+                        0,
+                        style.color,
+                        if value == "inherit" {
+                            let parent = self.nodes[node as usize].parent;
+                            Some(if parent == NONE {
+                                Node::EMPTY.style.color
+                            } else {
+                                self.nodes[parent as usize].style.color
+                            })
+                        } else {
+                            color(value)
+                        }
+                    ),
                     "background" | "background-color" => {
                         let c = if value == "transparent" {
                             Some(None)
@@ -288,6 +492,8 @@ impl Engine<'_> {
                             recognized = false;
                         }
                     }
+                    key if key.starts_with("--")
+                        && (node == 0 || self.text(self.nodes[node as usize].tag) == "html") => {}
                     _ => recognized = false,
                 }
                 if !recognized {
@@ -382,10 +588,24 @@ impl Engine<'_> {
                 .filter_map(|s| self.selector(node, s.trim()))
                 .max();
             if let Some(score) = score {
-                self.declarations(&mut style, &mut ranks, rule.declarations, score, i + 1);
+                self.declarations(
+                    &mut style,
+                    &mut ranks,
+                    rule.declarations,
+                    score,
+                    i + 1,
+                    node,
+                );
             }
         }
-        self.declarations(&mut style, &mut ranks, n.inline, 1000, self.rule_count + 1);
+        self.declarations(
+            &mut style,
+            &mut ranks,
+            n.inline,
+            1000,
+            self.rule_count + 1,
+            node,
+        );
         self.nodes[node as usize].style = style;
         let mut child = n.first;
         while child != NONE {

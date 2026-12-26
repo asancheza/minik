@@ -1,4 +1,219 @@
 extern crate std;
+#[test]
+fn host_markup_keeps_dom_complete_despite_invalid_or_exhausted_inline_css() {
+    with_engine(|e, _| {
+        e.parse_markup(b"<style>p{</style><p id='out'>Preserved</p>", false, entity)
+            .unwrap();
+        let source = e.nodes[..e.count]
+            .iter()
+            .find(|n| e.text(n.tag) == "style")
+            .unwrap()
+            .text;
+        assert_eq!(e.stylesheet(source), Err(Error::Stylesheet));
+        assert!(e.find_id("out").is_some());
+        let page = std::format!(
+            "<style>{}</style><p id='out'>Preserved</p>",
+            "p{color:red}".repeat(RULES + 1)
+        );
+        e.parse_markup(page.as_bytes(), false, entity).unwrap();
+        let source = e.nodes[..e.count]
+            .iter()
+            .find(|n| e.text(n.tag) == "style")
+            .unwrap()
+            .text;
+        assert_eq!(e.stylesheet(source), Err(Error::Rules));
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| e.text(p.text) == "Preserved" && p.color == 0xff0000));
+        e.parse(
+            b"<style media='print'>p{display:none}</style><p>Preserved</p>",
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| e.text(p.text) == "Preserved"));
+        let css = std::format!("@media screen{{{}{} }}", "{".repeat(32), "}".repeat(32));
+        assert_eq!(
+            e.external_stylesheet(css.as_bytes()),
+            Err(Error::StylesheetDepth)
+        );
+        let css = std::format!("@media screen{{{}{} }}", "{".repeat(31), "}".repeat(31));
+        assert_eq!(e.external_stylesheet(css.as_bytes()), Ok(()));
+    });
+}
+#[test]
+fn utf8_storage_preserves_js_code_unit_queries_without_invalid_spans() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>before</p>", false, entity).unwrap();
+        script(e,v,"let s='Aá😀Z';if(s.length!==5||s[0]!=='A'||s[1]!=='á'||s[4]!=='Z'||s[5]!==undefined){missing();}document.getElementById('out').textContent=s[1];".as_bytes()).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| e.text(p.text) == "á"));
+        assert_eq!(script(e, v, b"s[2];"), Err(js::Error::Unsupported));
+        assert_eq!(script(e, v, b"s[3];"), Err(js::Error::Unsupported));
+        v.reset();
+        let source = std::format!(
+            "let s='{}';let n=0;while(n<25){{n++;s.length;}}",
+            "a".repeat(1000)
+        );
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::Operations));
+    });
+}
+#[test]
+fn contiguous_unicode_runs_share_capacity_without_changing_spaces_or_wrapping() {
+    let mut nodes = [Node::EMPTY; 32];
+    let mut rules = [Rule::EMPTY; 8];
+    let mut paints = [Paint::EMPTY; 1];
+    let mut strings = [0; 1024];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
+    e.parse("<p>uno guía diagnóstico</p>".as_bytes(), false, entity)
+        .unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    assert_eq!(e.text(e.paints[0].text), "uno guía diagnóstico");
+    assert_eq!(e.layout(40, Metrics { advance, height }), Err(Error::Paint));
+    e.parse(b"<p>uno  dos</p>", false, entity).unwrap();
+    assert_eq!(
+        e.layout(300, Metrics { advance, height }),
+        Err(Error::Paint)
+    );
+}
+#[test]
+fn invisible_backgrounds_do_not_exhaust_real_text_paint_capacity() {
+    let mut nodes = [Node::EMPTY; 32];
+    let mut rules = [Rule::EMPTY; 8];
+    let mut paints = [Paint::EMPTY; 8];
+    let mut strings = [0; 1024];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
+    e.parse("<div>x</div>".repeat(8).as_bytes(), false, entity)
+        .unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    assert_eq!(
+        e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| e.text(p.text) == "x")
+            .count(),
+        8
+    );
+}
+#[test]
+fn external_css_is_ordered_bounded_and_does_not_flatten_at_rules() {
+    with_engine(|e, _| {
+        e.parse(
+            b"<p id='out' class='box'>Hello</p><style>#out{color:red}</style>",
+            false,
+            entity,
+        )
+        .unwrap();
+        e.external_stylesheet(b"/*outer*/@media print{#out{display:none}}@font-face{src:url('a}b')} :root{--ink:blue}.box{padding:14px;color:var(--ink)}").unwrap();
+        let later = e.store(b"#out{color:#1a2b3c}").unwrap();
+        e.stylesheet(later).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        let out = e.find_id("out").unwrap() as usize;
+        assert_eq!(e.nodes[out].style.color, 0x1a2b3c);
+        assert_eq!(e.nodes[out].style.padding, [14; 4]);
+        assert_ne!(e.nodes[out].style.display, 0);
+        assert!(e.css_ignored >= 2);
+        assert_eq!(
+            e.external_stylesheet(b"p{color:red"),
+            Err(Error::Stylesheet)
+        );
+        assert_eq!(
+            e.external_stylesheet(b"p{color:\xff}"),
+            Err(Error::Encoding)
+        );
+        for _ in e.rule_count..RULES {
+            e.external_stylesheet(b"p{color:red}").unwrap();
+        }
+        assert_eq!(e.external_stylesheet(b"p{color:blue}"), Err(Error::Rules));
+    });
+}
+#[test]
+fn root_variables_fallback_priority_cycles_and_scoped_rejection_are_explicit() {
+    with_engine(|e, _| {
+        e.parse(b"<style>:root{--ink:red!important;--cycle:var(--cycle)}:root{--ink:blue}p{color:var(--ink)}.local{--ink:green;color:var(--ink)}.fallback{background:var(--absent,#abcdef)}</style><p id='one'>a</p><p id='two' class='local'>b</p><p id='three' class='fallback' style='color:var(--cycle)'>c</p>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("one").unwrap() as usize].style.color,
+            0xff0000
+        );
+        assert_ne!(
+            e.nodes[e.find_id("two").unwrap() as usize].style.color,
+            0xff0000
+        );
+        assert_eq!(
+            e.nodes[e.find_id("three").unwrap() as usize]
+                .style
+                .background,
+            Some(0xabcdef)
+        );
+        assert!(e.css_ignored >= 2);
+    });
+}
+#[test]
+fn utf8_scalars_and_inline_box_spaces_survive_without_splitting_codepoints() {
+    with_engine(|e, _| {
+        e.parse(
+            "<p>Guía <span style='padding:1px'>Diagnóstico</span> año</p>".as_bytes(),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(40, Metrics { advance, height }).unwrap();
+        for paint in &e.paints[..e.paint_count] {
+            assert!(core::str::from_utf8(
+                &e.strings[paint.text.start as usize..(paint.text.start + paint.text.len) as usize]
+            )
+            .is_ok());
+        }
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| e.text(p.text).contains('í')));
+        let s = e.store("á\u{1b}ñ".as_bytes()).unwrap();
+        assert_eq!(e.text(s), "á?ñ");
+        assert_eq!(e.parse(b"<p>\xff</p>", false, entity), Err(Error::Encoding));
+        e.parse(
+            b"<p>a <span style='padding:1px'>b</span></p>",
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        let a = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| e.text(p.text) == "a")
+            .unwrap();
+        let b = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| e.text(p.text) == "b")
+            .unwrap();
+        assert!(b.rect.x > a.rect.x + a.rect.w + 1);
+    });
+}
+#[test]
+fn stylesheet_rel_and_unused_attribute_storage_keep_real_dom_errors() {
+    with_engine(|e, _| {
+        let html = std::format!(
+            "<link rel='preload STYLESHEET' href='a.css'><p data-unused='{}'>ok</p>",
+            "x".repeat(STRINGS)
+        );
+        e.parse(html.as_bytes(), false, entity).unwrap();
+        assert!(e.nodes.iter().take(e.count).any(|n| n.stylesheet));
+        assert!(e.used < 100);
+        e.parse(b"<link media='print' rel='stylesheet' href='a.css'><link disabled rel='stylesheet' href='b.css'><link rel='alternate stylesheet' href='c.css'><link media='screen' rel='stylesheet' href='d.css'>",false,entity).unwrap();
+        assert_eq!(
+            e.nodes[..e.count].iter().filter(|n| n.stylesheet).count(),
+            1
+        );
+        let html = "<p>x</p>".repeat(NODES);
+        assert_eq!(e.parse(html.as_bytes(), false, entity), Err(Error::Nodes));
+        assert_eq!(e.count, NODES);
+    });
+}
 use super::*;
 use std::{vec, vec::Vec};
 
@@ -62,8 +277,7 @@ fn nested_dom_cascade_individual_specificity_and_geometry() {
             .filter(|p| p.font > 0)
             .map(|p| (e.text(p.text), p.rect, p.color))
             .collect();
-        assert_eq!(words[0].0, "Hello");
-        assert_eq!(words[1].0, "&");
+        assert_eq!(words[0].0, "Hello & nested");
         assert!(words.iter().any(|p| p.0 == "world" && p.2 == 0x008000));
         assert!(words[0].1.x >= 9 && words[0].1.y >= 9);
         assert!(words.last().unwrap().1.y > words[0].1.y);
@@ -101,13 +315,13 @@ fn javascript_functions_loops_dom_creation_and_real_callback() {
         e.layout(300, Metrics { advance, height }).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
-            .any(|p| e.text(p.text) == "10"));
+            .any(|p| e.text(p.text) == "Sum 10"));
         let go = e.find_id("go").unwrap();
         v.callback(e, e.nodes[go as usize].callback, go).unwrap();
         e.layout(300, Metrics { advance, height }).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
-            .any(|p| e.text(p.text) == "11"));
+            .any(|p| e.text(p.text) == "Clicked 11"));
         assert!(e.paints[..e.paint_count]
             .iter()
             .any(|p| p.color == 0x24a060 && p.font == 0));
@@ -154,7 +368,7 @@ fn js_for_const_and_selector_mutation() {
         e.layout(200, Metrics { advance, height }).unwrap();
         assert!(e.paints[..e.paint_count]
             .iter()
-            .any(|p| e.text(p.text) == "6"));
+            .any(|p| e.text(p.text) == "Value 6"));
         assert_eq!(script(e, v, b"p=1;"), Err(js::Error::Type));
         script(
             e,

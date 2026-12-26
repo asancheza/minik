@@ -287,14 +287,14 @@ impl Row<'_> {
             }
         }
     }
-    /// ASCII grayscale glyphs. Measurement uses ui::text_advance/text_height at the same size.
+    /// Grayscale glyphs. Measurement and iteration use Unicode scalar boundaries.
     fn sized_text(&mut self, x: i32, y: i32, text: &str, color: u32, size: u16) {
         let height = ui::text_height(size);
         let width = ui::text_advance(size);
         if self.y < y || self.y >= y + height {
             return;
         }
-        for (i, byte) in text.bytes().enumerate() {
+        for (i, character) in text.chars().enumerate() {
             let cx = x + i as i32 * width;
             if cx * self.scale >= self.x + self.pixels.len() as i32 {
                 break;
@@ -306,8 +306,8 @@ impl Row<'_> {
                 self.physical_alpha(
                     cx * self.scale + col,
                     color,
-                    ui::scaled_coverage(
-                        byte,
+                    ui::character_coverage(
+                        character,
                         size,
                         self.scale,
                         self.large_font,
@@ -1080,7 +1080,7 @@ fn open_application(
     if !existing {
         match app {
             App::Browser => {
-                c.browser = Some(browser::Browser::new().map_err(|error| {
+                c.browser = Some(browser::Browser::new(options.profile).map_err(|error| {
                     os::eprintln!("applications: Browser initialization: {}", error);
                     if let os::http::Error::System(errno) = error {
                         errno
@@ -1552,7 +1552,7 @@ fn run() -> os::Result<()> {
     };
     if browser_mode {
         d.open_app(2, App::Browser);
-        c.browser = Some(browser::Browser::new().map_err(|error| {
+        c.browser = Some(browser::Browser::new(desktop_profile).map_err(|error| {
             os::eprintln!("browser: initialization: {}", error);
             os::UNAVAILABLE
         })?);

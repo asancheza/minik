@@ -225,7 +225,7 @@ F6 cycles focus and F10 closes the desktop in every mode.
 
 The optional `term` mode below adds a genuine graphical shell and native nano.
 There is **no POSIX PTY, GUI application protocol,
-USB input, Unicode font, system-wide clipboard,
+USB input, full Unicode shaping/font fallback, system-wide clipboard,
 arbitrary live terminal resizing or display-mode switching**. No signed package artifacts or
 publisher keys are modified, and this executable is not in the existing signed
 package catalog. Files and saved preferences require mounted `/data`; the initial desktop
@@ -933,16 +933,25 @@ DOM/parser, CSS cascade, box layout, paint list and source-parsed JavaScript
 interpreter in `apps/src/engine/`. Head/style/script/comment contents are not
 rendered as text. Inline scripts execute and can change real page pixels.
 The separate serial `browse` text renderer and its escapes remain unchanged.
-Graphical text is printable ASCII (non-ASCII/control bytes become `?`, whitespace
-is safe); it never injects terminal commands. Non-HTTP links are not selectable.
+Graphical page text preserves valid UTF-8 and measures/wraps Unicode scalars.
+ASCII and a bounded DejaVu Latin supplement cover Spanish accents and selected
+punctuation; unsupported scalars draw one `?`, and nonbreaking spaces retain
+their advance without becoming break opportunities. Unsafe control scalars
+become one `?`; invalid UTF-8 fails visibly. This does not add Unicode shaping
+or web-font loading, and never injects terminal commands. Non-HTTP links are not selectable.
 
 The fixed budgets are **256 KiB buffered HTTP body**, **4 KiB HTTP headers**,
-**512 DOM nodes**, **128 CSS rules**, **2048 paint operations**, **96 KiB shared
+**512 DOM nodes by default**, **128 CSS rules**, **2048 paint operations**, **96 KiB shared
 page/source/string arena**, **64 interactive elements**, **1100-byte URL storage**
 (the existing URL parser additionally limits host to 253 and target to 768
 bytes), and **16 previous pages**. Rendered-line/link overflow displays
 `PAGE ERROR`/`TRUNCATED`; HTTP body/header/budget overflow is an error, not a partial success.
 Full history refuses navigation without silently discarding old entries.
+Only the existing explicit `--desktop-profile` selects a 2048-node DOM arena
+under its existing 2048-page self-quota; normal process quotas and 64 KiB stacks
+are unchanged. Invisible backgrounds do not consume paint records. Contiguous
+same-line/style text with exactly one source space shares a paint without
+rewriting DOM text; wrapping, multiple spaces and element boundaries remain distinct.
 Back and reload fetch real content again; there is no cache or offline history.
 Transport, TLS, malformed/truncated response, unsupported encoding/type and
 invalid URL failures visibly retain the previous page with `ERROR (PAGE
@@ -983,7 +992,12 @@ word-wrapped inline text and bounded inline decorated boxes, not full CSS
 inline formatting/margin collapsing. No percentages, flex/grid, floats,
 positioning, transforms, media queries, pseudo-selectors, font families or
 animations. Unsupported/invalid CSS declarations are ignored and counted in
-the visible `CSS IGNORED` compatibility diagnostic.
+the visible `CSS IGNORED` compatibility diagnostic. Balanced unsupported
+at-rules are skipped as whole units, not flattened into active rules.
+The bounded `:root` custom-property subset supports ordered values,
+`!important`, `var(--name, fallback)` and at most eight resolution levels.
+Scoped overrides, cycles, missing values without a supported fallback and
+unsupported value syntax are ignored and counted, not falsely substituted.
 
 JavaScript source is lexed and fully parsed into an AST before each script's
 first effect; syntax failures cannot execute a valid prefix. It supports
@@ -1000,6 +1014,10 @@ Array numeric indices are nonnegative integers below 256; sparse reads return
 undefined. Array length assignment, prototypes, classes, arrow functions,
 exceptions, async/promises/modules, coercive equality, general automatic
 semicolon insertion, declaration hoisting/TDZ or per-iteration closure bindings.
+UTF-8 string storage uses UTF-16 code-unit counts for JavaScript `length` and
+numeric indexing; indexed BMP characters preserve valid spans. Requests for
+lone surrogate code units explicitly fail as unsupported. Unicode string scans
+consume the existing operation budget; no new string prototype or grammar is added.
 
 The DOM surface is document.body/getElementById/querySelector/createElement,
 element textContent/id/className/tagName/style, appendChild, onclick and
@@ -1013,9 +1031,84 @@ listeners receive an event with `target`/`type` (legacy target-property access
 also remains accepted). No event bubbling, preventDefault, `this`, innerHTML,
 cookies/storage, fetch/XHR,
 network/system/filesystem APIs, canvas/WebGL/WebGPU, modern frameworks or
-Safari/Chromium compatibility. External stylesheet/script URLs are **not
-fetched** and explicitly counted as `EXTERNAL NOT LOADED`; inline source is
-the supported path. TLS/network privileges are never exposed to page scripts.
+Safari/Chromium compatibility. The host loads at most eight HTTP(S)
+`link rel=stylesheet` URLs in document order with inline styles, relative to the
+final redirected page URL. Each response requires 2xx and `text/css`; redirects,
+TLS verification and HTTPS-to-HTTP rejection reuse the existing client.
+Disabled/alternate sheets and unsupported media conditions are not applied;
+empty, `all` and `screen` link/style media are supported. External scripts, CSS imports,
+web fonts and unsupported external resources remain `EXTERNAL NOT LOADED`.
+TLS/network privileges are never exposed to page scripts.
+
+External CSS is scanned from the existing bounded response buffer, copying only
+admitted selectors/declarations into the existing shared arena. It is not a new
+unbounded stylesheet heap. Rule/string exhaustion, MIME/status/encoding failures
+and request limits retain admitted rules and display `CSS ERROR` plus
+`STYLES OK ... FAIL ...`; they never claim the whole sheet was loaded.
+Loading remains synchronous, including stylesheet requests.
+The host parses markup without eagerly compiling style blocks, then compiles
+all styles in document order. Invalid/exhausted inline CSS cannot truncate the
+DOM or prevent otherwise supported scripts from running; failures remain visible.
+
+### Shipping CSS/UTF-8 repair evidence
+
+The isolated repair starts from `eb1629f372afc65383cdbd481b9820f23eb1ba37`,
+not the separate later JS/Promise/async branch. Unchanged public
+`https://www.engineergame.com/` reference bytes are 70151-byte HTML
+(SHA256 `d2e48943052d62556fe6ff1d60240834326d9489fc4cc4c1a6272b9c88d6e23d`)
+and 174741-byte `/web/assets/site-BOSYSq0Q.css`
+(`e8ea8097b62a21db1d23d0f21ecb6d0b9590ca0dd07192d7afd4bdaf5876f90a`).
+They were fetched with curl redirects/default user agent and response headers,
+then served unchanged by the private native fixture; these are guest QEMU
+framebuffer captures, not a host browser rendition.
+
+The reference needs exactly 1597 parsed nodes. Default mode still visibly
+truncates at512; desktop-profile mode fits the DOM and uses886 paints without
+enlarging the2048 paint budget. Native before/after captures show real stylesheet
+colors/hidden menus, backgrounds and Spanish glyphs, but the128-rule limit,
+unsupported JS and64-link limit remain explicit. Flex/grid, responsive rules,
+images/gradients and web fonts still prevent full site equivalence; this is
+not an Adobe rendering claim.
+
+`tools/css-browser-native.py` covers native2/4 CPUs,1280x800 and actual
+2560x1600 `--scale 2`, stylesheet order/relative redirects, MIME/404 errors,
+Latin glyph pixels, normal exit and kill during a pending stylesheet followed
+by recovery and exact page reclamation. Physical keys wait for actual repaint
+acknowledgements; this is not an unthrottled keyboard-throughput claim.
+Private evidence belongs in `build/css-evidence`, never a live VM image.
+Both CPU counts admit the final ELF within the unchanged limits:
+
+| Mode | Ready owned pages | Maximum sampled owned pages | Per-process cap |
+| --- | ---: | ---: | ---: |
+| Default1280x800 | 438 | 488 | 512 |
+| Desktop profile1280x800 | 498 | 555 | 2048 |
+| Desktop profile2560x1600, native scale2 | 575 | 631 | 2048 |
+
+These are snapshot maxima, not a measured transient global peak. Native public
+HTTPS also returned200 with the existing trust roots, without rewriting the
+request or bypassing origin policy. The final ELF has888069 text/rodata bytes,
+3016 data bytes and534976 BSS bytes. Page-rounded LOAD ownership is
+116 executable +102 read-only +132 read/write pages, versus112+96+132
+in the release baseline; BSS does not grow.
+Disassembled prologue allocations including callee-saved pushes but excluding
+the caller's return address are424 bytes for `layout_node`,312 for `css_value`,
+552 for `compute_node` and200 for `eval_inner`. Native32-depth JS failures and
+subsequent cleanup/recovery remain tested on2/4 CPUs; no stack limit is raised.
+
+To run the matching profile proof, provide the frozen reference files and
+private ISO there, then use:
+
+```sh
+python3 tools/css-browser-native.py --iso build/css-evidence/proof.iso \
+  --binary target/x86_64-unknown-none/release/minikwm \
+  --snapshot build/css-evidence --evidence build/css-evidence \
+  --cpus 2 --profile --scale 2 --phase after
+```
+
+Deploying requires rebuilding/installing this release-based ELF; scale2
+additionally needs the existing disk `mono-large.bin`/`inter-gray-32.bin` resources
+and explicit desktop profile. No running VM, production disk, website or
+later JS branch is updated by these proofs.
 
 `setTimeout(function, nonnegative_integer_ms)`/`clearTimeout` and
 `requestAnimationFrame`/`cancelAnimationFrame` are actual bounded callback

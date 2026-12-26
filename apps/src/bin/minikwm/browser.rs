@@ -31,10 +31,9 @@ impl core::fmt::Display for Error {
         }
     }
 }
-struct Arenas {
+struct Arenas<const DOM: usize> {
     headers: [u8; os::http::HEADER_LIMIT],
     body: [u8; os::http::BODY_LIMIT],
-    nodes: [engine::Node; engine::NODES],
     rules: [engine::Rule; engine::RULES],
     paints: [engine::Paint; engine::PAINTS],
     strings: [u8; engine::STRINGS],
@@ -47,8 +46,9 @@ struct Arenas {
     events: [(u16, engine::Span); engine::js::EVENTS],
     actions: [engine::media::MediaAction; engine::media::ACTIONS],
     history: [u8; HISTORY * URL],
+    nodes: [engine::Node; DOM],
 }
-impl Arenas {
+impl<const DOM: usize> Arenas<DOM> {
     #[inline(never)]
     fn new() -> Result<&'static mut Self, os::http::Error> {
         let bytes = core::mem::size_of::<Self>();
@@ -149,10 +149,25 @@ pub struct Browser {
     code: u16,
     page_error: Option<engine::Error>,
     peak_owned: u64,
+    stylesheet_loaded: usize,
+    stylesheet_failures: usize,
+    stylesheet_error: Option<engine::Error>,
+    stylesheet_http_error: Option<os::http::Error>,
+    stylesheet_mime_error: bool,
+    stylesheet_request_limit: bool,
+    frame_limit: u64,
 }
 impl Browser {
-    pub fn new() -> Result<Self, os::http::Error> {
-        let arenas = Arenas::new()?;
+    pub fn new(profile: bool) -> Result<Self, os::http::Error> {
+        if profile {
+            Self::from_arenas(Arenas::<2048>::new()?)
+        } else {
+            Self::from_arenas(Arenas::<{ engine::NODES }>::new()?)
+        }
+    }
+    fn from_arenas<const DOM: usize>(
+        arenas: &'static mut Arenas<DOM>,
+    ) -> Result<Self, os::http::Error> {
         let mut b = Self {
             client: os::http::Client::with_buffers(&mut arenas.headers, &mut arenas.body)?,
             engine: Engine::new(
@@ -193,6 +208,13 @@ impl Browser {
             code: 0,
             page_error: None,
             peak_owned: 0,
+            stylesheet_loaded: 0,
+            stylesheet_failures: 0,
+            stylesheet_error: None,
+            stylesheet_http_error: None,
+            stylesheet_mime_error: false,
+            stylesheet_request_limit: false,
+            frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
         };
         b.status
             .write_str("TYPE HTTP[S] URL THEN ENTER; CTRL-L: NEW URL")?;
@@ -210,10 +232,11 @@ impl Browser {
                 Ok(Some(info)) if info.pid == pid as u64 => {
                     self.peak_owned = self.peak_owned.max(info.owned_frames);
                     os::println!(
-                        "browser: memory owned={} peak={} headroom={} default_cap=512 pid={} source=193",
+                        "browser: memory owned={} peak={} headroom={} default_cap=512 actual_cap={} pid={} source=193",
                         info.owned_frames,
                         self.peak_owned,
-                        512u64.saturating_sub(self.peak_owned),
+                        self.frame_limit.saturating_sub(self.peak_owned),
+                        self.frame_limit,
                         info.pid
                     );
                     return;
@@ -268,10 +291,23 @@ impl Browser {
         }
         write!(
             self.status,
-            "CSS IGNORED {}; EXTERNAL NOT LOADED {}; ASCII/MONO SUBSET",
-            self.engine.css_ignored, self.engine.external_omitted
+            "CSS IGNORED {}; STYLES OK {} FAIL {}; EXTERNAL NOT LOADED {}; MONO/LATIN SUBSET",
+            self.engine.css_ignored,
+            self.stylesheet_loaded,
+            self.stylesheet_failures,
+            self.engine.external_omitted
         )
         .expect("bounded status");
+        if let Some(error) = self.stylesheet_error {
+            write!(self.status, "; CSS ERROR: {}", error).expect("bounded status");
+        } else if self.stylesheet_request_limit {
+            write!(self.status, "; CSS ERROR: stylesheet request limit 8").expect("bounded status");
+        } else if self.stylesheet_mime_error {
+            write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")
+                .expect("bounded status");
+        } else if let Some(error) = self.stylesheet_http_error {
+            write!(self.status, "; CSS ERROR: {}", error).expect("bounded status");
+        }
     }
     fn rebuild_links(&mut self, base: &os::http::Url) {
         self.links = 0;
@@ -298,9 +334,8 @@ impl Browser {
                 continue;
             }
             if self.links == LINKS {
-                self.status.clear();
                 self.status
-                    .write_str("PAGE LIMIT: 64 INTERACTIVE ELEMENTS; TRUNCATED")
+                    .write_str("; LINK LIMIT: 64 INTERACTIVE ELEMENTS")
                     .expect("bounded");
                 break;
             }
@@ -341,16 +376,32 @@ impl Browser {
         self.selected = 0;
         self.scroll = 0;
         self.code = response.status;
-        let parsed = self.engine.parse(response.body(), plain, os::html::entity);
+        let parsed = self
+            .engine
+            .parse_markup(response.body(), plain, os::html::entity);
         self.current.clear();
         write!(self.current, "{}", response.url)?;
         self.address.clear();
         self.address.write_str(self.current.text())?;
         self.editing = false;
+        self.load_stylesheets();
         if let Err(e) = parsed {
             self.relayout();
             self.status.clear();
-            write!(self.status, "PAGE ERROR: {}; TRUNCATED", e)?;
+            write!(
+                self.status,
+                "PAGE ERROR: {}; TRUNCATED; STYLES OK {} FAIL {}",
+                e, self.stylesheet_loaded, self.stylesheet_failures
+            )?;
+            if let Some(error) = self.stylesheet_error {
+                write!(self.status, "; CSS ERROR: {}", error)?;
+            } else if self.stylesheet_request_limit {
+                write!(self.status, "; CSS ERROR: stylesheet request limit 8")?;
+            } else if self.stylesheet_mime_error {
+                write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")?;
+            } else if let Some(error) = self.stylesheet_http_error {
+                write!(self.status, "; CSS ERROR: {}", error)?;
+            }
             os::eprintln!("browser: {}", e);
             return Ok(());
         }
@@ -371,6 +422,102 @@ impl Browser {
         self.rebuild_links(&base);
         self.memory_snapshot();
         Ok(())
+    }
+    fn load_stylesheets(&mut self) {
+        self.engine.rule_count = 0;
+        self.engine.css_ignored = 0;
+        self.stylesheet_loaded = 0;
+        self.stylesheet_failures = 0;
+        self.stylesheet_error = None;
+        self.stylesheet_http_error = None;
+        self.stylesheet_mime_error = false;
+        self.stylesheet_request_limit = false;
+        let mut requests = 0;
+        for index in 1..self.engine.count {
+            let node = self.engine.nodes[index];
+            if self.engine.text(node.tag) == "style" {
+                if !node.stylesheet {
+                    self.engine.css_ignored += 1;
+                    continue;
+                }
+                if let Err(error) = self.engine.stylesheet(node.text) {
+                    self.stylesheet_error.get_or_insert(error);
+                    self.stylesheet_failures += 1;
+                    os::eprintln!("browser: inline CSS {}", error);
+                }
+                continue;
+            }
+            if self.engine.text(node.tag) != "link" || !node.stylesheet {
+                continue;
+            }
+            requests += 1;
+            let fetched = (|| -> Result<(), os::http::Error> {
+                if requests > 8 {
+                    self.stylesheet_request_limit = true;
+                    return Err(os::http::Error::Limit);
+                }
+                if node.href.len == 0 {
+                    return Err(os::http::Error::Limit);
+                }
+                let base = os::http::Url::parse(self.current.text())?;
+                let target = base.resolve(self.engine.text(node.href))?;
+                let mut address = Buffer::<URL>::default();
+                write!(address, "{}", target)?;
+                if self.current.text().starts_with("https:")
+                    && !address.text().starts_with("https:")
+                {
+                    return Err(os::http::Error::Downgrade);
+                }
+                let response = self.client.get(address.text())?;
+                if !(200..300).contains(&response.status) {
+                    return Err(os::http::Error::Status(response.status));
+                }
+                let css = response.headers().split(|&b| b == b'\n').any(|header| {
+                    header
+                        .split(|&b| b == b':')
+                        .next()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(b"content-type"))
+                        && header.iter().position(|&b| b == b':').is_some_and(|colon| {
+                            header[colon + 1..]
+                                .split(|&b| b == b';')
+                                .next()
+                                .is_some_and(|mime| {
+                                    mime.trim_ascii().eq_ignore_ascii_case(b"text/css")
+                                })
+                        })
+                });
+                if !css {
+                    self.stylesheet_mime_error = true;
+                    return Err(os::http::Error::Encoding);
+                }
+                match self.engine.external_stylesheet(response.body()) {
+                    Ok(()) => {
+                        self.stylesheet_loaded += 1;
+                        self.engine.external_omitted =
+                            self.engine.external_omitted.saturating_sub(1);
+                    }
+                    Err(error) => {
+                        self.stylesheet_error.get_or_insert(error);
+                        self.stylesheet_failures += 1;
+                        os::eprintln!("browser: CSS node {}: {}", index, error);
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = fetched {
+                self.stylesheet_http_error.get_or_insert(error);
+                self.stylesheet_failures += 1;
+                os::eprintln!("browser: CSS node {}: {}", index, error);
+            }
+        }
+        os::println!(
+            "browser: styles loaded={} failed={} rules={} nodes={}/{}",
+            self.stylesheet_loaded,
+            self.stylesheet_failures,
+            self.engine.rule_count,
+            self.engine.count,
+            self.engine.nodes.len()
+        );
     }
     fn navigate(&mut self, target: &str) -> Result<(), Error> {
         if self.depth == HISTORY && !self.current.bytes().is_empty() {

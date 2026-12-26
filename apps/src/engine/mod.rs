@@ -28,6 +28,9 @@ pub enum Error {
     Paint,
     Depth,
     Html,
+    Encoding,
+    Stylesheet,
+    StylesheetDepth,
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -39,6 +42,9 @@ impl core::fmt::Display for Error {
             Self::Paint => f.write_str("paint budget exceeded"),
             Self::Depth => f.write_str("DOM nesting budget exceeded"),
             Self::Html => f.write_str("malformed HTML"),
+            Self::Encoding => f.write_str("invalid UTF-8"),
+            Self::Stylesheet => f.write_str("malformed stylesheet"),
+            Self::StylesheetDepth => f.write_str("CSS nesting budget exceeded"),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -70,6 +76,7 @@ pub struct Node {
     pub callback: u16,
     pub controls: bool,
     pub muted: bool,
+    pub stylesheet: bool,
     pub parent: u16,
     pub first: u16,
     pub next: u16,
@@ -88,6 +95,7 @@ impl Node {
         callback: NONE,
         controls: false,
         muted: false,
+        stylesheet: false,
         parent: NONE,
         first: NONE,
         next: NONE,
@@ -197,9 +205,10 @@ impl<'a> Engine<'a> {
     }
     pub fn text(&self, s: Span) -> &str {
         core::str::from_utf8(&self.strings[s.start as usize..(s.start + s.len) as usize])
-            .expect("engine stores ASCII")
+            .expect("engine stores UTF-8")
     }
     pub fn store(&mut self, bytes: &[u8]) -> Result<Span, Error> {
+        let text = core::str::from_utf8(bytes).map_err(|_| Error::Encoding)?;
         if self.used + bytes.len() > self.strings.len() {
             return Err(Error::Strings);
         }
@@ -207,17 +216,18 @@ impl<'a> Engine<'a> {
             start: self.used as u32,
             len: bytes.len() as u32,
         };
-        for (dst, &byte) in self.strings[self.used..self.used + bytes.len()]
-            .iter_mut()
-            .zip(bytes)
-        {
-            *dst = if byte.is_ascii_whitespace() || (32..=126).contains(&byte) {
-                byte
+        for character in text.chars() {
+            if character.is_control() && !character.is_ascii_whitespace() {
+                self.strings[self.used] = b'?';
+                self.used += 1;
             } else {
-                b'?'
-            };
+                self.used += character.encode_utf8(&mut self.strings[self.used..]).len();
+            }
         }
-        self.used += bytes.len();
+        let s = Span {
+            len: (self.used - s.start as usize) as u32,
+            ..s
+        };
         Ok(s)
     }
     pub fn element(&mut self, tag: Span) -> Result<u16, Error> {
