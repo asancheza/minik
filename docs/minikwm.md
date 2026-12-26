@@ -140,8 +140,14 @@ coverage of the application; the kernel owner separately proved the rename trans
 Final native2/4 runs also pass the complete launcher at1280 and true2560/scale2,
 and the actual HiDPI Trash/Files/Settings flow including206 Inter32 glyph samples.
 `--trash-unavailable v5|readonly` verifies explicit errors and byte-identical disks.
+`tools/desktop-coldboot.py --scale 2` verifies the stopped startup pair across
+two real cold boots with explicit32MiB VGA, actual2560 scanout/logical1280
+and shell recovery; its default remains1280/scale1. Source disks are never modified.
 The859704-byte stripped ELF's separate default512 HTTP fixture owns428/429/429
-pages (83-page sampled headroom) and returns the exact baseline. Legacy native
+pages (83-page sampled headroom) and returns the exact baseline. The combined
+test-CA TLS ELF is863800 bytes and owns429/430/430 pages (82-page headroom)
+on2/4 CPUs, also returning the exact baseline; production trust is unchanged.
+These are measured fixture workloads, not maximum-document guarantees. Legacy native
 Video still presents199/200 frames in8000ms on2/4 (24.875fps), with measured
 maximum lateness54ms on each, exact frame/cursor/drag/seek pixels and cleanup. Those
 video figures are not a widgets-enabled or high-resolution frame-rate claim.
