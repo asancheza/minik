@@ -127,7 +127,7 @@ impl Engine<'_> {
                 let result = self.layout_node(child, &mut inside, metrics, interactive, depth + 1);
                 self.nodes[child as usize].style = old;
                 result?;
-                if old.position != 1 {
+                if old.position != 1 && old.transform.len == 0 {
                     self.nodes[child as usize].bounds.x = ix;
                     self.nodes[child as usize].bounds.y = top;
                     self.nodes[child as usize].bounds.w = iw;
@@ -820,7 +820,7 @@ impl Engine<'_> {
                 let result = self.layout_node(child, &mut inside, metrics, interactive, depth + 1);
                 self.nodes[child as usize].style = item.style;
                 result?;
-                if item.style.position != 1 {
+                if item.style.position != 1 && item.style.transform.len == 0 {
                     self.nodes[child as usize].bounds = BoxRect {
                         x: ix,
                         y: iy,

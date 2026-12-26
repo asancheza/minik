@@ -1,5 +1,247 @@
 extern crate std;
 #[test]
+fn translation_mutation_inline_exclusions_and_implicit_stacking() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='box' style='width:20px;height:20px;transform:translateX(10px)!important;transform:translateX(90px);background:red'></div><span id='inline' style='transform:translateX(30px)'>x</span><div id='contents' style='display:contents;transform:translateY(30px)'><div id='child' style='height:20px'></div></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let id = e.find_id("box").unwrap();
+        assert_eq!(e.nodes[id as usize].bounds.x, 10);
+        assert_eq!(e.nodes[e.find_id("inline").unwrap() as usize].bounds.x, 0);
+        let child_y = e.nodes[e.find_id("child").unwrap() as usize].bounds.y;
+        e.set_style(id, "transform", "none!important").unwrap();
+        e.set_style(
+            e.find_id("contents").unwrap(),
+            "transform",
+            "translateY(70px)",
+        )
+        .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[id as usize].bounds.x, 0);
+        assert_eq!(
+            e.nodes[e.find_id("child").unwrap() as usize].bounds.y,
+            child_y
+        );
+        e.parse(b"<div style='width:20px;height:20px;transform:translateZ(0);z-index:999'><a href='child' style='position:absolute;top:0;left:0;width:20px;height:20px;z-index:100;background:red'></a></div><a id='next' href='next' style='position:absolute;top:0;left:0;width:20px;height:20px;z-index:1;background:blue'></a>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.hit(5, 5),
+            e.find_id("next"),
+            "static transformed z-index does not let descendants escape their implicit context"
+        );
+        e.parse(b"<div style='width:30px;height:20px;overflow:hidden;transform:translate(10px,10px)'><a id='clipped' href='clipped' style='position:fixed;top:15px;left:20px;width:20px;height:20px;background:red'></a></div><a id='viewport' href='viewport' style='position:fixed;top:50px;left:0;width:10px;height:10px;background:blue'></a>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.hit_scrolled(35, 17, 10), e.find_id("clipped"));
+        assert_eq!(e.hit(45, 27), None);
+        assert_eq!(e.hit(35, 32), None);
+        assert_eq!(e.hit_scrolled(5, 55, 100), e.find_id("viewport"));
+        assert_eq!(e.height, 30);
+        e.parse(b"<div style='width:20px;height:20px;transform:translate(10px,10px)'><div id='hidden' style='display:none'></div><div id='contents' style='display:contents'><div id='child' style='width:10px;height:10px;background:red'></div></div></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("hidden").unwrap() as usize].bounds,
+            BoxRect::default()
+        );
+        assert_eq!(
+            e.nodes[e.find_id("contents").unwrap() as usize].bounds,
+            BoxRect::default()
+        );
+        assert_eq!(e.nodes[e.find_id("child").unwrap() as usize].bounds.x, 10);
+        assert_eq!(e.nodes[e.find_id("child").unwrap() as usize].bounds.y, 10);
+    });
+}
+
+#[test]
+fn translation_updates_real_boxes_and_transformed_fixed_containing_blocks() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/translated-layout.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.set_viewport(400, 200);
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for (name, rect) in [
+            (
+                "outer",
+                BoxRect {
+                    x: 20,
+                    y: 30,
+                    w: 200,
+                    h: 100,
+                },
+            ),
+            (
+                "anchor",
+                BoxRect {
+                    x: 30,
+                    y: 35,
+                    w: 100,
+                    h: 40,
+                },
+            ),
+            (
+                "fixed",
+                BoxRect {
+                    x: 110,
+                    y: 40,
+                    w: 20,
+                    h: 10,
+                },
+            ),
+            (
+                "absolute",
+                BoxRect {
+                    x: 70,
+                    y: 35,
+                    w: 20,
+                    h: 10,
+                },
+            ),
+            (
+                "following",
+                BoxRect {
+                    x: 0,
+                    y: 100,
+                    w: 200,
+                    h: 10,
+                },
+            ),
+            (
+                "image",
+                BoxRect {
+                    x: 3,
+                    y: 120,
+                    w: 30,
+                    h: 20,
+                },
+            ),
+            (
+                "identity",
+                BoxRect {
+                    x: 0,
+                    y: 130,
+                    w: 100,
+                    h: 30,
+                },
+            ),
+            (
+                "identity-fixed",
+                BoxRect {
+                    x: 5,
+                    y: 135,
+                    w: 10,
+                    h: 10,
+                },
+            ),
+            (
+                "viewport",
+                BoxRect {
+                    x: 0,
+                    y: 170,
+                    w: 10,
+                    h: 10,
+                },
+            ),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                rect,
+                "{name}"
+            );
+        }
+        assert_eq!(e.hit_scrolled(115, 25, 20), e.find_id("fixed"));
+        assert_eq!(e.hit_scrolled(6, 120, 20), e.find_id("identity-fixed"));
+        assert_eq!(e.hit_scrolled(5, 175, 100), e.find_id("viewport"));
+        assert_eq!(e.height, 160);
+        let fixed = e.find_id("fixed").unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| p.owner == fixed)
+            .all(|p| !p.fixed));
+        let viewport = e.find_id("viewport").unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| p.owner == viewport)
+            .all(|p| p.fixed));
+    });
+}
+
+#[test]
+fn translation_preserves_original_overflow_and_rejects_unsupported_functions() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='height:20px;overflow:auto'><div style='height:30px;transform:translateY(-20px);background:red'></div></div>",false,entity).unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::OverflowSizing),
+            "a transform cannot shrink the original scrollable overflow"
+        );
+        e.parse(b"<div id='box' style='width:100px;height:20px;transform:matrix(1,0,0,1,10,15);background:red'></div><div id='bad' style='width:100px;height:20px;transform:scale(2);background:blue'></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("box").unwrap() as usize].bounds,
+            BoxRect {
+                x: 10,
+                y: 15,
+                w: 100,
+                h: 20
+            }
+        );
+        assert_eq!(e.nodes[e.find_id("bad").unwrap() as usize].bounds.y, 20);
+        assert!(e.css_ignored > 0);
+        e.parse(b"<div style='width:100px;height:20px;background:red;transform:translateY(40px)'></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.height, 60);
+    });
+}
+
+#[test]
+fn translation_errors_leave_original_paint_and_geometry_consistent() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='box' style='position:relative;left:10px;width:20px;height:20px;background:red;transform:translate(999999px,0)'></div>",false,entity).unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::TransformSizing)
+        );
+        let id = e.find_id("box").unwrap();
+        assert_eq!(e.nodes[id as usize].bounds.x, 10);
+        assert!(e.paints[..e.paint_count].iter().all(|p| p.rect.x == 10));
+        e.parse(b"<div style='width:20px;height:20px;transform:translateX(2147483647px);background:red'></div>",false,entity).unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::TransformSizing)
+        );
+        e.parse(b"<div id='box' style='width:100px;height:20px;transform:translate(10px,0);background:red'><a href='a'>x</a></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let bounds = e.nodes[..e.count]
+            .iter()
+            .map(|n| n.bounds)
+            .collect::<std::vec::Vec<_>>();
+        let paints = e.paints[..e.paint_count]
+            .iter()
+            .map(|p| p.rect)
+            .collect::<std::vec::Vec<_>>();
+        e.layout_operations = 19_994;
+        let id = e.find_id("box").unwrap();
+        assert_eq!(e.translate_box(id, 0), Err(Error::LayoutOperations));
+        assert_eq!(
+            bounds,
+            e.nodes[..e.count]
+                .iter()
+                .map(|n| n.bounds)
+                .collect::<std::vec::Vec<_>>()
+        );
+        assert_eq!(
+            paints,
+            e.paints[..e.paint_count]
+                .iter()
+                .map(|p| p.rect)
+                .collect::<std::vec::Vec<_>>()
+        );
+    });
+}
+
+#[test]
 fn overflow_shorthands_preserve_important_axes_and_relayout_after_mutation() {
     with_engine(|e, _| {
         e.parse(b"<div id='frame' style='width:40px;height:20px;overflow:clip!important;overflow-x:hidden;overflow:invalid visible'><a id='child' href='child' style='display:block;height:30px;background:red'></a></div>",false,entity).unwrap();
@@ -1055,6 +1297,7 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
         include_bytes!("../../../tools/fixtures/intrinsic-grid.html").as_slice(),
         include_bytes!("../../../tools/fixtures/intrinsic-row.html").as_slice(),
         include_bytes!("../../../tools/fixtures/overflow-layout.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/translated-layout.html").as_slice(),
     ] {
         let mut expected = None;
         for enabled in [false, true] {

@@ -1,0 +1,15 @@
+{
+  "source": "Browser canvas, translated-layout.html, unmodified fixture",
+  "boxes": {
+    "outer": [20, 30, 200, 100],
+    "anchor": [30, 35, 100, 40],
+    "fixed": [110, 40, 20, 10],
+    "absolute": [70, 35, 20, 10],
+    "following": [0, 100, 200, 10],
+    "image": [3, 120, 30, 20],
+    "identity": [0, 130, 100, 30],
+    "identity-fixed": [5, 135, 10, 10],
+    "viewport": [0, 170, 10, 10]
+  },
+  "native_difference": "All nine boxes match exactly. Native fixes its viewport at 400x200 and checks scrolling links separately, including true viewport-fixed and transformed-containing-block targets."
+}

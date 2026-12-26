@@ -157,6 +157,7 @@ impl Engine<'_> {
         }
         for node in self.nodes.iter_mut().take(self.count) {
             node.bounds_ready = 0;
+            node.visual_offset = [0; 2];
         }
         self.viewport_width = width.clamp(16, 16384);
         self.compute();
@@ -202,6 +203,7 @@ impl Engine<'_> {
                     w: self.viewport_width,
                     h: self.viewport_height,
                 },
+                None,
                 metrics,
                 0,
             ),
@@ -216,6 +218,7 @@ impl Engine<'_> {
             }
         });
         let nodes = &*self.nodes;
+        let strings = &*self.strings;
         let deep = self.deep_stacking;
         self.paints[..self.paint_count].sort_unstable_by(|a, b| {
             nodes[a.owner as usize]
@@ -223,7 +226,7 @@ impl Engine<'_> {
                 .cmp(&nodes[b.owner as usize].paint_stacking)
                 .then_with(|| {
                     if deep {
-                        super::position::compare_deep_paints(nodes, a, b)
+                        super::position::compare_deep_paints(nodes, strings, a, b)
                     } else {
                         a.order.cmp(&b.order)
                     }
@@ -232,18 +235,7 @@ impl Engine<'_> {
         self.height = self.paints[..self.paint_count]
             .iter()
             .filter(|p| !p.fixed)
-            .filter_map(|p| {
-                let clip = self.paint_clip(p, 0);
-                let right = clip.map_or(p.rect.x + p.rect.w, |r| {
-                    (p.rect.x + p.rect.w).min(r.x + r.w)
-                });
-                let bottom = clip.map_or(p.rect.y + p.rect.h, |r| {
-                    (p.rect.y + p.rect.h).min(r.y + r.h)
-                });
-                let left = clip.map_or(p.rect.x, |r| p.rect.x.max(r.x));
-                let top = clip.map_or(p.rect.y, |r| p.rect.y.max(r.y));
-                (right > left && bottom > top).then_some(bottom)
-            })
+            .filter_map(|p| self.paint_bottom(p))
             .max()
             .unwrap_or(0)
             .max(self.height)

@@ -10,6 +10,7 @@ mod layout;
 pub mod media;
 mod parser;
 mod position;
+mod transform;
 pub use layout::Metrics;
 pub use parser::attributes;
 #[cfg(test)]
@@ -49,6 +50,7 @@ pub enum Error {
     LayoutStack,
     IntrinsicCache,
     OverflowSizing,
+    TransformSizing,
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -74,6 +76,7 @@ impl core::fmt::Display for Error {
             Self::LayoutStack => f.write_str("layout stack budget exceeded"),
             Self::IntrinsicCache => f.write_str("intrinsic measurement cache budget exceeded"),
             Self::OverflowSizing => f.write_str("unsupported nested scrolling overflow"),
+            Self::TransformSizing => f.write_str("unsupported translation or transform extent"),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -111,6 +114,7 @@ pub struct Style {
     pub clip: [u16; 4], // zero top disables; px + 4097, u16::MAX means auto
     pub visibility: u8,
     pub overflow: [u8; 2], // x/y: visible, hidden, clip, auto, scroll
+    pub transform: Span,
 }
 
 /// Row-major auto-placement in explicit px/fr/min-content columns.
@@ -218,6 +222,7 @@ pub struct Node {
     pub image: ImageAttrs,
     pub tree_order: u16,
     pub bounds_ready: u8, // known width/height; absolute ancestry; viewport-fixed box
+    pub visual_offset: [i32; 2],
     aligned_line: u32,
     paint_stacking: [u32; 4],
 }
@@ -277,6 +282,7 @@ impl Node {
             clip: [0; 4],
             visibility: 0,
             overflow: [0; 2],
+            transform: Span { start: 0, len: 0 },
         },
         bounds: BoxRect {
             x: 0,
@@ -288,6 +294,7 @@ impl Node {
         image: ImageAttrs::EMPTY,
         tree_order: 0,
         bounds_ready: 0,
+        visual_offset: [0; 2],
         aligned_line: 0,
         paint_stacking: [0; 4],
     };

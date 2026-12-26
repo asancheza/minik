@@ -1,7 +1,7 @@
 use super::layout::Flow;
 use super::*;
 
-fn stacking_key(nodes: &[Node], id: u16) -> Option<u32> {
+fn stacking_key(nodes: &[Node], strings: &[u8], id: u16) -> Option<u32> {
     let n = nodes[id as usize];
     if n.style.display == 5 {
         return None;
@@ -18,11 +18,19 @@ fn stacking_key(nodes: &[Node], id: u16) -> Option<u32> {
         .style
         .z_index
         .filter(|_| n.style.position != 0 || item)
-        .or((n.style.position == 3).then_some(0))?;
+        .or((n.style.position == 3
+            || (n.style.transform.len != 0
+                && super::transform::transformable(nodes, strings, id)))
+        .then_some(0))?;
     Some(((u32::from(z) + 1) << 16) | u32::from(n.tree_order))
 }
 
-fn stacking_chain(nodes: &[Node], owner: u16, chain: &mut [u16; 32]) -> (usize, u32) {
+fn stacking_chain(
+    nodes: &[Node],
+    strings: &[u8],
+    owner: u16,
+    chain: &mut [u16; 32],
+) -> (usize, u32) {
     let mut id = owner;
     let mut count = 0;
     let mut auto = 0;
@@ -31,7 +39,7 @@ fn stacking_chain(nodes: &[Node], owner: u16, chain: &mut [u16; 32]) -> (usize, 
             break;
         }
         let n = nodes[id as usize];
-        if stacking_key(nodes, id).is_some() {
+        if stacking_key(nodes, strings, id).is_some() {
             chain[count] = id;
             count += 1;
         } else if count == 0 && auto == 0 && n.style.position != 0 && n.style.display != 5 {
@@ -42,22 +50,27 @@ fn stacking_chain(nodes: &[Node], owner: u16, chain: &mut [u16; 32]) -> (usize, 
     (count, auto)
 }
 
-pub(super) fn compare_deep_paints(nodes: &[Node], a: &Paint, b: &Paint) -> core::cmp::Ordering {
+pub(super) fn compare_deep_paints(
+    nodes: &[Node],
+    strings: &[u8],
+    a: &Paint,
+    b: &Paint,
+) -> core::cmp::Ordering {
     let mut ac = [NONE; 32];
     let mut bc = [NONE; 32];
-    let (mut an, aa) = stacking_chain(nodes, a.owner, &mut ac);
-    let (mut bn, ba) = stacking_chain(nodes, b.owner, &mut bc);
+    let (mut an, aa) = stacking_chain(nodes, strings, a.owner, &mut ac);
+    let (mut bn, ba) = stacking_chain(nodes, strings, b.owner, &mut bc);
     while an > 0 && bn > 0 && ac[an - 1] == bc[bn - 1] {
         an -= 1;
         bn -= 1;
     }
     let ak = if an > 0 {
-        stacking_key(nodes, ac[an - 1]).unwrap()
+        stacking_key(nodes, strings, ac[an - 1]).unwrap()
     } else {
         aa
     };
     let bk = if bn > 0 {
-        stacking_key(nodes, bc[bn - 1]).unwrap()
+        stacking_key(nodes, strings, bc[bn - 1]).unwrap()
     } else {
         ba
     };
@@ -90,8 +103,14 @@ impl Engine<'_> {
         let item_context = style.z_index.is_some()
             && parent != NONE
             && matches!(self.nodes[parent as usize].style.display, 3 | 4);
-        if (style.position != 0 || item_context) && style.display != 5 {
-            if let Some(z) = style.z_index.or((style.position == 3).then_some(0)) {
+        let transformed = style.transform.len != 0
+            && super::transform::transformable(self.nodes, self.strings, node);
+        if (style.position != 0 || item_context || transformed) && style.display != 5 {
+            if let Some(z) = style
+                .z_index
+                .filter(|_| style.position != 0 || item_context)
+                .or((style.position == 3 || transformed).then_some(0))
+            {
                 if self.stacking_depth >= 4 {
                     self.deep_stacking = true;
                     self.paint_stacking = self.context_stacking;
@@ -243,6 +262,7 @@ impl Engine<'_> {
         self.enter_stacking(id, old)?;
         self.nodes[id as usize].style = resolved;
         let owner = self.paint_owner;
+        let first_paint = self.paint_count;
         self.paint_owner = id;
         let mut shifted = *flow;
         shifted.x += dx;
@@ -278,6 +298,7 @@ impl Engine<'_> {
         shifted.used_right -= dx;
         shifted.y -= dy;
         *flow = shifted;
+        self.translate_box(id, first_paint)?;
         Ok(())
     }
 
@@ -285,6 +306,7 @@ impl Engine<'_> {
         &mut self,
         id: u16,
         containing: BoxRect,
+        fixed_containing: Option<BoxRect>,
         metrics: Metrics,
         depth: usize,
     ) -> Result<(), Error> {
@@ -313,9 +335,9 @@ impl Engine<'_> {
             self.context_stacking,
             self.stacking_depth,
         );
-        let result = self
-            .enter_stacking(id, s)
-            .and_then(|_| self.positioned_contents(id, containing, metrics, depth));
+        let result = self.enter_stacking(id, s).and_then(|_| {
+            self.positioned_contents(id, containing, fixed_containing, metrics, depth)
+        });
         self.fixed_paint = state.0;
         self.paint_stacking = state.1;
         self.context_stacking = state.2;
@@ -331,6 +353,7 @@ impl Engine<'_> {
         &mut self,
         id: u16,
         containing: BoxRect,
+        fixed_containing: Option<BoxRect>,
         metrics: Metrics,
         depth: usize,
     ) -> Result<(), Error> {
@@ -340,12 +363,16 @@ impl Engine<'_> {
             s.position = 0;
         }
         let containing = if s.position == 3 {
-            self.fixed_paint = true;
-            BoxRect {
-                x: 0,
-                y: 0,
-                w: self.viewport_width,
-                h: self.viewport_height,
+            if let Some(rect) = fixed_containing {
+                rect
+            } else {
+                self.fixed_paint = true;
+                BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: self.viewport_width,
+                    h: self.viewport_height,
+                }
             }
         } else {
             containing
@@ -364,6 +391,11 @@ impl Engine<'_> {
             }
             let mut used = s;
             used.position = 0;
+            used.z_index = None;
+            used.transform = Span::default();
+            if used.display == 1 {
+                used.display = 2;
+            }
             used.width = s
                 .width
                 .or(self.resolve_size(s.width_value, id, containing.w)?)
@@ -541,11 +573,18 @@ impl Engine<'_> {
                 align: used.text_align,
                 paint_start: self.paint_count,
             };
+            let first_paint = self.paint_count;
             let result = self.layout_node(id, &mut flow, metrics, NONE, depth);
             self.nodes[id as usize].style = s;
             result?;
+            self.translate_box(id, first_paint)?;
+            if s.position == 3 && fixed_containing.is_none() {
+                self.nodes[id as usize].bounds_ready |= 16;
+            }
         }
-        let containing = if s.position != 0 {
+        let transformed =
+            s.transform.len != 0 && super::transform::transformable(self.nodes, self.strings, id);
+        let own_containing = if s.position != 0 || transformed {
             let rect = self.nodes[id as usize].bounds;
             let border = s.border.min(64);
             BoxRect {
@@ -557,9 +596,20 @@ impl Engine<'_> {
         } else {
             containing
         };
+        let fixed_containing = if transformed {
+            Some(own_containing)
+        } else {
+            fixed_containing
+        };
         let mut child = node.first;
         while child != NONE {
-            self.layout_positioned_tree(child, containing, metrics, depth + 1)?;
+            self.layout_positioned_tree(
+                child,
+                own_containing,
+                fixed_containing,
+                metrics,
+                depth + 1,
+            )?;
             child = self.nodes[child as usize].next;
         }
         Ok(())
@@ -567,10 +617,38 @@ impl Engine<'_> {
 
     /// Viewport clipping without changing the original glyph/image paint origin.
     pub fn paint_clip(&self, paint: &Paint, scroll: i32) -> Option<BoxRect> {
-        self.paint_clip_inner(paint, scroll, true)
+        self.paint_clip_inner(paint, scroll, true, false)
     }
 
-    fn paint_clip_inner(&self, paint: &Paint, scroll: i32, auto: bool) -> Option<BoxRect> {
+    pub(super) fn paint_bottom(&self, paint: &Paint) -> Option<i32> {
+        let bottom = |original| {
+            let offset = if original {
+                self.nodes[paint.owner as usize].visual_offset
+            } else {
+                [0; 2]
+            };
+            let rect = BoxRect {
+                x: paint.rect.x - offset[0],
+                y: paint.rect.y - offset[1],
+                ..paint.rect
+            };
+            let clip = self.paint_clip_inner(paint, 0, true, original);
+            let left = clip.map_or(rect.x, |r| rect.x.max(r.x));
+            let top = clip.map_or(rect.y, |r| rect.y.max(r.y));
+            let right = clip.map_or(rect.x + rect.w, |r| (rect.x + rect.w).min(r.x + r.w));
+            let bottom = clip.map_or(rect.y + rect.h, |r| (rect.y + rect.h).min(r.y + r.h));
+            (right > left && bottom > top).then_some(bottom)
+        };
+        bottom(false).into_iter().chain(bottom(true)).max()
+    }
+
+    fn paint_clip_inner(
+        &self,
+        paint: &Paint,
+        scroll: i32,
+        auto: bool,
+        original: bool,
+    ) -> Option<BoxRect> {
         let mut node = paint.owner;
         let mut clipped: Option<BoxRect> = None;
         let mut escapes_overflow = false;
@@ -579,7 +657,13 @@ impl Engine<'_> {
                 break;
             }
             let n = self.nodes[node as usize];
-            if n.style.display != 5 && n.style.position != 0 {
+            let ox = if original { n.visual_offset[0] } else { 0 };
+            let oy = if original { n.visual_offset[1] } else { 0 };
+            if n.style.display != 5
+                && (n.style.position != 0
+                    || (n.style.transform.len != 0
+                        && super::transform::transformable(self.nodes, self.strings, node)))
+            {
                 escapes_overflow = false;
             }
             let overflow_box = matches!(n.style.display, 2..=4) || n.style.position >= 2;
@@ -597,7 +681,7 @@ impl Engine<'_> {
                     && (auto || n.style.overflow[0] != 3)
                     && n.bounds_ready & 1 != 0
                 {
-                    rect.x = n.bounds.x + border;
+                    rect.x = n.bounds.x - ox + border;
                     rect.w = (n.bounds.w - 2 * border).max(0);
                     constrained = true;
                 }
@@ -605,8 +689,11 @@ impl Engine<'_> {
                     && (auto || n.style.overflow[1] != 3)
                     && n.bounds_ready & 2 != 0
                 {
-                    rect.y =
-                        (n.bounds.y + border).saturating_sub(if paint.fixed { 0 } else { scroll });
+                    rect.y = (n.bounds.y - oy + border).saturating_sub(if paint.fixed {
+                        0
+                    } else {
+                        scroll
+                    });
                     rect.h = (n.bounds.h - 2 * border).max(0);
                     constrained = true;
                 }
@@ -636,8 +723,8 @@ impl Engine<'_> {
                 let left = edge(3, 0);
                 let top = edge(0, 0);
                 let rect = BoxRect {
-                    x: n.bounds.x + left,
-                    y: (n.bounds.y + top).saturating_sub(if paint.fixed { 0 } else { scroll }),
+                    x: n.bounds.x - ox + left,
+                    y: (n.bounds.y - oy + top).saturating_sub(if paint.fixed { 0 } else { scroll }),
                     w: (edge(1, n.bounds.w) - left).max(0),
                     h: (edge(2, n.bounds.h) - top).max(0),
                 };
@@ -654,7 +741,7 @@ impl Engine<'_> {
                     rect
                 });
             }
-            if paint.fixed && n.style.display != 5 && n.style.position == 3 {
+            if paint.fixed && n.bounds_ready & 16 != 0 {
                 break;
             }
             if n.style.display != 5 && n.style.position >= 2 {
@@ -696,15 +783,26 @@ impl Engine<'_> {
     }
 
     fn scroll_for_paint(&self, paint: &Paint) -> Option<u16> {
-        let clip = self.paint_clip_inner(paint, 0, false);
-        let right = clip.map_or(paint.rect.x + paint.rect.w, |r| {
-            (paint.rect.x + paint.rect.w).min(r.x + r.w)
-        });
-        let bottom = clip.map_or(paint.rect.y + paint.rect.h, |r| {
-            (paint.rect.y + paint.rect.h).min(r.y + r.h)
-        });
-        if right <= clip.map_or(paint.rect.x, |r| paint.rect.x.max(r.x))
-            || bottom <= clip.map_or(paint.rect.y, |r| paint.rect.y.max(r.y))
+        self.scroll_for_geometry(paint, false)
+            .or_else(|| self.scroll_for_geometry(paint, true))
+    }
+
+    fn scroll_for_geometry(&self, paint: &Paint, original: bool) -> Option<u16> {
+        let offset = if original {
+            self.nodes[paint.owner as usize].visual_offset
+        } else {
+            [0; 2]
+        };
+        let rect = BoxRect {
+            x: paint.rect.x - offset[0],
+            y: paint.rect.y - offset[1],
+            ..paint.rect
+        };
+        let clip = self.paint_clip_inner(paint, 0, false, original);
+        let right = clip.map_or(rect.x + rect.w, |r| (rect.x + rect.w).min(r.x + r.w));
+        let bottom = clip.map_or(rect.y + rect.h, |r| (rect.y + rect.h).min(r.y + r.h));
+        if right <= clip.map_or(rect.x, |r| rect.x.max(r.x))
+            || bottom <= clip.map_or(rect.y, |r| rect.y.max(r.y))
         {
             return None;
         }
@@ -715,22 +813,27 @@ impl Engine<'_> {
                 break;
             }
             let n = self.nodes[id as usize];
-            if n.style.display != 5 && n.style.position != 0 {
+            let offset = if original { n.visual_offset } else { [0; 2] };
+            if n.style.display != 5
+                && (n.style.position != 0
+                    || (n.style.transform.len != 0
+                        && super::transform::transformable(self.nodes, self.strings, id)))
+            {
                 escapes = false;
             }
             if id != paint.owner && !escapes && n.style.display != 5 {
                 let border = n.style.border.min(64);
                 if (n.style.overflow[0] == 3
                     && n.bounds_ready & 1 != 0
-                    && right > n.bounds.x + n.bounds.w - border)
+                    && right > n.bounds.x - offset[0] + n.bounds.w - border)
                     || (n.style.overflow[1] == 3
                         && n.bounds_ready & 2 != 0
-                        && bottom > n.bounds.y + n.bounds.h - border)
+                        && bottom > n.bounds.y - offset[1] + n.bounds.h - border)
                 {
                     return Some(id);
                 }
             }
-            if paint.fixed && n.style.display != 5 && n.style.position == 3 {
+            if paint.fixed && n.bounds_ready & 16 != 0 {
                 break;
             }
             if n.style.display != 5 && n.style.position >= 2 {

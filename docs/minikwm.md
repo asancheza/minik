@@ -1168,7 +1168,7 @@ and a small named palette, plus opaque comma/space `rgb()` with numeric or
 percentage components. Fractional lengths round to the integer native raster.
 Alpha colors remain unsupported. Layout is a simplified border-box block flow with
 word-wrapped inline text and bounded inline decorated boxes, not full CSS
-inline formatting/margin collapsing. No floats, transforms, dynamic pseudo-selectors,
+inline formatting/margin collapsing. No floats, general affine transforms, dynamic pseudo-selectors,
 font families, alpha colors or rounded corners in this isolated layout unit, or
 animations. Unsupported/invalid CSS declarations are ignored and counted in
 the visible `CSS IGNORED` compatibility diagnostic. Balanced unsupported
@@ -1239,6 +1239,34 @@ a valid fifth level. Two32-node ID arrays are comparison scratch only, with
 no larger paint keys or per-depth layout arenas. Hit order remains paint order.
 Stack keys are retained once per node rather than enlarging every paint record.
 Painting order and hit order agree.
+
+Translation transforms support translate/X/Y, translate3d with zero Z,
+translateZ(0) and identity-linear matrix translations, with at most eight
+functions. They use actual border-box percentages and existing relative/calc
+lengths. Nonzero unitless translations, scale/rotate, nonzero Z and other
+unsupported functions are ignored and counted, not approximated.
+Transforms move actual descendant boxes and paints without changing normal flow.
+They establish genuine implicit stacking contexts and absolute/fixed containing
+blocks, including identity translations. A relative intermediate ancestor changes
+absolute positioning but not the nearest transformed fixed containing block.
+Ordinary non-replaced inline and display:contents boxes remain untransformed.
+Horizontal-LTR logical inset aliases share physical-inset cascade priorities.
+Original and transformed geometry both contribute to scrollable overflow;
+negative transforms cannot silently shrink scroll extents. Subtree translation
+preflights coordinate extents and operation costs before moving any box or paint.
+`translated-layout.html` and its browser JSON match all nine independent boxes,
+including replaced SVGs, transformed fixed descendants, absolute descendants,
+identity transforms and following-flow preservation. Cached/uncached, mutation,
+implicit stacking, original-overflow and atomic resource errors have tests.
+Translation adds sixteen bytes per node (440 to456), with no larger Paint or
+84-byte intrinsic cache: desktop8192-node mappings add32 pages, default512-node
+mappings add two. The unchanged Apple snapshot completes in15,553 operations,
+with its original1068x570 hero genuinely centered at x=-6 using source CSS;
+EngineerGame completes in8,301. This is geometry evidence, not full visual parity.
+Native translation evidence: text1,103,501/data3,280/BSS10,720 bytes and274
+page-rounded LOAD pages. Measurement/Flex/contents/layout-node/translation frames
+including saved registers are248/1,384/840/808/264 bytes. The original64KiB
+stacks and layout guards remain unchanged; no native QEMU run is claimed here.
 
 The host must render `Paint.fixed` in viewport coordinates and call
 `hit_scrolled(x, viewport_y, scroll)` (retaining image-owner ancestor resolution).
@@ -1414,7 +1442,7 @@ Inherited `visibility:hidden` suppresses painting and hits, not layout; a
 descendant can explicitly restore `visible`. Hidden indexed backgrounds cannot
 overwrite the first visible child's paint. Visibility uses cascade rank59
 (60 slots), adds one Style byte without growing the current428-byte Node, and
-does not add Paint fields. General `overflow` clipping is still unsupported.
+does not add Paint fields. General nested scrolling controls remain unsupported.
 Layout errors retain their original error/node and work bounds, but valid
 partial paints are sorted by stacking and their extent is retained.
 

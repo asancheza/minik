@@ -1191,7 +1191,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 63],
+        ranks: &mut [u64; 64],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1229,6 +1229,15 @@ impl Engine<'_> {
                     };
                 }
                 match key.trim() {
+                    "transform" => set!(
+                        63,
+                        style.transform,
+                        if value == "none" {
+                            Some(Span::default())
+                        } else {
+                            self.transform_span(value)
+                        }
+                    ),
                     "overflow" => {
                         let mut values = value.split_whitespace();
                         let first = values.next();
@@ -1429,11 +1438,12 @@ impl Engine<'_> {
                             _ => None,
                         }
                     ),
-                    "top" | "right" | "bottom" | "left" => {
+                    "top" | "right" | "bottom" | "left" | "inset-inline-start"
+                    | "inset-inline-end" | "inset-block-start" | "inset-block-end" => {
                         let side = match key.trim() {
-                            "top" => 0,
-                            "right" => 1,
-                            "bottom" => 2,
+                            "top" | "inset-block-start" => 0,
+                            "right" | "inset-inline-end" => 1,
+                            "bottom" | "inset-block-end" => 2,
                             _ => 3,
                         };
                         let parsed = if value == "auto" {
@@ -1866,7 +1876,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 63];
+        let mut ranks = [0u64; 64];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule
