@@ -1271,6 +1271,13 @@ record that optional proof; no Vim binary is silently substituted or downloaded.
 
 ## Next desktop layers
 
+Hidden windows do not receive application keyboard commands. Global desktop,
+menu, launcher, focus and fullscreen shortcuts remain available; explicitly
+opening an application from the Dock or a menu restores its window before
+dispatch. `tools/desktop-apps.py --hidden-keys` checks that hidden Files cannot
+confirm a Trash move, then exercises visible confirmation, Trash navigation and
+restore after actual Dock reopening, with inode/data and resource checks.
+
 Asynchronous browser loading remains follow-up work: synchronous HTTP/TLS can
 still block desktop input. Files, Settings, Games, Mail drafts and the launcher
 are implemented above; live Mail requires provider configuration and consent.

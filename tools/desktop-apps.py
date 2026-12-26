@@ -31,6 +31,7 @@ def main():
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
     parser.add_argument("--trash", action="store_true")
+    parser.add_argument("--hidden-keys", action="store_true")
     parser.add_argument("--trash-unavailable", choices=("v5", "readonly"))
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
@@ -82,6 +83,9 @@ def main():
     try:
         guest.until("minik> ")
         baseline = free_pages(guest.command("mem"))
+        if args.hidden_keys:
+            original_node = int(re.search(r"node=(\d+)",
+                guest.command("control stat /data/work/note.txt"))[1])
         qmp = Monitor(root / "qmp.sock")
         send(guest, command + " files")
         ready = guest.until("(ESC exits)", timeout=120)
@@ -107,6 +111,98 @@ def main():
             assert disk_hash() == before_hash, "unsupported Trash must not mutate even metadata"
             result.update(trash_unavailable=args.trash_unavailable, disk_sha256=before_hash,
                           cpus=args.cpus, cleanup="exact native resources and byte-identical disk")
+            (root / "results.json").write_text(json.dumps(result, indent=2))
+            print(json.dumps({"evidence": str(root), **result}, indent=2))
+            return
+        if args.hidden_keys:
+            def show_desktop():
+                key(qmp, "f2")
+                guest.until("menu: open=Some(0)", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+                for group in range(1, 5):
+                    key(qmp, "right")
+                    guest.until(f"menu: open=Some({group})", timeout=120)
+                    guest.until("minikwm: repaint complete", timeout=120)
+                for _ in range(2):
+                    key(qmp, "down")
+                    guest.until("menu: open=Some(4)", timeout=120)
+                    guest.until("minikwm: repaint complete", timeout=120)
+                key(qmp, "ret")
+                guest.until("menu: open=None", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+
+            def files_dock():
+                mouse(qmp, button=True)
+                mouse(qmp, button=False)
+                guest.until("applications: opened Files existing=true", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+
+            def sample(image, x, y):
+                return pixel(image, x * args.scale, y * args.scale)
+
+            key(qmp, "slash")
+            text(qmp, "/data/work")
+            key(qmp, "ret")
+            guest.until("minikwm: repaint complete", timeout=120)
+            visible = screenshot(qmp, root / "hidden-keys-visible-files.ppm")
+            header = sample(visible, 1000, 120)
+            selected = sample(visible, 1000, 230)
+            show_desktop()
+            move(qmp, (406 - 640) * args.scale, (708 - 400) * args.scale)
+            files_dock()
+            # Only Files is visible now, so Show Desktop leaves hidden Files active.
+            show_desktop()
+            hidden = screenshot(qmp, root / "hidden-keys-desktop.ppm")
+            assert sample(hidden, 1000, 120) != header
+            key(qmp, "t")
+            key(qmp, "ret")
+            files_dock()
+            reopened = screenshot(qmp, root / "hidden-keys-dock-reopened.ppm")
+            assert sample(reopened, 1000, 120) == header
+            assert sample(reopened, 1000, 230) == selected
+            key(qmp, "f10")
+            stopped = guest.until("minik> ", timeout=120)
+            assert "trash: moved" not in stopped, stopped
+            assert int(re.search(r"node=(\d+)",
+                guest.command("control stat /data/work/note.txt"))[1]) == original_node
+            contains(guest.command("cat /data/work/note.txt"), source.read_text().strip())
+            assert ".minik-trash" not in guest.command("ls /data")
+            assert free_pages(guest.command("mem")) == baseline
+            send(guest, command + " files")
+            guest.until("(ESC exits)", timeout=120)
+            key(qmp, "slash")
+            text(qmp, "/data/work")
+            key(qmp, "ret")
+            guest.until("minikwm: repaint complete", timeout=120)
+            show_desktop()
+            move(qmp, (406 - 640) * args.scale, (708 - 400) * args.scale)
+            files_dock()
+            key(qmp, "t")
+            guest.until("Move selected item to Trash?", timeout=120)
+            confirmation = screenshot(qmp, root / "hidden-keys-visible-confirmation.ppm")
+            assert sample(confirmation, 1000, 120) == header
+            key(qmp, "ret")
+            guest.until("Moved to Trash and flushed.", timeout=120)
+            key(qmp, "g")
+            guest.until("Trash: U restores", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            trash_image = screenshot(qmp, root / "hidden-keys-visible-trash.ppm")
+            assert sample(trash_image, 1000, 120) == header
+            assert sample(trash_image, 1000, 230) == selected
+            key(qmp, "u")
+            guest.until("Restored and flushed without overwriting", timeout=120)
+            key(qmp, "f10")
+            guest.until("minik> ", timeout=120)
+            assert int(re.search(r"node=(\d+)",
+                guest.command("control stat /data/work/note.txt"))[1]) == original_node
+            contains(guest.command("cat /data/work/note.txt"), source.read_text().strip())
+            assert not re.search(r"\bt[0-9a-f]{24}\b",
+                                 guest.command("ls /data/.minik-trash/info"))
+            assert free_pages(guest.command("mem")) == baseline
+            guest.halt()
+            result.update(cpus=args.cpus, hidden_keys="T+Enter preserves inode/bytes and creates no Trash namespace",
+                          reopening="real Files Dock reopens; visible confirmation/T/G/U restores inode/bytes",
+                          cleanup="exact native resource reclamation")
             (root / "results.json").write_text(json.dumps(result, indent=2))
             print(json.dumps({"evidence": str(root), **result}, indent=2))
             return

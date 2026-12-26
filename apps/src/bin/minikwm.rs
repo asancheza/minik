@@ -1787,6 +1787,8 @@ fn run() -> os::Result<()> {
                 {
                     let next = d.order[0];
                     d.focus(next);
+                } else if d.hidden[d.order[2]] {
+                    continue;
                 } else if d.order[2] == 0 {
                     if event.key == 1 && !manager {
                         return Ok(());
