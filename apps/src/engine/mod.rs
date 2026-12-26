@@ -117,6 +117,7 @@ pub struct Grid {
     pub justify: u8,
     pub count: u8,
     pub unsupported: u8,
+    pub placement: [u8; 4], // row/column start/end: auto0, lines1/2, unsupported255
 }
 impl Default for Grid {
     fn default() -> Self {
@@ -127,6 +128,7 @@ impl Default for Grid {
             justify: 0,
             count: 1,
             unsupported: 0,
+            placement: [0; 4],
         }
     }
 }
@@ -139,6 +141,7 @@ pub struct ImageAttrs {
     pub mime: Span,
     pub vector: Span,
     pub natural: [u32; 2],
+    pub hints: [u16; 2],
 }
 impl ImageAttrs {
     pub const EMPTY: Self = Self {
@@ -148,6 +151,7 @@ impl ImageAttrs {
         mime: Span { start: 0, len: 0 },
         vector: Span { start: 0, len: 0 },
         natural: [0; 2],
+        hints: [0; 2],
     };
 }
 
@@ -252,6 +256,7 @@ impl Node {
                 justify: 0,
                 count: 1,
                 unsupported: 0,
+                placement: [0; 4],
             },
             object_fit: 0,
             width_value: Span { start: 0, len: 0 },

@@ -48,11 +48,13 @@ impl Engine<'_> {
         metrics: Metrics,
         depth: usize,
         justify: u8,
-    ) -> Result<(u16, i32), Error> {
+        layered: bool,
+    ) -> Result<(u16, i32, bool), Error> {
         let mut child = first;
         let mut column = 0;
         let mut height = 0;
-        while child != NONE && column < count {
+        let mut occupied = false;
+        while child != NONE && (layered || column < count) {
             self.layout_step()?;
             let item = self.nodes[child as usize];
             if self.grid_item(child) {
@@ -84,11 +86,14 @@ impl Engine<'_> {
                     ..measured
                 };
                 height = height.max(measured.h + margins[0] + margins[2]);
-                column += 1;
+                occupied = true;
+                if !layered {
+                    column += 1;
+                }
             }
             child = item.next;
         }
-        Ok((child, height))
+        Ok((child, height, occupied))
     }
 
     #[inline(never)]
@@ -179,11 +184,21 @@ impl Engine<'_> {
         let mut minimums = [0; 8];
         let mut maximums = [0; 8];
         let mut column = 0;
+        let mut layered = false;
+        let mut automatic = false;
         let mut child = node.first;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
             if self.grid_item(child) {
+                let p = item.style.grid.placement;
+                if p == [0; 4] {
+                    automatic = true;
+                } else if p[0] == 1 && p[1] == 1 && p[2] <= 2 && p[3] <= 2 {
+                    layered = true;
+                } else {
+                    return Err(Error::GridSizing);
+                }
                 if item.style.grid.unsupported != 0 {
                     return Err(Error::GridSizing);
                 }
@@ -208,6 +223,9 @@ impl Engine<'_> {
                 column = (column + 1) % count;
             }
             child = item.next;
+        }
+        if layered && (automatic || count != 1) {
+            return Err(Error::GridSizing);
         }
         for i in 0..count {
             if s.grid.track_min[i] >= 0 {
@@ -314,9 +332,16 @@ impl Engine<'_> {
         let mut natural = 0;
         child = node.first;
         while child != NONE {
-            let (next, height) =
-                self.grid_row(child, &widths, count, metrics, depth, s.grid.justify)?;
-            if height != 0 || next != NONE || rows == 0 {
+            let (next, height, occupied) = self.grid_row(
+                child,
+                &widths,
+                count,
+                metrics,
+                depth,
+                s.grid.justify,
+                layered,
+            )?;
+            if occupied {
                 natural += height;
                 rows += 1;
             }
@@ -357,7 +382,7 @@ impl Engine<'_> {
             let mut next = child;
             let mut items = 0;
             let mut measured = 0;
-            while next != NONE && items < count {
+            while next != NONE && (layered || items < count) {
                 self.layout_step()?;
                 let item = self.nodes[next as usize];
                 if self.grid_item(next) {
@@ -456,11 +481,13 @@ impl Engine<'_> {
                             h: ih,
                         };
                     }
-                    column += 1;
-                    left += widths[column - 1] + s.flex.gap[1];
-                    if spaces > 0 {
-                        left += free.max(0) * column as i32 / spaces
-                            - free.max(0) * (column as i32 - 1) / spaces;
+                    if !layered {
+                        column += 1;
+                        left += widths[column - 1] + s.flex.gap[1];
+                        if spaces > 0 {
+                            left += free.max(0) * column as i32 / spaces
+                                - free.max(0) * (column as i32 - 1) / spaces;
+                        }
                     }
                 }
                 child = item.next;

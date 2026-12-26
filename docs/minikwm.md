@@ -1123,7 +1123,7 @@ then lays out actual children and interactive bounds; no paint-only repositionin
 Min/max-content measurement also handles indefinite fractional tracks, including
 Grid inside a Flex automatic-minimum pass. Shared unsupported Flex direction/wrap
 metadata does not reject an element whose final display is Grid.
-Explicit placement, spans, multi-track repeat patterns, unsupported intrinsic
+Placement beyond the first-cell layers described below, spans, multi-track repeat patterns, unsupported intrinsic
 tracks/minmax forms, explicit rows, explicit auto-flow and excess tracks return
 `unsupported grid sizing or placement`. These errors cannot silently become
 auto-placement. Grid and Flex share the unchanged layout/measurement budgets.
@@ -1202,6 +1202,22 @@ differences are at most0.5px; shrinking auto-fit width330 to100 produces a real
 second row, not clipped/repositioned paint. A separate padded/bordered auto-height
 column matches browser boxes exactly. Glyph/baseline identity is not asserted.
 
+Single-column Grid also supports fully specified first-cell layers:
+`grid-area:1/1` and equivalent first/second-line start/end declarations.
+All in-flow items must share that cell; mixed automatic/explicit placement and
+other positions still diagnose rather than silently auto-place. Four independent
+start/end cascade ranks preserve important longhands when an area shorthand
+changes other components. Layered image and Flex overlay boxes in
+`layered-grid.html` match browser `(0,0,180,100)` geometry. Zero-height automatic
+rows remain distinct tracks before stretch. Placement metadata adds four bytes
+per node, not an occupancy arena or recursion-sized array.
+
+Image/SVG HTML width/height are low-priority presentation hints, not synthetic
+inline CSS. A four-byte `ImageAttrs.hints` pair remains separate from decoded
+intrinsic dimensions: ordinary CSS can override hints, `auto` can clear them,
+and decoder metadata updates cannot erase unoverridden attributes. Video and
+non-image legacy attribute handling is unchanged.
+
 The manual `retained_snapshot_layout_probe` reads unchanged `page.html`/`site.css`
 from `MINIK_LAYOUT_SNAPSHOT`, admits the full source with test-owned optional
 arenas, reports the first failing node and matched declarations, and checks real
@@ -1226,6 +1242,10 @@ static positioning, unchanged source progresses to17101 operations,21047 measure
 bytes,507 cache hits and433 paints. The next diagnosed blocker is Grid sizing at
 `a#media-gallery-item-1-link`, not the header screen-reader label. This is not a
 claim that the complete page rendered successfully or its paint adapter is wired.
+The subsequent genuine first-cell media layering removes that Grid-sizing
+failure; unchanged Apple next reaches the original20000-operation limit while
+measuring gallery `noscript` fallback content (node1234,26363 measured bytes,
+599 cache hits). No fallback content was hidden to avoid this limit.
 
 `tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
 Apple markup. Browser measurements at width400 yield column widths

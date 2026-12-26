@@ -181,6 +181,25 @@ fn grid_breadth(value: &str) -> Option<i32> {
     length(value)
 }
 
+fn grid_placement(value: &str, count: usize) -> Option<[u8; 4]> {
+    let mut placement = [0; 4];
+    let mut parts = value.split('/');
+    for i in 0..count {
+        let Some(part) = parts.next() else { break };
+        placement[i] = match part.trim() {
+            "auto" => 0,
+            "1" => 1,
+            "2" => 2,
+            "" => return None,
+            _ => u8::MAX,
+        };
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(placement)
+}
+
 fn grid_track(value: &str) -> Option<(i32, i16)> {
     let value = value.trim();
     if let Some(inner) = value
@@ -1135,7 +1154,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 55],
+        ranks: &mut [u64; 59],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1405,9 +1424,27 @@ impl Engine<'_> {
                         }
                         recognized = valid;
                     }
+                    "grid-column" | "grid-row" | "grid-area" => {
+                        let area = key.trim() == "grid-area";
+                        if let Some(placement) = grid_placement(value, if area { 4 } else { 2 }) {
+                            recognized = placement.iter().all(|p| *p != u8::MAX);
+                            for i in 0..if area { 4 } else { 2 } {
+                                let side = if area {
+                                    i
+                                } else {
+                                    i * 2 + usize::from(key.trim() == "grid-column")
+                                };
+                                if rank >= ranks[55 + side] {
+                                    style.grid.placement[side] = placement[i];
+                                    ranks[55 + side] = rank;
+                                }
+                            }
+                        } else {
+                            recognized = false;
+                        }
+                    }
                     "grid-template-rows" | "grid-auto-flow" | "grid-auto-columns"
-                    | "grid-auto-rows" | "grid-column" | "grid-row" | "grid-area"
-                    | "grid-template" | "grid" => {
+                    | "grid-auto-rows" | "grid-template" | "grid" => {
                         // Never silently apply auto-placement when explicit placement was requested.
                         if rank >= ranks[37] {
                             style.grid.unsupported |= 2;
@@ -1691,6 +1728,8 @@ impl Engine<'_> {
             font_weight: inherited.font_weight,
             line_height: inherited.line_height,
             text_align: inherited.text_align,
+            width: (n.image.hints[0] != 0).then_some(i32::from(n.image.hints[0])),
+            height: (n.image.hints[1] != 0).then_some(i32::from(n.image.hints[1])),
             display: if block { 2 } else { 1 },
             ..Style::default()
         };
@@ -1730,7 +1769,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 55];
+        let mut ranks = [0u64; 59];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule

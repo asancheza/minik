@@ -292,6 +292,14 @@ impl Engine<'_> {
                         if (1..=16384).contains(&size) {
                             self.nodes[id as usize].image.natural
                                 [usize::from(key.eq_ignore_ascii_case(b"height"))] = size as u32;
+                            if name.eq_ignore_ascii_case(b"img")
+                                || name.eq_ignore_ascii_case(b"svg")
+                            {
+                                self.nodes[id as usize].image.hints
+                                    [usize::from(key.eq_ignore_ascii_case(b"height"))] =
+                                    size as u16;
+                                return Ok(());
+                            }
                             let key = if key.eq_ignore_ascii_case(b"width") {
                                 "width"
                             } else {

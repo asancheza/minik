@@ -1,5 +1,123 @@
 extern crate std;
 #[test]
+fn image_dimensions_are_low_priority_hints_and_survive_intrinsic_metadata_updates() {
+    with_engine(|e, _| {
+        e.parse(b"<style>#styled{width:100px;height:auto}</style><img id='default' width='240' height='120'><img id='styled' width='240' height='120'>",false,entity).unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        let styled = e.find_id("styled").unwrap();
+        let default = e.find_id("default").unwrap();
+        assert_eq!(
+            (
+                e.nodes[styled as usize].bounds.w,
+                e.nodes[styled as usize].bounds.h
+            ),
+            (100, 50)
+        );
+        e.nodes[styled as usize].image.natural = [400, 400];
+        e.nodes[default as usize].image.natural = [400, 400];
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            (
+                e.nodes[styled as usize].bounds.w,
+                e.nodes[styled as usize].bounds.h
+            ),
+            (100, 100)
+        );
+        assert_eq!(
+            (
+                e.nodes[default as usize].bounds.w,
+                e.nodes[default as usize].bounds.h
+            ),
+            (240, 120)
+        );
+        e.set_style(styled, "width", "auto").unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            (
+                e.nodes[styled as usize].bounds.w,
+                e.nodes[styled as usize].bounds.h
+            ),
+            (400, 400)
+        );
+    });
+}
+
+#[test]
+fn single_cell_grid_layers_share_the_real_area_and_keep_partial_cascade() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/layered-grid.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for name in ["back", "front"] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: 180,
+                    h: 100
+                }
+            );
+        }
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| p.image && p.rect.w == 180 && p.rect.h == 100));
+        let back = e.find_id("back").unwrap();
+        e.set_style(back, "grid-area", "2/1").unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[back as usize].bounds.y, 0,
+            "important grid-row must survive the later area shorthand"
+        );
+        e.set_style(e.find_id("front").unwrap(), "grid-area", "1/1/2/2")
+            .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("front").unwrap() as usize].bounds.y, 0);
+    });
+}
+
+#[test]
+fn unsupported_layer_placement_and_mixed_auto_flow_diagnose_and_recover() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='display:grid;width:100px;height:100px'><div id='a' style='grid-area:1/1'></div><div id='b' style='grid-area:1/1'></div></div>", false, entity).unwrap();
+        let b = e.find_id("b").unwrap();
+        for area in ["auto", "2/1", "1/1/span 2/2", "named-area"] {
+            e.set_style(b, "grid-area", area).unwrap();
+            assert_eq!(
+                e.layout(400, Metrics { advance, height }),
+                Err(Error::GridSizing)
+            );
+        }
+        e.set_style(b, "grid-area", "1/1").unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[b as usize].bounds.h, 100);
+    });
+}
+
+#[test]
+fn zero_height_auto_grid_rows_still_receive_separate_stretched_tracks() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='display:grid;width:180px;height:100px'><div id='a'></div><div id='b'></div></div>", false, entity).unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for (name, y) in [("a", 0), ("b", 50)] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect {
+                    x: 0,
+                    y,
+                    w: 180,
+                    h: 50
+                }
+            );
+        }
+    });
+}
+
+#[test]
 fn absolute_flex_static_positions_use_content_box_and_leave_siblings_in_flow() {
     with_engine(|e, _| {
         e.parse(
@@ -977,20 +1095,31 @@ fn structural_selectors_combinators_and_backtracking_ignore_text_siblings() {
 #[test]
 fn grid_explicit_unsupported_placement_is_an_error_not_fake_auto_placement() {
     with_engine(|e, _| {
-        for property in [
-            "grid-column:2",
-            "grid-template-columns:repeat(9,1fr)",
-            "grid-auto-flow:column",
-            "grid-column:2;grid-template-columns:1fr",
+        for (container, child) in [
+            ("", "grid-column:2"),
+            ("grid-template-columns:repeat(9,1fr)", ""),
+            ("grid-auto-flow:column", ""),
+            ("grid-template-columns:1fr", "grid-column:2"),
         ] {
-            let page = std::format!("<div style='display:grid;{property}'><div>item</div></div>");
+            let page = std::format!(
+                "<div style='display:grid;{container}'><div style='{child}'>item</div></div>"
+            );
             e.parse(page.as_bytes(), false, entity).unwrap();
             assert_eq!(
                 e.layout(300, Metrics { advance, height }),
                 Err(Error::GridSizing)
             );
-            assert!(e.css_ignored > 0);
+            if child.is_empty() {
+                assert!(e.css_ignored > 0);
+            }
         }
+        e.parse(
+            b"<div style='display:grid;grid-column:2'><div>item</div></div>",
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
     });
 }
 
