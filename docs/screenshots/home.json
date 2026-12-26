@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-26",
+  "capture": {
+    "file": "home-desktop-applications.png",
+    "sha256": "c2b8101cc34bb4f0360f32fefcea0f54629585ce56292d39199576c5ec510ee6",
+    "width": 2560,
+    "height": 1600,
+    "description": "Actual native application launcher, four workspace buttons, ten Dock shortcuts including Trash, original wallpaper and live clock, calendar and system widgets.",
+    "capture_method": "Unmodified private QEMU guest framebuffer PNG; no retouching or host-rendered replacement UI.",
+    "desktop_source_commit": "9d17457e10338c4e6f17860571ea93e8b86d9015",
+    "desktop_binary_bytes": 892472,
+    "desktop_binary_sha256": "0600600868752fb2bb8d09055ca39853e64c39a453787c6ae7e309f430efab43",
+    "profile": {
+      "cpus": 4,
+      "memory_mib": 128,
+      "scale": 2,
+      "rendering": "Native software RGB composition"
+    },
+    "source_manifest": "build/desktop/solid-materials-v2/manifest.json",
+    "source_capture": "build/desktop/solid-materials-v2/final-2560-4/launcher-jzp_kpsb/00-application-grid.png",
+    "limits": [
+      "Private desktop development build, not the public make run image.",
+      "The revision identifies the desktop source, not a combined boot-choice, PTY, Music or native-port release.",
+      "No proof of GPU acceleration, Metal rendering, real hardware or live UTM presentation.",
+      "The eight-application grid documents native interfaces; it does not claim connected Mail or complete modern-web Browser support.",
+      "The sixteen desktop gallery captures have their own older source revisions in desktop.json; this additional home capture does not replace their provenance."
+    ]
+  }
+}
