@@ -85,7 +85,7 @@ struct Arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const 
     events: [(u16, engine::Span); engine::js::EVENTS],
     actions: [engine::media::MediaAction; engine::media::ACTIONS],
     history: [u8; HISTORY * URL],
-    link_lengths: [usize; DESKTOP_LINKS],
+    link_has_target: [bool; DESKTOP_LINKS],
     link_nodes: [u16; DESKTOP_LINKS],
     attributes: [engine::Attribute; DESKTOP_ATTRIBUTES],
     nodes: [engine::Node; DOM],
@@ -158,7 +158,7 @@ pub struct Browser {
     client: os::http::Client,
     pub engine: Engine<'static>,
     vm: engine::js::Vm<'static>,
-    link_lengths: &'static mut [usize],
+    link_has_target: &'static mut [bool],
     link_nodes: &'static mut [u16],
     links: usize,
     selected: usize,
@@ -206,6 +206,24 @@ impl Browser {
                 BASIC_BODY,
             >::new()?)
         }?;
+        if profile {
+            let bytes = DESKTOP_DOM * core::mem::size_of::<engine::IntrinsicCache>();
+            let pointer =
+                os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)
+                    .map_err(|error| {
+                        os::eprintln!(
+                            "browser: intrinsic cache ({} bytes): {} ({})",
+                            bytes,
+                            os::error_message(error),
+                            error
+                        );
+                        error
+                    })? as *mut [engine::IntrinsicCache; DESKTOP_DOM];
+            unsafe { initialize(pointer, engine::IntrinsicCache::EMPTY) };
+            browser.engine = browser
+                .engine
+                .with_intrinsic_cache(unsafe { &mut *pointer });
+        }
         browser.device_scale = device_scale.clamp(1, 4) as u32;
         Ok(browser)
     }
@@ -250,7 +268,7 @@ impl Browser {
                 )
                 .map_err(|_| os::http::Error::Limit)?,
             ),
-            link_lengths: &mut arenas.link_lengths[..link_capacity],
+            link_has_target: &mut arenas.link_has_target[..link_capacity],
             link_nodes: &mut arenas.link_nodes[..link_capacity],
             links: 0,
             selected: 0,
@@ -322,6 +340,9 @@ impl Browser {
         if self.engine.count > 0 {
             self.relayout();
             self.refresh_images();
+            if !self.editing {
+                self.compatibility();
+            }
         }
     }
     fn relayout(&mut self) {
@@ -335,10 +356,11 @@ impl Browser {
         }
         let (steps, measured) = self.engine.layout_work();
         os::eprintln!(
-            "browser: layout steps={} measured_bytes={} error_node={}",
+            "browser: layout steps={} measured_bytes={} error_node={} cache_hits={}",
             steps,
             measured,
-            self.engine.layout_error_node
+            self.engine.layout_error_node,
+            self.engine.intrinsic_cache_hits
         );
         self.scroll = self
             .scroll
@@ -374,6 +396,14 @@ impl Browser {
             self.engine.external_omitted
         )
         .expect("bounded status");
+        if self.images.failed > 0 {
+            write!(
+                self.status,
+                "; IMAGES OK {} FAIL {}",
+                self.images.loaded, self.images.failed
+            )
+            .expect("bounded image diagnostic");
+        }
         // Script load errors already consume the bounded status line. CSS
         // failure counts remain above; individual CSS diagnostics are logged.
         if self.script_load_error.is_some() {
@@ -429,7 +459,7 @@ impl Browser {
                 break;
             }
             // Resolve on activation from the DOM instead of retaining another URL arena.
-            self.link_lengths[self.links] = usize::from(target.is_some());
+            self.link_has_target[self.links] = target.is_some();
             self.link_nodes[self.links] = i as u16;
             self.links += 1;
         }
@@ -987,7 +1017,7 @@ impl Browser {
             return bytes == [13] && room;
         }
         match bytes {
-            [13] => self.links > 0 && self.link_lengths[self.selected] > 0 && room,
+            [13] => self.links > 0 && self.link_has_target[self.selected] && room,
             [b'r'] => !self.current.bytes().is_empty(),
             [b'b'] | [8] | [127] => self.depth > 0,
             _ => false,
@@ -1053,7 +1083,7 @@ impl Browser {
             if left < right {
                 let begin = (left - row.x) as usize;
                 let end = (right - row.x) as usize;
-                let mut clipped = Row {
+                let clipped = Row {
                     x: left,
                     y: row.y,
                     physical_y: row.physical_y,
@@ -1063,6 +1093,30 @@ impl Browser {
                     pixels: &mut row.pixels[begin..end],
                 };
                 for p in &self.engine.paints[..self.engine.paint_count] {
+                    let mut left = clipped.x;
+                    let mut right = clipped.x + clipped.pixels.len() as i32;
+                    if let Some(clip) = self.engine.paint_clip(p, self.scroll) {
+                        let top = page.y + clip.y;
+                        if clipped.y < top || clipped.y >= top + clip.h {
+                            continue;
+                        }
+                        left = left.max((page.x + clip.x) * clipped.scale);
+                        right = right.min((page.x + clip.x + clip.w) * clipped.scale);
+                    }
+                    if left >= right {
+                        continue;
+                    }
+                    let begin = (left - clipped.x) as usize;
+                    let end = (right - clipped.x) as usize;
+                    let mut clipped = Row {
+                        x: left,
+                        y: clipped.y,
+                        physical_y: clipped.physical_y,
+                        scale: clipped.scale,
+                        large_font: clipped.large_font,
+                        inter2: clipped.inter2,
+                        pixels: &mut clipped.pixels[begin..end],
+                    };
                     let rect = Rect {
                         x: page.x + p.rect.x,
                         y: page.y + p.rect.y - if p.fixed { 0 } else { self.scroll },

@@ -20,6 +20,9 @@ budget error rather than demand-faulting the browser. A failed navigation
 retains the previous page and editable URL. Use the explicit desktop profile
 for larger responses; its buffered response ceiling remains 256KiB.
 Other HTTP clients using `Client::with_buffers` retain their 256KiB ceiling.
+Image admission accounts for resident document/response pages and a runtime
+reserve. Explicit cache/mapping failures remain visible in the page status.
+Use the desktop profile for large documents together with images.
 `tools/apple-snapshot.py` is an opt-in diagnostic capture of unchanged public
 HTML, stylesheets and script responses with the real Minik identity. Its
 manifest preserves HTTP errors, original URLs, MIME types, sizes and SHA256
@@ -40,6 +43,8 @@ are clamped to half the box dimensions. Four-corner/elliptical radii and
 rounded clipping of arbitrary descendant content remain unsupported.
 The existing 64px border limit applies equally to square and rounded borders.
 Compositing reuses the row buffer, without allocating another framebuffer.
+The automatic-height Flex-column fast path uses the same alpha/radius and
+bounded border painter as other layout modes.
 
 The unchanged 512KiB TLS/P256 allocator arena is mapped per operation instead
 of occupying the executable's eager BSS. It is initialized only after the

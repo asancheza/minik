@@ -849,13 +849,15 @@ fn translucent_backgrounds_and_rounded_borders_preserve_cascade_and_all_layout_m
         #round {background:rgba(255,0,0,nope);border-radius:-2px}
         #flex {display:flex;width:40px;height:40px;background:rgb(0 255 0 / 25%);border-radius:8px;border:2px solid blue}
         #grid {display:grid;width:40px;height:40px;background:#00f8;border-radius:9px;border:2px solid green}
+        #column {display:flex;flex-direction:column;width:40px;background:#f008;border-radius:7px;border:2px solid green}
         #clear {background:rgba(255,0,0,-.5)}
-        </style><div id="round" class="round"></div><div id="flex"></div><div id="grid"></div><div id="clear"></div>"#, false, entity).unwrap();
+        </style><div id="round" class="round"></div><div id="flex"></div><div id="grid"></div><div id="column"><span>X</span></div><div id="clear"></div>"#, false, entity).unwrap();
         e.layout(200, Metrics { advance, height }).unwrap();
         for (id, color, alpha, radius, stroke) in [
             ("round", 0xff0000, 128, 10, 6),
             ("flex", 0x00ff00, 64, 8, 2),
             ("grid", 0x0000ff, 136, 9, 2),
+            ("column", 0xff0000, 136, 7, 2),
         ] {
             let node = e.find_id(id).unwrap() as usize;
             assert_eq!(e.nodes[node].style.background, Some(color));
