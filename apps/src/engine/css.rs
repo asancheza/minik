@@ -135,33 +135,7 @@ fn length(value: &str) -> Option<i32> {
 fn color(value: &str) -> Option<u32> {
     let value = value.trim();
     if let Some(inner) = value.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
-        let mut channels = [0; 3];
-        let mut count = 0;
-        let comma = inner.contains(',');
-        for channel in inner.split(|c: char| {
-            if comma {
-                c == ','
-            } else {
-                c.is_ascii_whitespace()
-            }
-        }) {
-            if channel.is_empty() && !comma {
-                continue;
-            }
-            if count == 3 {
-                return None;
-            }
-            let channel = channel.trim();
-            let intensity = if let Some(percent) = channel.strip_suffix('%') {
-                let value = decimal(percent)?.min(100_000);
-                (value * 255 + 50_000) / 100_000
-            } else {
-                (decimal(channel)?.min(255_000) + 500) / 1000
-            };
-            channels[count] = intensity as u32;
-            count += 1;
-        }
-        return (count == 3).then_some(channels[0] << 16 | channels[1] << 8 | channels[2]);
+        return rgb_channels(inner);
     }
     if let Some(hex) = value.strip_prefix('#') {
         let n = u32::from_str_radix(hex, 16).ok()?;
@@ -184,6 +158,92 @@ fn color(value: &str) -> Option<u32> {
         "orange" => Some(0xffa500),
         _ => None,
     }
+}
+fn rgb_channels(inner: &str) -> Option<u32> {
+    let mut channels = [0; 3];
+    let mut count = 0;
+    let comma = inner.contains(',');
+    for channel in inner.split(|c: char| {
+        if comma {
+            c == ','
+        } else {
+            c.is_ascii_whitespace()
+        }
+    }) {
+        if channel.is_empty() && !comma {
+            continue;
+        }
+        if count == 3 {
+            return None;
+        }
+        let channel = channel.trim();
+        let intensity = if let Some(percent) = channel.strip_suffix('%') {
+            let value = decimal(percent)?.min(100_000);
+            (value * 255 + 50_000) / 100_000
+        } else {
+            (decimal(channel)?.min(255_000) + 500) / 1000
+        };
+        channels[count] = intensity as u32;
+        count += 1;
+    }
+    (count == 3).then_some(channels[0] << 16 | channels[1] << 8 | channels[2])
+}
+fn background_color(value: &str) -> Option<(Option<u32>, Option<u8>)> {
+    if value == "transparent" {
+        return Some((None, Some(0)));
+    }
+    let with_alpha =
+        |color, alpha| Some((if alpha == 0 { None } else { Some(color) }, Some(alpha)));
+    if let Some(hex) = value.strip_prefix('#') {
+        if hex.len() == 8 {
+            let n = u32::from_str_radix(hex, 16).ok()?;
+            return with_alpha(n >> 8, n as u8);
+        }
+        if hex.len() == 4 {
+            let n = u32::from_str_radix(hex, 16).ok()?;
+            return with_alpha(
+                ((n >> 12) * 17 << 16) | ((n >> 8 & 15) * 17 << 8) | ((n >> 4 & 15) * 17),
+                (n as u8 & 15) * 17,
+            );
+        }
+    }
+    let rgba = value.strip_prefix("rgba(");
+    let inner = rgba
+        .or_else(|| value.strip_prefix("rgb("))
+        .and_then(|s| s.strip_suffix(')'));
+    if let Some(inner) = inner {
+        let parts = if inner.contains('/') {
+            let (channels, alpha) = inner.split_once('/')?;
+            if channels.contains(',') {
+                return None;
+            }
+            Some((channels, alpha))
+        } else if inner.bytes().filter(|b| *b == b',').count() == 3 {
+            Some(inner.rsplit_once(',')?)
+        } else {
+            None
+        };
+        if let Some((channels, alpha)) = parts {
+            let alpha = alpha.trim();
+            let negative = alpha.starts_with('-');
+            let alpha = alpha
+                .strip_prefix('-')
+                .or_else(|| alpha.strip_prefix('+'))
+                .unwrap_or(alpha);
+            let (alpha, ceiling) = match alpha.strip_suffix('%') {
+                Some(percent) => (decimal(percent)?, 100_000),
+                None => (decimal(alpha)?, 1000),
+            };
+            let alpha = if negative {
+                0
+            } else {
+                ((alpha.min(ceiling) * 255 + ceiling / 2) / ceiling) as u8
+            };
+            return with_alpha(rgb_channels(channels)?, alpha);
+        }
+        return rgb_channels(inner).map(|color| (Some(color), None));
+    }
+    color(value).map(|color| (Some(color), None))
 }
 fn edges(value: &str) -> Option<[i32; 4]> {
     let mut vals = [0; 4];
@@ -932,7 +992,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 52],
+        ranks: &mut [u64; 53],
         span: Span,
         specificity: u32,
         order: usize,
@@ -970,6 +1030,13 @@ impl Engine<'_> {
                     };
                 }
                 match key.trim() {
+                    "border-radius" => set!(
+                        52,
+                        style.border_radius,
+                        decimal(value.strip_suffix("px").unwrap_or(value))
+                            .filter(|n| *n <= 65_535_000)
+                            .map(|n| ((n + 500) / 1000) as u16)
+                    ),
                     "object-fit" => {
                         set!(
                             51,
@@ -999,12 +1066,15 @@ impl Engine<'_> {
                         }
                     ),
                     "background" | "background-color" => {
-                        let c = if value == "transparent" {
-                            Some(None)
+                        if let Some((color, alpha)) = background_color(value) {
+                            if rank >= ranks[1] {
+                                style.background = color;
+                                style.background_alpha = alpha;
+                                ranks[1] = rank;
+                            }
                         } else {
-                            color(value).map(Some)
-                        };
-                        set!(1, style.background, c);
+                            recognized = false;
+                        }
                     }
                     "font-size" => set!(
                         2,
@@ -1400,7 +1470,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 52];
+        let mut ranks = [0u64; 53];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule

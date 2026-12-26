@@ -27,6 +27,25 @@ manifest preserves HTTP errors, original URLs, MIME types, sizes and SHA256
 hashes. Captured bytes are not injected into production pages or used as
 evidence of native rendering.
 
+### Translucent backgrounds and rounded boxes
+
+Background colors support `transparent`, RGB/RGBA functional colors with comma
+or space/slash alpha, percentage alpha and four/eight-digit hexadecimal colors.
+Alpha is clamped and composited against the already painted row; an opaque
+cascade override clears the previous alpha. This is background alpha, not
+element/group `opacity`, gradients or backdrop filtering.
+
+A single fixed-pixel `border-radius` rounds block, Flex and Grid backgrounds
+and borders, and clips decoded image rows. Radii use whole logical pixels and
+are clamped to half the box dimensions. Four-corner/elliptical radii and
+rounded clipping of arbitrary descendant content remain unsupported.
+The existing 64px border limit applies equally to square and rounded borders.
+Compositing reuses the row buffer, without allocating another framebuffer.
+
+`tools/css-browser-native.py` includes `/rounded-alpha.html`, checking actual
+blue corner, green border, blended red/blue center and rounded PNG pixels.
+It retains the unchanged-document render assertion and existing memory limits.
+
 ## Application launcher and dock
 
 `/data/minikwm --desktop-profile apps` opens a native four-column application

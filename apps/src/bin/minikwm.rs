@@ -352,21 +352,47 @@ impl Row<'_> {
         }
     }
     fn rounded(&mut self, r: Rect, radius: i32, color: u32, alpha: u8) {
-        if self.y < r.y || self.y >= r.y + r.h {
+        let Some((left, right)) = self.rounded_span(r, radius) else {
             return;
+        };
+        for x in left.max(self.x / self.scale)
+            ..right.min((self.x + self.pixels.len() as i32 + self.scale - 1) / self.scale)
+        {
+            self.alpha(x, color, alpha);
         }
-        let radius = radius.min(r.w / 2).min(r.h / 2).max(1);
+    }
+    fn rounded_span(&self, r: Rect, radius: i32) -> Option<(i32, i32)> {
+        if r.w <= 0 || r.h <= 0 || self.y < r.y || self.y >= r.y + r.h {
+            return None;
+        }
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         let yy = (self.y - r.y).min(r.y + r.h - 1 - self.y);
         let dy = (radius - yy - 1).max(0);
         let mut inset = 0;
         while (radius - inset) * (radius - inset) + dy * dy > radius * radius {
             inset += 1;
         }
-        for x in (r.x + inset).max(self.x / self.scale)
-            ..(r.x + r.w - inset)
-                .min((self.x + self.pixels.len() as i32 + self.scale - 1) / self.scale)
+        Some((r.x + inset, r.x + r.w - inset))
+    }
+    fn rounded_border(&mut self, r: Rect, radius: i32, stroke: i32, color: u32, alpha: u8) {
+        let Some((left, right)) = self.rounded_span(r, radius) else {
+            return;
+        };
+        let inner = self.rounded_span(
+            Rect {
+                x: r.x + stroke,
+                y: r.y + stroke,
+                w: r.w - stroke * 2,
+                h: r.h - stroke * 2,
+            },
+            (radius - stroke).max(0),
+        );
+        for x in left.max(self.x / self.scale)
+            ..right.min((self.x + self.pixels.len() as i32 + self.scale - 1) / self.scale)
         {
-            self.alpha(x, color, alpha);
+            if inner.is_none_or(|(left, right)| x < left || x >= right) {
+                self.alpha(x, color, alpha);
+            }
         }
     }
     fn circle(&mut self, x: i32, y: i32, radius: i32, color: u32) {

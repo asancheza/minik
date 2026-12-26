@@ -1,8 +1,8 @@
 //! Allocation-free native document engine. All page-controlled storage is bounded.
 mod css;
 mod flex;
-mod grid;
 pub mod fonts;
+mod grid;
 pub mod js;
 mod layout;
 pub mod media;
@@ -72,6 +72,8 @@ impl core::fmt::Display for Error {
 pub struct Style {
     pub color: u32,
     pub background: Option<u32>,
+    pub background_alpha: Option<u8>,
+    pub border_radius: u16,
     pub border_color: u32,
     pub font: i32,
     pub font_family: Span,
@@ -202,6 +204,8 @@ impl Node {
         style: Style {
             color: 0x153448,
             background: None,
+            background_alpha: None,
+            border_radius: 0,
             border_color: 0,
             font: 7,
             font_family: Span { start: 0, len: 0 },
@@ -288,6 +292,9 @@ pub struct Paint {
     pub node: u16,
     pub text_node: u16,
     pub image: bool,
+    pub alpha: u8,
+    pub radius: u16,
+    pub stroke: u16,
 }
 impl Paint {
     pub const EMPTY: Self = Self {
@@ -303,6 +310,9 @@ impl Paint {
         node: NONE,
         text_node: NONE,
         image: false,
+        alpha: 255,
+        radius: 0,
+        stroke: 0,
     };
 }
 

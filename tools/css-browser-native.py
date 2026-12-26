@@ -101,6 +101,8 @@ def main():
             elif target=="/many-links.html": result=response(b"<a href='/start'>A</a>"*64+b"<a href='/last'>Last</a>",extra=b"Content-Type: text/html\r\n")
             elif target=="/last": result=response(b"<p>65th link reached</p>",extra=b"Content-Type: text/html\r\n")
             elif target=="/responsive-attrs.html": result=response(b"<style>@media(max-height:600px){[data-test=x]{width:81px;height:23px;background:#112233}}</style><div data-test=x></div>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/rounded-alpha.html": result=response(b"<div style='width:40px;height:40px;background:blue'><div style='width:40px;height:40px;background:rgba(255,0,0,.5);border:6px solid #00ff00;border-radius:10px'></div></div><img src='/rounded-red.png' style='width:32px;height:32px;border-radius:8px'>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/rounded-red.png": result=response((ROOT/"apps/image/fixtures/red.png").read_bytes(),extra=b"Content-Type: image/png\r\n")
             elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
             elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/selected.html": result=response(b"<p>Selected flex link</p>",extra=b"Content-Type: text/html\r\n")
@@ -217,6 +219,14 @@ def main():
                 result["responsive_attribute_native_pixels"]=count
             else:
                 assert "links=64 " in status and "LINK LIMIT: 64" in status,status
+            status,image=load("/rounded-alpha.html","native-rounded-alpha")
+            assert "PAGE LOADED" in status,status
+            assert pixel(image,112*args.scale,172*args.scale)==(0,0,255)
+            assert pixel(image,132*args.scale,173*args.scale)==(0,255,0)
+            assert pixel(image,132*args.scale,192*args.scale)==(128,0,127)
+            assert pixel(image,112*args.scale,212*args.scale)==(255,255,255)
+            assert pixel(image,128*args.scale,228*args.scale)==(220,30,40)
+            result["native_background_alpha_rounded_border_and_image"]=True
         if args.flex or args.flex_baseline:
             status,image=load("/flex.html","04-flex-geometry")
             assert "PAGE LOADED" in status,status

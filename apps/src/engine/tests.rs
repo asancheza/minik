@@ -1,5 +1,84 @@
 extern crate std;
 #[test]
+fn background_alpha_aliases_clamp_and_opaque_overrides_do_not_retain_transparency() {
+    with_engine(|e, _| {
+        e.parse(
+            br#"<style>
+        #opaque {width:20px;height:20px;background:rgba(1,2,3,.1);background:rgba(1 2 3)}
+        #red {width:20px;height:20px;background:rgb(255,0,0,200%)}
+        #green {width:20px;height:20px;background:#00ff0040}
+        #invalid {background:blue;background:rgb(1,2,3 / .5)}
+        #border {width:140px;height:140px;border:100px solid red;border-radius:70px}
+        </style><div id="opaque"></div><div id="red"></div><div id="green"></div>
+        <div id="invalid"></div><div id="border"></div>"#,
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        for (color, alpha) in [(0x010203, 255), (0xff0000, 255), (0x00ff00, 64)] {
+            assert!(e.paints[..e.paint_count]
+                .iter()
+                .any(|p| p.color == color && p.alpha == alpha && p.stroke == 0));
+        }
+        assert_eq!(
+            e.nodes[e.find_id("invalid").unwrap() as usize]
+                .style
+                .background,
+            Some(0x0000ff)
+        );
+        assert!(e.css_ignored > 0);
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| p.color == 0xff0000 && p.stroke == 64));
+    });
+}
+
+#[test]
+fn translucent_backgrounds_and_rounded_borders_preserve_cascade_and_all_layout_modes() {
+    with_engine(|e, _| {
+        e.parse(br#"<style>
+        #round {width:40px;height:40px;background:rgba(255,0,0,.5)!important;border:6px solid #00ff00;border-radius:10px}
+        .round {background:blue;border-radius:20px}
+        #round {background:rgba(255,0,0,nope);border-radius:-2px}
+        #flex {display:flex;width:40px;height:40px;background:rgb(0 255 0 / 25%);border-radius:8px;border:2px solid blue}
+        #grid {display:grid;width:40px;height:40px;background:#00f8;border-radius:9px;border:2px solid green}
+        #clear {background:rgba(255,0,0,-.5)}
+        </style><div id="round" class="round"></div><div id="flex"></div><div id="grid"></div><div id="clear"></div>"#, false, entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        for (id, color, alpha, radius, stroke) in [
+            ("round", 0xff0000, 128, 10, 6),
+            ("flex", 0x00ff00, 64, 8, 2),
+            ("grid", 0x0000ff, 136, 9, 2),
+        ] {
+            let node = e.find_id(id).unwrap() as usize;
+            assert_eq!(e.nodes[node].style.background, Some(color));
+            assert_eq!(e.nodes[node].style.background_alpha, Some(alpha));
+            assert_eq!(e.nodes[node].style.border_radius, radius);
+            assert!(e.paints[..e.paint_count]
+                .iter()
+                .any(|p| p.color == color && p.alpha == alpha && p.radius == radius));
+            assert!(e.paints[..e.paint_count]
+                .iter()
+                .any(|p| p.radius == radius && p.stroke == stroke));
+        }
+        assert_eq!(
+            e.nodes[e.find_id("clear").unwrap() as usize]
+                .style
+                .background,
+            None
+        );
+        assert!(e.css_ignored >= 2);
+        e.parse(b"<div id='fresh'>fresh</div>", false, entity)
+            .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let fresh = e.nodes[e.find_id("fresh").unwrap() as usize].style;
+        assert_eq!(fresh.background_alpha, None);
+        assert_eq!(fresh.border_radius, 0);
+    });
+}
+
+#[test]
 fn typography_cascades_and_keeps_line_boxes_and_utf8_hit_geometry() {
     with_engine(|e, _| {
         e.parse(

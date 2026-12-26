@@ -192,21 +192,36 @@ pub struct Browser {
 impl Browser {
     pub fn new(profile: bool, device_scale: i32) -> Result<Self, os::http::Error> {
         let mut browser = if profile {
-            Self::from_arenas(
-                Arenas::<DESKTOP_DOM, DESKTOP_RULES, DESKTOP_STRINGS, { os::http::BODY_LIMIT }>::new()?,
-            )
+            Self::from_arenas(Arenas::<
+                DESKTOP_DOM,
+                DESKTOP_RULES,
+                DESKTOP_STRINGS,
+                { os::http::BODY_LIMIT },
+            >::new()?)
         } else {
-            Self::from_arenas(
-                Arenas::<{ engine::NODES }, { engine::RULES }, { engine::STRINGS }, BASIC_BODY>::new()?,
-            )
+            Self::from_arenas(Arenas::<
+                { engine::NODES },
+                { engine::RULES },
+                { engine::STRINGS },
+                BASIC_BODY,
+            >::new()?)
         }?;
         browser.device_scale = device_scale.clamp(1, 4) as u32;
         Ok(browser)
     }
-    fn from_arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize>(
+    fn from_arenas<
+        const DOM: usize,
+        const RULES: usize,
+        const STRINGS: usize,
+        const BODY: usize,
+    >(
         arenas: &'static mut Arenas<DOM, RULES, STRINGS, BODY>,
     ) -> Result<Self, os::http::Error> {
-        let link_capacity = if DOM > engine::NODES { DESKTOP_LINKS } else { LINKS };
+        let link_capacity = if DOM > engine::NODES {
+            DESKTOP_LINKS
+        } else {
+            LINKS
+        };
         let mut b = Self {
             client: os::http::Client::with_bounded_buffers(&mut arenas.headers, &mut arenas.body)?,
             engine: Engine::new(
@@ -215,11 +230,13 @@ impl Browser {
                 &mut arenas.paints,
                 &mut arenas.strings,
             )
-            .with_attributes(&mut arenas.attributes[..if DOM > engine::NODES {
-                DESKTOP_ATTRIBUTES
-            } else {
-                0
-            }]),
+            .with_attributes(
+                &mut arenas.attributes[..if DOM > engine::NODES {
+                    DESKTOP_ATTRIBUTES
+                } else {
+                    0
+                }],
+            ),
             vm: engine::js::Vm::new(
                 &mut arenas.ast,
                 &mut arenas.bindings,
@@ -364,8 +381,12 @@ impl Browser {
         if let Some(error) = self.stylesheet_error {
             write!(self.status, "; CSS ERROR: {}", error).expect("bounded status");
         } else if self.stylesheet_request_limit {
-            write!(self.status, "; CSS ERROR: stylesheet request limit {}", self.stylesheet_requests)
-                .expect("bounded status");
+            write!(
+                self.status,
+                "; CSS ERROR: stylesheet request limit {}",
+                self.stylesheet_requests
+            )
+            .expect("bounded status");
         } else if self.stylesheet_mime_error {
             write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")
                 .expect("bounded status");
@@ -398,8 +419,12 @@ impl Browser {
                 continue;
             }
             if self.links == self.link_nodes.len() {
-                write!(self.status, "; LINK LIMIT: {} INTERACTIVE ELEMENTS", self.link_nodes.len())
-                    .expect("bounded");
+                write!(
+                    self.status,
+                    "; LINK LIMIT: {} INTERACTIVE ELEMENTS",
+                    self.link_nodes.len()
+                )
+                .expect("bounded");
                 break;
             }
             // Resolve on activation from the DOM instead of retaining another URL arena.
@@ -462,7 +487,11 @@ impl Browser {
             if let Some(error) = self.stylesheet_error {
                 write!(self.status, "; CSS ERROR: {}", error)?;
             } else if self.stylesheet_request_limit {
-                write!(self.status, "; CSS ERROR: stylesheet request limit {}", self.stylesheet_requests)?;
+                write!(
+                    self.status,
+                    "; CSS ERROR: stylesheet request limit {}",
+                    self.stylesheet_requests
+                )?;
             } else if self.stylesheet_mime_error {
                 write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")?;
             } else if let Some(error) = self.stylesheet_http_error {
@@ -1028,14 +1057,45 @@ impl Browser {
                     };
                     let selected = self.links > 0 && p.node == self.link_nodes[self.selected];
                     if p.image {
+                        let Some((left, right)) = clipped.rounded_span(rect, i32::from(p.radius))
+                        else {
+                            continue;
+                        };
+                        let left = (left * clipped.scale).max(clipped.x);
+                        let right =
+                            (right * clipped.scale).min(clipped.x + clipped.pixels.len() as i32);
+                        if left >= right {
+                            continue;
+                        }
+                        let begin = (left - clipped.x) as usize;
+                        let end = (right - clipped.x) as usize;
+                        let mut image_row = Row {
+                            x: left,
+                            y: clipped.y,
+                            physical_y: clipped.physical_y,
+                            scale: clipped.scale,
+                            large_font: clipped.large_font,
+                            inter2: clipped.inter2,
+                            pixels: &mut clipped.pixels[begin..end],
+                        };
                         self.images.draw(
-                            &mut clipped,
+                            &mut image_row,
                             rect,
                             p.node,
                             self.engine.nodes[p.node as usize].style.object_fit,
                         );
                     } else if p.font == 0 {
-                        clipped.rect(rect, p.color);
+                        if p.stroke > 0 {
+                            clipped.rounded_border(
+                                rect,
+                                i32::from(p.radius),
+                                i32::from(p.stroke),
+                                p.color,
+                                p.alpha,
+                            );
+                        } else {
+                            clipped.rounded(rect, i32::from(p.radius), p.color, p.alpha);
+                        }
                     } else {
                         if selected {
                             clipped.rect(rect, if active { 0x167b80 } else { 0x435d70 });

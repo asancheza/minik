@@ -46,6 +46,50 @@ impl Engine<'_> {
         self.paint_count += 1;
         Ok(i)
     }
+    pub(super) fn paint_border(
+        &mut self,
+        rect: BoxRect,
+        style: Style,
+        node: u16,
+    ) -> Result<(), Error> {
+        let border = style.border.min(64);
+        if border <= 0 {
+            return Ok(());
+        }
+        if style.border_radius > 0 {
+            self.paint(Paint {
+                rect,
+                color: style.border_color,
+                node,
+                radius: style.border_radius,
+                stroke: u16::try_from(border).map_err(|_| Error::LayoutSize)?,
+                ..Paint::EMPTY
+            })?;
+        } else {
+            for edge in [
+                BoxRect { h: border, ..rect },
+                BoxRect {
+                    y: rect.y + rect.h - border,
+                    h: border,
+                    ..rect
+                },
+                BoxRect { w: border, ..rect },
+                BoxRect {
+                    x: rect.x + rect.w - border,
+                    w: border,
+                    ..rect
+                },
+            ] {
+                self.paint(Paint {
+                    rect: edge,
+                    color: style.border_color,
+                    node,
+                    ..Paint::EMPTY
+                })?;
+            }
+        }
+        Ok(())
+    }
     pub fn layout(&mut self, width: i32, metrics: Metrics) -> Result<(), Error> {
         self.paint_count = 0;
         self.layout_operations = 0;
@@ -162,11 +206,29 @@ impl Engine<'_> {
                 h: height,
             };
             self.nodes[id as usize].bounds = rect;
+            if image {
+                if let Some(color) = s.background {
+                    self.paint(Paint {
+                        rect,
+                        color,
+                        node: id,
+                        alpha: s.background_alpha.unwrap_or(255),
+                        radius: s.border_radius,
+                        ..Paint::EMPTY
+                    })?;
+                }
+            }
             self.paint(Paint {
                 rect,
                 color: s.background.unwrap_or(0),
                 node: id,
                 image,
+                alpha: if image {
+                    255
+                } else {
+                    s.background_alpha.unwrap_or(255)
+                },
+                radius: s.border_radius,
                 ..Paint::EMPTY
             })?;
             if block {
@@ -257,6 +319,8 @@ impl Engine<'_> {
                 },
                 color,
                 node: interactive,
+                alpha: s.background_alpha.unwrap_or(255),
+                radius: s.border_radius,
                 ..Paint::EMPTY
             })?)
         } else {
@@ -300,29 +364,7 @@ impl Engine<'_> {
         if let Some(bg) = bg {
             self.paints[bg].rect = rect;
         }
-        if border > 0 {
-            for r in [
-                BoxRect { h: border, ..rect },
-                BoxRect {
-                    y: y + height - border,
-                    h: border,
-                    ..rect
-                },
-                BoxRect { w: border, ..rect },
-                BoxRect {
-                    x: x + used_width - border,
-                    w: border,
-                    ..rect
-                },
-            ] {
-                self.paint(Paint {
-                    rect: r,
-                    color: s.border_color,
-                    node: interactive,
-                    ..Paint::EMPTY
-                })?;
-            }
-        }
+        self.paint_border(rect, s, interactive)?;
         if block {
             flow.x = flow.left;
             flow.y = y + height + s.margin[2];

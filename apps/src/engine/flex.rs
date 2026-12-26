@@ -318,6 +318,8 @@ impl Engine<'_> {
             self.paint(Paint {
                 rect,
                 color,
+                alpha: s.background_alpha.unwrap_or(255),
+                radius: s.border_radius,
                 node: interactive,
                 ..Paint::EMPTY
             })?;
@@ -425,29 +427,7 @@ impl Engine<'_> {
             }
             child = item.next;
         }
-        if border > 0 {
-            for r in [
-                BoxRect { h: border, ..rect },
-                BoxRect {
-                    y: y + rect.h - border,
-                    h: border,
-                    ..rect
-                },
-                BoxRect { w: border, ..rect },
-                BoxRect {
-                    x: x + rect.w - border,
-                    w: border,
-                    ..rect
-                },
-            ] {
-                self.paint(Paint {
-                    rect: r,
-                    color: s.border_color,
-                    node: interactive,
-                    ..Paint::EMPTY
-                })?;
-            }
-        }
+        self.paint_border(rect, s, interactive)?;
         self.nodes[id as usize].bounds = rect;
         flow.y = y + rect.h + s.margin[2];
         flow.x = flow.left;
