@@ -1,40 +1,92 @@
 {
-  "captured_on": "2026-12-25",
-  "capture_run": "launcher-6hxkoxth",
+  "captured_on": "2026-12-26",
   "capture_source": "QEMU native Minik framebuffer; original PNGs copied without retouching",
   "guest": {
     "architecture": "x86_64",
-    "cpus": 2,
+    "cpus": 4,
     "ram_mib": 128,
-    "framebuffer": [1280, 800],
+    "framebuffer": [2560, 1600],
+    "logical": [1280, 800],
+    "scale": 2,
     "composition": "Software RGB",
     "input": "PS/2"
   },
+  "runs": [
+    {
+      "id": "material-refinement",
+      "source_revision": "2a09c07d1cb56cf2a4fc4e9f9bdc606cfad862af",
+      "capture_run": "launcher-q9kevco4",
+      "minikwm_sha256": "80da6c6a7389b2e7be759c687fd3e93ffec78c64c612b1dd9f4830118433a5f3",
+      "source_directory": "build/desktop/material-refinement/2560-4/launcher-q9kevco4",
+      "qualification": "Independent CPU visual-refinement build, not the currently installed UTM release."
+    },
+    {
+      "id": "quick-search",
+      "source_revision": "4213a985db62a2ef40c636824515b32c98b2436f",
+      "capture_run": "launcher-v8qh3e13",
+      "minikwm_sha256": "9cd557ac082f9c80dc46b45721e86d8783983da3203e1e32d5c6b53cd93b9457",
+      "source_directory": "build/desktop/quick-search/2560-4/launcher-v8qh3e13",
+      "qualification": "Independent native application-search preview. Guest F4 and Meta input were tested; macOS may intercept Command+Space before UTM."
+    },
+    {
+      "id": "visual-css-desktop",
+      "source_revision": "6054814cbbb4b289297904db6b6b9ff5618044c8",
+      "release_revision": "b41f966d7b36ce09a3d7c06deddda370072a29a2",
+      "capture_run": "launcher-q3ov9mff",
+      "minikwm_sha256": "c8a9645e27833fec06702dd612bfd9a83ac096e1921fe4f4aa74368a745297cf",
+      "source_directory": "build/release/visual-css-desktop-2560/launcher-q3ov9mff",
+      "qualification": "Private native CPU visual + CSS integration; final b41 changes only coldboot-oracle documentation and checks."
+    },
+    {
+      "id": "visual-css-web",
+      "source_revision": "6054814cbbb4b289297904db6b6b9ff5618044c8",
+      "release_revision": "b41f966d7b36ce09a3d7c06deddda370072a29a2",
+      "capture_run": "css-after-4-2-52firc62",
+      "minikwm_sha256": "c8a9645e27833fec06702dd612bfd9a83ac096e1921fe4f4aa74368a745297cf",
+      "source_directory": "build/release/visual-css-web-hidpi/css-after-4-2-52firc62",
+      "html_sha256": "d2e48943052d62556fe6ff1d60240834326d9489fc4cc4c1a6272b9c88d6e23d",
+      "css_sha256": "e8ea8097b62a21db1d23d0f21ecb6d0b9590ca0dd07192d7afd4bdaf5876f90a",
+      "qualification": "Frozen public EngineerGame HTML/CSS served through a private native HTTP fixture. External CSS is partially admitted, not completely loaded; navigation and JS compatibility remain incomplete."
+    }
+  ],
   "screenshots": [
-    {"file": "desktop-applications.png", "source": "00-application-grid.png"},
-    {"file": "desktop-files.png", "source": "01-files.png"},
-    {"file": "desktop-minesweeper.png", "source": "mines-revealed.png"},
-    {"file": "desktop-tetris.png", "source": "tetris-hard-drop.png"},
-    {"file": "desktop-video.png", "source": "video-real-frame.png"},
-    {"file": "desktop-terminal.png", "source": "terminal-real-shell.png"},
-    {"file": "desktop-browser.png", "source": "browser-real-http.png"}
+    {"file": "desktop-modern-overview.png", "run": "material-refinement", "source": "desktop-real-widgets.png", "sha256": "3b17454a2ead9067286c6ce2cd466119e9b40c6b944118d655510a7f3219ae29"},
+    {"file": "desktop-modern-applications.png", "run": "material-refinement", "source": "00-application-grid.png", "sha256": "feb81be01d31f96d2291fc936f9fb9207466056b1fe04de24bcdd3ef71af47ce"},
+    {"file": "desktop-modern-search.png", "run": "quick-search", "source": "search-all-applications.png", "sha256": "c46da2bebe303a45cbb6d84858e8b6c750fd1e71c2663f6959ff9143ab1d781e"},
+    {"file": "desktop-modern-search-filter.png", "run": "quick-search", "source": "search-terminal-filter.png", "sha256": "67b2c697ef566949e398647d3a0763ddddd85f278e6bc92b292756530de0524d"},
+    {"file": "desktop-modern-files-icons.png", "run": "material-refinement", "source": "files-real-icon-view.png", "sha256": "35e61d8a21d8068336168742ece3e624422f8eb3421a2d2b5b8d0b7506ef2436"},
+    {"file": "desktop-modern-files-list.png", "run": "material-refinement", "source": "files-real-list-view.png", "sha256": "35bb8dc736d2c474e243de1bfd517e3dcb4e6aed5a020aa86fdbdd980f1e781a"},
+    {"file": "desktop-modern-settings.png", "run": "material-refinement", "source": "02-settings.png", "sha256": "4e546b875d5ce47bb5fa1133ec7f1b89f6b01edf56a8a3dfb18a3d508c37f2da"},
+    {"file": "desktop-modern-trash.png", "run": "visual-css-desktop", "source": "desktop-real-trash.png", "sha256": "80668c645e3bae2c2461948fb188c2ae08c2972dbacd9e78a8fc900b9e9d6a60"},
+    {"file": "desktop-modern-terminal.png", "run": "material-refinement", "source": "terminal-real-shell.png", "sha256": "b52c21690514f7bdafc73a51af11a2de873877856f13b3dee5868db43e19fae2"},
+    {"file": "desktop-modern-terminal-history.png", "run": "material-refinement", "source": "terminal-history-pageup.png", "sha256": "ab2396d14dfb735ef661939c57f4613cfd46d01cddb1fe0ff1b87ef7accc7d7d"},
+    {"file": "desktop-modern-video.png", "run": "material-refinement", "source": "video-real-frame.png", "sha256": "f7cea64dd58db192317478553af6b14d412f86c17225cf3c4f548b8a6aca713a"},
+    {"file": "desktop-modern-minesweeper.png", "run": "material-refinement", "source": "mines-revealed.png", "sha256": "780484258296810db222156c9935545cb7e9e220a2da13b17f5356ba5cca5bb0"},
+    {"file": "desktop-modern-tetris.png", "run": "material-refinement", "source": "tetris-hard-drop.png", "sha256": "27edc0fb24369f3f31571aaf9c064a0f8668386b7b9b09d28a33d4a827cf6a05"},
+    {"file": "desktop-modern-mail.png", "run": "material-refinement", "source": "mail-unsent-compose.png", "sha256": "f17af6c631a6dfed3ad2477937cb51abeadc457c79aeed4c0bf53aa32a4bd9e4"},
+    {"file": "desktop-modern-menu.png", "run": "material-refinement", "source": "menu-system.png", "sha256": "3e96012a41328c55133fca1c6bb99be47636a7fa6e88a36a385fd9c66f529051"},
+    {"file": "desktop-modern-browser.png", "run": "visual-css-web", "source": "01-frozen-real-page.png", "sha256": "4a77e495fa8564f9fbf7c6998057a467fc8deeb3951f18b2d90228e5b053b13c"}
   ],
   "verified_run": [
     "Eight native applications opened through the launcher",
-    "Six functional Dock shortcuts",
-    "Files copy and persisted Settings",
-    "Actual HTTP test page and redirect",
+    "Nine functional Dock shortcuts, original antialiased icons and native desktop widgets",
+    "Independent application-search preview: real registry, case-insensitive filtering and native F4/Meta handling",
+    "Files list/icon views, actual copy and persisted Settings",
+    "Visible Trash move/restore without overwrite and guarded hidden-window input",
+    "Actual frozen reference HTML/CSS, accented text and visible compatibility errors",
     "Actual MPEG-1 decoded RGB frame",
-    "Minesweeper reveal and Tetris hard drop",
+    "Native Minesweeper and Tetris with keyboard and mouse controls",
     "Unsent Mail compose; no live provider delivery claim",
-    "Actual shell execution and restart",
+    "Actual shell execution, 64-line terminal history and restart",
     "Single Display lease and exact free-page reclamation"
   ],
   "limitations": [
     "Experimental development build, not the published signed-package catalog",
     "Not X11, macOS, a browser-rendered mockup or proof of GPU acceleration",
-    "Not proof that a native UTM guest is currently running",
-    "Browser image uses an HTTP test fixture; modern web compatibility remains incomplete",
+    "Private QEMU captures, not screenshots of the currently running UTM guest",
+    "The independent material-refinement build and visual + CSS integration are distinct, explicitly identified sources",
+    "Browser image uses a frozen public page through a private HTTP fixture; CSS rule limits, overlapping navigation and unsupported JavaScript remain visible",
+    "No frame-rate or accelerated-composition performance claim",
     "NASA Earth footage has accelerated source motion and intentionally no audio"
   ],
   "video_credit": {
