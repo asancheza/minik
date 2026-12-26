@@ -886,10 +886,22 @@ impl Browser {
                 images::ENTRIES
             );
         }
-        // Sixteen images cycling through eight slots evict every cache hit.
+        if count == 0 {
+            return;
+        }
         let mut raster_pages = [0; images::ENTRIES];
         let pages = match self.images.raster_pages() {
-            Ok(pages) if pages >= count => pages,
+            Ok(pages) if pages > 0 => {
+                if pages < count {
+                    count = pages;
+                    self.image_limited = true;
+                    os::eprintln!(
+                        "browser: visible image raster memory budget exceeded; prioritizing {}",
+                        count
+                    );
+                }
+                pages
+            }
             result => {
                 self.images.failed = self.images.failed.saturating_add(1);
                 match result {
@@ -899,13 +911,40 @@ impl Browser {
                 return;
             }
         };
-        let total_area: i64 = areas[..count].iter().sum();
+        let mut remaining = pages - count;
+        let mut precise_svg = [false; images::ENTRIES];
         for i in 0..count {
-            raster_pages[i] = 1 + ((pages - count) as i64 * areas[i] / total_area) as usize;
+            raster_pages[i] = 1;
+            let node = self.engine.nodes[self.engine.paints[selected[i] as usize].node as usize];
+            let width = (node.bounds.w.max(1) as u32).saturating_mul(self.device_scale);
+            let height = (node.bounds.h.max(1) as u32).saturating_mul(self.device_scale);
+            if node.image.vector.len > 0 && width <= 128 && height <= 64 {
+                let required = (width as usize * height as usize * 4).div_ceil(os::PAGE_SIZE);
+                let extra = (required - 1).min(remaining);
+                raster_pages[i] += extra;
+                remaining -= extra;
+                precise_svg[i] = raster_pages[i] == required;
+            }
         }
-        let assigned: usize = raster_pages[..count].iter().sum();
-        for slot in raster_pages[..count].iter_mut().take(pages - assigned) {
-            *slot += 1;
+        let total_area: i64 = (0..count).filter(|&i| !precise_svg[i]).map(|i| areas[i]).sum();
+        if total_area > 0 {
+            let mut assigned = 0;
+            for i in 0..count {
+                if !precise_svg[i] {
+                    let extra = (remaining as i64 * areas[i] / total_area) as usize;
+                    raster_pages[i] += extra;
+                    assigned += extra;
+                }
+            }
+            for i in 0..count {
+                if assigned == remaining {
+                    break;
+                }
+                if !precise_svg[i] {
+                    raster_pages[i] += 1;
+                    assigned += 1;
+                }
+            }
         }
         let mut changed = false;
         for (slot, &index) in selected[..count].iter().enumerate() {

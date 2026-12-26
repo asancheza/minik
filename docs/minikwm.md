@@ -26,12 +26,14 @@ Other HTTP clients using `Client::with_buffers` retain their 256KiB ceiling.
 Image admission accounts for resident document/response pages and a runtime
 reserve. Explicit cache/mapping failures remain visible in the page status.
 Use the desktop profile for large documents together with images.
-The visible working set is limited to the existing eight cache slots and
+The visible working set is bounded to 32 compact cache slots and
 prioritized by viewport-clipped area, with stable document-order ties.
 Fixed-position and legacy-clipped paints use the same visibility as drawing.
-This avoids cycling sixteen requests through eight slots and starving a later
+This avoids cycling requests through too few slots and starving a later
 large photograph. Excess visible images are explicitly diagnosed; neither
-the cache/pixel quota nor the request ceiling is increased.
+the pixel quota nor the process quota is increased.
+If memory admits fewer slots, the largest visible images still receive the
+available shares instead of rejecting the whole working set.
 JPEG/PNG scratch starts at 16KiB and grows geometrically only on a decoder
 capacity error, up to the existing scratch ceiling and physical reserve.
 Each failed attempt is unmapped before retrying. Small photographs no longer
@@ -55,13 +57,21 @@ bitmap fallback.
 
 Image rasters use a ratio-preserving integer search instead of repeatedly
 halving both axes: a 1068x570 box can use 494x264 pixels within the unchanged
-128Ki-pixel limit, rather than only 267x143. The visible eight-image working
+128Ki-pixel limit, rather than only 267x143. The visible 32-image working
 set shares page-aligned cache capacity by clipped visible area, leaving a
 runtime/decoder reserve and crediting reclaimable cached mappings. Total
 cache capacity remains 512KiB; failed admission remains an explicit error.
 Drawing uses bilinear, alpha-premultiplied sampling, so enlargement is smoother
 without dark transparent edges. This does not invent source detail or promise
 one stored pixel per display pixel for arbitrarily large photographs.
+Cache keys use SHA256 of the resolved source rather than retaining a URL buffer
+per entry; the larger entry count uses less mapped metadata than the old eight
+URL-bearing entries (3888 bytes/one native page, previously three pages).
+Small inline SVGs up to 128x64 physical pixels receive
+native-size page shares when available before the remaining capacity is
+weighted across photographs. This prevents navigation labels from disappearing
+merely because one photograph and seven larger SVGs occupied every slot.
+The 512KiB pixel limit, memory admission and explicit errors remain unchanged.
 
 `tools/web-reference.mjs` captures the installed Chrome browser in a separate
 temporary profile, at an explicit viewport/DPR, and records font/box/resource
@@ -70,6 +80,8 @@ metadata. Its output is labeled reference-only, never Minik output. Optional
 their original URLs, with SHA256 recorded; other resources remain live.
 DOM readiness, used fonts and visible images are awaited; resource/decode
 failures and whether the full load event fired remain in the evidence.
+Font-face states, actual CDP platform fonts and successful font resource URLs
+distinguish declared CSS families from fonts genuinely used in the reference.
 Rejected main documents exit with an error and retain `failure.json`; a
 HTTP403/429 screenshot is not a successful website comparison.
 For example:
@@ -86,6 +98,15 @@ side-by-side image, amplified absolute RGB differences and descriptive pixel
 metrics. It rejects mismatched viewports and unsuccessful reference documents.
 Live-source differences and resource failures remain explicit; these metrics
 are not compatibility percentages or evidence of perfect rendering.
+The existing private native harness accepts `--live-url https://...` to capture
+an unchanged page, move the cursor off the page, preserve all rendering errors
+in `preview.json`, and verify exact exit reclamation. It uses the supplied
+private ISO/disk workflow, never Chrome or rewritten source for native output.
+Assertion failures retain a diagnostic screenshot and serial log and still
+exit unsuccessfully; a crashed browser is not a successful preview.
+Font-enabled builds also require `--decoder-data` pointing to their generated
+`target/x86_64-unknown-none/release/build/minik-apps-*/out/brotli-dictionary.bin`.
+The harness installs it only on its private disk and records its SHA256.
 
 ```sh
 python3 tools/web-compare.py --native NATIVE/live-web.png \
@@ -1115,7 +1136,7 @@ data URLs or execute external SVG content. JPEG and PNG MIME/signatures must
 agree; PNG chunks/CRCs and JPEG termination are checked before decoding.
 JPEG retains viewport-selected IDCT samples rather than full-resolution
 color planes; PNG and progressive JPEG must fit the bounded working arena.
-At most eight images and 512 KiB of mapped RGBA pixels are cached in total.
+At most 32 images and 512 KiB of mapped RGBA pixels are cached in total.
 Eviction, navigation and reload unmap retired pixels; there is no stale
 generation handoff because all loads are synchronous. Scratch mappings are
 released after each decode, capped by current owned-frame headroom (16 pages

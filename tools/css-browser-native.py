@@ -52,16 +52,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iso",type=Path,required=True)
     parser.add_argument("--binary",type=Path,required=True)
+    parser.add_argument("--decoder-data",type=Path,help="Generated Brotli dictionary installed only on the private proof disk")
     parser.add_argument("--snapshot",type=Path,required=True)
     parser.add_argument("--evidence",type=Path,required=True)
     parser.add_argument("--cpus",type=int,choices=(2,4),required=True)
     parser.add_argument("--scale",type=int,choices=(1,2),default=1)
     parser.add_argument("--profile",action="store_true")
     parser.add_argument("--https-smoke",action="store_true",help="Unmodified public HTTPS transport; 403 is not bypassed")
+    parser.add_argument("--live-url",help="Capture an unchanged HTTPS page; preserve render errors without claiming completeness")
     parser.add_argument("--phase",choices=("before","after"),required=True)
     parser.add_argument("--flex",action="store_true")
     parser.add_argument("--flex-baseline",action="store_true",help="Capture last-good pre-flex ELF without asserting new geometry")
     args = parser.parse_args()
+    if args.live_url and not args.live_url.startswith("https://"):
+        parser.error("--live-url requires HTTPS")
     if args.scale==2 and not args.profile:
         parser.error("native scale2 requires the existing --desktop-profile")
     launch_command="/data/minikwm browser --trace"+(" --desktop-profile" if args.profile else "")+(" --scale 2" if args.scale==2 else "")
@@ -104,6 +108,17 @@ def main():
             elif target=="/rounded-alpha.html": result=response(b"<div style='width:40px;height:40px;background:blue'><div style='width:40px;height:40px;background:rgba(255,0,0,.5);border:6px solid #00ff00;border-radius:10px'></div></div><img src='/rounded-red.png' style='width:32px;height:32px;border-radius:8px'>",extra=b"Content-Type: text/html\r\n")
             elif target=="/rounded-red.png": result=response((ROOT/"apps/image/fixtures/red.png").read_bytes(),extra=b"Content-Type: image/png\r\n")
             elif target=="/image-priority.html": result=response(b"<img src='/rounded-red.png' style='width:8px;height:8px'>"*16+b"<div><img src='/rounded-red.png' style='width:64px;height:64px'></div>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/svg-cache.html":
+                positions="".join(
+                    f".icon-{i}{{position:absolute;left:{i%12*8}px;top:{i//12*8}px;width:8px;height:8px}}"
+                    for i in range(24))
+                icons="".join(
+                    f"<svg class='icon-{i}' width='8' height='8' viewBox='0 0 8 8'>"
+                    "<path fill='#00ff00' d='M0 0 L8 0 L8 8 L0 8 Z'/></svg>"
+                    for i in range(24))
+                result=response(("<style>"+positions+"</style><div style='position:relative;width:100px;height:24px'>"+icons+
+                                 "</div><img src='/rounded-red.png' style='width:64px;height:64px'>").encode(),
+                                extra=b"Content-Type: text/html\r\n")
             elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
             elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/selected.html": result=response(b"<p>Selected flex link</p>",extra=b"Content-Type: text/html\r\n")
@@ -132,9 +147,12 @@ def main():
     finally: guest.close()
     binary=root/"minikwm.elf"
     subprocess.run(["x86_64-linux-gnu-objcopy","--strip-all",args.binary,binary],check=True)
-    upgrade(blank,disk,additions=[f"/data/minikwm={binary}",
+    additions=[f"/data/minikwm={binary}",
         f"/data/mono-large.bin={ROOT/'apps/assets/mono-large.bin'}",
-        f"/data/inter-gray-32.bin={ROOT/'apps/assets/inter-gray-32.bin'}"])
+        f"/data/inter-gray-32.bin={ROOT/'apps/assets/inter-gray-32.bin'}"]
+    if args.decoder_data:
+        additions.append(f"/data/brotli-dictionary.bin={args.decoder_data.resolve()}")
+    upgrade(blank,disk,additions=additions)
     guest=Minik(iso=args.iso,disk=disk,cpus=args.cpus,qmp=root/"qmp.sock",
                 capture=str(root.relative_to(ROOT/"build")/"network.pcap"))
     qmp=None
@@ -155,12 +173,41 @@ def main():
             key(qmp,"ret")
         def load(path,label):
             address(path)
-            output=guest.until("edit=false status=" if path.startswith("https://") else "edit=false status=PAGE",timeout=120)
+            output=guest.until("status=" if path.startswith("https://") else "edit=false status=PAGE",timeout=300 if args.live_url else 120)
             output+=guest.until("\n",timeout=30)
             guest.until("minikwm: repaint complete",timeout=90)
             image=screenshot(qmp,root/f"{label}.ppm")
             assert image[:2]==((1280,800) if args.scale==1 else (2560,1600))
             return output,image
+        if args.live_url:
+            output,image=load(args.live_url,"live-web")
+            move(qmp,-image[0],-image[1])
+            image=screenshot(qmp,root/"live-web.ppm")
+            result={
+                "requested_url":args.live_url,
+                "renderer":"native Minik own engine; no host browser or rewritten response",
+                "status":output,"cpus":args.cpus,"profile":args.profile,"scale":args.scale,
+                "width":image[0],"height":image[1],
+                "binary_sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
+                "screenshot":"live-web.png","native_stack_bytes":65536,
+                "baseline_free_pages":baseline,
+                "page_retained":"PAGE UNCHANGED" in output,
+                "cursor_moved_outside_page":True,
+            }
+            if args.decoder_data:
+                result["decoder_data_sha256"]=hashlib.sha256(args.decoder_data.read_bytes()).hexdigest()
+            key(qmp,"f10");guest.until("minik> ",timeout=90)
+            final=free_pages(guest.command("mem"))
+            result["final_free_pages"]=final
+            (root/"preview.json").write_text(json.dumps(result,indent=2)+"\n")
+            assert final==baseline,(baseline,final)
+            guest.halt()
+            print(f"CAPTURE native web (render diagnostics retained): {root}",flush=True)
+            return
+        if args.https_smoke:
+            status,_=load("https://www.engineergame.com/","public-https")
+            assert re.search(r"browser: state HTTP=(200|403) ",status),status
+            https_status=status.rsplit("browser: state",1)[-1]
         output,real=load("/","01-frozen-real-page")
         assert "200" in output,output
         if args.phase=="before" or not args.profile: assert "DOM node budget exceeded" in output,output
@@ -175,6 +222,8 @@ def main():
         result={"phase":args.phase,"cpus":args.cpus,"scale":args.scale,"profile":args.profile,
                 "html_sha256":hashlib.sha256(html).hexdigest(),"css_sha256":hashlib.sha256(css).hexdigest(),
                 "binary_sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),"real_status":output}
+        if args.https_smoke:
+            result["public_https_status"]=https_status
         output,image=load("/start","02-order-redirect-utf8")
         assert "PAGE LOADED" in output,output
         if args.phase=="after":
@@ -230,7 +279,7 @@ def main():
             assert pixel(image,128*args.scale,228*args.scale)==(220,30,40)
             result["native_background_alpha_rounded_border_and_image"]=True
             status,image=load("/image-priority.html","native-visible-image-priority")
-            assert "PAGE LOADED" in status and "VISIBLE IMAGES PRIORITIZED 8" in status,status
+            assert "PAGE LOADED" in status and "VISIBLE IMAGES PRIORITIZED" not in status,status
             assert pixel(image,140*args.scale,212*args.scale)==(220,30,40)
             result["late_large_image_admitted_after_16_icons"]=True
             if not args.profile:
@@ -242,6 +291,13 @@ def main():
                 image=screenshot(qmp,root/"image-preserved-after-failed-navigation.ppm")
                 assert pixel(image,140*args.scale,212*args.scale)==(220,30,40)
                 result["failed_navigation_preserves_cached_image"]=True
+            status,image=load("/svg-cache.html","04-all-small-svg-images")
+            assert "PAGE LOADED" in status and "VISIBLE IMAGES PRIORITIZED" not in status,status
+            assert "browser: images decoded=25 failed=0" in status,status
+            for i in range(24):
+                assert pixel(image,(116+i%12*8)*args.scale,(176+i//12*8)*args.scale)==(0,255,0),(i,status)
+            assert pixel(image,140*args.scale,240*args.scale)==(220,30,40)
+            result["24_inline_svg_and_photo_visible"]=True
         if args.flex or args.flex_baseline:
             status,image=load("/flex.html","04-flex-geometry")
             assert "PAGE LOADED" in status,status
@@ -280,10 +336,6 @@ def main():
                 status,_=load("/flex.html","07-flex-after-work-error")
                 assert "PAGE LOADED" in status and "layout operation budget" not in status,status
                 result["flex_work_error_recovery"]=True
-        if args.https_smoke:
-            status,_=load("https://www.engineergame.com/","public-https")
-            assert re.search(r"browser: state HTTP=(200|403) ",status),status
-            result["public_https_status"]=status.rsplit("browser: state",1)[-1]
         key(qmp,"f10");guest.until("minik> ",timeout=90)
         assert free_pages(guest.command("mem"))==baseline
         if args.phase=="after":
@@ -310,6 +362,10 @@ def main():
                       baseline_free_pages=baseline,final_free_pages=baseline,native_stack_bytes=65536)
         (root/"evidence.json").write_text(json.dumps(result,indent=2)+"\n")
         guest.halt();print(f"PASS native CSS: {root}",flush=True)
+    except AssertionError:
+        if qmp:
+            screenshot(qmp,root/"capture-failed.ppm")
+        raise
     finally:
         if qmp:qmp.close()
         (root/"serial.log").write_bytes(guest.transcript);guest.close()

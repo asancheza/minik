@@ -44,6 +44,8 @@ def main():
     threshold = 32
     changed = largest.point(lambda value: 255 if value > threshold else 0).histogram()[255]
     warnings = []
+    if native_metadata.get("page_retained"):
+        warnings.append("Native retained its previous page; the requested page is not rendered")
     native_url = native_metadata.get("requested_url")
     if native_url and native_url != reference_metadata.get("url"):
         warnings.append("Native requested URL and reference final URL differ")

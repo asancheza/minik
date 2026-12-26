@@ -123,6 +123,7 @@ try {
   const page = (method, params) => send(method, params, sessionId);
   const resourceErrors = [];
   const failedResources = [];
+  const fontResources = [];
   let loadComplete = false;
   const interception = new Set();
   let mainResponse;
@@ -131,6 +132,12 @@ try {
     if (message.sessionId !== sessionId) return;
     if (message.method === "Page.loadEventFired") loadComplete = true;
     if (message.method === "Network.responseReceived") {
+      if (message.params.type === "Font" && fontResources.length < 64) {
+        fontResources.push({
+          url: message.params.response.url, status: message.params.response.status,
+          mime: message.params.response.mimeType,
+        });
+      }
       if (message.params.type === "Document" && message.params.frameId === frameTree.frame.id) {
         mainResponse = message.params;
       }
@@ -155,6 +162,8 @@ try {
   });
   await page("Page.enable");
   await page("Network.enable");
+  await page("DOM.enable");
+  await page("CSS.enable");
   await page("Emulation.setDeviceMetricsOverride", {
     width, height, deviceScaleFactor: 1, mobile: false,
   });
@@ -185,6 +194,9 @@ try {
       return {
         url: location.href, width: innerWidth, height: innerHeight,
         fontStatus: document.fonts.status,
+        fontFaces: [...document.fonts].slice(0,64).map(face => ({
+          family: face.family, weight: face.weight, style: face.style, status: face.status,
+        })),
         imageErrors,
         boxes: [...document.querySelectorAll("h1,h2,nav,img,button")]
           .slice(0,128).map(element => {
@@ -205,6 +217,24 @@ try {
   if (metrics.exceptionDetails) throw new Error(JSON.stringify(metrics.exceptionDetails));
   const result = metrics.result.value;
   if (result.width !== width || result.height !== height) throw new Error("Viewport mismatch");
+  const { root } = await page("DOM.getDocument", { depth: 0 });
+  const { nodeIds } = await page("DOM.querySelectorAll", {
+    nodeId: root.nodeId, selector: "h1,h2,nav",
+  });
+  const platformFonts = [];
+  for (const nodeId of nodeIds.slice(0,64)) {
+    const { fonts } = await page("CSS.getPlatformFontsForNode", { nodeId });
+    if (fonts.length) {
+      const { node } = await page("DOM.describeNode", { nodeId });
+      let id = "";
+      for (let i = 0; i < (node.attributes || []).length; i += 2) {
+        if (node.attributes[i] === "id") id = node.attributes[i + 1];
+      }
+      platformFonts.push({
+        tag: node.nodeName, id, fonts,
+      });
+    }
+  }
   const { data } = await page("Page.captureScreenshot", {
     format: "png", captureBeyondViewport: false,
     clip: { x: 0, y: 0, width, height, scale: 1 },
@@ -223,7 +253,8 @@ try {
     frozen: [...frozen].map(([url, { bytes }]) => ({
       url, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length,
     })),
-    status: mainResponse?.response.status, sourceHash, failedResources, loadComplete, ...result,
+    status: mainResponse?.response.status, sourceHash, failedResources, loadComplete,
+    platformFonts, fontResources, ...result,
   }, null, 2) + "\n");
   if (!mainResponse || mainResponse.response.status < 200 || mainResponse.response.status >= 300) {
     throw new Error(`Reference document HTTP status: ${mainResponse?.response.status ?? "unavailable"}`);

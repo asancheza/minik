@@ -10,6 +10,7 @@ pub enum Error {
     SvgFit,
     Mime,
     Budget,
+    Digest,
 }
 impl From<os::http::Error> for Error {
     fn from(error: os::http::Error) -> Self {
@@ -35,6 +36,7 @@ impl core::fmt::Display for Error {
             Self::SvgFit => f.write_str("SVG object-fit subset requires fill"),
             Self::Mime => f.write_str("image MIME type does not match a supported format"),
             Self::Budget => f.write_str("image mapping, scratch or cache budget exceeded"),
+            Self::Digest => f.write_str("image source digest failed"),
         }
     }
 }
@@ -75,7 +77,7 @@ impl Drop for Mapping {
 struct Entry {
     node: u16,
     generation: u64,
-    url: Buffer<URL>,
+    source_digest: [u8; 32],
     size: Size,
     pixels: Option<Mapping>,
     decoded: Option<Decoded>,
@@ -84,7 +86,7 @@ struct Entry {
     color: u32,
     fit: u8,
 }
-pub const ENTRIES: usize = 8;
+pub const ENTRIES: usize = 32;
 pub struct Cache {
     entries: [Option<Entry>; ENTRIES],
     generation: u64,
@@ -100,7 +102,7 @@ impl Cache {
         let address =
             os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)?;
         let pointer = address as *mut Self;
-        // Initialize in place: URL-bearing entries must not grow the 64 KiB WM stack.
+        // Initialize in place without copying the cache through the 64 KiB WM stack.
         unsafe {
             for i in 0..ENTRIES {
                 core::ptr::addr_of_mut!((*pointer).entries)
@@ -229,11 +231,15 @@ impl Cache {
                 return Err(os::http::Error::Downgrade.into());
             }
         }
+        let source_digest = os::crypto::sha256(url.text().as_bytes()).map_err(|error| {
+            os::eprintln!("browser: image source digest: {}", error);
+            Error::Digest
+        })?;
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.iter_mut().flatten().find(|entry| {
             entry.node == node
                 && entry.generation == self.generation
-                && entry.url.text() == url.text()
+                && entry.source_digest == source_digest
                 && entry.size == size
                 && entry.density == density
                 && entry.color == n.style.color
@@ -277,7 +283,7 @@ impl Cache {
         let mut entry = Entry {
             node,
             generation: self.generation,
-            url,
+            source_digest,
             size,
             pixels: None,
             decoded: None,
@@ -307,7 +313,7 @@ impl Cache {
                     raster: size,
                 }
             } else {
-                let response = client.get(entry.url.text())?;
+                let response = client.get(url.text())?;
                 if !(200..300).contains(&response.status) {
                     return Err(os::http::Error::Status(response.status).into());
                 }
