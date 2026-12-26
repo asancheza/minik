@@ -105,6 +105,9 @@ pub fn attributes<'a>(
 }
 
 impl Engine<'_> {
+    pub fn set_scripting(&mut self, enabled: bool) {
+        self.scripting = enabled;
+    }
     pub fn parse(
         &mut self,
         bytes: &[u8],
@@ -383,7 +386,10 @@ impl Engine<'_> {
             {
                 self.external_omitted += 1;
             }
-            if name.eq_ignore_ascii_case(b"script") || name.eq_ignore_ascii_case(b"style") {
+            if is_script
+                || name.eq_ignore_ascii_case(b"style")
+                || self.scripting && name.eq_ignore_ascii_case(b"noscript")
+            {
                 let rest = &bytes[i..];
                 let end = rest
                     .windows(name.len() + 2)

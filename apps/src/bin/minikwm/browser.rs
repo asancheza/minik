@@ -507,6 +507,7 @@ impl Browser {
         self.selected = 0;
         self.scroll = 0;
         self.code = response.status;
+        self.engine.set_scripting(true);
         let parsed = self
             .engine
             .parse_markup(response.body(), plain, os::html::entity);

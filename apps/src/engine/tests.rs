@@ -1,4 +1,35 @@
 extern crate std;
+
+#[test]
+fn noscript_respects_explicit_scripting_mode_before_any_execution() {
+    let html = b"<p id='live'>Live</p><NoScript><p id='fallback'>Fallback &amp; text</p><img src='/fallback.png'><script src='/fallback.js'></script></NoScript><script>class Unsupported {}</script>";
+    with_engine(|e, v| {
+        e.set_scripting(true);
+        e.parse(html, false, entity).unwrap();
+        assert!(e.find_id("live").is_some());
+        assert!(e.find_id("fallback").is_none());
+        assert!(!e.nodes[..e.count].iter().any(|n| e.text(n.tag) == "img"));
+        let raw = e.nodes[..e.count]
+            .iter()
+            .find(|n| e.text(n.tag) == "noscript")
+            .unwrap();
+        assert!(e.text(raw.text).contains("Fallback &amp; text"));
+        assert_eq!(raw.first, NONE);
+        assert_eq!(e.external_omitted, 0);
+        assert_eq!(
+            script(e, v, b"class Unsupported {}"),
+            Err(js::Error::Unsupported)
+        );
+        assert!(e.find_id("fallback").is_none());
+        e.parse(html, false, entity).unwrap();
+        assert!(e.find_id("fallback").is_none());
+        e.set_scripting(false);
+        e.parse(html, false, entity).unwrap();
+        assert!(e.find_id("fallback").is_some());
+        assert!(e.nodes[..e.count].iter().any(|n| e.text(n.tag) == "img"));
+        assert_eq!(e.external_omitted, 1);
+    });
+}
 #[test]
 fn intrinsic_row_uses_min_content_constraint_and_keeps_definite_children() {
     with_engine(|e, _| {

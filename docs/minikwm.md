@@ -1059,6 +1059,10 @@ lists, links, buttons, `br`, `pre`, IDs/classes, quoted/unquoted attributes,
 entities, inline style and style blocks. Common repeated `p`/`li` tags close
 implicitly. This is not the HTML5 tree-reconstruction algorithm: no table
 layout, forms, Unicode shaping, accessibility tree or iframe.
+Parser-only consumers default to scripting disabled and parse `noscript` fallback
+markup. The native Browser explicitly enables scripting before HTML parsing:
+`noscript` is retained as raw text without fallback element children or asset
+requests. A later unsupported script/API never enables that fallback.
 `video`/`source` retain source URLs, `controls`/`muted` and integer width/height.
 Video has a real document-pixel box (320x240 default) for native frame/control
 composition; source/fallback children are not painted as bogus video content.
