@@ -1030,23 +1030,46 @@ browser reference: row item coordinates `(10,50)`, `(115,45)`, `(240,40)`,
 real mouse link navigation, work-limit recovery and normal/pending-CSS-kill
 reclamation. `--flex-baseline` captures the same fixture using the unchanged
 pre-flex ELF. These fixture results are not real-site or Adobe equivalence.
-The unchanged EngineerGame snapshot still exhausts the 128-rule arena in its
-first inline stylesheet and admits zero external rules; fetching the sheet is
-not successful complete style admission. This unit neither enlarges that arena
-nor drops/reorders rules. Real-source captures must keep that limitation visible.
+The unchanged EngineerGame snapshot admits two rules from inline style node22,
+then126 rules from external sheet node30 before exhausting the128-rule arena.
+Its first excluded external selector is `.price.feat` at source byte20202.
+Later inline node95 contributes no admitted rules; node96 needs two more rules
+but fails at the already-full arena. `STYLES OK 0` means no **complete external
+sheet** was admitted, not zero external rules. Partial external styles, including
+matching flex rules, are retained with an explicit error. This unit neither
+enlarges that arena nor drops/reorders rules; captures retain the limitation.
 The release-based flex unit passes native two/four-CPU default1280 and actual
 2560x1600 scale2 cases, plus a full-DOM desktop-profile1280 case. Ready/maximum
 sampled owned frames are444/495 (default512),515/572 (profile1280),
 and591/648 (profile scale2, unchanged2048 cap). Normal exit and pending-CSS kill
 return exactly to each VM's prelaunch free pages. The real profile snapshot
 retains1597 nodes/886 paints/64 links, with6736 layout steps and28407 measured
-source bytes; its external stylesheet still contributes zero rules. This is
+source bytes; its external stylesheet remains incomplete. This is
 preserved bounded rendering, not evidence that the real page looks correct.
 Final stripped ELF908912 bytes; SHA256
 `e43bb4e0f34a2005a8f6eab115ade0cb183aed989c035c33238e861ce6595392`.
 Native prologues including saved registers are408 bytes for layout_node,
 728 for layout_flex,72 for flex_measure,696 for compute_node and unchanged200
 for eval_inner; real32-depth JS error/recovery passes both CPU counts.
+
+A read-only probe using the same balanced scanner, selector admission and native
+entity decoder counts657 supported flat rules/677 selector entries across all
+four eligible sheets: inline2, external653, inline0 and inline2. Their selectors
+occupy8917 bytes and declarations49238 bytes;36724 markup-retained string bytes
+plus57677 copied external bytes total94401, within the unchanged98304-byte pool
+with3903 bytes spare. It also counts979 unsupported rules/blocks; complete
+admission of the supported subset would not imply complete CSS compatibility.
+Current partial admission uses48624 string bytes.
+
+An explicit desktop-profile1024-rule arena is a **proposal only**: the additional
+896 rules occupy14336 bytes (about four mapped pages), with no required string
+pool enlargement for this fixed snapshot. Default128 rules/512 pages must stay
+unchanged. Full cascade raises potential rule/node pairs from204416 to1049229;
+the observed full compute took465ms on the host-only probe, not the guest.
+Native work limits, URL-to-final-paint time, input/callback responsiveness,
+mutation recascade, complete source order, capacity errors, peak owned pages and
+kill/recovery must be demonstrated before any such storage change can ship.
+No storage/cascade implementation or deployment is included in this diagnosis.
 
 JavaScript source is lexed and fully parsed into an AST before each script's
 first effect; syntax failures cannot execute a valid prefix. It supports
