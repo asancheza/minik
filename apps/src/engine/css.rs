@@ -133,6 +133,41 @@ fn length(value: &str) -> Option<i32> {
         .map(|v| (v + 500) / 1000)
 }
 
+fn clip_rectangle(value: &str) -> Option<[u16; 4]> {
+    if value == "auto" {
+        return Some([0; 4]);
+    }
+    let inner = value.strip_prefix("rect(")?.strip_suffix(')')?;
+    let comma = inner.contains(',');
+    let mut parts = inner
+        .split(|c: char| {
+            if comma {
+                c == ','
+            } else {
+                c.is_ascii_whitespace()
+            }
+        })
+        .filter(|s| comma || !s.is_empty());
+    let mut clip = [0; 4];
+    for edge in &mut clip {
+        let value = parts.next()?.trim();
+        *edge = if value == "auto" {
+            u16::MAX
+        } else {
+            let pixels = if let Some(unsigned) = value.strip_prefix('-') {
+                -length(unsigned)?
+            } else {
+                length(value)?
+            };
+            (pixels + 4097) as u16
+        };
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(clip)
+}
+
 fn grid_breadth(value: &str) -> Option<i32> {
     let value = value.trim();
     if value == "min-content" {
@@ -1100,7 +1135,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 54],
+        ranks: &mut [u64; 55],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1145,6 +1180,7 @@ impl Engine<'_> {
                             .filter(|n| *n <= 65_535_000)
                             .map(|n| ((n + 500) / 1000) as u16)
                     ),
+                    "clip" => set!(54, style.clip, clip_rectangle(value)),
                     "object-fit" => {
                         set!(
                             51,
@@ -1694,7 +1730,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 54];
+        let mut ranks = [0u64; 55];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule

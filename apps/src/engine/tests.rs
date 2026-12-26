@@ -1,5 +1,104 @@
 extern crate std;
 #[test]
+fn absolute_flex_static_positions_use_content_box_and_leave_siblings_in_flow() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/absolute-flex-clip.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for (name, x, y) in [("row-child", 80, 40), ("column-child", 144, 140)] {
+            let id = e.find_id(name).unwrap();
+            assert_eq!(e.nodes[id as usize].bounds, BoxRect { x, y, w: 40, h: 20 });
+        }
+        assert_eq!(e.nodes[e.find_id("column").unwrap() as usize].bounds.y, 100);
+        e.set_style(e.find_id("column-child").unwrap(), "left", "5px")
+            .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        let rect = e.nodes[e.find_id("column-child").unwrap() as usize].bounds;
+        assert_eq!((rect.x, rect.y), (11, 140));
+    });
+}
+
+#[test]
+fn nested_legacy_clips_filter_hits_without_moving_text_origins() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/absolute-flex-clip.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        let clipped = e.find_id("clipped").unwrap();
+        let paint = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| p.node == clipped && p.text.len > 0)
+            .unwrap();
+        assert_eq!((paint.rect.x, paint.rect.y), (20, 210));
+        assert_eq!(
+            e.paint_clip(paint, 200),
+            Some(BoxRect {
+                x: 25,
+                y: 10,
+                w: 45,
+                h: 25
+            })
+        );
+        assert_eq!(e.hit_scrolled(24, 12, 200), None);
+        assert_eq!(e.hit_scrolled(26, 12, 200), Some(clipped));
+        let ignored = e.css_ignored;
+        for invalid in [
+            "rect(1px,,2px,3px,4px)",
+            "rect(1px,2px,3px,)",
+            "rect(99999px,auto,auto,auto)",
+        ] {
+            e.set_style(clipped, "clip", invalid).unwrap();
+            e.layout(400, Metrics { advance, height }).unwrap();
+            assert!(e.css_ignored > ignored);
+            assert_eq!(e.hit_scrolled(24, 12, 200), None);
+        }
+        e.set_style(clipped, "clip", "auto").unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(e.hit_scrolled(24, 12, 200), Some(clipped));
+    });
+}
+
+#[test]
+fn clipped_screen_reader_labels_and_fixed_descendants_keep_real_layout() {
+    with_engine(|e, _| {
+        e.parse(br#"<style>
+            body {margin:0}
+            #box {position:relative;display:flex;align-items:center;width:200px;height:44px}
+            #hidden {position:absolute;width:1px;height:100%;clip:rect(1px,1px,1px,1px)}
+            #visible {position:absolute;left:0;top:0;width:100px;height:40px;clip:rect(0px,10px,10px,0px)}
+            #fixed {position:fixed;left:20px;top:20px;width:20px;height:20px;background:red}
+            </style><div id='box'><a id='hidden' href='hidden'>hidden</a></div>
+            <div id='visible'><a id='fixed' href='fixed'>fixed</a></div>"#, false, entity).unwrap();
+        e.set_viewport(400, 300);
+        e.layout(400, Metrics { advance, height }).unwrap();
+        let hidden = e.find_id("hidden").unwrap();
+        assert_eq!(e.nodes[hidden as usize].bounds.h, 44);
+        let paint = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| p.node == hidden)
+            .unwrap();
+        assert_eq!(e.paint_clip(paint, 0).unwrap().w, 0);
+        assert_eq!(e.hit(1, 2), None);
+        let fixed = e.find_id("fixed").unwrap();
+        let paint = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| p.node == fixed)
+            .unwrap();
+        assert!(paint.fixed);
+        assert_eq!(e.paint_clip(paint, 200), None);
+        assert_eq!(e.hit_scrolled(22, 22, 200), Some(fixed));
+    });
+}
+
+#[test]
 fn optional_intrinsic_cache_bounds_nested_work_and_resets_after_font_mutation() {
     let mut nodes = vec![Node::EMPTY; 64];
     let mut rules = vec![Rule::EMPTY; 32];

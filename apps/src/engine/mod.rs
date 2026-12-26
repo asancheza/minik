@@ -105,6 +105,7 @@ pub struct Style {
     pub min_height: Option<i32>,
     pub max_width: Option<i32>,
     pub max_height: Option<i32>,
+    pub clip: [u16; 4], // zero top disables; px + 4097, u16::MAX means auto
 }
 
 /// Row-major auto-placement in explicit px/fr/min-content columns.
@@ -262,6 +263,7 @@ impl Node {
             min_height: None,
             max_width: None,
             max_height: None,
+            clip: [0; 4],
         },
         bounds: BoxRect {
             x: 0,
@@ -704,6 +706,9 @@ impl<'a> Engine<'a> {
                 p.node != NONE
                     && p.rect
                         .contains(x, if p.fixed { y } else { y.saturating_add(scroll) })
+                    && self
+                        .paint_clip(p, scroll)
+                        .is_none_or(|clip| clip.contains(x, y))
             })
             .find_map(|p| {
                 if !p.image {

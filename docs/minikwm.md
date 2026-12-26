@@ -1150,8 +1150,11 @@ Relative positioning offsets actual layout origins while preserving flow.
 Absolute/fixed elements are excluded from normal/Flex/Grid flow, then laid out
 against the nearest positioned ancestor's padding box or viewport. Explicit
 insets stretch auto dimensions; the supported block/inline subset supplies real
-shrink-to-fit measurements. Unsupported intrinsic sizing and unspecified
-Flex/Grid static-position alignment remain errors. Nonnegative z-index0..32766
+shrink-to-fit measurements. Absolute children of single-line row/column Flex
+containers use sole-item static-position alignment in the parent's content box;
+only unspecified axes use that position and siblings keep their normal flow.
+Unsupported intrinsic sizing and unspecified Grid static-position alignment
+remain errors. Nonnegative z-index0..32766
 is supported with up to four explicit stacking-context levels and DOM tree order;
 positioned-auto descendants do not incorrectly isolate their positive-z children.
 Stack keys are retained once per node rather than enlarging every paint record.
@@ -1161,6 +1164,17 @@ The host must render `Paint.fixed` in viewport coordinates and call
 `hit_scrolled(x, viewport_y, scroll)` (retaining image-owner ancestor resolution).
 Fixed paints do not extend document scrolling. This is a required integration
 adapter, not a claim that the isolated branch changed the native browser host.
+Legacy `clip:rect(...)` supports four bounded signed pixel/auto edges on
+absolute/fixed boxes, with normal cascade and invalid-value diagnostics.
+`Engine::paint_clip(paint, scroll)` returns their intersected viewport rectangle
+without shifting text/image origins. The host must scissor the original paint
+to this rectangle; hit testing already uses it. Fixed descendants escape clips
+outside their fixed root. `clip-path` and general overflow clipping remain
+unsupported. Eight bytes per node retain clip metadata, not extra paint storage.
+The independent `absolute-flex-clip.html`/geometry JSON matches browser row and
+column static positions exactly, including padding, border, margins and an
+explicit-inset override. Tests retain zero-area screen-reader geometry and
+partial-glyph origins rather than hiding labels or repositioning text.
 Text-align left/center/right applies to each completed inline line, including
 wrapped text and interactive bounds, within the existing simplified line-box
 model; it is not general inline formatting, shaping or font-baseline equivalence.
@@ -1207,11 +1221,11 @@ measurements. Focused tests compare cached/uncached fixture geometry and paints,
 resize and font mutation, explicit zero keys and resource recovery.
 
 On the retained full Apple source with original image/font prerequisites,
-cache reuse removes the20k nested-header Flex failure:486 hits,15216 operations
-and20867 measured bytes. The next diagnosed blocker is the absolutely positioned,
-clipped screen-reader label `span.globalnav-link-text` under a Flex link, which
-still requires genuine static-position alignment and clipping. This is not a
-claim that the complete page rendered successfully.
+cache reuse removes the20k nested-header Flex failure. With genuine absolute-Flex
+static positioning, unchanged source progresses to17101 operations,21047 measured
+bytes,507 cache hits and433 paints. The next diagnosed blocker is Grid sizing at
+`a#media-gallery-item-1-link`, not the header screen-reader label. This is not a
+claim that the complete page rendered successfully or its paint adapter is wired.
 
 `tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
 Apple markup. Browser measurements at width400 yield column widths

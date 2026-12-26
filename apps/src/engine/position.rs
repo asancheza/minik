@@ -250,7 +250,7 @@ impl Engine<'_> {
             let top = self.resolve_size(s.inset[0], id, containing.h)?;
             let bottom = self.resolve_size(s.inset[2], id, containing.h)?;
             if node.parent != NONE
-                && [3, 4].contains(&self.nodes[node.parent as usize].style.display)
+                && self.nodes[node.parent as usize].style.display == 4
                 && ((left.is_none() && right.is_none()) || (top.is_none() && bottom.is_none()))
             {
                 return Err(Error::PositionSizing);
@@ -308,6 +308,25 @@ impl Engine<'_> {
             if let Some(min) = s.min_height {
                 used.height = used.height.map(|h| h.max(min));
             }
+            let static_flex = (node.parent != NONE
+                && self.nodes[node.parent as usize].style.display == 3)
+                .then_some(node.parent);
+            let static_height = if let Some(parent) = static_flex {
+                let flex = self.nodes[parent as usize].style.flex;
+                let needs_height = (flex.direction == 0 && [2, 3].contains(&flex.align))
+                    || (flex.direction == 1 && [1, 2, 4, 5].contains(&flex.justify));
+                if top.is_none() && bottom.is_none() && needs_height && used.height.is_none() {
+                    self.nodes[id as usize].style = used;
+                    let measured =
+                        self.flex_measure(id, used.width.unwrap_or(1), 3, metrics, depth);
+                    self.nodes[id as usize].style = s;
+                    Some(measured?.h)
+                } else {
+                    used.height
+                }
+            } else {
+                used.height
+            };
             let mut x = left.map(|v| containing.x + v).unwrap_or_else(|| {
                 right
                     .map(|v| {
@@ -330,6 +349,56 @@ impl Engine<'_> {
                     })
                     .unwrap_or(node.bounds.y)
             });
+            if let Some(parent) = static_flex {
+                let parent = self.nodes[parent as usize];
+                let ps = parent.style;
+                let border = ps.border.min(64);
+                let free_x = parent.bounds.w
+                    - 2 * border
+                    - ps.padding[1]
+                    - ps.padding[3]
+                    - used.width.unwrap_or(0)
+                    - s.margin[1]
+                    - s.margin[3];
+                let free_y = parent.bounds.h
+                    - 2 * border
+                    - ps.padding[0]
+                    - ps.padding[2]
+                    - static_height.unwrap_or(0)
+                    - s.margin[0]
+                    - s.margin[2];
+                let main = |free: i32| match ps.flex.justify {
+                    1 => free,
+                    2 => free / 2,
+                    4 | 5 => free.max(0) / 2,
+                    _ => 0,
+                };
+                let cross = |free: i32| match ps.flex.align {
+                    2 => free,
+                    3 => free / 2,
+                    _ => 0,
+                };
+                if left.is_none() && right.is_none() {
+                    x = parent.bounds.x
+                        + border
+                        + ps.padding[3]
+                        + if ps.flex.direction == 0 {
+                            main(free_x)
+                        } else {
+                            cross(free_x)
+                        };
+                }
+                if top.is_none() && bottom.is_none() {
+                    y = parent.bounds.y
+                        + border
+                        + ps.padding[0]
+                        + if ps.flex.direction == 0 {
+                            cross(free_y)
+                        } else {
+                            main(free_y)
+                        };
+                }
+            }
             if let (Some(left), Some(right)) = (left, right) {
                 if s.flex.margin_auto & 8 != 0 {
                     x += (containing.w
@@ -388,5 +457,51 @@ impl Engine<'_> {
             child = self.nodes[child as usize].next;
         }
         Ok(())
+    }
+
+    /// Viewport clipping without changing the original glyph/image paint origin.
+    pub fn paint_clip(&self, paint: &Paint, scroll: i32) -> Option<BoxRect> {
+        let mut node = paint.owner;
+        let mut clipped: Option<BoxRect> = None;
+        for _ in 0..32 {
+            if node == NONE {
+                break;
+            }
+            let n = self.nodes[node as usize];
+            if n.style.position >= 2 && n.style.clip[0] != 0 {
+                let edge = |side: usize, auto| {
+                    if n.style.clip[side] == u16::MAX {
+                        auto
+                    } else {
+                        i32::from(n.style.clip[side]) - 4097
+                    }
+                };
+                let left = edge(3, 0);
+                let top = edge(0, 0);
+                let rect = BoxRect {
+                    x: n.bounds.x + left,
+                    y: (n.bounds.y + top).saturating_sub(if paint.fixed { 0 } else { scroll }),
+                    w: (edge(1, n.bounds.w) - left).max(0),
+                    h: (edge(2, n.bounds.h) - top).max(0),
+                };
+                clipped = Some(if let Some(previous) = clipped {
+                    let x = previous.x.max(rect.x);
+                    let y = previous.y.max(rect.y);
+                    BoxRect {
+                        x,
+                        y,
+                        w: ((previous.x + previous.w).min(rect.x + rect.w) - x).max(0),
+                        h: ((previous.y + previous.h).min(rect.y + rect.h) - y).max(0),
+                    }
+                } else {
+                    rect
+                });
+            }
+            if paint.fixed && n.style.position == 3 {
+                break;
+            }
+            node = n.parent;
+        }
+        clipped
     }
 }
