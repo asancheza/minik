@@ -154,8 +154,8 @@ unsafe fn initialize<T: Copy, const N: usize>(array: *mut [T; N], empty: T) {
 }
 pub fn metrics() -> Metrics {
     Metrics {
-        advance: ui::text_advance,
-        height: ui::text_height,
+        advance: ui::web_text_advance,
+        height: ui::web_text_height,
     }
 }
 
@@ -341,7 +341,7 @@ impl Browser {
         }
         write!(
             self.status,
-            "CSS IGNORED {}; STYLES OK {} FAIL {}; EXTERNAL NOT LOADED {}; MONO/LATIN SUBSET",
+            "CSS IGNORED {}; STYLES OK {} FAIL {}; EXTERNAL NOT LOADED {}; BITMAP MONO/LATIN FALLBACK: WEB FONTS/WEIGHTS NOT RENDERED",
             self.engine.css_ignored,
             self.stylesheet_loaded,
             self.stylesheet_failures,
@@ -975,9 +975,9 @@ impl Browser {
                             clipped.rect(rect, if active { 0x167b80 } else { 0x435d70 });
                         }
                         let color = if selected { 0xffffff } else { p.color };
-                        clipped.sized_text(
+                        clipped.web_text(
                             rect.x,
-                            rect.y,
+                            rect.y + (rect.h - ui::web_text_height(p.font as u16)) / 2,
                             self.engine.text(p.text),
                             color,
                             u16::try_from(p.font).expect("bounded engine font"),

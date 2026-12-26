@@ -289,8 +289,22 @@ impl Row<'_> {
     }
     /// Grayscale glyphs. Measurement and iteration use Unicode scalar boundaries.
     fn sized_text(&mut self, x: i32, y: i32, text: &str, color: u32, size: u16) {
-        let height = ui::text_height(size);
-        let width = ui::text_advance(size);
+        self.bitmap_text(x, y, text, color, size, false);
+    }
+    fn web_text(&mut self, x: i32, y: i32, text: &str, color: u32, size: u16) {
+        self.bitmap_text(x, y, text, color, size, true);
+    }
+    fn bitmap_text(&mut self, x: i32, y: i32, text: &str, color: u32, size: u16, web: bool) {
+        let height = if web {
+            ui::web_text_height(size)
+        } else {
+            ui::text_height(size)
+        };
+        let width = if web {
+            ui::web_text_advance(size)
+        } else {
+            ui::text_advance(size)
+        };
         if self.y < y || self.y >= y + height {
             return;
         }
@@ -306,7 +320,11 @@ impl Row<'_> {
                 self.physical_alpha(
                     cx * self.scale + col,
                     color,
-                    ui::character_coverage(
+                    (if web {
+                        ui::web_character_coverage
+                    } else {
+                        ui::character_coverage
+                    })(
                         character,
                         size,
                         self.scale,

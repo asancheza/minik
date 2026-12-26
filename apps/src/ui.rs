@@ -28,6 +28,39 @@ pub fn text_height(size: u16) -> i32 {
     let size = i32::from(font_size(size));
     size + (size + 3) / 4
 }
+/// Explicit bitmap fallback for web sizes not present in the bundled atlas.
+pub fn web_text_advance(size: u16) -> i32 {
+    if size <= 32 {
+        text_advance(size)
+    } else {
+        (i32::from(size) * 3 + 4) / 5
+    }
+}
+pub fn web_text_height(size: u16) -> i32 {
+    if size <= 32 {
+        text_height(size)
+    } else {
+        i32::from(size) + (i32::from(size) + 3) / 4
+    }
+}
+pub fn web_character_coverage(
+    character: char,
+    size: u16,
+    scale: i32,
+    large: &[u8],
+    x: usize,
+    y: usize,
+) -> u8 {
+    if size <= 32 {
+        return character_coverage(character, size, scale, large, x, y);
+    }
+    let width = web_text_advance(size) as usize * scale as usize;
+    let height = web_text_height(size) as usize * scale as usize;
+    if x >= width || y >= height {
+        return 0;
+    }
+    character_coverage(character, 32, 1, &[], x * 20 / width, y * 40 / height)
+}
 pub fn text_character_supported(character: char) -> bool {
     character.is_ascii() || character == '\u{a0}' || LATIN_CHARACTERS.contains(character)
 }
@@ -254,6 +287,46 @@ pub fn wallpaper_pixel(data: &[u8], w: usize, x: usize, y: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn oversized_web_bitmap_fallback_is_bounded_and_matches_its_declared_metrics() {
+        use super::*;
+        assert_eq!((web_text_advance(56), web_text_height(56)), (34, 70));
+        assert_eq!(web_text_advance(17), text_advance(17));
+        assert_eq!(web_text_height(17), text_height(17));
+        for character in ['A', 'é', '\u{a0}', '漢'] {
+            for scale in [1, 2] {
+                let width = web_text_advance(56) as usize * scale as usize;
+                let height = web_text_height(56) as usize * scale as usize;
+                let mut ink = 0;
+                for y in 0..height {
+                    for x in 0..width {
+                        let alpha = web_character_coverage(character, 56, scale, &[], x, y);
+                        assert_eq!(
+                            alpha,
+                            character_coverage(
+                                character,
+                                32,
+                                1,
+                                &[],
+                                x * 20 / width,
+                                y * 40 / height
+                            )
+                        );
+                        ink += usize::from(alpha != 0);
+                    }
+                }
+                assert_eq!(ink != 0, character != '\u{a0}');
+                assert_eq!(
+                    web_character_coverage(character, 56, scale, &[], width, 0),
+                    0
+                );
+                assert_eq!(
+                    web_character_coverage(character, 56, scale, &[], 0, height),
+                    0
+                );
+            }
+        }
+    }
     use super::*;
     #[test]
     fn grayscale_font_has_real_coverage_and_bounded_metrics() {

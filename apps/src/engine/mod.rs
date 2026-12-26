@@ -2,6 +2,7 @@
 mod css;
 mod flex;
 mod grid;
+pub mod fonts;
 pub mod js;
 mod layout;
 pub mod media;
@@ -72,6 +73,9 @@ pub struct Style {
     pub background: Option<u32>,
     pub border_color: u32,
     pub font: i32,
+    pub font_family: Span,
+    pub font_weight: u16,
+    pub line_height: fonts::LineHeight,
     pub margin: [i32; 4],
     pub padding: [i32; 4],
     pub border: i32,
@@ -177,6 +181,9 @@ impl Node {
             background: None,
             border_color: 0,
             font: 7,
+            font_family: Span { start: 0, len: 0 },
+            font_weight: 400,
+            line_height: fonts::LineHeight::Normal,
             margin: [0; 4],
             padding: [0; 4],
             border: 0,
@@ -254,6 +261,7 @@ pub struct Paint {
     pub text: Span,
     pub font: i32,
     pub node: u16,
+    pub text_node: u16,
 }
 impl Paint {
     pub const EMPTY: Self = Self {
@@ -267,6 +275,7 @@ impl Paint {
         text: Span { start: 0, len: 0 },
         font: 0,
         node: NONE,
+        text_node: NONE,
     };
 }
 

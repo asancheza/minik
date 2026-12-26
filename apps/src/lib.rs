@@ -6,6 +6,7 @@ pub mod console;
 pub mod desktop;
 pub mod document;
 pub mod engine;
+pub mod font;
 pub mod game2048;
 pub mod graphical_games;
 pub mod json;

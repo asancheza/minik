@@ -131,7 +131,10 @@ impl Engine<'_> {
             return Ok(());
         }
         if self.text(node.tag) == "br" {
-            flow.line = flow.line.max((m.height)(s.font as u16));
+            flow.line = flow.line.max(
+                s.line_height
+                    .pixels(s.font as u16, (m.height)(s.font as u16)),
+            );
             flow.newline();
             return Ok(());
         }
@@ -291,9 +294,10 @@ impl Engine<'_> {
                 return Err(Error::LayoutMeasurements);
             }
         }
-        let font = self.nodes[id as usize].style.font as u16;
+        let style = self.nodes[id as usize].style;
+        let font = style.font as u16;
         let advance = (m.advance)(font).max(1);
-        let height = (m.height)(font).max(1);
+        let height = style.line_height.pixels(font, (m.height)(font)).max(0);
         let mut ancestor = self.nodes[id as usize].parent;
         let mut pre = false;
         while ancestor != NONE {
@@ -378,6 +382,7 @@ impl Engine<'_> {
                     text,
                     font: font as i32,
                     node: interactive,
+                    text_node: id,
                 };
                 let mut merged = false;
                 if self.measuring == 0 && self.paint_count > 0 {
@@ -387,6 +392,10 @@ impl Engine<'_> {
                     let separator = text.start.checked_sub(end);
                     // Only contiguous source runs with an actual single space can share a paint.
                     if previous.font == paint.font
+                        && self.nodes[previous.text_node as usize].style.font_family
+                            == style.font_family
+                        && self.nodes[previous.text_node as usize].style.font_weight
+                            == style.font_weight
                         && previous.color == paint.color
                         && previous.node == paint.node
                         && previous.rect.y == rect.y

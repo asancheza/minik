@@ -1,5 +1,79 @@
 extern crate std;
 #[test]
+fn typography_cascades_and_keeps_line_boxes_and_utf8_hit_geometry() {
+    with_engine(|e, _| {
+        e.parse(
+            br#"<style>
+            body { font-family: "SF Pro Display", sans-serif; font-weight: 600; line-height: 1.25 }
+            #hero { line-height:60px; font-size:56px }
+            #hero { font-weight:400 }
+            #hero { font-weight:600 !important }
+            #child { font-size:24px }
+            #absolute { line-height:125%; font-size:16px }
+            #absolute span { font-size:24px }
+            </style><a id="hero" href="/next">AB</a><div id="child">C</div>
+            <div id="absolute"><span id="nested">D</span></div>"#,
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(
+            1000,
+            Metrics {
+                advance: crate::ui::web_text_advance,
+                height: crate::ui::web_text_height,
+            },
+        )
+        .unwrap();
+        let hero = e.find_id("hero").unwrap();
+        let style = e.nodes[hero as usize].style;
+        assert_eq!(style.font, 56);
+        assert_eq!(style.font_weight, 600);
+        assert_eq!(e.text(style.font_family), "\"SF Pro Display\", sans-serif");
+        let paint = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| p.node == hero && p.font != 0)
+            .unwrap();
+        assert_eq!((paint.rect.w, paint.rect.h), (68, 60));
+        assert!(paint.rect.contains(paint.rect.x + 67, paint.rect.y + 59));
+        assert_eq!(e.nodes[paint.text_node as usize].style.font_weight, 600);
+        let child = e.find_id("child").unwrap();
+        assert_eq!(e.nodes[child as usize].style.line_height.pixels(24, 30), 30);
+        let nested = e.find_id("nested").unwrap();
+        assert_eq!(
+            e.nodes[nested as usize].style.line_height,
+            fonts::LineHeight::Pixels(20)
+        );
+        e.parse(b"<p id='fresh'>fresh</p>", false, entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let fresh = e.nodes[e.find_id("fresh").unwrap() as usize].style;
+        assert_eq!(fresh.font_family, Span::default());
+        assert_eq!(fresh.font_weight, 400);
+        assert_eq!(fresh.line_height, fonts::LineHeight::Normal);
+    });
+}
+
+#[test]
+fn invalid_font_metadata_preserves_inherited_values_and_reports_ignored_css() {
+    with_engine(|e, _| {
+        e.parse(
+            br#"<div style="font-weight:700;line-height:32px;font-family:monospace">
+            <span id="child" style="font-weight:1001;line-height:-2;font-family:a,,b">AB</span>
+            </div>"#,
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let child = e.nodes[e.find_id("child").unwrap() as usize].style;
+        assert_eq!(child.font_weight, 700);
+        assert_eq!(child.line_height, fonts::LineHeight::Pixels(32));
+        assert_eq!(e.text(child.font_family), "monospace");
+        assert!(e.css_ignored >= 3);
+    });
+}
+
+#[test]
 fn responsive_grid_geometry_and_interaction_follow_tracks_and_flow() {
     with_engine(|e, _| {
         e.parse(
@@ -222,9 +296,12 @@ fn optional_attribute_arena_matches_values_and_reports_exhaustion() {
 #[test]
 fn min_content_grid_and_structural_has_center_a_real_content_group() {
     with_engine(|e, _| {
-        e.parse(b"<style>.ctas{display:grid;width:200px;justify-content:center;column-gap:10px}.ctas:has(:nth-child(2)){grid-template-columns:min-content min-content}</style><div id='ctas' class='ctas'><a id='a' href='/a'>ABC</a><a id='b' href='/b'>DE</a></div>",false,entity).unwrap();
+        e.parse(b"<style>#ctas{font-family:serif;font-weight:600}.ctas{display:grid;width:200px;justify-content:center;column-gap:10px}.ctas:has(:nth-child(2)){grid-template-columns:min-content min-content}</style><div id='ctas' class='ctas'><a id='a' href='/a'>ABC</a><a id='b' href='/b'>DE</a></div>",false,entity).unwrap();
         e.layout(300, Metrics { advance, height }).unwrap();
         assert_eq!(e.css_ignored, 0);
+        let ctas = e.find_id("ctas").unwrap();
+        assert_eq!(e.text(e.nodes[ctas as usize].style.font_family), "serif");
+        assert_eq!(e.nodes[ctas as usize].style.font_weight, 600);
         assert_eq!(
             e.nodes[e.find_id("a").unwrap() as usize].bounds,
             BoxRect {

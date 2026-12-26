@@ -2,7 +2,8 @@
 
 These eleven packaged static x86_64 Minik-ABI ELF applications live in `apps/`,
 not in the kernel or the built-in `/bin` image. They need no Linux ABI, allocator,
-external game assets, or additional Rust crates from the network. The package
+or external game assets. Offline builds need the locked `ttf-parser`,
+`core_maths`, and `libm` crates in the Cargo cache. The package
 manager installs each optional executable at `/data/apps/NAME`; run it with
 `pkg run NAME [ARGUMENTS]`. Installing applications requires a compatible
 MinikFS v3 data disk and the signed package catalog. They are not aliases for
@@ -27,6 +28,36 @@ is claimed. See the desktop guide for bounded disk resources and opt-in quota.
 bottom dock, including Video, Mail and a genuine shell. Models survive
 hide/reopen; F1 opens Applications and F10 closes the desktop. This is a
 launcher for existing native frontends, not an app store.
+
+### Typography boundaries
+
+The document engine retains bounded `font-family` lists and weights, including
+inheritance and the existing CSS cascade. `line-height` supports normal,
+pixels, unitless numbers, em and percentages. Numbers inherit relative to the
+child's font size; em/percentages compute to a length before inheritance.
+Line boxes and interactive rectangles use the specified height. The browser
+still renders its explicitly labelled mono/Latin bitmap fallback, including
+enlargement for sizes above the bundled 32px atlas; retaining a family/weight
+does **not** mean that face or weight was rendered.
+
+`apps/src/font.rs` separately provides genuine static TrueType `glyf` metrics,
+quadratic/composite outlines and grayscale coverage using `ttf-parser`
+(MIT OR Apache-2.0). Its cache borrows caller-owned font bytes, entries, edge
+storage and pixels: no heap or static font/glyph arena. Limits are 512KiB per
+font, 64 tables, 8192 glyphs, 256px size/dimensions, 512 flattened edges,
+64Mi edge-sample operations and 64KiB glyph pixels. Composite traversal is
+limited to eight levels and 64 components; point attachment and scaled component
+offsets are explicitly unsupported. A cache has at most 64
+entries and resets on capacity exhaustion; errors never publish a cached glyph.
+Original geometric test glyphs verify distinct advances, quadratics and
+composite accent pixels without distributing acquired fonts.
+
+This module is **not yet connected** to browser font fetching, family selection,
+layout metrics or scanline painting. WOFF/WOFF2, CFF, variable fonts, hinting,
+shaping and kerning are unsupported. Direct Apple font CSS and the referenced
+SF Pro Display TTF requests returned HTTP 403 during development; no identity,
+proxy or denial bypass was used, and no Apple font is included in this repository.
+The current browser must not be described as rendering SF Pro.
 
 Build using the existing toolchain:
 

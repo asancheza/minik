@@ -932,7 +932,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 38],
+        ranks: &mut [u64; 41],
         span: Span,
         specificity: u32,
         order: usize,
@@ -995,8 +995,58 @@ impl Engine<'_> {
                     "font-size" => set!(
                         2,
                         style.font,
-                        length(value).filter(|v| (7..=32).contains(v))
+                        length(value).filter(|v| (7..=256).contains(v))
                     ),
+                    "font-family" => {
+                        let family = if value == "inherit" {
+                            Some(self.nodes[node as usize].parent)
+                                .filter(|p| *p != NONE)
+                                .map(|p| self.nodes[p as usize].style.font_family)
+                                .or(Some(Node::EMPTY.style.font_family))
+                        } else if fonts::valid_families(value) {
+                            Some(Span {
+                                start: (value.as_ptr() as usize - self.strings.as_ptr() as usize)
+                                    as u32,
+                                len: value.len() as u32,
+                            })
+                        } else {
+                            None
+                        };
+                        set!(38, style.font_family, family);
+                    }
+                    "font-weight" => {
+                        let parent = self.nodes[node as usize].parent;
+                        let inherited = if parent == NONE {
+                            400
+                        } else {
+                            self.nodes[parent as usize].style.font_weight
+                        };
+                        set!(
+                            39,
+                            style.font_weight,
+                            if value == "inherit" {
+                                Some(inherited)
+                            } else {
+                                fonts::weight(value, inherited)
+                            }
+                        );
+                    }
+                    "line-height" => {
+                        let parent = self.nodes[node as usize].parent;
+                        set!(
+                            40,
+                            style.line_height,
+                            if value == "inherit" {
+                                Some(if parent == NONE {
+                                    fonts::LineHeight::Normal
+                                } else {
+                                    self.nodes[parent as usize].style.line_height
+                                })
+                            } else {
+                                fonts::LineHeight::parse(value)
+                            }
+                        );
+                    }
                     "width" => set!(
                         3,
                         style.width,
@@ -1294,6 +1344,9 @@ impl Engine<'_> {
         let mut style = Style {
             color: inherited.color,
             font: inherited.font,
+            font_family: inherited.font_family,
+            font_weight: inherited.font_weight,
+            line_height: inherited.line_height,
             display: if block { 2 } else { 1 },
             ..Style::default()
         };
@@ -1333,7 +1386,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 38];
+        let mut ranks = [0u64; 41];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule
@@ -1368,6 +1421,7 @@ impl Engine<'_> {
             style.display = 2;
             self.css_ignored += 1;
         }
+        style.line_height = style.line_height.computed(style.font as u16);
         self.nodes[node as usize].style = style;
         let mut child = n.first;
         while child != NONE {
