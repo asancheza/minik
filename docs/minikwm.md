@@ -23,6 +23,17 @@ Other HTTP clients using `Client::with_buffers` retain their 256KiB ceiling.
 Image admission accounts for resident document/response pages and a runtime
 reserve. Explicit cache/mapping failures remain visible in the page status.
 Use the desktop profile for large documents together with images.
+The visible working set is limited to the existing eight cache slots and
+prioritized by viewport-clipped area, with stable document-order ties.
+Fixed-position and legacy-clipped paints use the same visibility as drawing.
+This avoids cycling sixteen requests through eight slots and starving a later
+large photograph. Excess visible images are explicitly diagnosed; neither
+the cache/pixel quota nor the request ceiling is increased.
+JPEG/PNG scratch starts at 16KiB and grows geometrically only on a decoder
+capacity error, up to the existing scratch ceiling and physical reserve.
+Each failed attempt is unmapped before retrying. Small photographs no longer
+request a multi-megabyte virtual region merely because those physical pages
+are still free; format, source and mapping errors are not silently retried.
 `tools/apple-snapshot.py` is an opt-in diagnostic capture of unchanged public
 HTML, stylesheets and script responses with the real Minik identity. Its
 manifest preserves HTTP errors, original URLs, MIME types, sizes and SHA256

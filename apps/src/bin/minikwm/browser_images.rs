@@ -84,8 +84,9 @@ struct Entry {
     color: u32,
     fit: u8,
 }
+pub const ENTRIES: usize = 8;
 pub struct Cache {
-    entries: [Option<Entry>; 8],
+    entries: [Option<Entry>; ENTRIES],
     generation: u64,
     clock: u64,
     pub loaded: usize,
@@ -101,7 +102,7 @@ impl Cache {
         let pointer = address as *mut Self;
         // Initialize in place: URL-bearing entries must not grow the 64 KiB WM stack.
         unsafe {
-            for i in 0..8 {
+            for i in 0..ENTRIES {
                 core::ptr::addr_of_mut!((*pointer).entries)
                     .cast::<Option<Entry>>()
                     .add(i)
@@ -344,9 +345,19 @@ impl Cache {
                     if capacity < 16 * 1024 {
                         return Err(Error::Budget);
                     }
-                    let mut scratch = Mapping::new(capacity)?;
-                    image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size)
-                        .map_err(Error::Decode)?
+                    let mut attempt = 16 * 1024;
+                    loop {
+                        let decoded = {
+                            let mut scratch = Mapping::new(attempt)?;
+                            image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size)
+                        };
+                        match decoded {
+                            Err(image::Error::Capacity) if attempt < capacity => {
+                                attempt = (attempt * 2).min(capacity);
+                            }
+                            result => break result.map_err(Error::Decode)?,
+                        }
+                    }
                 }
             };
             entry.pixels = Some(output);

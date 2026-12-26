@@ -640,23 +640,21 @@ fn retained_snapshot_layout_probe() {
         e.layout_error_node
     );
     std::println!("intrinsic cache hits={}", e.intrinsic_cache_hits);
-    if apple {
-        for paint in e.paints[..e.paint_count]
-            .iter()
-            .filter(|p| p.image && e.text(e.nodes[p.node as usize].tag) == "img")
-            .take(10)
-        {
-            let n = e.nodes[paint.node as usize];
-            std::println!(
-                "image{} rect={:?} class={} src={} position={} insets={:?}",
-                paint.node,
-                paint.rect,
-                e.text(n.class),
-                e.text(n.href),
-                n.style.position,
-                n.style.inset.map(|s| e.text(s))
-            );
-        }
+    for paint in e.paints[..e.paint_count]
+        .iter()
+        .filter(|p| p.image && e.text(e.nodes[p.node as usize].tag) == "img")
+        .take(10)
+    {
+        let n = e.nodes[paint.node as usize];
+        std::println!(
+            "image{} rect={:?} class={} src={} position={} insets={:?}",
+            paint.node,
+            paint.rect,
+            e.text(n.class),
+            e.text(n.href),
+            n.style.position,
+            n.style.inset.map(|s| e.text(s))
+        );
     }
     if e.layout_error_node != NONE {
         let id = e.layout_error_node;

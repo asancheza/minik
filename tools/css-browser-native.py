@@ -103,6 +103,7 @@ def main():
             elif target=="/responsive-attrs.html": result=response(b"<style>@media(max-height:600px){[data-test=x]{width:81px;height:23px;background:#112233}}</style><div data-test=x></div>",extra=b"Content-Type: text/html\r\n")
             elif target=="/rounded-alpha.html": result=response(b"<div style='width:40px;height:40px;background:blue'><div style='width:40px;height:40px;background:rgba(255,0,0,.5);border:6px solid #00ff00;border-radius:10px'></div></div><img src='/rounded-red.png' style='width:32px;height:32px;border-radius:8px'>",extra=b"Content-Type: text/html\r\n")
             elif target=="/rounded-red.png": result=response((ROOT/"apps/image/fixtures/red.png").read_bytes(),extra=b"Content-Type: image/png\r\n")
+            elif target=="/image-priority.html": result=response(b"<img src='/rounded-red.png' style='width:8px;height:8px'>"*16+b"<div><img src='/rounded-red.png' style='width:64px;height:64px'></div>",extra=b"Content-Type: text/html\r\n")
             elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
             elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/selected.html": result=response(b"<p>Selected flex link</p>",extra=b"Content-Type: text/html\r\n")
@@ -227,6 +228,10 @@ def main():
             assert pixel(image,112*args.scale,212*args.scale)==(255,255,255)
             assert pixel(image,128*args.scale,228*args.scale)==(220,30,40)
             result["native_background_alpha_rounded_border_and_image"]=True
+            status,image=load("/image-priority.html","native-visible-image-priority")
+            assert "PAGE LOADED" in status and "VISIBLE IMAGES PRIORITIZED 8" in status,status
+            assert pixel(image,140*args.scale,212*args.scale)==(220,30,40)
+            result["late_large_image_admitted_after_16_icons"]=True
         if args.flex or args.flex_baseline:
             status,image=load("/flex.html","04-flex-geometry")
             assert "PAGE LOADED" in status,status

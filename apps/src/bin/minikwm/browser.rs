@@ -187,6 +187,7 @@ pub struct Browser {
     script_load_error: Option<ScriptLoadError>,
     frame_limit: u64,
     images: &'static mut images::Cache,
+    image_limited: bool,
     device_scale: u32,
 }
 impl Browser {
@@ -297,6 +298,7 @@ impl Browser {
             script_load_error: None,
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
             images: images::Cache::new(DOM > engine::NODES)?,
+            image_limited: false,
             device_scale: 1,
         };
         b.status
@@ -403,6 +405,14 @@ impl Browser {
                 self.images.loaded, self.images.failed
             )
             .expect("bounded image diagnostic");
+        }
+        if self.image_limited {
+            write!(
+                self.status,
+                "; VISIBLE IMAGES PRIORITIZED {}",
+                images::ENTRIES
+            )
+            .expect("bounded image limit");
         }
         // Script load errors already consume the bounded status line. CSS
         // failure counts remain above; individual CSS diagnostics are logged.
@@ -643,22 +653,66 @@ impl Browser {
             }
         }
     }
+    fn visible_image_area(&self, paint: engine::Paint) -> Option<i64> {
+        if !paint.image {
+            return None;
+        }
+        let y = paint.rect.y - if paint.fixed { 0 } else { self.scroll };
+        let mut left = paint.rect.x.max(0);
+        let mut top = y.max(0);
+        let mut right = (paint.rect.x + paint.rect.w).min(self.width);
+        let mut bottom = (y + paint.rect.h).min(self.viewport_height);
+        if let Some(clip) = self.engine.paint_clip(&paint, self.scroll) {
+            left = left.max(clip.x);
+            top = top.max(clip.y);
+            right = right.min(clip.x + clip.w);
+            bottom = bottom.min(clip.y + clip.h);
+        }
+        (left < right && top < bottom).then(|| i64::from(right - left) * i64::from(bottom - top))
+    }
     fn refresh_images(&mut self) {
-        let mut changed = false;
-        let mut requests = 0;
+        let mut selected = [NONE; images::ENTRIES];
+        let mut areas = [0; images::ENTRIES];
+        let mut count = 0;
+        let mut visible = 0;
         for index in 0..self.engine.paint_count {
             let paint = self.engine.paints[index];
-            if !paint.image
-                || paint.rect.y + paint.rect.h <= self.scroll
-                || paint.rect.y >= self.scroll + self.viewport_height
+            let Some(area) = self.visible_image_area(paint) else {
+                continue;
+            };
+            if selected[..count]
+                .iter()
+                .any(|&p| self.engine.paints[p as usize].node == paint.node)
             {
                 continue;
             }
-            requests += 1;
-            if requests > 16 {
-                os::eprintln!("browser: visible image request budget exceeded");
-                break;
+            visible += 1;
+            let mut slot = 0;
+            while slot < count && areas[slot] >= area {
+                slot += 1;
             }
+            if slot == images::ENTRIES {
+                continue;
+            }
+            for next in (slot + 1..images::ENTRIES).rev() {
+                selected[next] = selected[next - 1];
+                areas[next] = areas[next - 1];
+            }
+            selected[slot] = index as u16;
+            areas[slot] = area;
+            count = (count + 1).min(images::ENTRIES);
+        }
+        self.image_limited = visible > images::ENTRIES;
+        if self.image_limited {
+            os::eprintln!(
+                "browser: visible image cache budget exceeded; prioritizing {}",
+                images::ENTRIES
+            );
+        }
+        // Sixteen images cycling through eight slots evict every cache hit.
+        let mut changed = false;
+        for &index in &selected[..count] {
+            let paint = self.engine.paints[index as usize];
             match self.images.ensure(
                 &mut self.engine,
                 &mut self.client,
