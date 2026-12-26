@@ -14,6 +14,9 @@ from minikwm import Monitor, mouse, move, screenshot, pixel as raw_pixel, send
 
 browser = runpy.run_path(str(ROOT / "tools/graphical-browser.py"))
 Fixture, key, text = (browser[name] for name in ("Fixture", "key", "text"))
+terminal = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))
+terminal_keys, native_font, framebuffer_rows = (
+    terminal[name] for name in ("keys", "native_font", "framebuffer_rows"))
 provision = runpy.run_path(str(ROOT / "tools/disk-image.py"))["provision"]
 upgrade = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))["upgrade"]
 APPS = ("Files", "Settings", "Browser", "Video", "Minesweeper", "Tetris", "Mail", "Terminal")
@@ -249,13 +252,19 @@ def main():
         key(qmp, "esc")
         open_grid(7)
         for value in "echo launcher-shell-ok":
-            key(qmp, "spc" if value == " " else "minus" if value == "-" else value)
-        key(qmp, "ret")
-        guest.until("\nlauncher-shell-ok\r", timeout=120)
-        screenshot(qmp, root / "terminal-real-shell.ppm")
+            terminal_keys(qmp, "spc" if value == " " else "minus" if value == "-" else value)
+        terminal_keys(qmp, "ret")
+        guest.until("minik> ", timeout=120)
+        guest.until("minikwm: repaint complete", timeout=120)
+        shell = screenshot(qmp, root / "terminal-real-shell.ppm")
+        rows = framebuffer_rows(shell, "launcher-shell-ok", native_font(16 * args.scale),
+                                scale=args.scale)
+        assert rows, "actual shell output must reach native terminal glyphs"
+        (root / "terminal-real-shell.json").write_text(json.dumps(
+            {"output": "launcher-shell-ok", "native_glyph_rows": rows, "scale": args.scale}))
         for value in "exit":
-            key(qmp, value)
-        key(qmp, "ret")
+            terminal_keys(qmp, value)
+        terminal_keys(qmp, "ret")
         guest.until("terminal: shell exited status=0", timeout=120)
         # Actual dock reopens an exited terminal as a new shell, rather than a decorative window.
         point(DOCK_X + 44 + DOCK.index("Terminal") * 76, 708)

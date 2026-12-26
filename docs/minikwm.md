@@ -119,6 +119,9 @@ actual file copy/Settings persistence/HTTP/video pixels/gameplay/shell,
 state retention, terminal restart and exact reclamation, then creates a new
 stopped image with `/data/desktop-startup`. Run it on private disks with
 `--cpus 2` and `--cpus 4`; a startup-aware init is required to auto-run that file.
+Shell input uses the graphical-terminal proof's paced PS/2 keys and requires
+exact native output glyphs at either scale, not an uninterrupted mirrored
+serial line: repaint/widget diagnostics can interleave with that trace.
 
 ## Native game widgets
 

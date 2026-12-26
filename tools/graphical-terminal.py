@@ -50,17 +50,18 @@ def native_font(size=16):
                        for y in range(height)] for code in range(32,127)}
 
 
-def framebuffer_rows(image, needle, glyphs, left=160, top=172, cursor=None):
+def framebuffer_rows(image, needle, glyphs, left=160, top=172, cursor=None, scale=1):
     matches = []
     for row in range(24):
         matched = True
         for col, char in enumerate(needle):
             for y, coverage in enumerate(glyphs[char]):
                 for x, alpha in enumerate(coverage):
-                    actual = pixel(image, left + col * 10 + x, top + row * 20 + y)
+                    actual = pixel(image, (left + col * 10) * scale + x,
+                                   (top + row * 20) * scale + y)
                     expected = tuple((bg*(255-alpha)+fg*alpha+127)//255
                                      for bg,fg in zip((9,27,41),(0xdc,0xe6,0xeb)))
-                    if cursor == (col,row) and y >= 18:
+                    if cursor == (col,row) and y >= 18 * scale:
                         expected = (0xdc,0xe6,0xeb)
                     matched &= actual == expected
         if matched:
