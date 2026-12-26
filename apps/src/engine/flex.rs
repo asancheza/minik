@@ -157,12 +157,18 @@ impl Engine<'_> {
         depth: usize,
     ) -> Result<BoxRect, Error> {
         let style = self.nodes[id as usize].style;
-        let cached = !self.intrinsic_cache.is_empty()
+        let enabled = !self.intrinsic_cache.is_empty();
+        let percentage_width = enabled && self.text(style.width_value).contains('%');
+        let indefinite_percentage = enabled
+            && style.height.is_none()
+            && self.text(style.height_value).contains('%')
+            && self.containing_height(id)?.is_none();
+        let cached = enabled
             && ((mode == 1 && width == 16384) || (mode == 2 && width == 1) || mode == 3)
             && style.position < 2
             && style.margin == [0; 4]
-            && (style.width_value.len == 0 || style.width.is_some())
-            && (style.height_value.len == 0 || style.height.is_some())
+            && (style.width_value.len == 0 || style.width.is_some() || percentage_width)
+            && (style.height_value.len == 0 || style.height.is_some() || indefinite_percentage)
             && (style.position == 0 || (style.inset[0].len == 0 && style.inset[2].len == 0));
         let mut key = IntrinsicMeasure::default();
         if cached {

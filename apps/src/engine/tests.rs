@@ -153,6 +153,8 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
         include_bytes!("../../../tools/fixtures/layered-grid.html").as_slice(),
         include_bytes!("../../../tools/fixtures/positioned-layout.html").as_slice(),
         include_bytes!("../../../tools/fixtures/display-contents.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/responsive-grid.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/intrinsic-grid.html").as_slice(),
     ] {
         let mut expected = None;
         for enabled in [false, true] {
@@ -196,6 +198,65 @@ fn natural_cache_preserves_positioned_and_layered_render_geometry() {
             } else {
                 expected = Some(geometry);
             }
+        }
+    }
+}
+
+#[test]
+fn percentage_cache_keys_preserve_width_modes_and_indefinite_height_transitions() {
+    let mut nodes = vec![Node::EMPTY; 32];
+    let mut rules = vec![Rule::EMPTY; 32];
+    let mut paints = vec![Paint::EMPTY; 64];
+    let mut strings = vec![0; 4096];
+    let mut cache = vec![IntrinsicCache::EMPTY; 32];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_intrinsic_cache(&mut cache);
+    e.parse(b"<div id='parent'><div id='height' style='width:100px;height:100%'>aa bb cc dd</div><div id='width' style='width:100%'>aa bb cc dd</div></div>",false,entity).unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    let parent = e.find_id("parent").unwrap();
+    let child = e.find_id("height").unwrap();
+    let natural = e
+        .flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+        .unwrap();
+    let hits = e.intrinsic_cache_hits;
+    assert_eq!(
+        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+            .unwrap(),
+        natural
+    );
+    assert_eq!(e.intrinsic_cache_hits, hits + 1);
+    e.nodes[parent as usize].style.height = Some(80);
+    let hits = e.intrinsic_cache_hits;
+    assert_eq!(
+        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+            .unwrap()
+            .h,
+        80
+    );
+    assert_eq!(
+        e.intrinsic_cache_hits, hits,
+        "definite percentages must not reuse an indefinite-height entry"
+    );
+    e.nodes[parent as usize].style.height = None;
+    assert_eq!(
+        e.flex_measure(child, 100, 3, Metrics { advance, height }, 1)
+            .unwrap(),
+        natural
+    );
+    let child = e.find_id("width").unwrap();
+    for (mode, width) in [(1, 16384), (2, 1), (3, 32), (3, 80)] {
+        let expected = e
+            .flex_measure(child, width, mode, Metrics { advance, height }, 1)
+            .unwrap();
+        let hits = e.intrinsic_cache_hits;
+        assert_eq!(
+            e.flex_measure(child, width, mode, Metrics { advance, height }, 1)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(e.intrinsic_cache_hits, hits + 1);
+        if mode == 3 {
+            assert_eq!(expected.w, width);
         }
     }
 }
@@ -775,6 +836,19 @@ fn retained_snapshot_layout_probe() {
             e.stylesheet(n.text).unwrap();
         } else if e.text(n.tag) == "link" {
             e.external_stylesheet(&css).unwrap();
+        }
+    }
+    if let Some(metadata) = std::env::var_os("MINIK_LAYOUT_IMAGE_INTRINSICS") {
+        let metadata = metadata.to_str().expect("intrinsic metadata must be UTF-8");
+        for image in metadata.split(';') {
+            let fields: std::vec::Vec<_> = image.split(',').collect();
+            assert_eq!(fields.len(), 3, "intrinsic metadata is node,width,height");
+            let id: usize = fields[0].parse().unwrap();
+            let width: u32 = fields[1].parse().unwrap();
+            let height: u32 = fields[2].parse().unwrap();
+            assert!(id < e.count && (1..=16384).contains(&width) && (1..=16384).contains(&height));
+            assert!(matches!(e.text(e.nodes[id].tag), "img" | "svg"));
+            e.nodes[id].image.natural = [width, height];
         }
     }
     e.set_viewport(1056, 446);

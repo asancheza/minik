@@ -1247,8 +1247,11 @@ explicit quota setup. A too-small enabled arena is an explicit resource error.
 Entries contain exact available-width and specified width/height/maximum/display
 keys and min/max/natural extents, never hashes. Each entry is28 bytes, with three
 entries per node: an8192-node profile maps672KiB rather than the original384KiB.
-Reuse requires zero margins; relative dimensions are eligible only while already
-resolved, and relative vertical insets are excluded because their containing-block
+Reuse requires zero margins. Percentage widths may reuse the exact available-width
+key, including min/max measurements that ignore percentages. Percentage heights
+may reuse an entry while their containing height is indefinite and layout ignores
+that percentage; a later definite reference cannot use this entry. Other pending
+dimensions and relative vertical insets are excluded because their containing-block
 height is not part of this cache key. Every hit costs a layout
 operation, and every layout clears entries before computing mutated styles.
 Transient Flex percentage dimensions are restored instead of leaking between
@@ -1301,6 +1304,19 @@ Flex,1336 for Grid,504 for node contents and1272 for positioned traversal.
 Formatting traversal adds at most80 bytes along its helper call chain. Existing
 stack guards and resource limits are unchanged; no native full-page or default
 quota claim follows from these static frames.
+
+The subsequent percentage-key reuse advances unchanged Apple to the second
+gallery overlay1334:438 paints,23972 measured bytes and795 cache hits, still
+20001 operations. Cached/uncached geometry matches six independent fixtures;
+width32/80 and indefinite-to-definite-height transitions have focused checks.
+`MINIK_LAYOUT_IMAGE_INTRINSICS=node,width,height;...` is optional manual-probe
+metadata from a real decoder, not changed markup/styles or substitute assets.
+Using the native-confirmed primary JPEG metadata487,1068,570 produces its actual
+1068-by570 layout box without changing the gallery blocker. EngineerGame remains
+complete at13018 operations. Cache size84, borrowed APIs, arena capacities and
+work limits are unchanged. Native text is now1050245 bytes with the same389 LOAD
+pages, data and BSS; the measurement frame including saved registers is200 bytes,
+and the containing-height helper uses24 bytes before its bounded parent lookup.
 
 `tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
 Apple markup. Browser measurements at width400 yield column widths

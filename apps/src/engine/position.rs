@@ -2,6 +2,17 @@ use super::layout::Flow;
 use super::*;
 
 impl Engine<'_> {
+    pub(super) fn containing_height(&self, id: u16) -> Result<Option<i32>, Error> {
+        let parent = self.box_parent(id)?;
+        Ok(
+            if parent == NONE || self.text(self.nodes[id as usize].tag) == "html" {
+                Some(self.viewport_height)
+            } else {
+                self.nodes[parent as usize].style.height
+            },
+        )
+    }
+
     fn enter_stacking(&mut self, node: u16, style: Style) -> Result<(), Error> {
         if style.position != 0 && style.display != 5 {
             if self.stacking_depth == 4 {
@@ -106,12 +117,7 @@ impl Engine<'_> {
         if let Some(max) = old.max_width {
             resolved.width = Some(resolved.width.unwrap_or(width).min(max));
         }
-        let parent = self.box_parent(id)?;
-        let parent_height = if parent == NONE || self.text(self.nodes[id as usize].tag) == "html" {
-            Some(self.viewport_height)
-        } else {
-            self.nodes[parent as usize].style.height
-        };
+        let parent_height = self.containing_height(id)?;
         if old.height.is_none() && old.height_value.len != 0 {
             let text = self.text(old.height_value);
             if !text.contains('%') || parent_height.is_some() {
