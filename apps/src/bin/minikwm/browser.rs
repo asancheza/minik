@@ -266,6 +266,12 @@ impl Browser {
             write!(self.status, "PAGE ERROR: {}", e).expect("bounded engine diagnostic");
             os::eprintln!("browser: {}", e);
         }
+        let (steps, measured) = self.engine.layout_work();
+        os::eprintln!(
+            "browser: layout steps={} measured_bytes={}",
+            steps,
+            measured
+        );
         self.scroll = self
             .scroll
             .clamp(0, (self.engine.height - self.viewport_height).max(0));

@@ -1,5 +1,233 @@
 extern crate std;
 #[test]
+fn flex_geometry_matches_independent_browser_fixture_and_hitboxes() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/flex.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(500, Metrics { advance, height }).unwrap();
+        for (id, expected) in [
+            (
+                "a",
+                BoxRect {
+                    x: 10,
+                    y: 50,
+                    w: 40,
+                    h: 20,
+                },
+            ),
+            (
+                "b",
+                BoxRect {
+                    x: 115,
+                    y: 45,
+                    w: 60,
+                    h: 30,
+                },
+            ),
+            (
+                "c",
+                BoxRect {
+                    x: 240,
+                    y: 40,
+                    w: 50,
+                    h: 40,
+                },
+            ),
+            (
+                "d",
+                BoxRect {
+                    x: 0,
+                    y: 120,
+                    w: 53,
+                    h: 20,
+                },
+            ),
+            (
+                "e",
+                BoxRect {
+                    x: 53,
+                    y: 120,
+                    w: 67,
+                    h: 20,
+                },
+            ),
+            (
+                "f",
+                BoxRect {
+                    x: 80,
+                    y: 185,
+                    w: 20,
+                    h: 20,
+                },
+            ),
+            (
+                "g",
+                BoxRect {
+                    x: 80,
+                    y: 215,
+                    w: 20,
+                    h: 20,
+                },
+            ),
+        ] {
+            let node = e.find_id(id).unwrap() as usize;
+            assert_eq!(e.nodes[node].bounds, expected, "{id}");
+        }
+        let a = e.find_id("a").unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| p.node == a && p.rect.contains(11, 51)));
+    });
+}
+
+#[test]
+fn flex_growth_auto_margins_hidden_items_and_unsafe_overflow_are_real() {
+    with_engine(|e, _| {
+        e.parse(b"<style>.row{display:flex;width:200px;height:40px;gap:0} .row div{height:20px;min-width:0} #a{width:40px;flex-grow:1} #b{width:60px;flex-grow:3} #hidden{display:none}</style><div class='row'><div id='a'>A</div><div id='hidden'>hidden</div><div id='b'>B</div></div>",false,entity).unwrap();
+        e.layout(500, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.w, 65);
+        assert_eq!(
+            e.nodes[e.find_id("b").unwrap() as usize].bounds,
+            BoxRect {
+                x: 65,
+                y: 0,
+                w: 135,
+                h: 20
+            }
+        );
+        e.parse(b"<div style='display:flex;width:200px;height:40px'><div id='a' style='width:40px;height:20px'>A</div><div id='b' style='width:40px;height:20px;margin-left:auto'>B</div></div>",false,entity).unwrap();
+        e.layout(500, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 160);
+        e.parse(b"<div style='display:flex;width:200px;height:40px;justify-content:center'><div id='a' style='width:150px;height:20px;flex-shrink:0'>A</div><div id='b' style='width:150px;height:20px;flex-shrink:0'>B</div></div>",false,entity).unwrap();
+        e.layout(500, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.x, -50);
+        assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 100);
+    });
+}
+
+#[test]
+fn unsupported_wrapping_or_reverse_direction_does_not_claim_flex_layout() {
+    with_engine(|e, _| {
+        for property in [
+            "flex-wrap:wrap",
+            "flex-direction:row-reverse",
+            "align-items:baseline",
+            "justify-content:safe center",
+        ] {
+            let page = std::format!(
+                "<div id='out' style='display:flex;{property}'><p>Preserved</p></div>"
+            );
+            e.parse(page.as_bytes(), false, entity).unwrap();
+            e.layout(300, Metrics { advance, height }).unwrap();
+            assert_eq!(
+                e.nodes[e.find_id("out").unwrap() as usize].style.display,
+                2,
+                "{property}"
+            );
+            assert!(e.css_ignored > 0);
+        }
+        e.parse(b"<div id='out' style='display:flex;flex-wrap:wrap;flex-wrap:nowrap;gap:4px invalid'><p>Preserved</p></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("out").unwrap() as usize].style.display, 3);
+        assert_eq!(
+            e.nodes[e.find_id("out").unwrap() as usize].style.flex.gap,
+            [0; 2]
+        );
+        e.parse(b"<div id='out' style='display:flex;flex-direction:row-reverse!important;flex-direction:row'>Preserved</div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("out").unwrap() as usize].style.display, 2);
+    });
+}
+
+#[test]
+fn flex_measurement_does_not_consume_or_overwrite_the_real_paint_budget() {
+    let mut nodes = [Node::EMPTY; 32];
+    let mut rules = [Rule::EMPTY; 8];
+    let mut paints = [Paint::EMPTY; 3];
+    let mut strings = [0; 4096];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
+    e.parse(b"<p>Before</p><div style='display:flex;width:200px;height:40px'><span>A</span><span>B</span></div>",false,entity).unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    assert_eq!(e.paint_count, 3);
+    assert_eq!(e.text(e.paints[0].text), "Before");
+    assert_eq!(e.text(e.paints[1].text), "A");
+    assert_eq!(e.text(e.paints[2].text), "B");
+}
+
+#[test]
+fn pathological_nested_flex_exhausts_bounded_work_and_can_reset() {
+    with_engine(|e, _| {
+        let page = std::format!(
+            "{}<span>content</span>{}",
+            "<div style='display:flex'>".repeat(18),
+            "</div>".repeat(18)
+        );
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        assert_eq!(
+            e.layout(300, Metrics { advance, height }),
+            Err(Error::LayoutOperations)
+        );
+        e.parse(
+            b"<div style='display:flex;width:100px'><span>Recovered</span></div>",
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| e.text(p.text) == "Recovered"));
+        let page = std::format!(
+            "{}<span>{}</span>{}",
+            "<div style='display:flex'>".repeat(4),
+            "a".repeat(20_001),
+            "</div>".repeat(4)
+        );
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        assert_eq!(
+            e.layout(300, Metrics { advance, height }),
+            Err(Error::LayoutMeasurements)
+        );
+    });
+}
+
+#[test]
+fn flex_automatic_minimum_preserves_words_across_inline_nodes_and_zero_sizes() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='display:flex;width:30px;font-size:16px'><div id='item'><span>ABCD</span><span>EFGH</span></div></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("item").unwrap() as usize].bounds.w,
+            8 * advance(16)
+        );
+        e.parse(b"<div style='display:flex;width:0px;height:20px'><div id='item' style='width:80px;min-width:0;height:20px'>A</div></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("item").unwrap() as usize].bounds.w, 0);
+        e.parse(b"<div style='display:flex;width:150px;height:20px;font-size:16px'><div id='a' style='flex-grow:1;flex-basis:0px'>ABCDEFGH</div><div id='b' style='width:100px;min-width:0'>B</div></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.w, 72);
+        assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.w, 78);
+    });
+}
+
+#[test]
+fn indefinite_nested_flexible_intrinsics_reject_instead_of_approximating() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='display:flex'><div style='display:flex'><span style='flex:1'>A</span></div></div>",false,entity).unwrap();
+        assert_eq!(
+            e.layout(300, Metrics { advance, height }),
+            Err(Error::FlexSizing)
+        );
+        e.parse(b"<div style='display:flex'><div style='display:flex;width:100px;min-width:0'><span style='flex:1'>A</span></div></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+    });
+}
+
+#[test]
 fn host_markup_keeps_dom_complete_despite_invalid_or_exhausted_inline_css() {
     with_engine(|e, _| {
         e.parse_markup(b"<style>p{</style><p id='out'>Preserved</p>", false, entity)

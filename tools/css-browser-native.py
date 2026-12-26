@@ -14,7 +14,7 @@ import time
 
 from commands import response
 from smoke import Minik, ROOT, free_pages
-from minikwm import Monitor, provision, upgrade, screenshot, send, pixel
+from minikwm import Monitor, provision, upgrade, screenshot, send, pixel, mouse, move
 
 helpers = runpy.run_path(str(ROOT / "tools/graphical-browser.py"))
 key, text = helpers["key"], helpers["text"]
@@ -59,6 +59,8 @@ def main():
     parser.add_argument("--profile",action="store_true")
     parser.add_argument("--https-smoke",action="store_true",help="Unmodified public HTTPS transport; 403 is not bypassed")
     parser.add_argument("--phase",choices=("before","after"),required=True)
+    parser.add_argument("--flex",action="store_true")
+    parser.add_argument("--flex-baseline",action="store_true",help="Capture last-good pre-flex ELF without asserting new geometry")
     args = parser.parse_args()
     if args.scale==2 and not args.profile:
         parser.error("native scale2 requires the existing --desktop-profile")
@@ -96,6 +98,11 @@ def main():
             elif target=="/inline-bad.html": result=response(b"<style>p{</style><p id='out'>Before</p><script>document.getElementById('out').textContent='Preserved';</script>",extra=b"Content-Type: text/html\r\n")
             elif target=="/limit.html": result=response(b"<p>Preserved</p>"+b"<link rel='stylesheet' href='/small.css'>"*9,extra=b"Content-Type: text/html\r\n")
             elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
+            elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
+            elif target=="/selected.html": result=response(b"<p>Selected flex link</p>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/nested-flex.html":
+                result=response(b"<div style='display:flex'>"*18+b"<span>content</span>"+b"</div>"*18,
+                                extra=b"Content-Type: text/html\r\n")
             elif target in ("/mime.html","/bad.html","/slow.html"):
                 name=target.removesuffix(".html")
                 result=response(f"<p>Preserved</p><link rel='stylesheet' href='{name}.css'>".encode(),
@@ -151,6 +158,11 @@ def main():
         assert "200" in output,output
         if args.phase=="before" or not args.profile: assert "DOM node budget exceeded" in output,output
         else: assert "DOM node budget exceeded" not in output,output
+        if args.profile:
+            assert "status=PAGE LOADED" in output,output
+            assert "layout operation budget exceeded" not in output,output
+            assert "layout measurement budget exceeded" not in output,output
+            assert "layout extent budget exceeded" not in output,output
         if args.phase=="after": assert "/web/assets/site-BOSYSq0Q.css" in server.requests,server.requests
         else: assert server.requests==["/"],server.requests
         result={"phase":args.phase,"cpus":args.cpus,"scale":args.scale,"profile":args.profile,
@@ -172,6 +184,44 @@ def main():
             status,_=load("/limit.html","request-budget")
             assert "CSS ERROR: stylesheet request limit 8" in status,status
             assert server.requests[start:].count("/small.css")==8,server.requests[start:]
+        if args.flex or args.flex_baseline:
+            status,image=load("/flex.html","04-flex-geometry")
+            assert "PAGE LOADED" in status,status
+            if not args.flex_baseline:
+                green=[(x,y) for y in range(160*args.scale,400*args.scale)
+                       for x in range(100*args.scale,600*args.scale) if pixel(image,x,y)==(0,255,0)]
+                assert green,"Missing actual green flex item pixels"
+                x0,y0=min(x for x,y in green),min(y for x,y in green)
+                x1,y1=max(x for x,y in green)+1,max(y for x,y in green)+1
+                assert (x1-x0,y1-y0)==(60*args.scale,30*args.scale),(x0,y0,x1,y1)
+                origin=(x0//args.scale-115,y0//args.scale-45)
+                assert origin==(112,172),origin
+                geometry=json.loads((ROOT/"tools/fixtures/flex-geometry.json").read_text())
+                for name,color in (("a",(255,0,0)),("b",(0,255,0)),("c",(0,0,255)),
+                                   ("d",(255,0,0)),("e",(0,0,255))):
+                    r=geometry[name]
+                    for dx,dy in ((int(r["w"])-2,2),(int(r["w"])-2,int(r["h"])-2)):
+                        point=((origin[0]+int(r["x"])+dx)*args.scale,
+                               (origin[1]+int(r["y"])+dy)*args.scale)
+                        assert pixel(image,*point)==color,(name,point,pixel(image,*point))
+                result["flex_native_origin"]=origin
+                result["flex_reference_sha256"]=hashlib.sha256((ROOT/"tools/fixtures/flex.html").read_bytes()).hexdigest()
+                move(qmp,-1280*args.scale,-800*args.scale)
+                move(qmp,(origin[0]+30)*args.scale,(origin[1]+60)*args.scale)
+                mouse(qmp,button=True);mouse(qmp,button=False)
+                deadline=time.monotonic()+30
+                while "/selected.html" not in server.requests and time.monotonic()<deadline:
+                    time.sleep(.05)
+                assert "/selected.html" in server.requests,"Real flex link hitbox did not navigate"
+                guest.until("edit=false status=PAGE",timeout=90)
+                guest.until("minikwm: repaint complete",timeout=90)
+                screenshot(qmp,root/"05-flex-link-navigation.ppm")
+                result["flex_native_mouse_navigation"]=True
+                status,_=load("/nested-flex.html","06-flex-work-budget")
+                assert "layout operation budget exceeded" in status,status
+                status,_=load("/flex.html","07-flex-after-work-error")
+                assert "PAGE LOADED" in status and "layout operation budget" not in status,status
+                result["flex_work_error_recovery"]=True
         if args.https_smoke:
             status,_=load("https://www.engineergame.com/","public-https")
             assert re.search(r"browser: state HTTP=(200|403) ",status),status

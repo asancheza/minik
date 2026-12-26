@@ -360,7 +360,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 22],
+        ranks: &mut [u64; 36],
         span: Span,
         specificity: u32,
         order: usize,
@@ -450,9 +450,124 @@ impl Engine<'_> {
                             "none" => Some(0),
                             "inline" => Some(1),
                             "block" => Some(2),
+                            "flex" => Some(3),
                             _ => None,
                         }
                     ),
+                    "box-sizing" if value == "border-box" => {}
+                    "flex-direction" => {
+                        let direction = match value {
+                            "row" => Some(0),
+                            "column" => Some(1),
+                            _ => None,
+                        };
+                        if rank >= ranks[22] {
+                            style.flex.unsupported =
+                                (style.flex.unsupported & !1) | u8::from(direction.is_none());
+                        }
+                        set!(22, style.flex.direction, direction);
+                        if direction.is_none() && rank >= ranks[22] {
+                            ranks[22] = rank;
+                        }
+                    }
+                    "flex-wrap" => {
+                        if rank >= ranks[23] {
+                            style.flex.unsupported = (style.flex.unsupported & !2)
+                                | if value == "nowrap" { 0 } else { 2 };
+                            ranks[23] = rank;
+                        }
+                        recognized = value == "nowrap";
+                    }
+                    "justify-content" => {
+                        let justify = match value {
+                            "normal" | "flex-start" | "start" => Some(0),
+                            "flex-end" | "end" => Some(1),
+                            "center" => Some(2),
+                            "space-between" => Some(3),
+                            "space-around" => Some(4),
+                            "space-evenly" => Some(5),
+                            _ => None,
+                        };
+                        if rank >= ranks[24] {
+                            style.flex.unsupported = (style.flex.unsupported & !4)
+                                | if justify.is_some() { 0 } else { 4 };
+                        }
+                        set!(24, style.flex.justify, justify);
+                        if justify.is_none() && rank >= ranks[24] {
+                            ranks[24] = rank;
+                        }
+                    }
+                    "align-items" => {
+                        let align = match value {
+                            "normal" | "stretch" => Some(0),
+                            "flex-start" | "start" => Some(1),
+                            "flex-end" | "end" => Some(2),
+                            "center" => Some(3),
+                            _ => None,
+                        };
+                        if rank >= ranks[25] {
+                            style.flex.unsupported =
+                                (style.flex.unsupported & !8) | if align.is_some() { 0 } else { 8 };
+                        }
+                        set!(25, style.flex.align, align);
+                        if align.is_none() && rank >= ranks[25] {
+                            ranks[25] = rank;
+                        }
+                    }
+                    "gap" => {
+                        let mut parts = value.split_whitespace();
+                        let first = parts.next().and_then(length);
+                        let second = parts.next().map_or(first, length);
+                        if first.is_some() && second.is_some() && parts.next().is_none() {
+                            set!(26, style.flex.gap[0], first);
+                            set!(27, style.flex.gap[1], second);
+                        } else {
+                            recognized = false;
+                        }
+                    }
+                    "row-gap" => set!(26, style.flex.gap[0], length(value)),
+                    "column-gap" => set!(27, style.flex.gap[1], length(value)),
+                    "flex-grow" => set!(28, style.flex.grow, value.parse::<u16>().ok()),
+                    "flex-shrink" => set!(29, style.flex.shrink, value.parse::<u16>().ok()),
+                    "flex-basis" => {
+                        let basis = if value == "auto" {
+                            Some(None)
+                        } else if value == "0%" {
+                            Some(Some(0))
+                        } else {
+                            length(value).map(Some)
+                        };
+                        if basis.is_some() && rank >= ranks[30] {
+                            style.flex.basis_percent = value == "0%";
+                        }
+                        set!(30, style.flex.basis, basis);
+                    }
+                    "flex" => {
+                        let parsed = match value {
+                            "none" => Some((0, 0, None)),
+                            "auto" => Some((1, 1, None)),
+                            "initial" => Some((0, 1, None)),
+                            _ => value.parse::<u16>().ok().map(|v| (v, 1, Some(0))),
+                        };
+                        if let Some((grow, shrink, basis)) = parsed {
+                            if rank >= ranks[30] {
+                                style.flex.basis_percent = value.parse::<u16>().is_ok();
+                            }
+                            set!(28, style.flex.grow, Some(grow));
+                            set!(29, style.flex.shrink, Some(shrink));
+                            set!(30, style.flex.basis, Some(basis));
+                        } else {
+                            recognized = false;
+                        }
+                    }
+                    "min-width" | "min-height" if value == "0" || value == "0px" => {
+                        let bit = if key.trim() == "min-width" { 1 } else { 2 };
+                        let index = if bit == 1 { 31 } else { 32 };
+                        if rank >= ranks[index] {
+                            style.flex.min_zero |= bit;
+                            ranks[index] = rank;
+                        }
+                    }
                     "margin" | "padding" => {
                         if let Some(e) = edges(value) {
                             let base = if key.trim() == "margin" { 6 } else { 10 };
@@ -460,6 +575,7 @@ impl Engine<'_> {
                                 if rank >= ranks[base + j] {
                                     if base == 6 {
                                         style.margin[j] = e[j];
+                                        style.flex.margin_auto &= !(1 << j);
                                     } else {
                                         style.padding[j] = e[j];
                                     }
@@ -470,10 +586,26 @@ impl Engine<'_> {
                             recognized = false;
                         }
                     }
-                    "margin-top" => set!(6, style.margin[0], length(value)),
-                    "margin-right" => set!(7, style.margin[1], length(value)),
-                    "margin-bottom" => set!(8, style.margin[2], length(value)),
-                    "margin-left" => set!(9, style.margin[3], length(value)),
+                    "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+                        let side = match key.trim() {
+                            "margin-top" => 0,
+                            "margin-right" => 1,
+                            "margin-bottom" => 2,
+                            _ => 3,
+                        };
+                        let n = if value == "auto" {
+                            let parent = self.nodes[node as usize].parent;
+                            (parent != NONE && self.nodes[parent as usize].style.display == 3)
+                                .then_some(0)
+                        } else {
+                            length(value)
+                        };
+                        if rank >= ranks[6 + side] && n.is_some() {
+                            style.flex.margin_auto = (style.flex.margin_auto & !(1 << side))
+                                | if value == "auto" { 1 << side } else { 0 };
+                        }
+                        set!(6 + side, style.margin[side], n);
+                    }
                     "padding-top" => set!(10, style.padding[0], length(value)),
                     "padding-right" => set!(11, style.padding[1], length(value)),
                     "padding-bottom" => set!(12, style.padding[2], length(value)),
@@ -579,7 +711,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 22];
+        let mut ranks = [0u64; 36];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             let score = self
@@ -606,6 +738,10 @@ impl Engine<'_> {
             self.rule_count + 1,
             node,
         );
+        if style.display == 3 && style.flex.unsupported != 0 {
+            style.display = 2;
+            self.css_ignored += 1;
+        }
         self.nodes[node as usize].style = style;
         let mut child = n.first;
         while child != NONE {

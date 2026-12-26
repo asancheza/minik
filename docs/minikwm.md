@@ -984,12 +984,12 @@ composition; source/fallback children are not painted as bogus video content.
 CSS supports tag/universal/ID/class compound selectors, descendant selectors
 and comma groups. Cascade is per property, specificity then source order;
 inline declarations and `!important` have explicit priority. Color and font
-size inherit. Supported properties: display (`none`, `block`, `inline`), color,
+size inherit. Supported properties: display (`none`, `block`, `inline`, bounded `flex`), color,
 background(-color), font-size, integer pixel width/height, margin/padding
 shorthands and four edges, solid border/width/color. Colors are #RGB/#RRGGBB
 and a small named palette. Layout is a simplified border-box block flow with
 word-wrapped inline text and bounded inline decorated boxes, not full CSS
-inline formatting/margin collapsing. No percentages, flex/grid, floats,
+inline formatting/margin collapsing. No general percentages, grid, floats,
 positioning, transforms, media queries, pseudo-selectors, font families or
 animations. Unsupported/invalid CSS declarations are ignored and counted in
 the visible `CSS IGNORED` compatibility diagnostic. Balanced unsupported
@@ -998,6 +998,55 @@ The bounded `:root` custom-property subset supports ordered values,
 `!important`, `var(--name, fallback)` and at most eight resolution levels.
 Scoped overrides, cycles, missing values without a supported fallback and
 unsupported value syntax are ignored and counted, not falsely substituted.
+
+The own flex implementation supports single-line row/column containers,
+integer-pixel row/column gaps, integer nonnegative grow/shrink factors, pixel
+or auto bases, the numeric `flex` shorthand (zero-percent basis), explicit
+zero automatic minimums, main-axis auto edge margins, and start/end/center,
+space-between/around/evenly main-axis alignment. Cross-axis alignment supports
+start/end/center/stretch and auto edge margins. It uses the existing simplified
+border-box/text measurement, freezes automatic minimum violations, and stores
+temporary item targets in existing node bounds before emitting real paint and
+interactive bounds. Integer raster targets differ by less than one pixel from
+the independently measured fractional reference fixture.
+
+Wrapping, reverse directions, baseline/safe alignment, fractional factors,
+nonzero percentage bases, general min/max constraints, order, inline-flex,
+aspect-ratio/replaced-element sizing and full CSS intrinsic flex fractions are
+not implemented. In particular, indefinite nested flexible intrinsic sizing
+returns `unsupported intrinsic flex sizing` rather than inventing a size.
+Unsupported container wrap/direction/alignment retains explicitly diagnosed
+legacy block rendering, not a claim that the unsupported flex behavior worked.
+There is no new heap or per-recursion item array. Layout has separate bounded
+20,000 visit/distribution steps, 384 KiB of measured source bytes, and a
+1,000,000-pixel flex extent limit; these do not change the JS operation budget,
+96 KiB page strings, 128 rules, 2048 paints, process quotas or 64 KiB stack.
+Errors preserve explicit page diagnostics and navigation/reset recovery.
+
+`tools/fixtures/flex.html` and `flex-geometry.json` record the independent
+browser reference: row item coordinates `(10,50)`, `(115,45)`, `(240,40)`,
+53.328125/66.671875-pixel shrink widths, and column coordinates `(80,185)` and
+`(80,215)`. `tools/css-browser-native.py --flex` checks actual guest pixels,
+real mouse link navigation, work-limit recovery and normal/pending-CSS-kill
+reclamation. `--flex-baseline` captures the same fixture using the unchanged
+pre-flex ELF. These fixture results are not real-site or Adobe equivalence.
+The unchanged EngineerGame snapshot still exhausts the 128-rule arena in its
+first inline stylesheet and admits zero external rules; fetching the sheet is
+not successful complete style admission. This unit neither enlarges that arena
+nor drops/reorders rules. Real-source captures must keep that limitation visible.
+The release-based flex unit passes native two/four-CPU default1280 and actual
+2560x1600 scale2 cases, plus a full-DOM desktop-profile1280 case. Ready/maximum
+sampled owned frames are444/495 (default512),515/572 (profile1280),
+and591/648 (profile scale2, unchanged2048 cap). Normal exit and pending-CSS kill
+return exactly to each VM's prelaunch free pages. The real profile snapshot
+retains1597 nodes/886 paints/64 links, with6736 layout steps and28407 measured
+source bytes; its external stylesheet still contributes zero rules. This is
+preserved bounded rendering, not evidence that the real page looks correct.
+Final stripped ELF908912 bytes; SHA256
+`e43bb4e0f34a2005a8f6eab115ade0cb183aed989c035c33238e861ce6595392`.
+Native prologues including saved registers are408 bytes for layout_node,
+728 for layout_flex,72 for flex_measure,696 for compute_node and unchanged200
+for eval_inner; real32-depth JS error/recovery passes both CPU counts.
 
 JavaScript source is lexed and fully parsed into an AST before each script's
 first effect; syntax failures cannot execute a valid prefix. It supports

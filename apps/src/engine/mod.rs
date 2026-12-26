@@ -1,5 +1,6 @@
 //! Allocation-free native document engine. All page-controlled storage is bounded.
 mod css;
+mod flex;
 pub mod js;
 mod layout;
 pub mod media;
@@ -31,6 +32,10 @@ pub enum Error {
     Encoding,
     Stylesheet,
     StylesheetDepth,
+    LayoutOperations,
+    LayoutSize,
+    LayoutMeasurements,
+    FlexSizing,
     JavaScript(js::Error),
 }
 impl core::fmt::Display for Error {
@@ -45,6 +50,10 @@ impl core::fmt::Display for Error {
             Self::Encoding => f.write_str("invalid UTF-8"),
             Self::Stylesheet => f.write_str("malformed stylesheet"),
             Self::StylesheetDepth => f.write_str("CSS nesting budget exceeded"),
+            Self::LayoutOperations => f.write_str("layout operation budget exceeded"),
+            Self::LayoutSize => f.write_str("layout extent budget exceeded"),
+            Self::LayoutMeasurements => f.write_str("layout measurement budget exceeded"),
+            Self::FlexSizing => f.write_str("unsupported intrinsic flex sizing"),
             Self::JavaScript(e) => write!(f, "JavaScript: {}", e),
         }
     }
@@ -62,6 +71,42 @@ pub struct Style {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub display: u8, // 0 hidden, 1 inline, 2 block
+    pub flex: Flex,
+}
+
+#[derive(Clone, Copy)]
+pub struct Flex {
+    pub direction: u8,
+    pub justify: u8,
+    pub align: u8,
+    pub grow: u16,
+    pub shrink: u16,
+    pub basis: Option<i32>,
+    pub basis_percent: bool,
+    pub gap: [i32; 2],
+    pub margin_auto: u8,
+    pub min_zero: u8,
+    pub unsupported: u8,
+}
+impl Flex {
+    pub const DEFAULT: Self = Self {
+        direction: 0,
+        justify: 0,
+        align: 0,
+        grow: 0,
+        shrink: 1,
+        basis: None,
+        basis_percent: false,
+        gap: [0; 2],
+        margin_auto: 0,
+        min_zero: 0,
+        unsupported: 0,
+    };
+}
+impl Default for Flex {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +155,7 @@ impl Node {
             width: None,
             height: None,
             display: 1,
+            flex: Flex::DEFAULT,
         },
         bounds: BoxRect {
             x: 0,
@@ -180,6 +226,9 @@ pub struct Engine<'a> {
     pub css_ignored: usize,
     pub external_omitted: usize,
     pub script_error: Option<js::Error>,
+    measuring: u8,
+    layout_operations: usize,
+    measured_bytes: usize,
 }
 impl<'a> Engine<'a> {
     pub fn new(
@@ -201,6 +250,9 @@ impl<'a> Engine<'a> {
             css_ignored: 0,
             external_omitted: 0,
             script_error: None,
+            measuring: 0,
+            layout_operations: 0,
+            measured_bytes: 0,
         }
     }
     pub fn text(&self, s: Span) -> &str {
