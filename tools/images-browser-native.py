@@ -86,7 +86,18 @@ def main():
                 payload = response(
                     b"<img src='/huge.png' width='16' height='16'>"
                     b"<img src='/bad.png' width='16' height='16'>"
-                    b"<img src='/mime.jpg' width='16' height='16'>",
+                    b"<img src='/mime.jpg' width='16' height='16'>"
+                    b"<svg width='32' height='32' viewBox='0 0 32 32'>"
+                    b"<path stroke='red' d='M0 0L32 32'/></svg>"
+                    b"<svg width='32' height='32' viewBox='0 0 32 32'>"
+                    b"<path d='M0 0C0 1000000 1000000 1000000 1000000 0'/></svg>",
+                    extra=b"Content-Type: text/html\r\n")
+            elif target == "/curves":
+                payload = response(
+                    b"<div><svg width='32' height='32' viewBox='0 0 32 32'>"
+                    b"<path fill='#ff00ff' d='M0 0Q16 48 32 0z'/></svg></div>"
+                    b"<div><svg width='32' height='32' viewBox='0 0 32 32'>"
+                    b"<path fill='#ffff00' d='M0 0C0 32 32 32 32 0z'/></svg></div>",
                     extra=b"Content-Type: text/html\r\n")
             elif target == "/huge.png":
                 payload = response(huge, extra=b"Content-Type: image/png\r\n")
@@ -162,6 +173,9 @@ def main():
         _, image = load("/errors", "bounded-errors")
         assert b"image memory or input budget exceeded" in guest.transcript
         assert b"invalid or unsupported image" in guest.transcript
+        assert b"invalid or unsupported SVG" in guest.transcript
+        assert b"SVG input, geometry, raster or work budget exceeded" in guest.transcript
+        assert b"unsupported HTTP transfer/content encoding" not in guest.transcript
         assert not any(pixel(image, x, y) == (0, 0, 255)
                        for y in range(172, 300) for x in range(112, 200))
         _, image = load("/arcs", "elliptical-arcs")
@@ -183,6 +197,33 @@ def main():
                     arc_green += 1
                 if ellipse > 1.2:
                     assert p == (255, 255, 255), (x, y, p)
+        _, image = load("/curves", "adaptive-beziers")
+        quadratic_pixels = cubic_pixels = 0
+        for x in range(32):
+            t = (x + .5) / 32
+            quadratic_boundary = 96 * t * (1 - t)
+            low, high = 0., 1.
+            for _ in range(32):
+                t = (low + high) / 2
+                if 32 * (3 * (1 - t) * t * t + t * t * t) < x + .5:
+                    low = t
+                else:
+                    high = t
+            t = (low + high) / 2
+            cubic_boundary = 96 * t * (1 - t)
+            for y in range(32):
+                p = pixel(image, 112 + x, 172 + y)
+                if y + .5 < quadratic_boundary - .5:
+                    assert p == (255, 0, 255), (x, y, p)
+                    quadratic_pixels += 1
+                if y + .5 > quadratic_boundary + .5:
+                    assert p == (255, 255, 255), (x, y, p)
+                p = pixel(image, 112 + x, 204 + y)
+                if y + .5 < cubic_boundary - .5:
+                    assert p == (255, 255, 0), (x, y, p)
+                    cubic_pixels += 1
+                if y + .5 > cubic_boundary + .5:
+                    assert p == (255, 255, 255), (x, y, p)
         load("/", "redecoded")
         key(qmp, "f10")
         guest.until("minik> ", timeout=90)
@@ -193,6 +234,7 @@ def main():
         assert len(owned) >= 4 and owned[1] - owned[2] == 3, owned
         result = dict(cpus=args.cpus, profile=args.profile, red_pixels=red, blue_pixels=blue,
                       analytic_arc_blue_pixels=arc_blue, analytic_arc_green_pixels=arc_green,
+                      analytic_quadratic_pixels=quadratic_pixels, analytic_cubic_pixels=cubic_pixels,
                       requests=server.requests, owned=owned, baseline=baseline, final=final)
         (root / "evidence.json").write_text(json.dumps(result, indent=2) + "\n")
         guest.halt()

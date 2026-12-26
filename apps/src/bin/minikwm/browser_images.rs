@@ -2,6 +2,43 @@ use super::{engine, os, Buffer, Rect, Row, URL};
 use core::fmt::Write;
 use minik_apps::image::{self, Decoded, Fit, Size};
 
+pub enum Error {
+    Host(os::http::Error),
+    Source(image::Error),
+    Decode(image::Error),
+    Svg(image::Error),
+    SvgFit,
+    Mime,
+    Budget,
+}
+impl From<os::http::Error> for Error {
+    fn from(error: os::http::Error) -> Self {
+        Self::Host(error)
+    }
+}
+impl From<core::fmt::Error> for Error {
+    fn from(error: core::fmt::Error) -> Self {
+        Self::Host(error.into())
+    }
+}
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Host(error) => write!(f, "resource host: {}", error),
+            Self::Source(error) => write!(f, "responsive source: {}", error),
+            Self::Decode(error) => write!(f, "image decoder: {}", error),
+            Self::Svg(image::Error::Format) => f.write_str("invalid or unsupported SVG"),
+            Self::Svg(image::Error::Capacity) => {
+                f.write_str("SVG input, geometry, raster or work budget exceeded")
+            }
+            Self::Svg(error) => write!(f, "SVG decoder: {}", error),
+            Self::SvgFit => f.write_str("SVG object-fit subset requires fill"),
+            Self::Mime => f.write_str("image MIME type does not match a supported format"),
+            Self::Budget => f.write_str("image mapping, scratch or cache budget exceeded"),
+        }
+    }
+}
+
 struct Mapping {
     address: u64,
     pages: usize,
@@ -160,28 +197,25 @@ impl Cache {
         node: u16,
         viewport: Size,
         dpr: u32,
-    ) -> Result<bool, os::http::Error> {
+    ) -> Result<bool, Error> {
         let n = engine.nodes[node as usize];
         let size = Size {
             width: (n.bounds.w.max(1) as u32).saturating_mul(dpr),
             height: (n.bounds.h.max(1) as u32).saturating_mul(dpr),
         }
         .bounded()
-        .map_err(|_| os::http::Error::Limit)?;
+        .map_err(Error::Decode)?;
         let mut url = Buffer::<URL>::default();
         let mut density = 1.;
         if n.image.vector.len > 0 {
             write!(url, "inline:{}", node)?;
         } else {
-            let source = Self::source(engine, node, viewport, dpr).map_err(|error| {
-                os::eprintln!("browser: image source node {}: {}", node, error);
-                os::http::Error::Encoding
-            })?;
+            let source = Self::source(engine, node, viewport, dpr).map_err(Error::Source)?;
             density = source.density;
             let target = os::http::Url::parse(base)?.resolve(source.url)?;
             write!(url, "{}", target)?;
             if base.starts_with("https:") && !url.text().starts_with("https:") {
-                return Err(os::http::Error::Downgrade);
+                return Err(os::http::Error::Downgrade.into());
             }
         }
         self.clock = self.clock.wrapping_add(1);
@@ -202,7 +236,7 @@ impl Cache {
                 *entry = None;
             }
         }
-        let bytes = size.pixels().map_err(|_| os::http::Error::Limit)? * 4;
+        let bytes = size.pixels().map_err(Error::Decode)? * 4;
         while self
             .entries
             .iter()
@@ -221,14 +255,14 @@ impl Cache {
                 .filter_map(|(i, e)| e.as_ref().map(|e| (i, e.stamp)))
                 .min_by_key(|&(_, stamp)| stamp)
                 .map(|(i, _)| i)
-                .ok_or(os::http::Error::Limit)?;
+                .ok_or(Error::Budget)?;
             self.entries[oldest] = None;
         }
         let index = self
             .entries
             .iter()
             .position(Option::is_none)
-            .ok_or(os::http::Error::Limit)?;
+            .ok_or(Error::Budget)?;
         let mut entry = Entry {
             node,
             generation: self.generation,
@@ -241,15 +275,14 @@ impl Cache {
             color: n.style.color,
             fit: n.style.object_fit,
         };
-        let result = (|| -> Result<Decoded, os::http::Error> {
+        let result = (|| -> Result<Decoded, Error> {
             if bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE > self.available()? {
-                return Err(os::http::Error::Limit);
+                return Err(Error::Budget);
             }
             let mut output = Mapping::new(bytes)?;
             let decoded = if n.image.vector.len > 0 {
                 if n.style.object_fit != 0 {
-                    os::eprintln!("browser: SVG object-fit subset requires fill");
-                    return Err(os::http::Error::Encoding);
+                    return Err(Error::SvgFit);
                 }
                 let natural = image::svg::rasterize(
                     engine.text(n.image.vector),
@@ -257,10 +290,7 @@ impl Cache {
                     output.bytes_mut(),
                     n.style.color,
                 )
-                .map_err(|error| {
-                    os::eprintln!("browser: SVG node {}: {}", node, error);
-                    os::http::Error::Encoding
-                })?;
+                .map_err(Error::Svg)?;
                 Decoded {
                     natural,
                     raster: size,
@@ -268,7 +298,7 @@ impl Cache {
             } else {
                 let response = client.get(entry.url.text())?;
                 if !(200..300).contains(&response.status) {
-                    return Err(os::http::Error::Status(response.status));
+                    return Err(os::http::Error::Status(response.status).into());
                 }
                 let mut mime = "";
                 for h in response.headers().split(|&b| b == b'\n') {
@@ -281,23 +311,19 @@ impl Cache {
                                     .unwrap_or_default()
                                     .trim_ascii(),
                             )
-                            .map_err(|_| os::http::Error::Encoding)?;
+                            .map_err(|_| Error::Mime)?;
                         }
                     }
                 }
                 if mime.eq_ignore_ascii_case("image/svg+xml") {
                     if n.style.object_fit != 0 {
-                        os::eprintln!("browser: SVG object-fit subset requires fill");
-                        return Err(os::http::Error::Encoding);
+                        return Err(Error::SvgFit);
                     }
                     let text = core::str::from_utf8(response.body())
-                        .map_err(|_| os::http::Error::Encoding)?;
+                        .map_err(|_| Error::Svg(image::Error::Format))?;
                     let natural =
                         image::svg::rasterize(text, size, output.bytes_mut(), n.style.color)
-                            .map_err(|error| {
-                                os::eprintln!("browser: SVG image node {}: {}", node, error);
-                                os::http::Error::Encoding
-                            })?;
+                            .map_err(Error::Svg)?;
                     Decoded {
                         natural,
                         raster: size,
@@ -309,26 +335,18 @@ impl Cache {
                     if !((jpeg && mime.eq_ignore_ascii_case("image/jpeg"))
                         || (png && mime.eq_ignore_ascii_case("image/png")))
                     {
-                        return Err(os::http::Error::Encoding);
+                        return Err(Error::Mime);
                     }
                     let available = self
                         .available()?
                         .saturating_sub(bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE);
                     let capacity = self.scratch.min(available);
                     if capacity < 16 * 1024 {
-                        return Err(os::http::Error::Limit);
+                        return Err(Error::Budget);
                     }
                     let mut scratch = Mapping::new(capacity)?;
-                    image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size).map_err(
-                        |error| {
-                            os::eprintln!("browser: decode image node {}: {}", node, error);
-                            if error == image::Error::Capacity {
-                                os::http::Error::Limit
-                            } else {
-                                os::http::Error::Encoding
-                            }
-                        },
-                    )?
+                    image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size)
+                        .map_err(Error::Decode)?
                 }
             };
             entry.pixels = Some(output);

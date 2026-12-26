@@ -263,6 +263,89 @@ impl Shape {
             p
         })
     }
+    fn precise(&mut self, exact: [f64; 2], pixel_scale: f64) -> Result<(), Error> {
+        let point = Point {
+            x: exact[0] as f32,
+            y: exact[1] as f32,
+        };
+        let rounding = ((exact[0] - f64::from(point.x)).abs()
+            + (exact[1] - f64::from(point.y)).abs())
+            * pixel_scale;
+        if !point.x.is_finite() || !point.y.is_finite() || rounding > 0.125 {
+            return Err(Error::Capacity);
+        }
+        self.push(point)
+    }
+    fn curve(
+        &mut self,
+        a: Point,
+        b: Point,
+        end: Point,
+        cubic: bool,
+        pixel_scale: f64,
+    ) -> Result<(), Error> {
+        let pair = |p: Point| [f64::from(p.x), f64::from(p.y)];
+        let start = pair(self.current);
+        let (a, b, end) = (pair(a), pair(b), pair(end));
+        let mut curve = if cubic {
+            [start, a, b, end]
+        } else {
+            [
+                start,
+                core::array::from_fn(|i| start[i] + (a[i] - start[i]) * (2. / 3.)),
+                core::array::from_fn(|i| end[i] + (a[i] - end[i]) * (2. / 3.)),
+                end,
+            ]
+        };
+        let midpoint = |a: [f64; 2], b: [f64; 2]| core::array::from_fn(|i| (a[i] + b[i]) / 2.);
+        let mut pending = [[[0.; 2]; 4]; 16];
+        let mut len = 0;
+        let mut work = 0;
+        loop {
+            work += 1;
+            if work > 1024 {
+                return Err(Error::Capacity);
+            }
+            let mut error: f64 = 0.;
+            for control in 1..=2 {
+                let difference: f64 = (0..2)
+                    .map(|i| {
+                        let line = curve[0][i] + (curve[3][i] - curve[0][i]) * control as f64 / 3.;
+                        (curve[control][i] - line).abs()
+                    })
+                    .sum();
+                error = error.max(difference);
+            }
+            // B(t)-chord(t) has Bernstein weights whose sum is <= 3/4.
+            // L1 control deviations also detect collinear reversals and cusps.
+            let error = error * 0.75 * pixel_scale;
+            if !error.is_finite() {
+                return Err(Error::Capacity);
+            }
+            if error <= 0.125 {
+                self.precise(curve[3], pixel_scale)?;
+                if len == 0 {
+                    break;
+                }
+                len -= 1;
+                curve = pending[len];
+            } else {
+                if len == pending.len() {
+                    return Err(Error::Capacity);
+                }
+                let a = midpoint(curve[0], curve[1]);
+                let b = midpoint(curve[1], curve[2]);
+                let c = midpoint(curve[2], curve[3]);
+                let d = midpoint(a, b);
+                let e = midpoint(b, c);
+                let middle = midpoint(d, e);
+                pending[len] = [middle, e, c, curve[3]];
+                len += 1;
+                curve = [curve[0], a, d, middle];
+            }
+        }
+        Ok(())
+    }
     fn arc(&mut self, arc: Arc, pixel_scale: f64) -> Result<(), Error> {
         let start = self.current;
         if start == arc.end {
@@ -328,17 +411,7 @@ impl Shape {
                 let (x, y) = (rx * libm::cos(t), ry * libm::sin(t));
                 let exact_x = center_x + cos * x - sin * y;
                 let exact_y = center_y + sin * x + cos * y;
-                let point = Point {
-                    x: exact_x as f32,
-                    y: exact_y as f32,
-                };
-                let rounding = ((exact_x - f64::from(point.x)).abs()
-                    + (exact_y - f64::from(point.y)).abs())
-                    * pixel_scale;
-                if !point.x.is_finite() || !point.y.is_finite() || rounding > 0.125 {
-                    return Err(Error::Capacity);
-                }
-                self.push(point)?;
+                self.precise([exact_x, exact_y], pixel_scale)?;
             }
         }
         Ok(())
@@ -433,28 +506,7 @@ impl Shape {
                         a
                     };
                     let end = self.point(&mut n, relative)?;
-                    for i in 1..=16 {
-                        let t = i as f32 / 16.;
-                        let u = 1. - t;
-                        let p = if cubic {
-                            Point {
-                                x: u * u * u * start.x
-                                    + 3. * u * u * t * a.x
-                                    + 3. * u * t * t * b.x
-                                    + t * t * t * end.x,
-                                y: u * u * u * start.y
-                                    + 3. * u * u * t * a.y
-                                    + 3. * u * t * t * b.y
-                                    + t * t * t * end.y,
-                            }
-                        } else {
-                            Point {
-                                x: u * u * start.x + 2. * u * t * a.x + t * t * end.x,
-                                y: u * u * start.y + 2. * u * t * a.y + t * t * end.y,
-                            }
-                        };
-                        self.push(p)?;
-                    }
+                    self.curve(a, b, end, cubic, pixel_scale)?;
                     self.control = b;
                 }
                 b'Z' => {
@@ -964,5 +1016,81 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn adaptive_beziers_keep_transformed_analytic_error_below_quarter_pixel() {
+        for (path, cubic) in [("M0 0 Q16 32 32 0", false), ("M0 0 C0 32 32 32 32 0", true)] {
+            for scale in [1., 4., 100.] {
+                let mut shape = Shape::new();
+                shape.path(path, scale).unwrap();
+                assert_eq!(shape.points[shape.len - 2], Point { x: 32., y: 0. });
+                for i in 0..=1000 {
+                    let t = i as f64 / 1000.;
+                    let u = 1. - t;
+                    let p = if cubic {
+                        [32. * (3. * u * t * t + t * t * t), 96. * u * t]
+                    } else {
+                        [32. * t, 64. * u * t]
+                    };
+                    let error = shape.points[..shape.len - 1]
+                        .windows(2)
+                        .map(|pair| {
+                            let a = [f64::from(pair[0].x), f64::from(pair[0].y)];
+                            let d = [f64::from(pair[1].x) - a[0], f64::from(pair[1].y) - a[1]];
+                            let length = d[0] * d[0] + d[1] * d[1];
+                            let t = if length == 0. {
+                                0.
+                            } else {
+                                (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / length)
+                                    .clamp(0., 1.)
+                            };
+                            let x = p[0] - a[0] - t * d[0];
+                            let y = p[1] - a[1] - t * d[1];
+                            libm::sqrt(x * x + y * y) * scale
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(error <= 0.25, "cubic={cubic} scale={scale} error={error}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn adaptive_beziers_preserve_small_compound_paths_reversals_and_smooth_controls() {
+        let text = std::format!("M0 0{}z", "c.2 .2 .6 .2 1 0".repeat(40));
+        let mut small = Shape::new();
+        small.path(&text, 1.).unwrap();
+        assert!(small.len < 200, "{}", small.len);
+        let mut reversal = Shape::new();
+        reversal.path("M0 0 C1000 0 -1000 0 0 0", 1.).unwrap();
+        assert!(reversal.points[..reversal.len].iter().any(|p| p.x > 280.));
+        assert!(reversal.points[..reversal.len].iter().any(|p| p.x < -280.));
+        for (smooth, explicit) in [
+            (
+                "M0 0 C1 2 3 4 5 6 S7 8 9 10",
+                "M0 0 C1 2 3 4 5 6 C7 8 7 8 9 10",
+            ),
+            ("M0 0 Q2 4 4 0 T8 0", "M0 0 Q2 4 4 0 Q6 -4 8 0"),
+        ] {
+            let mut a = Shape::new();
+            let mut b = Shape::new();
+            a.path(smooth, 4.).unwrap();
+            b.path(explicit, 4.).unwrap();
+            assert_eq!(&a.points[..a.len], &b.points[..b.len]);
+        }
+    }
+    #[test]
+    fn adaptive_beziers_reject_geometry_or_precision_that_exceeds_fixed_bounds() {
+        for path in [
+            "M0 0 C0 1000000 1000000 1000000 1000000 0",
+            "M0 0 Q500000 1000000 1000000 0",
+        ] {
+            let mut shape = Shape::new();
+            assert_eq!(shape.path(path, 1.), Err(Error::Capacity));
+            assert!(shape.len <= 512);
+        }
+        assert_eq!(
+            Shape::new().path("M1000000 0 Q1000000.25 .2 1000000 .4", 10.),
+            Err(Error::Capacity)
+        );
     }
 }

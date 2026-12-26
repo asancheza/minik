@@ -1052,6 +1052,12 @@ coincident endpoints omit the arc. Adaptive chords and f32 point quantization
 share a 0.25 physical-pixel tolerance under the current transform. Flattening
 or numerical precision that cannot fit the unchanged 512-point budget fails
 explicitly. Pinned no-heap `libm` 0.2.16 supplies freestanding arc math.
+Quadratic/cubic curves use bounded de Casteljau subdivision instead of a fixed
+16 samples per command. Bernstein control deviations bound chord error,
+including collinear reversals, within the same physical-pixel tolerance.
+Subdivision uses 16 pending intervals and at most 1024 visits per curve without
+raising the 512-point limit. Source, image decoder and SVG failures retain their
+own reasons in native logs; only actual host/HTTP failures use HTTP diagnostics.
 It rejects strokes, references, filters, gradients, embedded images and
 unsupported attributes explicitly; it is not full SVG or full Apple rendering.
 The SVG subset requires `object-fit:fill`; other SVG fits fail explicitly.
