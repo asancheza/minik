@@ -1231,11 +1231,14 @@ markup and does not establish identical native Apple rendering.
 
 `Engine::with_intrinsic_cache` accepts an optional borrowed arena of
 `IntrinsicCache::EMPTY` entries, one per admitted node. No arena is allocated by
-legacy/default callers. A profile owner can map8192 entries (384KiB) after its
+legacy/default callers. A profile owner can map8192 entries (672KiB) after its
 explicit quota setup. A too-small enabled arena is an explicit resource error.
-Entries contain exact specified width/height/maximum/display keys and min/max
-extents, never hashes. Reuse is limited to standard intrinsic constraints with
-zero margins and no relative dimension expressions; every hit costs a layout
+Entries contain exact available-width and specified width/height/maximum/display
+keys and min/max/natural extents, never hashes. Each entry is28 bytes, with three
+entries per node: an8192-node profile maps672KiB rather than the original384KiB.
+Reuse requires zero margins; relative dimensions are eligible only while already
+resolved, and relative vertical insets are excluded because their containing-block
+height is not part of this cache key. Every hit costs a layout
 operation, and every layout clears entries before computing mutated styles.
 Transient Flex percentage dimensions are restored instead of leaking between
 measurements. Focused tests compare cached/uncached fixture geometry and paints,
@@ -1251,6 +1254,12 @@ The subsequent genuine first-cell media layering removes that Grid-sizing
 failure; unchanged Apple next reaches the original20000-operation limit while
 measuring gallery `noscript` fallback content (node1234,26363 measured bytes,
 599 cache hits). No fallback content was hidden to avoid this limit.
+Exact width-keyed natural reuse progresses to791 hits,444 paints and24375 measured
+bytes, but still reaches20001 operations at the first gallery Flex overlay,
+node1251. The primary unchanged iPhone JPEG now has an image paint at `(0,94)`
+with570px CSS height; its predecode width300 is provisional intrinsic metadata,
+not proof of a decoded/native displayed hero. Source completeness and appearance
+remain separate from the fixture/cache geometry proof.
 
 `tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
 Apple markup. Browser measurements at width400 yield column widths

@@ -1,5 +1,133 @@
 extern crate std;
 #[test]
+fn natural_cache_preserves_positioned_and_layered_render_geometry() {
+    for page in [
+        include_bytes!("../../../tools/fixtures/absolute-flex-clip.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/layered-grid.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/positioned-layout.html").as_slice(),
+    ] {
+        let mut expected = None;
+        for enabled in [false, true] {
+            let mut nodes = vec![Node::EMPTY; NODES];
+            let mut rules = vec![Rule::EMPTY; RULES];
+            let mut paints = vec![Paint::EMPTY; PAINTS];
+            let mut strings = vec![0; STRINGS];
+            let mut cache = vec![IntrinsicCache::EMPTY; NODES];
+            let engine = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings);
+            let mut e = if enabled {
+                engine.with_intrinsic_cache(&mut cache)
+            } else {
+                engine
+            };
+            e.parse(page, false, entity).unwrap();
+            e.set_viewport(400, 200);
+            e.layout(400, Metrics { advance, height }).unwrap();
+            let geometry = (
+                e.nodes[..e.count]
+                    .iter()
+                    .map(|n| n.bounds)
+                    .collect::<std::vec::Vec<_>>(),
+                e.paints[..e.paint_count]
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.rect,
+                            p.text,
+                            p.node,
+                            p.fixed,
+                            p.owner,
+                            p.image,
+                            p.text_node,
+                            e.paint_clip(p, 50),
+                        )
+                    })
+                    .collect::<std::vec::Vec<_>>(),
+            );
+            if let Some(previous) = &expected {
+                assert_eq!(geometry, *previous);
+            } else {
+                expected = Some(geometry);
+            }
+        }
+    }
+}
+
+#[test]
+fn natural_cache_distinguishes_available_width_and_resolved_relative_dimensions() {
+    let mut nodes = vec![Node::EMPTY; 32];
+    let mut rules = vec![Rule::EMPTY; 32];
+    let mut paints = vec![Paint::EMPTY; 64];
+    let mut strings = vec![0; 4096];
+    let mut cache = vec![IntrinsicCache::EMPTY; 32];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_intrinsic_cache(&mut cache);
+    e.parse(b"<style>body{font-size:14px;line-height:12px}</style><div id='box'>aa bb cc dd</div><div id='relative' style='width:50%'>aa bb cc dd</div>",false,entity).unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    let id = e.find_id("box").unwrap();
+    for width in [32, 80, 32, 80] {
+        let before = e.intrinsic_cache_hits;
+        let measured = e
+            .flex_measure(id, width, 3, Metrics { advance, height }, 1)
+            .unwrap();
+        assert_eq!(measured.h, if width == 32 { 48 } else { 24 });
+        assert_eq!(
+            e.flex_measure(id, width, 3, Metrics { advance, height }, 1)
+                .unwrap(),
+            measured
+        );
+        assert_eq!(e.intrinsic_cache_hits, before + 1);
+    }
+    let id = e.find_id("relative").unwrap();
+    assert!(e.nodes[id as usize].style.width_value.len > 0);
+    for width in [32, 80, 32] {
+        e.nodes[id as usize].style.width = Some(width);
+        let measured = e
+            .flex_measure(id, 100, 3, Metrics { advance, height }, 1)
+            .unwrap();
+        let before = e.intrinsic_cache_hits;
+        assert_eq!(
+            e.flex_measure(id, 100, 3, Metrics { advance, height }, 1)
+                .unwrap(),
+            measured
+        );
+        assert_eq!(e.intrinsic_cache_hits, before + 1);
+    }
+    e.nodes[id as usize].style.width = None;
+    let before = e.intrinsic_cache_hits;
+    e.flex_measure(id, 100, 3, Metrics { advance, height }, 1)
+        .unwrap();
+    assert_eq!(
+        e.intrinsic_cache_hits, before,
+        "unresolved expression must not reuse a transient resolved-width entry"
+    );
+}
+
+#[test]
+fn natural_cache_does_not_reuse_relative_vertical_containing_block_work() {
+    let mut nodes = vec![Node::EMPTY; 16];
+    let mut rules = vec![Rule::EMPTY; 16];
+    let mut paints = vec![Paint::EMPTY; 32];
+    let mut strings = vec![0; 4096];
+    let mut cache = vec![IntrinsicCache::EMPTY; 16];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_intrinsic_cache(&mut cache);
+    e.parse(b"<div id='parent' style='height:100px'><div id='child' style='position:relative;top:4000%'>x</div></div>",false,entity).unwrap();
+    e.layout(300, Metrics { advance, height }).unwrap();
+    let id = e.find_id("child").unwrap();
+    let before = e.intrinsic_cache_hits;
+    e.flex_measure(id, 100, 3, Metrics { advance, height }, 2)
+        .unwrap();
+    e.flex_measure(id, 100, 3, Metrics { advance, height }, 2)
+        .unwrap();
+    assert_eq!(e.intrinsic_cache_hits, before);
+    e.nodes[e.find_id("parent").unwrap() as usize].style.height = Some(30000);
+    assert_eq!(
+        e.flex_measure(id, 100, 3, Metrics { advance, height }, 2),
+        Err(Error::LayoutSize)
+    );
+}
+
+#[test]
 fn image_dimensions_are_low_priority_hints_and_survive_intrinsic_metadata_updates() {
     with_engine(|e, _| {
         e.parse(b"<style>#styled{width:100px;height:auto}</style><img id='default' width='240' height='120'><img id='styled' width='240' height='120'>",false,entity).unwrap();
@@ -512,6 +640,24 @@ fn retained_snapshot_layout_probe() {
         e.layout_error_node
     );
     std::println!("intrinsic cache hits={}", e.intrinsic_cache_hits);
+    if apple {
+        for paint in e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| p.image && e.text(e.nodes[p.node as usize].tag) == "img")
+            .take(10)
+        {
+            let n = e.nodes[paint.node as usize];
+            std::println!(
+                "image{} rect={:?} class={} src={} position={} insets={:?}",
+                paint.node,
+                paint.rect,
+                e.text(n.class),
+                e.text(n.href),
+                n.style.position,
+                n.style.inset.map(|s| e.text(s))
+            );
+        }
+    }
     if e.layout_error_node != NONE {
         let id = e.layout_error_node;
         let n = e.nodes[id as usize];

@@ -155,14 +155,16 @@ impl Engine<'_> {
     ) -> Result<BoxRect, Error> {
         let style = self.nodes[id as usize].style;
         let cached = !self.intrinsic_cache.is_empty()
-            && ((mode == 1 && width == 16384) || (mode == 2 && width == 1))
+            && ((mode == 1 && width == 16384) || (mode == 2 && width == 1) || mode == 3)
             && style.position < 2
             && style.margin == [0; 4]
-            && style.width_value.len == 0
-            && style.height_value.len == 0;
+            && (style.width_value.len == 0 || style.width.is_some())
+            && (style.height_value.len == 0 || style.height.is_some())
+            && (style.position == 0 || (style.inset[0].len == 0 && style.inset[2].len == 0));
         let mut key = IntrinsicMeasure::default();
         if cached {
             key = IntrinsicMeasure {
+                available: width.max(1),
                 width: style.width.unwrap_or(0),
                 height: style.height.unwrap_or(0),
                 maximum: style.max_width.map(i32::from).unwrap_or(0),
@@ -180,6 +182,7 @@ impl Engine<'_> {
                 && entry.width == key.width
                 && entry.height == key.height
                 && entry.maximum == key.maximum
+                && entry.available == key.available
             {
                 self.layout_step()?;
                 self.intrinsic_cache_hits += 1;

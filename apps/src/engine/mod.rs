@@ -386,6 +386,7 @@ impl Attribute {
 
 #[derive(Clone, Copy, Default)]
 struct IntrinsicMeasure {
+    available: i32,
     width: i32,
     height: i32,
     maximum: i32,
@@ -395,14 +396,15 @@ struct IntrinsicMeasure {
     flags: u8,
 }
 
-/// Optional, exact-key min/max-content extents. No default arena allocation.
+/// Optional exact-key min/max/natural extents. No default arena allocation.
 #[derive(Clone, Copy)]
 pub struct IntrinsicCache {
-    entries: [IntrinsicMeasure; 2],
+    entries: [IntrinsicMeasure; 3],
 }
 impl IntrinsicCache {
     pub const EMPTY: Self = Self {
         entries: [IntrinsicMeasure {
+            available: 0,
             width: 0,
             height: 0,
             maximum: 0,
@@ -410,7 +412,7 @@ impl IntrinsicCache {
             h: 0,
             display: 0,
             flags: 0,
-        }; 2],
+        }; 3],
     };
 }
 
