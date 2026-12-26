@@ -99,6 +99,11 @@ to the same page viewport without rescaling. Supply its native `preview.json`
 or frozen-proof result JSON and the reference metadata. It writes a labeled
 side-by-side image, amplified absolute RGB differences and descriptive pixel
 metrics. It rejects mismatched viewports and unsuccessful reference documents.
+Regional metrics also measure viewport-clipped reference rectangles for visible
+headings, navigation, images and controls. Reference visibility excludes hidden
+display/visibility/opacity and offscreen boxes, not occlusion or overflow clipping.
+These are pixel regions, not native DOM geometry or isolated element pixels;
+older metadata without explicit visibility retains only whole-viewport metrics.
 Live-source differences and resource failures remain explicit; these metrics
 are not compatibility percentages or evidence of perfect rendering.
 The existing private native harness accepts `--live-url https://...` to capture

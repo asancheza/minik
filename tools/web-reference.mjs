@@ -182,11 +182,19 @@ try {
   const metrics = await page("Runtime.evaluate", {
     expression: `(async () => {
       await document.fonts.ready;
-      const visible = [...document.images].filter(image => {
-        const rect = image.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 && rect.left < innerWidth &&
-          rect.top < innerHeight && rect.right > 0 && rect.bottom > 0;
-      });
+      function isVisible(element, rect) {
+        if (!(rect.width > 0 && rect.height > 0 && rect.left < innerWidth &&
+            rect.top < innerHeight && rect.right > 0 && rect.bottom > 0)) return false;
+        const visibility = getComputedStyle(element).visibility;
+        if (visibility === "hidden" || visibility === "collapse") return false;
+        for (let parent = element; parent; parent = parent.parentElement) {
+          const style = getComputedStyle(parent);
+          if (style.display === "none" || Number(style.opacity) === 0) return false;
+        }
+        return true;
+      }
+      const visible = [...document.images].filter(image =>
+        isVisible(image, image.getBoundingClientRect()));
       const imageErrors = (await Promise.all(visible.map(async image => {
         try { await image.decode(); return null; }
         catch (error) { return { source: image.currentSrc, error: String(error) }; }
@@ -206,6 +214,7 @@ try {
               className: element.getAttribute("class"),
               text: element.textContent.trim().slice(0,120),
               x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+              visible: isVisible(element, rect),
               fontFamily: style.fontFamily, fontSize: style.fontSize,
               fontWeight: style.fontWeight, letterSpacing: style.letterSpacing,
               display: style.display, boxSizing: style.boxSizing,

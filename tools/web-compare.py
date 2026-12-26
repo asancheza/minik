@@ -2,9 +2,49 @@
 """Compare native Minik page pixels with a separately captured Chrome reference."""
 import argparse
 import json
+import math
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
+
+
+def pixel_differences(difference):
+    channels = difference.split()
+    largest = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
+    changed = largest.point(lambda value: 255 if value > 32 else 0).histogram()[255]
+    return {
+        "mean_absolute_rgb_difference_0_255": round(sum(ImageStat.Stat(difference).mean) / 3, 4),
+        "pixels_above_channel_difference_32_percent": round(
+            100 * changed / (difference.width * difference.height), 4),
+    }
+
+
+def reference_region_differences(difference, boxes):
+    regions = []
+    for box in boxes:
+        if box.get("visible") is not True:
+            continue
+        coordinates = [box.get(field) for field in ("x", "y", "width", "height")]
+        if any(type(value) not in (int, float) or not math.isfinite(value)
+               for value in coordinates):
+            raise ValueError("Visible reference rectangle requires finite numeric geometry")
+        x, y, width, height = coordinates
+        if width <= 0 or height <= 0:
+            raise ValueError("Visible reference rectangle must have positive dimensions")
+        crop = [max(0, math.floor(x)), max(0, math.floor(y)),
+                min(difference.width, math.ceil(x + width)),
+                min(difference.height, math.ceil(y + height))]
+        if crop[0] >= crop[2] or crop[1] >= crop[3]:
+            continue
+        regions.append({
+            "tag": box.get("tag"),
+            "id": box.get("id"),
+            "text": box.get("text"),
+            "reference_rectangle": coordinates,
+            "clipped_pixel_rectangle": crop,
+            **pixel_differences(difference.crop(crop)),
+        })
+    return regions
 
 
 def main():
@@ -39,10 +79,6 @@ def main():
         raise ValueError("Native page and reference must have the same viewport")
     native = native.crop((x, y, x + width, y + height))
     difference = ImageChops.difference(native, reference)
-    channels = difference.split()
-    largest = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
-    threshold = 32
-    changed = largest.point(lambda value: 255 if value > threshold else 0).histogram()[255]
     warnings = []
     if native_metadata.get("page_retained"):
         warnings.append("Native retained its previous page; the requested page is not rendered")
@@ -68,8 +104,14 @@ def main():
         "native_crop": args.crop,
         "viewport": [width, height],
         "identical_supplied_html_css": identical_sources,
-        "mean_absolute_rgb_difference_0_255": round(sum(ImageStat.Stat(difference).mean) / 3, 4),
-        "pixels_above_channel_difference_32_percent": round(100 * changed / (width * height), 4),
+        **pixel_differences(difference),
+        "reference_regions": reference_region_differences(
+            difference, reference_metadata.get("boxes", [])),
+        "region_interpretation": (
+            "Pixels inside visible reference rectangles, clipped to the viewport; "
+            "not native DOM geometry or isolated element pixels. "
+            "Older metadata without explicit visibility has no regional measurements."
+        ),
         "native_diagnostics": native_metadata.get("status", native_metadata.get("real_status")),
         "warnings": warnings,
         "interpretation": "Descriptive pixel differences, not a compatibility or perfection score",
