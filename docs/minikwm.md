@@ -1602,6 +1602,14 @@ syntax and selector work exhaustion produce explicit errors, not empty matches.
 Reflected id/className writes and case-insensitive attribute reads stay consistent.
 Native default parsing uses 128 entries of the already mapped optional attribute
 arena; desktop keeps its existing 8192-entry slice.
+When a parsed element cannot fit that arena, its complete decoded attributes use
+length-prefixed records in the existing bounded string pool. The tagged existing
+node span adds no Node storage or eager arena. Reads and attribute selectors retain
+empty values, entities and missing-value distinctions; string-pool exhaustion
+remains an explicit parse error. Mutation must materialize those records into the
+existing attribute arena, or fails explicitly before changing attribute values.
+This preserves partial body rendering at the existing 512-node default limit
+instead of truncating an attribute-heavy document in its head.
 Style mutation supports the listed
 properties, including camelCase backgroundColor/fontSize/borderColor.
 Text replacement detaches old children; creation/append and callback execution

@@ -220,14 +220,20 @@ impl Engine<'_> {
             self.strings[tag.start as usize..(tag.start + tag.len) as usize].make_ascii_lowercase();
             let id = self.element(tag)?;
             self.append(stack[depth - 1], id)?;
+            self.retain_attributes(id, &raw[name_end..], entity)?;
             let mut stylesheet_rel = false;
             let mut stylesheet_allowed = true;
             let is_script = name.eq_ignore_ascii_case(b"script");
             let mut script_type = None;
             let mut script_language = None;
             let mut script_src = false;
+            let mut attribute_index = 0;
             attributes(&raw[name_end..], |key, value| {
-                let saved = self.record_attribute(id, key, value, entity)?;
+                let saved = self
+                    .attribute_records(id)
+                    .nth(attribute_index)
+                    .map(|a| a.value);
+                attribute_index += 1;
                 if is_script {
                     if key.eq_ignore_ascii_case(b"type") {
                         if script_type.is_none() {
@@ -435,22 +441,53 @@ impl Engine<'_> {
         }
         Ok(())
     }
+    fn retain_attributes(
+        &mut self,
+        node: u16,
+        bytes: &[u8],
+        entity: fn(&[u8]) -> Option<u8>,
+    ) -> Result<(), Error> {
+        if self.attributes.is_empty() {
+            return Ok(());
+        }
+        let mut count = 0;
+        attributes(bytes, |_, _| {
+            count += 1;
+            Ok(())
+        })?;
+        if count > self.attributes.len() - self.attribute_count {
+            // Overflow stays readable in the existing string pool, not a larger eager arena.
+            self.nodes[node as usize].attributes.start = self.used as u32 | PACKED_ATTRIBUTES;
+        }
+        attributes(bytes, |name, value| {
+            self.record_attribute(node, name, value, entity)
+        })
+    }
     fn record_attribute(
         &mut self,
         node: u16,
         name: &[u8],
         value: &[u8],
         entity: fn(&[u8]) -> Option<u8>,
-    ) -> Result<Option<Span>, Error> {
-        if self.attributes.is_empty() {
-            return Ok(None);
-        }
-        if self.attribute_count == self.attributes.len() {
-            return Err(Error::Attributes);
+    ) -> Result<(), Error> {
+        let packed = self.nodes[node as usize].attributes.start & PACKED_ATTRIBUTES != 0;
+        let header = self.used;
+        if packed {
+            if self.strings.len() - self.used < 8 {
+                return Err(Error::Strings);
+            }
+            self.used += 8;
         }
         let name = self.store(name)?;
         self.strings[name.start as usize..(name.start + name.len) as usize].make_ascii_lowercase();
         let value = self.decode(value, entity)?;
+        if packed {
+            self.strings[header..header + 4].copy_from_slice(&name.len.to_le_bytes());
+            self.strings[header + 4..header + 8].copy_from_slice(&value.len.to_le_bytes());
+            let span = &mut self.nodes[node as usize].attributes;
+            span.len = self.used as u32 - (span.start & !PACKED_ATTRIBUTES);
+            return Ok(());
+        }
         let n = &mut self.nodes[node as usize];
         if n.attributes.len == 0 {
             n.attributes.start = self.attribute_count as u32;
@@ -458,7 +495,7 @@ impl Engine<'_> {
         n.attributes.len += 1;
         self.attributes[self.attribute_count] = Attribute { node, name, value };
         self.attribute_count += 1;
-        Ok(Some(value))
+        Ok(())
     }
     fn decode(&mut self, bytes: &[u8], entity: fn(&[u8]) -> Option<u8>) -> Result<Span, Error> {
         let start = self.used;

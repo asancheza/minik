@@ -218,7 +218,7 @@ pub struct Node {
     pub next: u16,
     pub style: Style,
     pub bounds: BoxRect,
-    pub attributes: Span, // indices in the optional attribute arena, not string bytes
+    pub attributes: Span, // arena indices, or tagged packed bytes in the string pool
     pub image: ImageAttrs,
     pub tree_order: u16,
     pub bounds_ready: u8, // known width/height; absolute ancestry; viewport-fixed box
@@ -392,6 +392,7 @@ pub struct Attribute {
     pub name: Span,
     pub value: Span,
 }
+const PACKED_ATTRIBUTES: u32 = 1 << 31;
 impl Attribute {
     pub const EMPTY: Self = Self {
         node: NONE,
@@ -530,9 +531,8 @@ impl<'a> Engine<'a> {
     }
     pub fn attribute_span(&self, node: u16, name: &str) -> Option<Span> {
         let n = self.nodes[node as usize];
-        let attribute = self.attributes
-            [n.attributes.start as usize..(n.attributes.start + n.attributes.len) as usize]
-            .iter()
+        let attribute = self
+            .attribute_records(node)
             .find(|a| self.text(a.name).eq_ignore_ascii_case(name));
         // These fields are also changed directly by the existing DOM mutation API.
         let span = match name {
@@ -556,6 +556,69 @@ impl<'a> Engine<'a> {
         }
         attribute.map(|a| a.value)
     }
+    fn attribute_records(&self, node: u16) -> impl Iterator<Item = Attribute> + '_ {
+        let span = self.nodes[node as usize].attributes;
+        let packed = span.start & PACKED_ATTRIBUTES != 0;
+        let arena = if packed { Span::default() } else { span };
+        let mut cursor = (span.start & !PACKED_ATTRIBUTES) as usize;
+        let end = if packed {
+            cursor + span.len as usize
+        } else {
+            cursor
+        };
+        self.attributes[arena.start as usize..(arena.start + arena.len) as usize]
+            .iter()
+            .copied()
+            .chain(core::iter::from_fn(move || {
+                self.next_packed_attribute(node, &mut cursor, end)
+            }))
+    }
+    fn next_packed_attribute(
+        &self,
+        node: u16,
+        cursor: &mut usize,
+        end: usize,
+    ) -> Option<Attribute> {
+        if *cursor == end {
+            return None;
+        }
+        let header = &self.strings[*cursor..*cursor + 8];
+        let name_len = u32::from_le_bytes(header[..4].try_into().expect("stored attribute header"));
+        let value_len =
+            u32::from_le_bytes(header[4..].try_into().expect("stored attribute header"));
+        let name = Span {
+            start: (*cursor + 8) as u32,
+            len: name_len,
+        };
+        let value = Span {
+            start: name.start + name.len,
+            len: value_len,
+        };
+        *cursor = (value.start + value.len) as usize;
+        Some(Attribute { node, name, value })
+    }
+    fn materialize_attributes(&mut self, node: u16) -> Result<(), Error> {
+        let span = self.nodes[node as usize].attributes;
+        if span.start & PACKED_ATTRIBUTES == 0 {
+            return Ok(());
+        }
+        let count = self.attribute_records(node).count();
+        if count > self.attributes.len() - self.attribute_count {
+            return Err(Error::Attributes);
+        }
+        let start = self.attribute_count;
+        let mut cursor = (span.start & !PACKED_ATTRIBUTES) as usize;
+        let end = cursor + span.len as usize;
+        while let Some(attribute) = self.next_packed_attribute(node, &mut cursor, end) {
+            self.attributes[self.attribute_count] = attribute;
+            self.attribute_count += 1;
+        }
+        self.nodes[node as usize].attributes = Span {
+            start: start as u32,
+            len: count as u32,
+        };
+        Ok(())
+    }
     pub fn set_attribute(&mut self, node: u16, name: &str, value: &str) -> Result<(), Error> {
         if node as usize >= self.count
             || name.is_empty()
@@ -565,6 +628,7 @@ impl<'a> Engine<'a> {
         {
             return Err(Error::Html);
         }
+        self.materialize_attributes(node)?;
         let old = self.nodes[node as usize].attributes;
         let existing = (old.start as usize..(old.start + old.len) as usize).find(|&i| {
             self.text(self.attributes[i].name)
@@ -616,6 +680,7 @@ impl<'a> Engine<'a> {
         if node as usize >= self.count {
             return Err(Error::Html);
         }
+        self.materialize_attributes(node)?;
         let old = self.nodes[node as usize].attributes;
         if let Some(index) = (0..old.len as usize).find(|&i| {
             self.text(self.attributes[old.start as usize + i].name)

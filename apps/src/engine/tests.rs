@@ -2791,10 +2791,13 @@ fn optional_attribute_arena_matches_values_and_reports_exhaustion() {
     assert_eq!(e.selector(a, "[new-flag]"), Some(10));
     assert_eq!(e.selector(a, "[id='']"), Some(10));
     let page = std::format!("<div {}></div>", "a='x' ".repeat(25));
-    assert_eq!(
-        e.parse(page.as_bytes(), false, entity),
-        Err(Error::Attributes)
-    );
+    e.parse(page.as_bytes(), false, entity).unwrap();
+    assert_eq!(e.attribute(1, "a"), Some("x"));
+    let used = e.used;
+    assert_eq!(e.set_attribute(1, "a", "changed"), Err(Error::Attributes));
+    assert_eq!(e.remove_attribute(1, "a"), Err(Error::Attributes));
+    assert_eq!(e.used, used);
+    assert_eq!(e.attribute(1, "a"), Some("x"));
     e.parse(b"<div id='recovered'></div>", false, entity)
         .unwrap();
     assert_eq!(e.attribute_count, 1);
@@ -2812,6 +2815,106 @@ fn optional_attribute_arena_matches_values_and_reports_exhaustion() {
         assert_eq!(e.rule_count, 0);
         assert!(e.css_ignored > 0);
     });
+}
+
+#[test]
+fn retained_attribute_overflow_preserves_body_rendering_queries_and_reset() {
+    let mut nodes = vec![Node::EMPTY; 512];
+    let mut rules = vec![Rule::EMPTY; 128];
+    let mut paints = vec![Paint::EMPTY; 4096];
+    let mut strings = vec![0; 98304];
+    let mut attributes = vec![Attribute::EMPTY; 128];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_attributes(&mut attributes);
+    let page = std::format!(
+        "<head>{}</head><body><a id='visible' href='/next' DATA-LABEL='a&amp;b' empty>visible</a>{}</body>",
+        "<meta name='description' content='head'>".repeat(65),
+        "<p data-state='ready'>body</p>".repeat(300)
+    );
+    e.set_scripting(true);
+    assert_eq!(
+        e.parse_markup(page.as_bytes(), false, entity),
+        Err(Error::Nodes)
+    );
+    assert_eq!(e.count, 512);
+    let visible = e.find_id("visible").unwrap();
+    assert_eq!(e.attribute(visible, "data-label"), Some("a&b"));
+    assert_eq!(e.attribute(visible, "empty"), Some(""));
+    assert_eq!(e.attribute(visible, "missing"), None);
+    assert_eq!(e.selector(visible, "[data-label='a&b'][empty]"), Some(20));
+    assert_eq!(e.attribute(visible, "href"), Some("/next"));
+    e.layout(1056, Metrics { advance, height }).unwrap();
+    assert!(e.paints[..e.paint_count]
+        .iter()
+        .any(|p| e.text(p.text) == "visible"));
+    let used = e.used;
+    assert_eq!(
+        e.set_attribute(visible, "data-label", "wrong"),
+        Err(Error::Attributes)
+    );
+    assert_eq!(e.remove_attribute(visible, "empty"), Err(Error::Attributes));
+    assert_eq!(e.used, used);
+    assert_eq!(e.attribute(visible, "data-label"), Some("a&b"));
+    e.parse_markup(b"<p id='fresh'>fresh</p>", false, entity)
+        .unwrap();
+    assert_eq!(e.attribute_count, 1);
+    assert_eq!(e.find_id("visible"), None);
+    assert_eq!(e.attribute(e.find_id("fresh").unwrap(), "empty"), None);
+}
+
+#[test]
+fn packed_attribute_storage_exhaustion_is_explicit_and_recovers() {
+    let mut nodes = vec![Node::EMPTY; 16];
+    let mut rules = vec![Rule::EMPTY; 8];
+    let mut paints = vec![Paint::EMPTY; 16];
+    let mut strings = vec![0; 256];
+    let mut attributes = vec![Attribute::EMPTY; 1];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_attributes(&mut attributes);
+    let html = std::format!("<p a='x' b='{}'>body</p>", "y".repeat(256));
+    assert_eq!(
+        e.parse_markup(html.as_bytes(), false, entity),
+        Err(Error::Strings)
+    );
+    e.parse_markup(b"<p a='x' b='y' empty>body</p>", false, entity)
+        .unwrap();
+    assert_eq!(e.attribute(1, "b"), Some("y"));
+    assert_eq!(e.attribute(1, "empty"), Some(""));
+    assert_eq!(e.attribute(1, "missing"), None);
+    assert_eq!(e.set_attribute(1, "b", "z"), Err(Error::Attributes));
+    assert_eq!(e.attribute(1, "b"), Some("y"));
+}
+
+#[test]
+#[ignore = "manual unchanged HTML default-budget proof via MINIK_ATTRIBUTE_SNAPSHOT"]
+fn retained_attribute_default_snapshot_probe() {
+    let html = std::fs::read(std::env::var("MINIK_ATTRIBUTE_SNAPSHOT").unwrap()).unwrap();
+    let mut nodes = vec![Node::EMPTY; 512];
+    let mut rules = vec![Rule::EMPTY; 192];
+    let mut paints = vec![Paint::EMPTY; 4096];
+    let mut strings = vec![0; 98304];
+    let mut attributes = vec![Attribute::EMPTY; 128];
+    let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+        .with_attributes(&mut attributes);
+    e.set_scripting(true);
+    assert_eq!(e.parse_markup(&html, false, entity), Err(Error::Nodes));
+    assert_eq!(e.count, 512);
+    for id in 0..e.count {
+        if e.nodes[id].stylesheet && e.text(e.nodes[id].tag) == "style" {
+            e.stylesheet(e.nodes[id].text).unwrap();
+        }
+    }
+    e.layout(1056, Metrics { advance, height }).unwrap();
+    assert!(e.paint_count > 0);
+    assert!(e.nodes[..e.count].iter().any(|n| e.text(n.tag) == "body"));
+    let links = e.nodes[..e.count]
+        .iter()
+        .filter(|n| e.text(n.tag) == "a" && n.href.len > 0)
+        .count();
+    assert!(links > 0);
+    std::eprintln!("attribute snapshot: nodes={} paints={} links={} arena={} strings={}/98304 Node={} Engine={}",
+        e.count, e.paint_count, links, e.attribute_count, e.used,
+        core::mem::size_of::<Node>(), core::mem::size_of::<Engine>());
 }
 
 #[test]
