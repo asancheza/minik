@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 minik-json = { path = "../packages/json" }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["no-std-float"] }
+libm = { version = "=0.2.16", default-features = false }
 
 [target.'cfg(target_os = "none")'.dependencies]
 minik-user = { path = "../user" }

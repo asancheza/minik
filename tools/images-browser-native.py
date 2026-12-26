@@ -74,6 +74,14 @@ def main():
                 payload = response(body, extra=b"Content-Type: " + mime + b"\r\n")
             elif target == "/reset":
                 payload = response(b"<p>Cache reset</p>", extra=b"Content-Type: text/html\r\n")
+            elif target == "/arcs":
+                payload = response(
+                    b"<div><svg width='32' height='32' viewBox='0 0 32 32'>"
+                    b"<path fill='#0000ff' d='M16 4 A12 12 0 1 1 16 28 A12 12 0 1 1 16 4z'/></svg></div>"
+                    b"<div><svg width='32' height='32' viewBox='0 0 32 32'>"
+                    b"<path fill='#00ff00' d='M23.071068 23.071068 A10 5 45 0 1 8.928932 8.928932 "
+                    b"A10 5 45 0 1 23.071068 23.071068z'/></svg></div>",
+                    extra=b"Content-Type: text/html\r\n")
             elif target == "/errors":
                 payload = response(
                     b"<img src='/huge.png' width='16' height='16'>"
@@ -156,6 +164,25 @@ def main():
         assert b"invalid or unsupported image" in guest.transcript
         assert not any(pixel(image, x, y) == (0, 0, 255)
                        for y in range(172, 300) for x in range(112, 200))
+        _, image = load("/arcs", "elliptical-arcs")
+        arc_blue = arc_green = 0
+        for y in range(32):
+            for x in range(32):
+                dx, dy = x + .5 - 16, y + .5 - 16
+                p = pixel(image, 112 + x, 172 + y)
+                if dx * dx + dy * dy < 11.5 * 11.5:
+                    assert p == (0, 0, 255), (x, y, p)
+                    arc_blue += 1
+                if dx * dx + dy * dy > 12 * 12:
+                    assert p == (255, 255, 255), (x, y, p)
+                u, v = (dx + dy) * 2 ** -.5, (dy - dx) * 2 ** -.5
+                ellipse = u * u / 100 + v * v / 25
+                p = pixel(image, 112 + x, 204 + y)
+                if ellipse < .8:
+                    assert p == (0, 255, 0), (x, y, p)
+                    arc_green += 1
+                if ellipse > 1.2:
+                    assert p == (255, 255, 255), (x, y, p)
         load("/", "redecoded")
         key(qmp, "f10")
         guest.until("minik> ", timeout=90)
@@ -165,6 +192,7 @@ def main():
         assert owned and max(owned) <= (2048 if args.profile else 512), owned
         assert len(owned) >= 4 and owned[1] - owned[2] == 3, owned
         result = dict(cpus=args.cpus, profile=args.profile, red_pixels=red, blue_pixels=blue,
+                      analytic_arc_blue_pixels=arc_blue, analytic_arc_green_pixels=arc_green,
                       requests=server.requests, owned=owned, baseline=baseline, final=final)
         (root / "evidence.json").write_text(json.dumps(result, indent=2) + "\n")
         guest.halt()

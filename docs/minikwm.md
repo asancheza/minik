@@ -1045,8 +1045,14 @@ min/max-width/height picture media conditions using the actual native DPR.
 Replaced-element intrinsic ratios, centered `object-fit` fill/contain/cover/
 none/scale-down, physical row clipping and enclosing-link hitboxes share the
 document's logical geometry. Inline SVG supports viewBox, filled paths
-(`M/L/H/V/C/S/Q/T/Z`), rectangles, polygons, fill rules and matrix/translate/scale.
-It rejects arcs, strokes, references, filters, gradients, embedded images and
+(`M/L/H/V/C/S/Q/T/A/Z`), rectangles, polygons, fill rules and matrix/translate/scale.
+Elliptical `A/a` commands use SVG endpoint-to-center conversion with rotation,
+large-arc/sweep flags and automatic radii correction. Zero radii become a line;
+coincident endpoints omit the arc. Adaptive chords and f32 point quantization
+share a 0.25 physical-pixel tolerance under the current transform. Flattening
+or numerical precision that cannot fit the unchanged 512-point budget fails
+explicitly. Pinned no-heap `libm` 0.2.16 supplies freestanding arc math.
+It rejects strokes, references, filters, gradients, embedded images and
 unsupported attributes explicitly; it is not full SVG or full Apple rendering.
 The SVG subset requires `object-fit:fill`; other SVG fits fail explicitly.
 ICC color management and EXIF orientation are not implemented.

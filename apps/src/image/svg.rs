@@ -2,7 +2,7 @@
 //! Unsupported effects, strokes, references and path commands fail explicitly.
 use super::{Error, Size};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Point {
     x: f32,
     y: f32,
@@ -40,6 +40,17 @@ impl State {
             a[0] * b[4] + a[2] * b[5] + a[4],
             a[1] * b[4] + a[3] * b[5] + a[5],
         ];
+    }
+    fn scale_bound(self) -> f64 {
+        libm::sqrt(
+            self.matrix[..4]
+                .iter()
+                .map(|v| {
+                    let v = f64::from(*v);
+                    v * v
+                })
+                .sum(),
+        )
     }
 }
 struct Numbers<'a> {
@@ -98,6 +109,16 @@ impl<'a> Numbers<'a> {
             x: self.number()?,
             y: self.number()?,
         })
+    }
+    fn flag(&mut self) -> Result<bool, Error> {
+        self.skip();
+        let flag = match self.text.as_bytes().first() {
+            Some(b'0') => false,
+            Some(b'1') => true,
+            _ => return Err(Error::Format),
+        };
+        self.text = &self.text[1..];
+        Ok(flag)
     }
 }
 fn numeric(s: &str) -> Result<f32, Error> {
@@ -196,6 +217,13 @@ struct Shape {
     control: Point,
     command: u8,
 }
+struct Arc {
+    radii: [f64; 2],
+    rotation: f64,
+    large: bool,
+    sweep: bool,
+    end: Point,
+}
 impl Shape {
     fn new() -> Self {
         Self {
@@ -235,7 +263,87 @@ impl Shape {
             p
         })
     }
-    fn path(&mut self, text: &str) -> Result<(), Error> {
+    fn arc(&mut self, arc: Arc, pixel_scale: f64) -> Result<(), Error> {
+        let start = self.current;
+        if start == arc.end {
+            return Ok(());
+        }
+        let [mut rx, mut ry] = arc.radii.map(f64::abs);
+        if rx == 0. || ry == 0. {
+            return self.push(arc.end);
+        }
+        let phi = (arc.rotation % 360.) * core::f64::consts::PI / 180.;
+        let (sin, cos) = (libm::sin(phi), libm::cos(phi));
+        let dx = (f64::from(start.x) - f64::from(arc.end.x)) / 2.;
+        let dy = (f64::from(start.y) - f64::from(arc.end.y)) / 2.;
+        let x = cos * dx + sin * dy;
+        let y = -sin * dx + cos * dy;
+        let mut lambda = (x / rx) * (x / rx) + (y / ry) * (y / ry);
+        if lambda > 1. {
+            let correction = libm::sqrt(lambda);
+            rx *= correction;
+            ry *= correction;
+            lambda = (x / rx) * (x / rx) + (y / ry) * (y / ry);
+        }
+        let sign = if arc.large == arc.sweep { -1. } else { 1. };
+        let factor = sign * libm::sqrt(((1. - lambda) / lambda).max(0.));
+        let cx = factor * rx * (y / ry);
+        let cy = -factor * ry * (x / rx);
+        let center_x = cos * cx - sin * cy + (f64::from(start.x) + f64::from(arc.end.x)) / 2.;
+        let center_y = sin * cx + cos * cy + (f64::from(start.y) + f64::from(arc.end.y)) / 2.;
+        let (ux, uy) = ((x - cx) / rx, (y - cy) / ry);
+        let (vx, vy) = ((-x - cx) / rx, (-y - cy) / ry);
+        let angle = libm::atan2(uy, ux);
+        let mut delta = libm::atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+        if arc.sweep && delta < 0. {
+            delta += core::f64::consts::TAU;
+        } else if !arc.sweep && delta > 0. {
+            delta -= core::f64::consts::TAU;
+        } else if delta == 0. && arc.large {
+            delta = if arc.sweep {
+                core::f64::consts::TAU
+            } else {
+                -core::f64::consts::TAU
+            };
+        }
+        // The ellipse's transformed second derivative is bounded by this radius.
+        // Chord error <= radius * angle_step^2 / 8. Split the 0.25 pixel
+        // tolerance between flattening and rounding into the shared f32 geometry.
+        let radius = rx.max(ry) * pixel_scale;
+        let step = if radius > 0. {
+            libm::sqrt(1. / radius).min(core::f64::consts::PI / 8.)
+        } else {
+            core::f64::consts::PI / 8.
+        };
+        let count = libm::ceil(delta.abs() / step).max(1.);
+        if !count.is_finite() || count > (self.points.len() - self.len) as f64 {
+            return Err(Error::Capacity);
+        }
+        let count = count as usize;
+        for index in 1..=count {
+            if index == count {
+                self.push(arc.end)?;
+            } else {
+                let t = angle + delta * index as f64 / count as f64;
+                let (x, y) = (rx * libm::cos(t), ry * libm::sin(t));
+                let exact_x = center_x + cos * x - sin * y;
+                let exact_y = center_y + sin * x + cos * y;
+                let point = Point {
+                    x: exact_x as f32,
+                    y: exact_y as f32,
+                };
+                let rounding = ((exact_x - f64::from(point.x)).abs()
+                    + (exact_y - f64::from(point.y)).abs())
+                    * pixel_scale;
+                if !point.x.is_finite() || !point.y.is_finite() || rounding > 0.125 {
+                    return Err(Error::Capacity);
+                }
+                self.push(point)?;
+            }
+        }
+        Ok(())
+    }
+    fn path(&mut self, text: &str, pixel_scale: f64) -> Result<(), Error> {
         let mut n = Numbers::new(text);
         let mut command = 0;
         let mut operations = 0;
@@ -279,6 +387,26 @@ impl Shape {
                         x: self.current.x,
                         y,
                     })?;
+                }
+                b'A' => {
+                    if self.len == 0 {
+                        return Err(Error::Format);
+                    }
+                    let radii = [f64::from(n.number()?), f64::from(n.number()?)];
+                    let rotation = f64::from(n.number()?);
+                    let large = n.flag()?;
+                    let sweep = n.flag()?;
+                    let end = self.point(&mut n, relative)?;
+                    self.arc(
+                        Arc {
+                            radii,
+                            rotation,
+                            large,
+                            sweep,
+                            end,
+                        },
+                        pixel_scale,
+                    )?;
                 }
                 b'C' | b'S' | b'Q' | b'T' => {
                     let start = self.current;
@@ -569,7 +697,7 @@ pub fn rasterize(
             }
             let mut shape = Shape::new();
             match name {
-                "path" => shape.path(data)?,
+                "path" => shape.path(data, state.scale_bound())?,
                 "rect" => {
                     if w <= 0. || h <= 0. {
                         return Err(Error::Format);
@@ -646,7 +774,7 @@ mod tests {
         let mut pixels = [0; 64];
         for source in [
             "<svg viewBox=\"0 0 4 4\"><image href=\"file:///etc/a\"/></svg>",
-            "<svg viewBox=\"0 0 4 4\"><path d=\"M0 0A2 2 0 0 0 4 4\"/></svg>",
+            "<svg viewBox=\"0 0 4 4\"><path d=\"M0 0A2 2 0 2 0 4 4\"/></svg>",
             "<svg viewBox=\"0 0 4 4\"><path filter=\"url(#a)\" d=\"M0 0L4 4Z\"/></svg>",
         ] {
             assert_eq!(
@@ -698,5 +826,143 @@ mod tests {
             ),
             Err(Error::Capacity)
         );
+    }
+    #[test]
+    fn arcs_follow_analytic_sweep_rotation_and_large_arc_geometry() {
+        let mut upper = Shape::new();
+        upper.path("M0 10 A10 10 0 0 1 20 10", 1.).unwrap();
+        let mut relative = Shape::new();
+        relative.path("M0 10 a10 10 0 0 1 20 0", 1.).unwrap();
+        assert_eq!(upper.len, relative.len);
+        assert_eq!(&upper.points[..upper.len], &relative.points[..relative.len]);
+        assert!(upper.points[..upper.len - 1].iter().all(|p| p.y <= 10.0001));
+        let mut lower = Shape::new();
+        lower.path("M0 10 A10 10 0 0 0 20 10", 1.).unwrap();
+        assert!(lower.points[..lower.len - 1].iter().all(|p| p.y >= 9.9999));
+        assert!(lower.points[..lower.len].iter().any(|p| p.y > 19.));
+
+        let mut rotated = Shape::new();
+        rotated.path("M0 10 A10 5 90 0 1 0 -10", 1.).unwrap();
+        for p in &rotated.points[..rotated.len - 1] {
+            let ellipse = (p.x / 5.) * (p.x / 5.) + (p.y / 10.) * (p.y / 10.);
+            assert!((ellipse - 1.).abs() < 0.0001, "{p:?}");
+            assert!(p.x <= 0.0001);
+        }
+        let mut small = Shape::new();
+        small.path("M10 0 A10 10 0 0 1 0 10", 1.).unwrap();
+        let mut large = Shape::new();
+        large.path("M10 0 A10 10 0 1 1 0 10", 1.).unwrap();
+        assert!(large.len > small.len);
+        assert!(small.points[..small.len]
+            .iter()
+            .all(|p| p.x <= 10.0001 && p.y <= 10.0001));
+        assert!(large.points[..large.len].iter().any(|p| p.x > 19.));
+        assert!(large.points[..large.len].iter().any(|p| p.y > 19.));
+    }
+    #[test]
+    fn arc_radii_correction_degeneracy_and_pixel_error_are_real() {
+        let mut corrected = Shape::new();
+        corrected.push(Point { x: 0., y: 10. }).unwrap();
+        corrected
+            .arc(
+                Arc {
+                    radii: [2., 2.],
+                    rotation: 0.,
+                    large: false,
+                    sweep: true,
+                    end: Point { x: 20., y: 10. },
+                },
+                1.,
+            )
+            .unwrap();
+        for pair in corrected.points[..corrected.len].windows(2) {
+            let x = (pair[0].x + pair[1].x) / 2. - 10.;
+            let y = (pair[0].y + pair[1].y) / 2. - 10.;
+            let error = 10. - libm::sqrt(f64::from(x * x + y * y));
+            assert!((0.0..=0.25001).contains(&error), "{error}");
+        }
+        for scale in [4., 100.] {
+            let mut scaled = Shape::new();
+            scaled.path("M0 10 A2 2 0 0 1 20 10", scale).unwrap();
+            for pair in scaled.points[..scaled.len - 1].windows(2) {
+                let x = (f64::from(pair[0].x) + f64::from(pair[1].x)) / 2. - 10.;
+                let y = (f64::from(pair[0].y) + f64::from(pair[1].y)) / 2. - 10.;
+                let error = (10. - libm::sqrt(x * x + y * y)).abs() * scale;
+                assert!(error <= 0.25, "scale={scale} error={error}");
+            }
+        }
+        let mut negative = Shape::new();
+        negative.push(Point { x: 0., y: 10. }).unwrap();
+        negative
+            .arc(
+                Arc {
+                    radii: [-2., -2.],
+                    rotation: 360.,
+                    large: false,
+                    sweep: true,
+                    end: Point { x: 20., y: 10. },
+                },
+                1.,
+            )
+            .unwrap();
+        assert_eq!(
+            &corrected.points[..corrected.len],
+            &negative.points[..negative.len]
+        );
+        let mut degenerate = Shape::new();
+        degenerate
+            .path("M1 2 A0 10 30 0 1 3 4 A10 10 0 1 1 3 4", 1.)
+            .unwrap();
+        assert_eq!(degenerate.len, 3);
+        assert_eq!(degenerate.points[1], Point { x: 3., y: 4. });
+        let mut compact = Shape::new();
+        compact.path("M0 10 A10 10 0 0120 10", 1.).unwrap();
+        assert_eq!(
+            &corrected.points[..corrected.len],
+            &compact.points[..compact.len - 1]
+        );
+    }
+    #[test]
+    fn arc_flags_truncation_and_capacity_fail_without_unbounded_work() {
+        for path in [
+            "A1 1 0 0 1 2 2",
+            "M0 0 A1 1 0 2 1 2 2",
+            "M0 0 A1 1 0 -1 0 2 2",
+            "M0 0 A1 1 0 0 .5 2 2",
+            "M0 0 A1 1 0 0 1 2",
+            "M0 0 A1 1 NaN 0 1 2 2",
+        ] {
+            assert_eq!(Shape::new().path(path, 1.), Err(Error::Format), "{path}");
+        }
+        let mut shape = Shape::new();
+        assert_eq!(
+            shape.path("M-1000000 0 A1000000 1000000 0 1 1 1000000 0", 1.),
+            Err(Error::Capacity)
+        );
+        assert!(shape.len <= 512);
+        assert_eq!(
+            Shape::new().path("M1000000 0 A.2 .2 0 0 1 1000000 .4", 10.),
+            Err(Error::Capacity)
+        );
+    }
+    #[test]
+    fn elliptical_arc_pixels_match_an_independent_circle_interior() {
+        let mut pixels = [0; 32 * 32 * 4];
+        rasterize("<svg viewBox='0 0 32 32'><path fill='#f00' d='M16 4 A12 12 0 1 1 16 28 A12 12 0 1 1 16 4z'/></svg>",
+            Size{width:32,height:32},&mut pixels,0).unwrap();
+        for y in 0..32 {
+            for x in 0..32 {
+                let dx = x as f32 + 0.5 - 16.;
+                let dy = y as f32 + 0.5 - 16.;
+                let distance = dx * dx + dy * dy;
+                let p = &pixels[(y * 32 + x) * 4..][..4];
+                if distance < 11.5 * 11.5 {
+                    assert_eq!(p, &[255, 0, 0, 255]);
+                }
+                if distance > 12. * 12. {
+                    assert_eq!(p, &[0, 0, 0, 0]);
+                }
+            }
+        }
     }
 }

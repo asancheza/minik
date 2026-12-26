@@ -25,6 +25,7 @@ version = "0.1.0"
 name = "minik-apps"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "minik-json",
  "minik-mail",
  "minik-user",
