@@ -106,6 +106,9 @@ These are pixel regions, not native DOM geometry or isolated element pixels;
 older metadata without explicit visibility retains only whole-viewport metrics.
 Live-source differences and resource failures remain explicit; these metrics
 are not compatibility percentages or evidence of perfect rendering.
+The native runner's optional `--grid-patterns --phase after` checks all six
+repeated-pattern rectangles against actual framebuffer pixels, activates a real
+link with mouse input, and verifies invalid-pattern diagnostics and recovery.
 The existing private native harness accepts `--live-url https://...` to capture
 an unchanged page, move the cursor off the page, preserve all rendering errors
 in `preview.json`, and verify exact exit reclamation. It uses the supplied

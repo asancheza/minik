@@ -62,12 +62,15 @@ def main():
     parser.add_argument("--live-url",help="Capture an unchanged HTTPS page; preserve render errors without claiming completeness")
     parser.add_argument("--phase",choices=("before","after"),required=True)
     parser.add_argument("--flex",action="store_true")
+    parser.add_argument("--grid-patterns",action="store_true",help="Verify actual repeated Grid pixels, link hitbox and invalid-pattern recovery")
     parser.add_argument("--flex-baseline",action="store_true",help="Capture last-good pre-flex ELF without asserting new geometry")
     args = parser.parse_args()
     if args.live_url and not args.live_url.startswith("https://"):
         parser.error("--live-url requires HTTPS")
     if args.scale==2 and not args.profile:
         parser.error("native scale2 requires the existing --desktop-profile")
+    if args.grid_patterns and args.phase!="after":
+        parser.error("--grid-patterns requires --phase after")
     launch_command="/data/minikwm browser --trace"+(" --desktop-profile" if args.profile else "")+(" --scale 2" if args.scale==2 else "")
     if args.scale==2:
         original=subprocess.Popen
@@ -121,6 +124,13 @@ def main():
                                 extra=b"Content-Type: text/html\r\n")
             elif target=="/small.css": result=response(b"p{color:blue}",extra=b"Content-Type: text/css\r\n")
             elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
+            elif target=="/grid-patterns.html": result=response((ROOT/"tools/fixtures/grid-repeated-pattern.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
+            elif target=="/grid-invalid.html":
+                result=response(b"<style>div{display:grid;grid-template-columns:repeat(3,20px minmax(0px,1fr) 10px)}</style><p>Preserved</p>",
+                                extra=b"Content-Type: text/html\r\n")
+            elif target=="/f":
+                self.server.grid_selected.set()
+                result=response(b"<p>Selected repeated Grid link</p>",extra=b"Content-Type: text/html\r\n")
             elif target=="/selected.html": result=response(b"<p>Selected flex link</p>",extra=b"Content-Type: text/html\r\n")
             elif target=="/nested-flex.html":
                 result=response(b"<div style='display:flex'>"*18+b"<span>content</span>"+b"</div>"*18,
@@ -140,6 +150,7 @@ def main():
     server=socketserver.ThreadingTCPServer(("127.0.0.1",0),Handler)
     server.daemon_threads=True;server.requests=[]
     server.slow=threading.Event()
+    server.grid_selected=threading.Event()
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     blank,disk=root/"blank.img",root/"browser.img"; provision(blank)
     guest=Minik(iso=args.iso,disk=blank,network=False,cpus=args.cpus)
@@ -298,6 +309,35 @@ def main():
                 assert pixel(image,(116+i%12*8)*args.scale,(176+i//12*8)*args.scale)==(0,255,0),(i,status)
             assert pixel(image,140*args.scale,240*args.scale)==(220,30,40)
             result["24_inline_svg_and_photo_visible"]=True
+        if args.grid_patterns:
+            status,image=load("/grid-patterns.html","grid-repeated-patterns")
+            assert "PAGE LOADED" in status and "CSS ERROR" not in status,status
+            geometry=json.loads((ROOT/"tools/fixtures/grid-repeated-pattern-geometry.json").read_text())["desktop"]
+            boxes={name:rect for name,rect in geometry.items() if name!="grid"}
+            expected=sum(rect[2]*rect[3] for rect in boxes.values())*args.scale*args.scale
+            for name,(x,y,width,height) in boxes.items():
+                for py in range((172+y)*args.scale,(172+y+height)*args.scale):
+                    for px in range((112+x)*args.scale,(112+x+width)*args.scale):
+                        assert pixel(image,px,py)==(255,0,0),(name,px,py,pixel(image,px,py))
+            actual=sum(pixel(image,px,py)==(255,0,0)
+                       for py in range(172*args.scale,204*args.scale)
+                       for px in range(112*args.scale,254*args.scale))
+            assert actual==expected,(actual,expected)
+            result["grid_repeated_pattern_reference_rectangles_verified_by_pixels"]=boxes
+            result["grid_repeated_pattern_native_red_pixels"]=actual
+            move(qmp,-1280*args.scale,-800*args.scale)
+            move(qmp,159*args.scale,194*args.scale)
+            mouse(qmp,button=True);mouse(qmp,button=False)
+            assert server.grid_selected.wait(30),"Actual repeated Grid link hitbox did not navigate"
+            guest.until("links=0 ",timeout=90)
+            guest.until("minikwm: repaint complete",timeout=90)
+            screenshot(qmp,root/"grid-link-navigation.ppm")
+            result["grid_repeated_pattern_mouse_navigation"]=True
+            status,_=load("/grid-invalid.html","grid-invalid-pattern")
+            assert "CSS ERROR: unsupported grid sizing or placement" in status,status
+            status,_=load("/grid-patterns.html","grid-pattern-recovery")
+            assert "PAGE LOADED" in status and "CSS ERROR" not in status,status
+            result["grid_invalid_pattern_error_and_recovery"]=True
         if args.flex or args.flex_baseline:
             status,image=load("/flex.html","04-flex-geometry")
             assert "PAGE LOADED" in status,status
