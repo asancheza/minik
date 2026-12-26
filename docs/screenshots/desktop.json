@@ -75,13 +75,15 @@
     {
       "id": "photos-desktop",
       "source_revision": "1730df8e8c149d27bc91154418d8558433141837",
-      "capture_run": "photos-l_gx9v9m",
+      "assets_revision": "a63acab888ae0a783698901e6bae149f473b85ec",
+      "capture_run": "photos-leo5exgn",
       "minikwm_sha256": "44a32d28f42174e938218c26046cb3abfad054257e3f8004848fc96c1285967b",
       "minikwm_bytes": 990976,
-      "source_directory": "build/photos/photos-l_gx9v9m",
+      "source_directory": "build/photos-landscapes/photos-leo5exgn",
       "guest": {"architecture": "x86_64", "cpus": 4, "ram_mib": 128, "framebuffer": [2560, 1600], "logical": [1280, 800], "scale": 2, "composition": "Software RGB", "input": "PS/2", "self_quota_pages": 2048},
-      "qualification": "Independent committed Photos unit on the Music base; original synthetic PNG/JPEG fixtures, not private photos or macOS reference images.",
-      "verified": ["Real directory navigation, thumbnails, image fit/zoom and visible corrupt-file errors", "Actual JPEG decode verified at RGB 220,30,40", "Read-only disk hashes and exact whole-process free-page reclamation"],
+      "qualification": "Independent committed Photos unit on the Music base, with its unchanged native ELF and six real CC BY-SA 4.0 landscape photographs from the separately identified assets revision. Not the final modular desktop release or a deployed UTM guest.",
+      "license_notice": "../photos-NOTICE.txt",
+      "verified": ["Six real PNG thumbnails and native image opens at 1280x800 with two CPUs and 2560x1600 scale 2 with four CPUs", "Eighteen framebuffer RGB samples per run matched independent BMP decodes exactly", "Two native close/reopen cycles; whole-process free pages recovered exactly: 28310 to 28310 and 28276 to 28276", "Whole private disk SHA-256 unchanged before and after each run"],
       "limitations": ["Read-only local viewer; PNG/JPEG input at most 256 KiB, raster at most 128 Ki pixels, scratch bounded by actual quota headroom; BMP24/32 at most 512 KiB", "No GIF, WebP, AVIF, EXIF, ICC, editing, uploads or cloud library"]
     },
     {
@@ -115,7 +117,7 @@
     {"file": "desktop-music-controls.png", "run": "music-desktop", "source": "music-actual-seek-volume.png", "sha256": "d568b49dbf33fdfb430c108809e35f210bb7cb0455123a9711304aae5919205f"},
     {"file": "desktop-notes.png", "run": "notes-desktop", "source": "notes-created-saved.png", "sha256": "092750da569491133763220d04bee9f84f3a55cba19d8d79d6a3852ece9367b2"},
     {"file": "desktop-calendar.png", "run": "calendar-monitor", "source": "calendar-reopened-persistent.png", "sha256": "01f61d872245666d5d9478412447c335cbd2f958d86dd7d5c62fee5a50c55ebd"},
-    {"file": "desktop-photos.png", "run": "photos-desktop", "source": "png-jpeg-library-page.png", "sha256": "6394a49ad51456c64b5f7dd7deeee1ebb994aa19557375c1490acab994a9288d"},
+    {"file": "desktop-photos-landscapes.png", "run": "photos-desktop", "source": "gallery-six-real-landscapes.png", "sha256": "58d304a918cefcdb0a28b216f314cc989c49ebf592da07541f14be6a4b285a6b"},
     {"file": "desktop-app-store.png", "run": "app-store-desktop", "source": "discover-absent.png", "sha256": "28d666a1796fa6a6847b6ec0e164cc47123bd5d359695fa43d826068713c046d"},
     {"file": "desktop-activity-monitor.png", "run": "calendar-monitor", "source": "monitor-real-counters.png", "sha256": "ef76efecad6cdb6f7efa20afbc91bf11a7ca7183cac8faf68cb86c72396ed9f8"},
     {"file": "desktop-modern-search.png", "run": "quick-search", "source": "search-all-applications.png", "sha256": "c46da2bebe303a45cbb6d84858e8b6c750fd1e71c2663f6959ff9143ab1d781e"},
