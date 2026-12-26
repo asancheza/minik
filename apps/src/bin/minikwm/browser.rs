@@ -53,7 +53,10 @@ enum ScriptLoadError {
     Source(engine::Error),
     Mime,
     Requests,
-    Module,
+    Origin,
+    ModuleRequests,
+    Specifier,
+    Fragment,
     Async,
     EmptySource,
 }
@@ -64,7 +67,10 @@ impl core::fmt::Display for ScriptLoadError {
             Self::Source(error) => write!(f, "{}", error),
             Self::Mime => f.write_str("script MIME must be JavaScript"),
             Self::Requests => f.write_str("script request limit 8"),
-            Self::Module => f.write_str("module execution is unsupported"),
+            Self::Origin => f.write_str("cross-origin modules require unsupported CORS"),
+            Self::ModuleRequests => f.write_str("module request limit 16"),
+            Self::Specifier => f.write_str("bare module specifier is unsupported"),
+            Self::Fragment => f.write_str("module URL fragments are unsupported"),
             Self::Async => f.write_str("async script scheduling is unsupported"),
             Self::EmptySource => f.write_str("empty script src"),
         }
@@ -185,6 +191,8 @@ pub struct Browser {
     stylesheet_request_limit: bool,
     stylesheet_requests: usize,
     script_load_error: Option<ScriptLoadError>,
+    module_fetches: [(engine::Span, u16); engine::js::MODULES],
+    module_requests: usize,
     frame_limit: u64,
     images: &'static mut images::Cache,
     image_limited: bool,
@@ -253,7 +261,7 @@ impl Browser {
                 &mut arenas.attributes[..if DOM > engine::NODES {
                     DESKTOP_ATTRIBUTES
                 } else {
-                    0
+                    128
                 }],
             ),
             vm: engine::js::Vm::new(
@@ -296,6 +304,8 @@ impl Browser {
             stylesheet_request_limit: false,
             stylesheet_requests: if DOM > engine::NODES { 16 } else { 8 },
             script_load_error: None,
+            module_fetches: [(engine::Span::default(), NONE); engine::js::MODULES],
+            module_requests: 0,
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
             images: images::Cache::new(DOM > engine::NODES)?,
             image_limited: false,
@@ -502,6 +512,8 @@ impl Browser {
         }
         self.images.reset();
         self.vm.reset();
+        self.module_fetches.fill((engine::Span::default(), NONE));
+        self.module_requests = 0;
         self.script_load_error = None;
         self.links = 0;
         self.selected = 0;
@@ -561,14 +573,33 @@ impl Browser {
                 let node = self.engine.nodes[index];
                 if self.engine.text(node.tag) != "script"
                     || node.script.kind == engine::js::ScriptKind::Data
-                    || node.script.deferred_classic() != deferred
+                    || (node.script.kind == engine::js::ScriptKind::Classic && node.script.nomodule)
+                    || (node.script.deferred_classic()
+                        || node.script.kind == engine::js::ScriptKind::Module)
+                        != deferred
                 {
                     continue;
                 }
-                let executed = (|| -> Result<Result<(), engine::js::Error>, ScriptLoadError> {
-                    if node.script.kind == engine::js::ScriptKind::Module {
-                        return Err(ScriptLoadError::Module);
+                if node.script.kind == engine::js::ScriptKind::Module {
+                    match self.load_module(index, node) {
+                        Ok(()) => {
+                            if node.script.external {
+                                self.engine.external_omitted =
+                                    self.engine.external_omitted.saturating_sub(1);
+                            }
+                        }
+                        Err(ScriptLoadError::Source(engine::Error::JavaScript(error))) => {
+                            self.engine.script_error.get_or_insert(error);
+                            os::eprintln!("browser: module node {}: {}", index, error);
+                        }
+                        Err(error) => {
+                            self.script_load_error.get_or_insert(error);
+                            os::eprintln!("browser: module load node {}: {}", index, error);
+                        }
                     }
+                    continue;
+                }
+                let executed = (|| -> Result<Result<(), engine::js::Error>, ScriptLoadError> {
                     if node.script.external && node.script.asynchronous {
                         return Err(ScriptLoadError::Async);
                     }
@@ -653,6 +684,151 @@ impl Browser {
                 }
             }
         }
+    }
+    #[inline(never)]
+    fn fetch_module(&mut self, address: &str) -> Result<u16, ScriptLoadError> {
+        for &(url, module) in &self.module_fetches[..self.module_requests] {
+            if module != NONE && self.engine.text(url) == address {
+                return Ok(module);
+            }
+        }
+        if let Some(module) = self.vm.find_module(&self.engine, address) {
+            return Ok(module);
+        }
+        if self.module_requests == engine::js::MODULES {
+            return Err(ScriptLoadError::ModuleRequests);
+        }
+        let request = self.module_requests;
+        self.module_requests += 1;
+        let page = os::http::Url::parse(self.current.text()).map_err(ScriptLoadError::Http)?;
+        let target = os::http::Url::parse(address).map_err(ScriptLoadError::Http)?;
+        if !page.same_origin(&target) {
+            return Err(ScriptLoadError::Origin);
+        }
+        let response = self.client.get(address).map_err(ScriptLoadError::Http)?;
+        if !(200..300).contains(&response.status) {
+            return Err(ScriptLoadError::Http(os::http::Error::Status(
+                response.status,
+            )));
+        }
+        let final_url = response.url.normalized().map_err(ScriptLoadError::Http)?;
+        if !page.same_origin(&final_url) {
+            return Err(ScriptLoadError::Origin);
+        }
+        let javascript = response.headers().split(|&b| b == b'\n').any(|header| {
+            header.iter().position(|&b| b == b':').is_some_and(|colon| {
+                header[..colon].eq_ignore_ascii_case(b"content-type")
+                    && engine::js::javascript_mime(
+                        header[colon + 1..]
+                            .split(|&b| b == b';')
+                            .next()
+                            .unwrap_or_default()
+                            .trim_ascii(),
+                    )
+            })
+        });
+        if !javascript {
+            return Err(ScriptLoadError::Mime);
+        }
+        let mut final_address = Buffer::<URL>::default();
+        write!(final_address, "{}", final_url)
+            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+        let module = self
+            .vm
+            .prepare_module(&mut self.engine, final_address.text(), response.body())
+            .map_err(ScriptLoadError::Source)?;
+        let requested = self
+            .engine
+            .store_script(address.as_bytes())
+            .map_err(ScriptLoadError::Source)?;
+        self.module_fetches[request] = (requested, module);
+        Ok(module)
+    }
+    #[inline(never)]
+    fn load_module(&mut self, index: usize, node: engine::Node) -> Result<(), ScriptLoadError> {
+        if node.script.asynchronous {
+            return Err(ScriptLoadError::Async);
+        }
+        let root = if node.script.external {
+            if node.href.len == 0 {
+                return Err(ScriptLoadError::EmptySource);
+            }
+            if self.engine.text(node.href).contains('#') {
+                return Err(ScriptLoadError::Fragment);
+            }
+            let base = os::http::Url::parse(self.current.text()).map_err(ScriptLoadError::Http)?;
+            let target = base
+                .resolve(self.engine.text(node.href))
+                .and_then(|url| url.normalized())
+                .map_err(ScriptLoadError::Http)?;
+            let mut address = Buffer::<URL>::default();
+            write!(address, "{}", target)
+                .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+            self.fetch_module(address.text())?
+        } else {
+            let mut address = Buffer::<URL>::default();
+            write!(address, "{}#inline-{}", self.current.text(), index)
+                .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+            self.vm
+                .prepare_inline_module(&mut self.engine, address.text(), node.text)
+                .map_err(ScriptLoadError::Source)?
+        };
+        let mut pending = [NONE; engine::js::MODULES];
+        let mut seen = [false; engine::js::MODULES];
+        pending[0] = root;
+        seen[root as usize] = true;
+        let mut count = 1;
+        let mut cursor = 0;
+        while cursor < count {
+            let module = pending[cursor];
+            let mut after = NONE;
+            while let Some((import, specifier)) = self.vm.next_module_import(module, after) {
+                after = import;
+                let target = if let Some(target) = self.vm.module_import_target(import) {
+                    target
+                } else {
+                    let value = self.engine.text(specifier);
+                    if value.contains('#') {
+                        return Err(ScriptLoadError::Fragment);
+                    }
+                    if !["./", "../", "/", "http://", "https://"]
+                        .iter()
+                        .any(|prefix| value.starts_with(prefix))
+                    {
+                        return Err(ScriptLoadError::Specifier);
+                    }
+                    let base = os::http::Url::parse(self.engine.text(self.vm.module_url(module)))
+                        .map_err(ScriptLoadError::Http)?;
+                    let target = base
+                        .resolve(value)
+                        .and_then(|url| url.normalized())
+                        .map_err(ScriptLoadError::Http)?;
+                    let mut address = Buffer::<URL>::default();
+                    write!(address, "{}", target)
+                        .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+                    let target = self.fetch_module(address.text())?;
+                    self.vm
+                        .resolve_module_import(import, target)
+                        .map_err(|error| {
+                            ScriptLoadError::Source(engine::Error::JavaScript(error))
+                        })?;
+                    target
+                };
+                if !seen[target as usize] {
+                    if count == pending.len() {
+                        return Err(ScriptLoadError::ModuleRequests);
+                    }
+                    pending[count] = target;
+                    seen[target as usize] = true;
+                    count += 1;
+                }
+            }
+            cursor += 1;
+        }
+        self.vm
+            .link_module_graph(&mut self.engine, root)
+            .and_then(|_| self.vm.evaluate_module(&mut self.engine, root))
+            .map_err(|error| ScriptLoadError::Source(engine::Error::JavaScript(error)))
     }
     fn visible_image_area(&self, paint: engine::Paint) -> Option<i64> {
         if !paint.image {
@@ -898,24 +1074,27 @@ impl Browser {
     }
     fn activate(&mut self, id: u16) -> Result<(), Error> {
         let n = self.engine.nodes[id as usize];
-        let result = if n.callback != NONE {
-            self.vm.callback(&mut self.engine, n.callback, id)
-        } else if n.handler.len > 0 {
-            self.vm.run(&mut self.engine, n.handler)
+        let result = if n.handler.len > 0 && (n.callback == NONE || n.callback == NONE - 1) {
+            self.vm
+                .run_user_script(&mut self.engine, n.handler)
+                .and_then(|_| self.vm.callback_event(&mut self.engine, NONE, id))
         } else {
-            Ok(())
+            self.vm.callback_event(&mut self.engine, n.callback, id)
         };
         let failed = result.is_err();
+        let cancelled = matches!(result, Ok(true));
         if let Err(e) = result {
             self.engine.script_error = Some(e);
             os::eprintln!("browser: JS {}", e);
         }
         self.relayout();
+        self.refresh_images();
         self.compatibility();
         let base = os::http::Url::parse(self.current.text())?;
         self.rebuild_links(&base);
-        if !failed && self.engine.text(n.tag) == "a" && n.href.len > 0 {
-            let target = base.resolve(self.engine.text(n.href))?;
+        let current = self.engine.nodes[id as usize];
+        if !failed && !cancelled && self.engine.text(current.tag) == "a" && current.href.len > 0 {
+            let target = base.resolve(self.engine.text(current.href))?;
             let mut url = Buffer::<URL>::default();
             write!(url, "{}", target)?;
             return self.navigate(url.text());

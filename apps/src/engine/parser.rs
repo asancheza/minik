@@ -253,6 +253,10 @@ impl Engine<'_> {
                         self.nodes[id as usize].script.deferred = true;
                         return Ok(());
                     }
+                    if key.eq_ignore_ascii_case(b"nomodule") {
+                        self.nodes[id as usize].script.nomodule = true;
+                        return Ok(());
+                    }
                     if key.eq_ignore_ascii_case(b"href") {
                         return Ok(());
                     }

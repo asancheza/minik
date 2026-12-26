@@ -801,8 +801,31 @@ impl Engine<'_> {
                         } else {
                             return false;
                         }
-                    } else if bytes[at].is_ascii_alphanumeric() || b"_-.#*".contains(&bytes[at]) {
+                    } else if bytes[at] == b'.' || bytes[at] == b'#' {
                         at += 1;
+                        let start = at;
+                        while at < bytes.len()
+                            && (bytes[at].is_ascii_alphanumeric() || b"_-".contains(&bytes[at]))
+                        {
+                            at += 1;
+                        }
+                        if at == start || bytes[start].is_ascii_digit() {
+                            return false;
+                        }
+                    } else if bytes[at] == b'*' {
+                        if at != 0 {
+                            return false;
+                        }
+                        at += 1;
+                    } else if bytes[at].is_ascii_alphabetic() || b"_-".contains(&bytes[at]) {
+                        if at != 0 {
+                            return false;
+                        }
+                        while at < bytes.len()
+                            && (bytes[at].is_ascii_alphanumeric() || b"_-".contains(&bytes[at]))
+                        {
+                            at += 1;
+                        }
                     } else {
                         return false;
                     }
@@ -815,8 +838,14 @@ impl Engine<'_> {
             false
         })
     }
-    fn supported_selector_text(&self, s: &str) -> bool {
+    pub(super) fn supported_selector_text(&self, s: &str) -> bool {
         Self::valid_selector_text(s) && (!s.contains('[') || !self.attributes.is_empty())
+    }
+    pub(super) fn dom_selector(&self, node: u16, selector: &str) -> Option<bool> {
+        let previous = self.selector_exhausted.replace(false);
+        let matched = selector_list(selector).any(|part| self.selector(node, part).is_some());
+        let exhausted = self.selector_exhausted.replace(previous);
+        (!exhausted).then_some(matched)
     }
     fn sibling_index(&self, node: u16) -> Option<(u16, u16)> {
         let parent = self.nodes[node as usize].parent;

@@ -65,6 +65,14 @@ pub struct Url {
 }
 
 impl Url {
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.secure == other.secure
+            && self.port == other.port
+            && self.host.text() == other.host.text()
+    }
+    pub fn normalized(&self) -> Result<Self> {
+        self.resolve(self.target.text())
+    }
     pub fn parse(input: &str) -> Result<Self> {
         let secure = input
             .get(..8)

@@ -1,6 +1,9 @@
 //! A source-parsed, bounded integer JavaScript/DOM subset, not a pattern evaluator.
 use super::media::{MediaAction, MediaActionKind, MediaEvent, MediaSnapshot, ACTIONS};
 use super::{Engine, Span, NONE};
+mod dom;
+mod modules;
+pub use modules::MODULES;
 
 pub const ASTS: usize = 2048;
 pub const BINDINGS: usize = 128;
@@ -80,6 +83,7 @@ pub struct Script {
     pub external: bool,
     pub asynchronous: bool,
     pub deferred: bool,
+    pub nomodule: bool,
 }
 impl Script {
     pub const EMPTY: Self = Self {
@@ -87,6 +91,7 @@ impl Script {
         external: false,
         asynchronous: false,
         deferred: false,
+        nomodule: false,
     };
     pub fn deferred_classic(self) -> bool {
         self.kind == ScriptKind::Classic && self.external && self.deferred && !self.asynchronous
@@ -121,6 +126,7 @@ pub enum Error {
     Events,
     Media,
     Gesture,
+    Modules,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Diagnostic {
@@ -150,6 +156,7 @@ impl core::fmt::Display for Error {
             Self::Events => "event queue budget exceeded",
             Self::Media => "media action/state limit",
             Self::Gesture => "media play requires user gesture",
+            Self::Modules => "module graph budget exceeded",
         })
     }
 }
@@ -167,7 +174,9 @@ pub enum Value {
     Function(u16, u16, u32),
     Builtin(u8, u16),
     Object(u16),
-    Event(u16, Span),
+    NodeList(u16),
+    ClassList(u16),
+    Event(u16, Span, u32),
     MediaError(u8),
 }
 impl Value {
@@ -213,6 +222,8 @@ pub struct Binding {
     value: Value,
     scope: u16,
     constant: bool,
+    alias: u16,
+    initialized: bool,
 }
 impl Binding {
     pub const EMPTY: Self = Self {
@@ -220,6 +231,8 @@ impl Binding {
         value: Value::Undefined,
         scope: 0,
         constant: false,
+        alias: NONE,
+        initialized: true,
     };
 }
 // Expression and statement kinds.
@@ -244,6 +257,9 @@ const OBJECT: u8 = 18;
 const ARRAY: u8 = 19;
 const PROPERTY: u8 = 20;
 const INDEX: u8 = 21;
+const IMPORT: u8 = 22;
+const EXPORT: u8 = 23;
+const MODULE_NAME: u8 = 24;
 
 #[derive(Clone, Copy)]
 pub struct Object {
@@ -289,12 +305,14 @@ pub struct Listener {
     node: u16,
     name: Span,
     callback: Value,
+    identity: u32,
 }
 impl Listener {
     pub const EMPTY: Self = Self {
         node: NONE,
         name: Span { start: 0, len: 0 },
         callback: Value::Undefined,
+        identity: 0,
     };
 }
 /// Caller-owned arenas, never copied onto the native 64 KiB call stack.
@@ -354,6 +372,8 @@ struct Parser<'a> {
     ast: &'a mut [Ast],
     count: &'a mut usize,
     depth: usize,
+    module: bool,
+    functions: usize,
 }
 impl Parser<'_> {
     fn value(&self) -> &str {
@@ -504,6 +524,12 @@ impl Parser<'_> {
         result
     }
     fn statement_inner(&mut self) -> Result<u16, Error> {
+        if self.module && matches!(self.value(), "import" | "export") {
+            if self.depth != 1 {
+                return Err(Error::Syntax);
+            }
+            return self.module_statement();
+        }
         if self.eat(";")? {
             return self.add(Ast {
                 kind: BLOCK,
@@ -519,6 +545,9 @@ impl Parser<'_> {
             });
         }
         if matches!(self.value(), "let" | "const" | "var") {
+            if self.module && self.value() == "var" {
+                return Err(Error::Unsupported);
+            }
             let constant = self.value() == "const";
             let lexical = self.value() != "var";
             self.advance()?;
@@ -526,6 +555,9 @@ impl Parser<'_> {
                 return Err(Error::Syntax);
             }
             let text = self.token.text;
+            if self.module {
+                self.check_module_binding(text)?;
+            }
             self.advance()?;
             let a = if self.eat("=")? {
                 self.expression(1)?
@@ -550,6 +582,9 @@ impl Parser<'_> {
                 return Err(Error::Syntax);
             }
             let name = self.token.text;
+            if self.module {
+                self.check_module_binding(name)?;
+            }
             self.advance()?;
             let a = self.function()?;
             return self.add(Ast {
@@ -557,6 +592,7 @@ impl Parser<'_> {
                 text: name,
                 a,
                 c: 1,
+                d: 1,
                 ..Ast::EMPTY
             });
         }
@@ -628,6 +664,9 @@ impl Parser<'_> {
             });
         }
         if self.eat("return")? {
+            if self.module && self.functions == 0 {
+                return Err(Error::Syntax);
+            }
             let a = if matches!(self.value(), ";" | "}" | "") {
                 NONE
             } else {
@@ -679,6 +718,10 @@ impl Parser<'_> {
                 if self.token.kind != 1 {
                     return Err(Error::Syntax);
                 }
+                if self.module {
+                    self.check_module_parameter(first, self.token.text)?;
+                    self.check_module_binding(self.token.text)?;
+                }
                 let id = self.add(Ast {
                     kind: ID,
                     text: self.token.text,
@@ -698,7 +741,10 @@ impl Parser<'_> {
         }
         self.expect(")")?;
         self.expect("{")?;
-        let b = self.statements(true)?;
+        self.functions += 1;
+        let result = self.statements(true);
+        self.functions -= 1;
+        let b = result?;
         self.add(Ast {
             kind: FUNCTION,
             a: first,
@@ -940,6 +986,11 @@ pub struct Vm<'a> {
     next_function: u32,
     requested_volume: u16,
     requested_muted: bool,
+    modules: [modules::Module; MODULES],
+    module_count: usize,
+    dispatches: [dom::Dispatch; EVENTS],
+    next_event: u32,
+    next_listener: u32,
 }
 impl<'a> Vm<'a> {
     pub fn new(ast: &'a mut [Ast], bindings: &'a mut [Binding], storage: Storage<'a>) -> Self {
@@ -975,6 +1026,11 @@ impl<'a> Vm<'a> {
             next_function: 1,
             requested_volume: 1000,
             requested_muted: false,
+            modules: [modules::Module::EMPTY; MODULES],
+            module_count: 0,
+            dispatches: [dom::Dispatch::EMPTY; EVENTS],
+            next_event: 1,
+            next_listener: 1,
         }
     }
     pub fn reset(&mut self) {
@@ -1001,6 +1057,11 @@ impl<'a> Vm<'a> {
         self.next_function = 1;
         self.requested_volume = 1000;
         self.requested_muted = false;
+        self.modules.fill(modules::Module::EMPTY);
+        self.module_count = 0;
+        self.dispatches.fill(dom::Dispatch::EMPTY);
+        self.next_event = 1;
+        self.next_listener = 1;
     }
     fn tick(&mut self) -> Result<(), Error> {
         if self.operations == 0 {
@@ -1150,7 +1211,7 @@ impl<'a> Vm<'a> {
             return self.member(e, base, name);
         }
         match (base, key) {
-            (Value::Object(id), Value::Number(_)) => Ok(self
+            (Value::Object(id) | Value::NodeList(id), Value::Number(_)) => Ok(self
                 .property(e, id, key)
                 .map(|i| self.properties[i].value)
                 .unwrap_or(Value::Undefined)),
@@ -1341,7 +1402,8 @@ impl<'a> Vm<'a> {
                     && e.text(listener.name) == e.text(name)
                     && e.connected(node)
                 {
-                    self.call(e, listener.callback, &[Value::Event(node, name)])?;
+                    self.dispatch(e, node, name, false, false, NONE)?;
+                    break;
                 }
             }
         }
@@ -1369,7 +1431,12 @@ impl<'a> Vm<'a> {
         Ok(id)
     }
     #[inline(never)]
-    fn parse_source(&mut self, e: &Engine<'_>, source: Span) -> Result<u16, Diagnostic> {
+    fn parse_source(
+        &mut self,
+        e: &Engine<'_>,
+        source: Span,
+        module: bool,
+    ) -> Result<u16, Diagnostic> {
         let count = self.count;
         let mut p = Parser {
             source: e.text(source),
@@ -1382,6 +1449,8 @@ impl<'a> Vm<'a> {
             ast: self.ast,
             count: &mut self.count,
             depth: 0,
+            module,
+            functions: 0,
         };
         let parsed = p.advance().and_then(|_| p.statements(false));
         let offset = p.token.text.start - source.start;
@@ -1402,7 +1471,19 @@ impl<'a> Vm<'a> {
     /// Check the own grammar without executing or retaining temporary AST nodes.
     pub fn check_source(&mut self, e: &Engine<'_>, source: Span) -> Result<usize, Diagnostic> {
         let count = self.count;
-        let result = self.parse_source(e, source);
+        let result = self.parse_source(e, source, false);
+        let ast_nodes = self.count - count;
+        self.count = count;
+        result.map(|_| ast_nodes)
+    }
+    #[cfg(test)]
+    pub fn check_module_source(
+        &mut self,
+        e: &Engine<'_>,
+        source: Span,
+    ) -> Result<usize, Diagnostic> {
+        let count = self.count;
+        let result = self.parse_source(e, source, true);
         let ast_nodes = self.count - count;
         self.count = count;
         result.map(|_| ast_nodes)
@@ -1411,7 +1492,7 @@ impl<'a> Vm<'a> {
         self.operations = OPS;
         self.depth = 0;
         let first = self
-            .parse_source(e, source)
+            .parse_source(e, source, false)
             .map_err(|diagnostic| diagnostic.error)?;
         if self.statements(e, first)?.is_some() {
             return Err(Error::Syntax);
@@ -1429,7 +1510,7 @@ impl<'a> Vm<'a> {
         let source = e.store_script(bytes)?;
         self.operations = OPS;
         self.depth = 0;
-        let first = match self.parse_source(e, source) {
+        let first = match self.parse_source(e, source, false) {
             Ok(first) => first,
             Err(diagnostic) => {
                 e.used = used;
@@ -1466,27 +1547,20 @@ impl<'a> Vm<'a> {
         result
     }
     pub fn callback(&mut self, e: &mut Engine<'_>, function: u16, node: u16) -> Result<(), Error> {
+        self.callback_event(e, function, node).map(|_| ())
+    }
+    pub fn callback_event(
+        &mut self,
+        e: &mut Engine<'_>,
+        function: u16,
+        node: u16,
+    ) -> Result<bool, Error> {
         self.operations = OPS;
         self.depth = 0;
         self.gesture = true;
         let result = (|| {
-            if function != NONE - 1 {
-                let binding = self
-                    .bindings
-                    .get(function as usize)
-                    .filter(|_| (function as usize) < self.bound)
-                    .ok_or(Error::Reference)?
-                    .value;
-                self.call(e, binding, &[Value::Dom(node)])?;
-            }
             let name = self.event_name(e, "click")?;
-            for i in 0..LISTENERS {
-                let listener = self.listeners[i];
-                if listener.node == node && e.text(listener.name) == "click" {
-                    self.call(e, listener.callback, &[Value::Event(node, name)])?;
-                }
-            }
-            Ok(())
+            self.dispatch(e, node, name, true, true, function)
         })();
         self.gesture = false;
         result
@@ -1512,6 +1586,8 @@ impl<'a> Vm<'a> {
             value,
             scope: self.scope,
             constant,
+            alias: NONE,
+            initialized: true,
         };
         self.bound += 1;
         Ok(())
@@ -1570,16 +1646,41 @@ impl<'a> Vm<'a> {
                 if lexical {
                     self.scope = self.new_scope(previous, false)?;
                 }
+                if lexical && self.module_scope() {
+                    if let Err(error) = self.instantiate_lexicals(e, n.a) {
+                        self.scope = previous;
+                        return Err(error);
+                    }
+                }
                 let result = self.statements(e, n.a);
                 self.scope = previous;
                 result
             }
             DECL => {
+                let module_binding = if self.module_scope() {
+                    self.own_binding(e, self.scope, n.text)
+                } else {
+                    None
+                };
+                if let Some(binding) = module_binding {
+                    if n.d == 1
+                        && n.a != NONE
+                        && self.ast[n.a as usize].kind == FUNCTION
+                        && self.bindings[binding].initialized
+                    {
+                        return Ok(None);
+                    }
+                }
                 let value = if n.a == NONE {
                     Value::Undefined
                 } else {
                     self.eval(e, n.a)?
                 };
+                if let Some(binding) = module_binding {
+                    self.bindings[binding].value = value;
+                    self.bindings[binding].initialized = true;
+                    return Ok(None);
+                }
                 let previous = self.scope;
                 if n.c == 0 {
                     while !self.function_scopes[self.scope as usize] {
@@ -1604,6 +1705,14 @@ impl<'a> Vm<'a> {
             EXPR => {
                 self.eval(e, n.a)?;
                 Ok(None)
+            }
+            IMPORT => Ok(None),
+            EXPORT => {
+                if n.a == NONE {
+                    Ok(None)
+                } else {
+                    self.statement(e, n.a)
+                }
             }
             RETURN => Ok(Some(if n.a == NONE {
                 Value::Undefined
@@ -1632,6 +1741,10 @@ impl<'a> Vm<'a> {
                 self.scope = self.new_scope(previous, false)?;
                 let result = (|| {
                     if n.a != NONE {
+                        let declaration = self.ast[n.a as usize];
+                        if self.module_scope() && declaration.kind == DECL {
+                            self.predeclare(e, declaration.text, declaration.number != 0)?;
+                        }
                         self.statement(e, n.a)?;
                     }
                     while n.b == NONE || self.eval(e, n.b)?.truth() {
@@ -1705,21 +1818,27 @@ impl<'a> Vm<'a> {
                 }
             }
             STR => self.literal(e, n.text),
-            ID => match e.text(n.text) {
-                "true" => Ok(Value::Bool(true)),
-                "false" => Ok(Value::Bool(false)),
-                "null" => Ok(Value::Null),
-                "undefined" => Ok(Value::Undefined),
-                "document" => Ok(Value::Document),
-                "setTimeout" => Ok(Value::Builtin(10, 0)),
-                "clearTimeout" => Ok(Value::Builtin(11, 0)),
-                "requestAnimationFrame" => Ok(Value::Builtin(12, 0)),
-                "cancelAnimationFrame" => Ok(Value::Builtin(11, 0)),
-                _ => self
-                    .lookup(e, n.text)
-                    .map(|i| self.bindings[i].value)
-                    .ok_or(Error::Reference),
-            },
+            ID => {
+                if let Some(binding) = self.lookup(e, n.text) {
+                    self.binding_value(binding)
+                } else {
+                    match e.text(n.text) {
+                        "true" => Ok(Value::Bool(true)),
+                        "false" => Ok(Value::Bool(false)),
+                        "null" => Ok(Value::Null),
+                        "undefined" => Ok(Value::Undefined),
+                        "document" => Ok(Value::Document),
+                        "setTimeout" => Ok(Value::Builtin(10, 0)),
+                        "clearTimeout" => Ok(Value::Builtin(11, 0)),
+                        "requestAnimationFrame" => Ok(Value::Builtin(12, 0)),
+                        "cancelAnimationFrame" => Ok(Value::Builtin(11, 0)),
+                        _ => self
+                            .lookup(e, n.text)
+                            .ok_or(Error::Reference)
+                            .and_then(|i| self.binding_value(i)),
+                    }
+                }
+            }
             FUNCTION => {
                 let identity = self.next_function;
                 self.next_function = identity.checked_add(1).ok_or(Error::Bindings)?;
@@ -1898,9 +2017,34 @@ impl<'a> Vm<'a> {
                 }
                 Ok(Value::Undefined)
             }
-            Value::Event(node, event) => match key {
+            Value::ClassList(node) => match key {
+                "contains" => Ok(Value::Builtin(48, node)),
+                "add" => Ok(Value::Builtin(49, node)),
+                "remove" => Ok(Value::Builtin(50, node)),
+                "toggle" => Ok(Value::Builtin(51, node)),
+                _ => Err(Error::Unsupported),
+            },
+            Value::NodeList(object) => match key {
+                "length" => Ok(Value::Number(self.objects[object as usize].length as i32)),
+                "forEach" => Ok(Value::Builtin(54, object)),
+                _ => Err(Error::Unsupported),
+            },
+            Value::Event(node, event, identity) => match key {
                 "target" => Ok(Value::Dom(node)),
                 "type" => Ok(Value::String(event)),
+                "currentTarget" => {
+                    let slot = self.event_slot(identity)?;
+                    Ok(if self.dispatches[slot].current == NONE {
+                        Value::Null
+                    } else {
+                        Value::Dom(self.dispatches[slot].current)
+                    })
+                }
+                "defaultPrevented" => Ok(Value::Bool(
+                    self.dispatches[self.event_slot(identity)?].flags & 1 != 0,
+                )),
+                "preventDefault" => Ok(Value::Builtin(52, self.event_slot(identity)? as u16)),
+                "stopPropagation" => Ok(Value::Builtin(53, self.event_slot(identity)? as u16)),
                 _ => self.member(e, Value::Dom(node), name),
             },
             Value::MediaError(code) if key == "code" => Ok(Value::Number(code as i32)),
@@ -1908,7 +2052,15 @@ impl<'a> Vm<'a> {
                 "getElementById" => Ok(Value::Builtin(1, 0)),
                 "querySelector" => Ok(Value::Builtin(2, 0)),
                 "createElement" => Ok(Value::Builtin(3, 0)),
-                "body" => Ok(Value::Dom(0)),
+                "body" | "documentElement" => Ok(Value::Dom(
+                    e.nodes[..e.count]
+                        .iter()
+                        .position(|n| e.text(n.tag) == if key == "body" { "body" } else { "html" })
+                        .unwrap_or(0) as u16,
+                )),
+                "querySelectorAll" => Ok(Value::Builtin(45, 0)),
+                "addEventListener" => Ok(Value::Builtin(5, 0)),
+                "removeEventListener" => Ok(Value::Builtin(6, 0)),
                 _ => Err(Error::Unsupported),
             },
             Value::Dom(id) => {
@@ -1965,6 +2117,15 @@ impl<'a> Vm<'a> {
                 }
                 match key {
                     "style" => Ok(Value::Style(id)),
+                    "classList" => Ok(Value::ClassList(id)),
+                    "getAttribute" => Ok(Value::Builtin(40, id)),
+                    "setAttribute" => Ok(Value::Builtin(41, id)),
+                    "hasAttribute" => Ok(Value::Builtin(42, id)),
+                    "matches" => Ok(Value::Builtin(43, id)),
+                    "closest" => Ok(Value::Builtin(44, id)),
+                    "querySelectorAll" => Ok(Value::Builtin(45, id)),
+                    "querySelector" => Ok(Value::Builtin(46, id)),
+                    "removeAttribute" => Ok(Value::Builtin(47, id)),
                     "id" => Ok(Value::String(n.id)),
                     "className" => Ok(Value::String(n.class)),
                     "tagName" => Ok(Value::String(n.tag)),
@@ -2080,13 +2241,16 @@ impl<'a> Vm<'a> {
     }
     fn read_reference(&mut self, e: &mut Engine<'_>, target: Reference) -> Result<Value, Error> {
         match target {
-            Reference::Binding(i) => Ok(self.bindings[i].value),
+            Reference::Binding(i) => self.binding_value(i),
             Reference::Member(base, key) => self.index(e, base, key),
         }
     }
     #[inline(never)]
     fn assign(&mut self, e: &mut Engine<'_>, target: Reference, value: Value) -> Result<(), Error> {
         if let Reference::Binding(i) = target {
+            if !self.bindings[i].initialized {
+                return Err(Error::Reference);
+            }
             if self.bindings[i].constant {
                 return Err(Error::Type);
             }
@@ -2106,7 +2270,7 @@ impl<'a> Vm<'a> {
             text: name,
             ..Ast::EMPTY
         };
-        let base = if let Value::Event(node, _) = base {
+        let base = if let Value::Event(node, _, _) = base {
             Value::Dom(node)
         } else {
             base
@@ -2220,15 +2384,14 @@ impl<'a> Vm<'a> {
                     let s = self.string(e, value)?;
                     e.set_text(id, s).map_err(|_| Error::Dom)
                 }
-                "id" => {
+                "id" | "className" => {
                     let s = self.string(e, value)?;
-                    e.nodes[id as usize].id = s;
-                    Ok(())
-                }
-                "className" => {
-                    let s = self.string(e, value)?;
-                    e.nodes[id as usize].class = s;
-                    Ok(())
+                    let name = Span {
+                        len: if e.text(n.text) == "id" { 2 } else { 5 },
+                        ..n.text
+                    };
+                    self.dom_call(e, 41, id, &[Value::String(name), Value::String(s)])
+                        .map(|_| ())
                 }
                 "onclick" => self.register(e, id, value),
                 _ => Err(Error::Unsupported),
@@ -2306,6 +2469,9 @@ impl<'a> Vm<'a> {
                         param = self.ast[param as usize].next;
                         i += 1;
                     }
+                    if self.module_scope() {
+                        self.instantiate_lexicals(e, n.b)?;
+                    }
                     Ok(self.statements(e, n.b)?.unwrap_or(Value::Undefined))
                 })();
                 self.scope = previous;
@@ -2324,12 +2490,7 @@ impl<'a> Vm<'a> {
                         return Ok(e.find_id(e.text(s)).map(Value::Dom).unwrap_or(Value::Null));
                     }
                     if method == 2 {
-                        return Ok((0..e.count)
-                            .find(|&i| {
-                                e.connected(i as u16) && e.selector(i as u16, e.text(s)).is_some()
-                            })
-                            .map(|i| Value::Dom(i as u16))
-                            .unwrap_or(Value::Null));
+                        return self.dom_call(e, 46, 0, args);
                     }
                     if s.len == 0 || !e.text(s).bytes().all(|b| b.is_ascii_alphanumeric()) {
                         return Err(Error::Dom);
@@ -2338,6 +2499,12 @@ impl<'a> Vm<'a> {
                 }
                 4 => {
                     if let [Value::Dom(child)] = args {
+                        if matches!(
+                            e.text(e.nodes[*child as usize].tag),
+                            "script" | "style" | "link"
+                        ) {
+                            return Err(Error::Unsupported);
+                        }
                         e.append(node, *child).map_err(|_| Error::Dom)?;
                         Ok(Value::Dom(*child))
                     } else {
@@ -2346,17 +2513,8 @@ impl<'a> Vm<'a> {
                 }
                 5 | 6 => {
                     if let [Value::String(name), callback] = args {
-                        if !matches!(
-                            e.text(*name),
-                            "click"
-                                | "loadedmetadata"
-                                | "play"
-                                | "pause"
-                                | "timeupdate"
-                                | "ended"
-                                | "error"
-                        ) {
-                            return Err(Error::Unsupported);
+                        if name.len == 0 || name.len > 64 {
+                            return Err(Error::Type);
                         }
                         if !matches!(callback, Value::Function(..)) {
                             return Err(Error::Type);
@@ -2380,7 +2538,10 @@ impl<'a> Vm<'a> {
                                 node,
                                 name: *name,
                                 callback: *callback,
+                                identity: self.next_listener,
                             };
+                            self.next_listener =
+                                self.next_listener.checked_add(1).ok_or(Error::Listeners)?;
                             if e.text(*name) == "click" && e.nodes[node as usize].callback == NONE {
                                 e.nodes[node as usize].callback = NONE - 1;
                             }
@@ -2434,6 +2595,7 @@ impl<'a> Vm<'a> {
                     }
                     Ok(Value::Undefined)
                 }
+                40..=54 => self.dom_call(e, method, node, args),
                 20 | 21 | 22 => {
                     if !args.is_empty() {
                         return Err(Error::Type);

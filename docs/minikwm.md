@@ -1521,23 +1521,43 @@ nonintegral integer division are errors. Explicit decimal operands use finite
 floating-point arithmetic within the same numeric range; no NaN/infinity.
 Array numeric indices are nonnegative integers below 256; sparse reads return
 undefined. Array length assignment, prototypes, classes, arrow functions,
-exceptions, async/promises/modules, coercive equality, general automatic
-semicolon insertion, declaration hoisting/TDZ or per-iteration closure bindings.
+exceptions, async/promises, coercive equality, general automatic semicolon
+insertion and per-iteration closure bindings remain unsupported. Classic
+declaration hoisting/TDZ is not claimed; the module subset below has its own
+lexical instantiation, function-declaration hoisting and TDZ.
 UTF-8 string storage uses UTF-16 code-unit counts for JavaScript `length` and
 numeric indexing; indexed BMP characters preserve valid spans. Requests for
 lone surrogate code units explicitly fail as unsupported. Unicode string scans
 consume the existing operation budget; no new string prototype or grammar is added.
 
-The DOM surface is document.body/getElementById/querySelector/createElement,
+The DOM surface is document.body/getElementById/querySelector/querySelectorAll/createElement,
 element textContent/id/className/tagName/style, appendChild, onclick and
 addEventListener/removeEventListener for click and the media events below.
+Elements expose scoped querySelector/querySelectorAll, matches/closest,
+string getAttribute/setAttribute/hasAttribute/removeAttribute and
+classList.contains/add/remove/toggle (optional toggle force is boolean).
+Static readonly NodeLists preserve document
+order and support numeric indexing/length/forEach in the existing object/property
+arenas. Selectors reuse the own CSS subset, including selector lists; unsupported
+syntax and selector work exhaustion produce explicit errors, not empty matches.
+Reflected id/className writes and case-insensitive attribute reads stay consistent.
+Native default parsing uses 128 entries of the already mapped optional attribute
+arena; desktop keeps its existing 8192-entry slice.
 Style mutation supports the listed
 properties, including camelCase backgroundColor/fontSize/borderColor.
 Text replacement detaches old children; creation/append and callback execution
 are actual DOM operations followed by recomputation/layout/paint. Callbacks
 registered through `onclick` retain the legacy target-element argument;
-listeners receive an event with `target`/`type` (legacy target-property access
-also remains accepted). No event bubbling, preventDefault, `this`, innerHTML,
+listeners receive an event with target/type/currentTarget/defaultPrevented,
+preventDefault and stopPropagation (legacy target-property access also remains
+accepted). Native clicks bubble over a frozen bounded ancestor path; cancelling
+the event or returning false from the legacy onclick handler prevents anchor
+navigation. Listeners run in registration order, removed listeners are skipped
+and additions wait until the next dispatch at the current target. Retained events
+and detached event methods root their state in the existing 32-record budget;
+currentTarget becomes null after dispatch, and exhausting live records is an
+explicit error. Media events remain nonbubbling/noncancelable.
+No capture/options/synthetic event constructors, `this`, innerHTML,
 cookies/storage, fetch/XHR,
 network/system/filesystem APIs, canvas/WebGL/WebGPU, modern frameworks or
 Safari/Chromium compatibility. The host loads at most eight HTTP(S)
@@ -1547,9 +1567,14 @@ TLS verification and HTTPS-to-HTTP rejection reuse the existing client.
 Disabled/alternate sheets and unsupported media conditions are not applied;
 empty, `all` and `screen` link/style media are supported. CSS imports,
 web fonts and unsupported external resources remain `EXTERNAL NOT LOADED`.
-TLS/network privileges are never exposed to page scripts.
+TLS/network privileges are never exposed to page scripts. Runtime insertion of
+script/style/link resources and string-valued event-handler attributes explicitly
+fail before attachment/mutation; use supported function handlers and listeners.
+Video setAttribute(src) uses the existing generation/action path; empty sources
+and unsupported source removal fail rather than leaving a success-shaped stale
+decoder state.
 
-Script elements retain executable type, `src` presence, `async`, and `defer`.
+Script elements retain executable type, `src` presence, `async`, `defer` and `nomodule`.
 Absent/empty types and JavaScript MIME types select classic execution; JSON,
 LD+JSON, import maps and other data blocks are retained but never fetched or
 evaluated. Duplicate script attributes use their first value. Explicit empty
@@ -1566,22 +1591,49 @@ host, not parser-blocking browser semantics. Each script is parsed before effect
 Errors are logged with the script node and reported as `JS ERROR` or
 `JS LOAD ERROR`; independent subsequent scripts still run.
 
-Module environments/import/export and asynchronous script scheduling are not
-implemented on this branch. Module scripts and external async classics explicitly
-fail before fetch or effects; they are never run as classic JavaScript.
-Consequently these prerequisites do not execute Apple's actual module bundles.
+Modules support side-effect and named static imports with aliases, named
+let/const/function exports and export lists. A 16-record graph cache admits
+unchanged UTF-8 sources into existing AST/string storage, resolves dependencies,
+instantiates module-local environments and validates the entire reachable graph
+before effects. Imports are readonly live aliases; let/const/function-expression
+bindings enforce TDZ, function declarations are hoisted, cycles can call those
+hoisted exports and evaluated/failed modules are cached without repeating effects.
+Link capacity/duplicate/missing-export errors retire fresh environments; runtime
+failures preserve prior effects and roots. Module var declarations, default or
+namespace imports, default exports, re-export-from and dynamic import remain
+explicitly unsupported.
+
+The native host fetches at most 16 module graph requests per navigation, requires
+2xx/JavaScript MIME and validates requested/final same-origin URLs using the
+existing HTTP/TLS owner. Canonical dot-segment URLs and successful redirect aliases
+share one compilation/evaluation; relative dependencies use the final module URL.
+Bare specifiers, URL fragments and cross-origin modules requiring CORS fail
+explicitly. Modules execute in the existing deferred document-order phase;
+nomodule classics are skipped. Asynchronous module/classic scheduling remains
+unsupported, and modules are never executed as classics.
+These capabilities do not execute Apple's complete actual bundles.
 Navigation resets all retained script bindings/callbacks without changing the
 32-depth, 64 KiB stack or default 512-frame quota.
 
 `tools/js-engine-native.py` verifies external/deferred order through framebuffer
 text, a real PS/2 callback from external source after later fetches, navigation
-callback retirement, data/module/async request exclusion, and MIME/status/UTF-8/
+callback retirement, data/async request exclusion, and MIME/status/UTF-8/
 syntax/string/request-capacity errors without prefix effects. Private native
-128 MiB guests passed sequentially with 2 and 4 CPUs, each peaking at 474 owned
-frames. Free-page counts before/after F10 exit were exactly 28361/28361 and
-28345/28345 respectively. The existing 32-depth recursion test passed on both;
+128 MiB guests passed the extended 34-frame fixture sequentially with 2 and 4 CPUs,
+each peaking at 368/512 owned frames without a desktop quota. Free-page counts
+before/after F10 exit were exactly 28361/28361 and 28329/28329 respectively.
+The existing 32-depth recursion test passed on both;
 `eval_inner` still has 152 bytes of local allocation plus 48 saved-register
-bytes, not a large recursive scratch frame.
+bytes (208 including the return address), not a large recursive scratch frame.
+The extended fixture also exercises real static module fetch/cache/order,
+delegated menu opening/closing, live-import gallery next/previous with visible
+64x20 colored slide recascade, cancelled anchors, legacy onclick DOM identity,
+missing-export no-effects linking, cyclic function exports, navigation reset and
+cross-origin/fragment rejection before fetch. Evidence is in
+`build/web-js-evidence/js-2-s5pua68r` and `js-4-ipaewdok`; these are private HTTP
+fixtures, not live Apple/TLS or combined-font fit proofs. The verified native ELF
+has 279 rounded LOAD pages; isolated dispatch/class/DOM/attribute helper frames
+including return are 384/1248/224/1200 bytes, not scratch in every recursive eval.
 
 The own parser also exposes a non-executing source check with first-rejected byte
 offset and speculative AST count. Successful and failed checks retire their
@@ -1590,7 +1642,7 @@ temporary AST nodes and preserve existing callback roots. Raw script
 without the 1024-byte aggregated-display-text scratch copy; subsequent string
 scans still enforce the existing 20,000-operation budget.
 
-An unchanged Apple snapshot has the following **host-only grammar diagnostics**;
+The earlier classic-mode checker produced these **host-only grammar diagnostics**;
 these checks are neither module linking nor guest execution. A 1 MiB host probe
 pool separates grammar failures from the unchanged 98304-byte guest source pool.
 
@@ -1601,6 +1653,22 @@ pool separates grammar failures from the unchanged 98304-byte guest source pool.
 | `inline-media.built.js` | 7518 | `import`, byte 0, 0 AST nodes |
 | `main.built.js` | 90784 | `import`, byte 0, 0 AST nodes |
 | `homepage.built.js` | 2280 | `import`, byte 0, 0 AST nodes |
+
+The current module-mode host probe parses those named/side-effect imports and
+then stops at actual remaining features in the same unchanged bytes:
+
+| Source | Bytes | Current module-mode rejection |
+| --- | ---: | --- |
+| `endless-entertainment-gallery.built.js` | 157299 | arrow expression, byte 2, 0 AST nodes |
+| `inline-media.built.js` | 7518 | class expression after imports, byte 317, 18 AST nodes |
+| `main.built.js` | 90784 | class declaration after imports, byte 214, 14 AST nodes |
+| `homepage.built.js` | 2280 | regular-expression literal after imports, byte 148, 5 AST nodes |
+
+This is a 1 MiB host-only compile probe, not linking or guest execution. Run the
+existing ignored `javascript_source_fit_probe` with an explicit unchanged
+`MINIK_JS_SOURCE` and `MINIK_JS_MODULE=1`. Classes/inheritance/prototypes, lexical
+arrows, regular expressions, collections and further DOM/media APIs remain needed;
+module admission alone is not full Apple or framework compatibility.
 
 The first gallery module alone exceeds the default source pool by 58995 bytes.
 Its bundle has no static ES imports, so import/export support alone cannot

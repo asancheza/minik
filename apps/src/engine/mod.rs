@@ -515,6 +515,9 @@ impl<'a> Engine<'a> {
         self
     }
     pub fn attribute(&self, node: u16, name: &str) -> Option<&str> {
+        self.attribute_span(node, name).map(|span| self.text(span))
+    }
+    pub fn attribute_span(&self, node: u16, name: &str) -> Option<Span> {
         let n = self.nodes[node as usize];
         let attribute = self.attributes
             [n.attributes.start as usize..(n.attributes.start + n.attributes.len) as usize]
@@ -522,16 +525,25 @@ impl<'a> Engine<'a> {
             .find(|a| self.text(a.name).eq_ignore_ascii_case(name));
         // These fields are also changed directly by the existing DOM mutation API.
         let span = match name {
-            "id" => Some(n.id),
-            "class" => Some(n.class),
-            "style" => Some(n.inline),
-            "href" if self.text(n.tag) == "a" || attribute.is_some() => Some(n.href),
+            _ if name.eq_ignore_ascii_case("id") => Some(n.id),
+            _ if name.eq_ignore_ascii_case("class") => Some(n.class),
+            _ if name.eq_ignore_ascii_case("style") => Some(n.inline),
+            _ if name.eq_ignore_ascii_case("href")
+                && (self.text(n.tag) == "a" || attribute.is_some()) =>
+            {
+                Some(n.href)
+            }
+            _ if name.eq_ignore_ascii_case("src")
+                && matches!(self.text(n.tag), "img" | "video" | "script" | "source") =>
+            {
+                Some(n.href)
+            }
             _ => None,
         };
         if let Some(span) = span.filter(|s| s.len != 0 || attribute.is_some()) {
-            return Some(self.text(span));
+            return Some(span);
         }
-        attribute.map(|a| self.text(a.value))
+        attribute.map(|a| a.value)
     }
     pub fn set_attribute(&mut self, node: u16, name: &str, value: &str) -> Result<(), Error> {
         if node as usize >= self.count
@@ -547,7 +559,7 @@ impl<'a> Engine<'a> {
             self.text(self.attributes[i].name)
                 .eq_ignore_ascii_case(name)
         });
-        let builtin = ["id", "class", "style", "href"]
+        let builtin = ["id", "class", "style", "href", "src"]
             .iter()
             .any(|v| name.eq_ignore_ascii_case(v));
         if self.attributes.is_empty() && !builtin {
@@ -584,8 +596,38 @@ impl<'a> Engine<'a> {
             n.class = value;
         } else if name.eq_ignore_ascii_case("style") {
             n.inline = value;
-        } else if name.eq_ignore_ascii_case("href") {
+        } else if name.eq_ignore_ascii_case("href") || name.eq_ignore_ascii_case("src") {
             n.href = value;
+        }
+        Ok(())
+    }
+    pub fn remove_attribute(&mut self, node: u16, name: &str) -> Result<(), Error> {
+        if node as usize >= self.count {
+            return Err(Error::Html);
+        }
+        let old = self.nodes[node as usize].attributes;
+        if let Some(index) = (0..old.len as usize).find(|&i| {
+            self.text(self.attributes[old.start as usize + i].name)
+                .eq_ignore_ascii_case(name)
+        }) {
+            for i in index..old.len as usize - 1 {
+                self.attributes[old.start as usize + i] =
+                    self.attributes[old.start as usize + i + 1];
+            }
+            self.nodes[node as usize].attributes.len -= 1;
+        }
+        let n = &mut self.nodes[node as usize];
+        if name.eq_ignore_ascii_case("id") {
+            n.id = Span::default();
+        }
+        if name.eq_ignore_ascii_case("class") {
+            n.class = Span::default();
+        }
+        if name.eq_ignore_ascii_case("style") {
+            n.inline = Span::default();
+        }
+        if name.eq_ignore_ascii_case("href") || name.eq_ignore_ascii_case("src") {
+            n.href = Span::default();
         }
         Ok(())
     }

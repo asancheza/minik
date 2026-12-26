@@ -44,7 +44,7 @@ PAGES = {
     "/typed": (b"<p id='out' style='margin:0'>Types safe</p>"
                b"<script id='data' type='application/json' src='/not-requested.json'>{invalid}</script>"
                b"<script type='application/ld+json'>{invalid}</script>"
-               b"<script type='module' src='/not-requested-module.js'></script>"
+               b"<script type='module' src='/unsupported-module.js'></script>"
                b"<script async src='/not-requested-async.js'></script>"
                b"<script>if(document.getElementById('data').textContent!=='{invalid}'){missing();}"
                b"document.getElementById('out').textContent='Types safe';</script>"),
@@ -82,6 +82,61 @@ PAGES = {
                       b"<script src='/empty.js'></script>"),
     "/runtime-root.js": (b"document.getElementById('go').addEventListener('click',function(){"
                          b"document.getElementById('out').textContent='Runtime root';});missing();"),
+    "/unsupported-module.js": b"class Unsupported {}",
+    "/modules": (b"<style>#menu a{display:none}#menu.open a{display:inline}"
+                 b".slide{display:none}.slide.active{display:block;width:64px;height:20px}</style>"
+                 b"<p id='out' style='margin:0'>Waiting</p>"
+                 b"<nav id='menu'><button id='toggle' aria-expanded='false'>Menu</button>"
+                 b"<a id='stay' href='/not-navigated'>Stay</a></nav>"
+                 b"<section id='gallery'><button id='next'>Next</button>"
+                 b"<button id='previous'>Previous</button>"
+                 b"<span class='slide active' style='background:#e71f33'></span>"
+                 b"<span class='slide' style='background:#1dc53d'></span>"
+                 b"<span class='slide' style='background:#2559df'></span></section>"
+                 b"<noscript><img src='/not-requested-fallback.png'><p>Fallback</p></noscript>"
+                 b"<script type='module' src='/modules/ui.js'></script>"
+                 b"<script type='module' src='/modules/./ui.js'></script>"
+                 b"<script nomodule>document.getElementById('out').textContent='bad';</script>"
+                 b"<script type='module'>import {executions} from './modules/ui.js';"
+                 b"if(executions!==1){missing();}</script>"),
+    "/modules/state.js": (b"export let position=1;"
+                         b"export function advance(delta){position+=delta;"
+                         b"if(position>3){position=1;}if(position<1){position=3;}}"),
+    "/modules/ui.js": (b"import {position,advance} from './state.js';export let executions=0;executions++;"
+                      b"const out=document.getElementById('out');const menu=document.getElementById('menu');"
+                      b"const slides=document.getElementById('gallery').querySelectorAll('.slide');"
+                      b"function show(){slides.forEach(function(slide,index){"
+                      b"slide.classList.toggle('active',index===position-1);"
+                      b"if(index===position-1){slide.setAttribute('aria-hidden','false');}"
+                      b"else{slide.setAttribute('aria-hidden','true');}});}"
+                      b"document.addEventListener('click',function(event){"
+                      b"const target=event.target.closest('button, a');if(target===null){return;}"
+                      b"if(target.id==='stay'){event.preventDefault();out.textContent='Cancelled';return;}"
+                      b"if(target.id==='toggle'){const open=menu.classList.toggle('open');"
+                      b"if(open){target.setAttribute('aria-expanded','true');out.textContent='Menu open';}"
+                      b"else{target.setAttribute('aria-expanded','false');out.textContent='Menu closed';}return;}"
+                      b"if(target.id==='next'){advance(1);}else if(target.id==='previous'){advance(-1);}else{return;}"
+                      b"show();out.textContent='Gallery '+position;});"
+                      b"show();out.textContent='Module ready';"),
+    "/module-link": (b"<p id='out' style='margin:0'>Module link safe</p>"
+                     b"<script type='module' src='/modules/missing.js'></script>"),
+    "/modules/missing.js": (b"import {missing} from './state.js';"
+                           b"document.getElementById('out').textContent='bad';"),
+    "/module-cycle": (b"<p id='out' style='margin:0'>Waiting</p>"
+                      b"<script type='module' src='/modules/cycle-a.js'></script>"),
+    "/modules/cycle-a.js": (b"import {answer} from './cycle-b.js';export function value(){return 7;}"
+                           b"document.getElementById('out').textContent='Cycles '+answer;"),
+    "/modules/cycle-b.js": b"import {value} from './cycle-a.js';export let answer=value();",
+    "/legacy": (b"<p id='out' style='margin:0'>Legacy ready</p><a id='go' href='/not-navigated'>Stay</a>"
+                b"<script>const go=document.getElementById('go');go.onclick=function(target){"
+                b"if(target!==go){missing();}document.getElementById('out').textContent='Legacy click';return false;};"
+                b"go.addEventListener('click',function(event){if(!event.defaultPrevented){missing();}});</script>"),
+    "/module-origin": (b"<p id='out' style='margin:0'>Origin safe</p>"
+                       b"<script type='module'>import 'https://cross.invalid/module.js';"
+                       b"document.getElementById('out').textContent='bad';</script>"),
+    "/module-fragment": (b"<p id='out' style='margin:0'>Fragment safe</p>"
+                         b"<script type='module'>import './modules/state.js#different';"
+                         b"document.getElementById('out').textContent='bad';</script>"),
 }
 
 
@@ -113,6 +168,12 @@ def words(image, value):
                                  for fg in (21, 52, 72))
                 actual = pixel(image, 112 + col * width + x, 172 + y)
                 assert actual == expected, (value, col, x, y, actual, expected)
+
+def gallery(image, active):
+    colors = [bytes((231, 31, 51)), bytes((29, 197, 61)), bytes((37, 89, 223))]
+    pixels = image[2]
+    counts = [sum(pixels[i:i + 3] == color for i in range(0, len(pixels), 3)) for color in colors]
+    assert counts[active] >= 64 * 20 and all(count < 64 * 20 for i, count in enumerate(counts) if i != active), counts
 
 
 def main():
@@ -150,7 +211,13 @@ def main():
         guest.until("browser: ready", timeout=90)
         time.sleep(0.4)
 
+        loaded = 0
         def page(path, status, label, name):
+            nonlocal loaded
+            if loaded >= 17:
+                drain(guest)
+                key(monitor, "b")
+                guest.until("status=PAGE LOADED", timeout=90)
             drain(guest)
             key(monitor, "ctrl", "l")
             text(monitor, f"http://10.0.2.2:{server.server_address[1]}{path}")
@@ -158,7 +225,10 @@ def main():
             key(monitor, "ret")
             guest.until(status, timeout=90)
             time.sleep(0.35)
-            words(screenshot(monitor, root / f"{name}.ppm"), label)
+            image = screenshot(monitor, root / f"{name}.ppm")
+            words(image, label)
+            loaded += 1
+            return image
 
         page("/rich", "status=PAGE LOADED", "Objects 6 1.25", "01-objects-decimals")
         drain(guest)
@@ -181,7 +251,8 @@ def main():
         guest.until("status=PAGE LOADED", timeout=90)
         time.sleep(0.35)
         words(screenshot(monitor, root / "08-no-stale-callback.ppm"), "Reset safe")
-        page("/typed", "JS LOAD ERROR: module execution is unsupported", "Types safe", "09-types")
+        page("/typed", "JS ERROR: unsupported syntax/API", "Types safe", "09-types")
+        assert "/unsupported-module.js" in server.requests
         assert all("not-requested" not in path for path in server.requests)
         page("/mime", "JS LOAD ERROR: script MIME must be JavaScript", "MIME preserved", "10-mime")
         page("/status", "JS LOAD ERROR: HTTP status rejected (404)", "HTTP preserved", "11-status")
@@ -206,6 +277,47 @@ def main():
         guest.until("JS ERROR: unknown identifier", timeout=90)
         time.sleep(0.35)
         words(screenshot(monitor, root / "20-runtime-root.ppm"), "Runtime root")
+        gallery(page("/modules", "status=PAGE LOADED", "Module ready", "21-module-menu-gallery"), 0)
+        assert server.requests[-3:] == ["/modules", "/modules/ui.js", "/modules/state.js"]
+        for index, (label, name) in enumerate([("Menu open", "22-menu-open"), ("Cancelled", "23-cancelled-anchor"),
+                                               ("Gallery 2", "24-gallery-next"), ("Gallery 1", "25-gallery-previous")]):
+            drain(guest)
+            key(monitor, "ret")
+            guest.until("status=PAGE LOADED", timeout=90)
+            time.sleep(0.35)
+            image = screenshot(monitor, root / f"{name}.ppm")
+            words(image, label)
+            gallery(image, 1 if label == "Gallery 2" else 0)
+            if index < 3:
+                key(monitor, "tab")
+        for _ in range(3):
+            key(monitor, "k")
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("status=PAGE LOADED", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "26-menu-close.ppm"), "Menu closed")
+        assert "/not-navigated" not in server.requests
+        assert "/not-requested-fallback.png" not in server.requests
+        page("/module-link", "JS ERROR: unknown identifier", "Module link safe", "27-module-link-no-effects")
+        page("/module-cycle", "status=PAGE LOADED", "Cycles 7", "28-module-cycle")
+        page("/reset", "status=PAGE LOADED", "Reset safe", "29-module-reset")
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("status=PAGE LOADED", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "30-module-no-stale-callback.ppm"), "Reset safe")
+        page("/legacy", "status=PAGE LOADED", "Legacy ready", "31-legacy-onclick")
+        drain(guest)
+        key(monitor, "ret")
+        guest.until("status=PAGE LOADED", timeout=90)
+        time.sleep(0.35)
+        words(screenshot(monitor, root / "32-legacy-click.ppm"), "Legacy click")
+        assert "/not-navigated" not in server.requests
+        page("/module-origin", "JS LOAD ERROR: cross-origin modules require unsupported CORS", "Origin safe", "33-module-origin")
+        assert server.requests[-1] == "/module-origin"
+        page("/module-fragment", "JS LOAD ERROR: module URL fragments are unsupported", "Fragment safe", "34-module-fragment")
+        assert server.requests[-1] == "/module-fragment"
         drain(guest)
         key(monitor, "f10")
         guest.until("minikwm: stopped", timeout=90)
@@ -223,12 +335,21 @@ def main():
                              "external-source callback pixels survive later fetches",
                              "navigation removes prior callback roots",
                              "JSON/LD+JSON are not evaluated or requested",
-                             "module/async reject before network/effects",
+                             "unsupported module syntax reports an error; async rejects before network",
                              "external MIME/status/UTF-8/syntax/capacity errors preserve DOM",
                              "eight-request cap and empty src does not evaluate inline",
                              "120000+ transferred malformed source bytes retire within unchanged pool",
                              "prior callbacks and raw HTML data survive failed-source reuse",
-                             "runtime-error callback roots survive later failed-source reuse"]
+                             "runtime-error callback roots survive later failed-source reuse",
+                             "same-origin static module graph fetch/dependency order and canonical evaluate-once cache",
+                             "native PS/2 delegated menu open/close and imported live gallery next/previous pixels",
+                             "recascade shows exactly the active 64x20 colored slide; menu link appears only while open",
+                             "preventDefault cancels anchor navigation; classes/aria attrs mutate",
+                             "enabled noscript does not fetch fallback assets; nomodule is skipped",
+                             "missing-export linking runs no module effects; cyclic exported function hoisting",
+                             "navigation retires module listener roots",
+                             "legacy onclick receives DOM identity and false cancels navigation before event listeners"]
+        result["checks"] += ["cross-origin and fragmented module URLs reject before fetch/effects"]
         (root / "evidence.json").write_text(json.dumps(result, indent=2) + "\n")
         guest.halt()
         print(f"PASS native JS {args.cpus}CPU: {root}", flush=True)

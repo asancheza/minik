@@ -121,6 +121,193 @@ fn noscript_respects_explicit_scripting_mode_before_any_execution() {
         assert_eq!(e.external_omitted, 1);
     });
 }
+fn resolve_test_modules(e: &Engine<'_>, v: &mut js::Vm<'_>) {
+    for module in 0..v.module_len() {
+        let mut after = NONE;
+        while let Some((import, specifier)) = v.next_module_import(module as u16, after) {
+            let filename = e.text(specifier).trim_start_matches("./");
+            let target = (0..v.module_len())
+                .find(|&id| e.text(v.module_url(id as u16)).ends_with(filename))
+                .unwrap();
+            v.resolve_module_import(import, target as u16).unwrap();
+            after = import;
+        }
+    }
+}
+#[test]
+fn modules_link_live_aliases_isolate_bindings_and_evaluate_dependencies_once() {
+    with_engine(|e, v| {
+        e.parse_markup(
+            b"<p id='out'>original</p><button id='go'>go</button>",
+            false,
+            entity,
+        )
+        .unwrap();
+        script(e, v, b"let effects=0;").unwrap();
+        v.prepare_module(
+            e,
+            "http://test/counter.js",
+            b"export let count=0;export function increment(){count++;}",
+        )
+        .unwrap();
+        v.prepare_module(e, "http://test/side.js", b"effects++;")
+            .unwrap();
+        let root = v.prepare_module(e, "http://test/main.js", b"import {count as current,increment} from './counter.js';import './side.js';const count=99;document.getElementById('out').textContent='Count '+current;document.getElementById('go').addEventListener('click',function(){increment();document.getElementById('out').textContent='Count '+current;});export {current as observed};").unwrap();
+        resolve_test_modules(e, v);
+        v.link_module_graph(e, root).unwrap();
+        v.evaluate_module(e, root).unwrap();
+        let go = e.find_id("go").unwrap();
+        v.callback_event(e, e.nodes[go as usize].callback, go)
+            .unwrap();
+        v.evaluate_module(e, root).unwrap();
+        script(
+            e,
+            v,
+            b"if(effects!==1||document.getElementById('out').textContent!=='Count 1'){missing();}",
+        )
+        .unwrap();
+        assert_eq!(script(e, v, b"current;"), Err(js::Error::Reference));
+        assert_eq!(script(e, v, b"count;"), Err(js::Error::Reference));
+        let consumer = v
+            .prepare_module(
+                e,
+                "http://test/consumer.js",
+                b"import {observed as live} from './main.js';if(live!==1){missing();}",
+            )
+            .unwrap();
+        resolve_test_modules(e, v);
+        v.link_module_graph(e, consumer).unwrap();
+        v.evaluate_module(e, consumer).unwrap();
+    });
+}
+#[test]
+fn module_cycles_hoist_functions_and_enforce_lexical_tdz() {
+    with_engine(|e, v| {
+        let a = v.prepare_module(e, "http://test/a.js", b"import {b} from './b.js';export function initial(){return 2;}export const a=b+1;if(a!==4){missing();}").unwrap();
+        v.prepare_module(
+            e,
+            "http://test/b.js",
+            b"import {initial} from './a.js';export const b=initial()+1;",
+        )
+        .unwrap();
+        resolve_test_modules(e, v);
+        v.link_module_graph(e, a).unwrap();
+        v.evaluate_module(e, a).unwrap();
+        let tdz = v
+            .prepare_module(e, "http://test/tdz.js", b"let value=value;")
+            .unwrap();
+        v.link_module_graph(e, tdz).unwrap();
+        assert_eq!(v.evaluate_module(e, tdz), Err(js::Error::Reference));
+        assert_eq!(v.evaluate_module(e, tdz), Err(js::Error::Reference));
+    });
+}
+#[test]
+fn module_link_errors_precede_effects_and_imports_are_read_only() {
+    with_engine(|e, v| {
+        e.parse_markup(b"<p id='out'>original</p>", false, entity)
+            .unwrap();
+        v.prepare_module(e, "http://test/value.js", b"export let value=7;")
+            .unwrap();
+        let bad = v.prepare_module(e, "http://test/bad.js", b"import {absent} from './value.js';document.getElementById('out').textContent='bad';").unwrap();
+        resolve_test_modules(e, v);
+        assert_eq!(v.link_module_graph(e, bad), Err(js::Error::Reference));
+        script(
+            e,
+            v,
+            b"if(document.getElementById('out').textContent!=='original'){missing();}",
+        )
+        .unwrap();
+        let duplicate = v
+            .prepare_module(
+                e,
+                "http://test/duplicate.js",
+                b"document.getElementById('out').textContent='bad';const x=1;const x=2;",
+            )
+            .unwrap();
+        assert_eq!(v.link_module_graph(e, duplicate), Err(js::Error::Syntax));
+        let readonly = v
+            .prepare_module(
+                e,
+                "http://test/readonly.js",
+                b"import {value} from './value.js';value=0;",
+            )
+            .unwrap();
+        resolve_test_modules(e, v);
+        v.link_module_graph(e, readonly).unwrap();
+        assert_eq!(v.evaluate_module(e, readonly), Err(js::Error::Type));
+        let used = e.used;
+        assert_eq!(
+            v.prepare_module(
+                e,
+                "http://test/class.js",
+                b"document.getElementById('out').textContent='bad';class Unsupported{}"
+            ),
+            Err(Error::JavaScript(js::Error::Unsupported))
+        );
+        assert_eq!(e.used, used);
+        script(
+            e,
+            v,
+            b"if(document.getElementById('out').textContent!=='original'){missing();}",
+        )
+        .unwrap();
+        v.reset();
+        assert_eq!(v.module_len(), 0);
+    });
+}
+#[test]
+fn dom_queries_attributes_class_tokens_and_static_iteration_are_functional() {
+    with_dom(|e, v| {
+        e.parse_markup(b"<div id='menu' class='closed'><button id='go' data-state='idle'>go</button><span class='item'>one</span><span class='item'>two</span></div><span class='item'>outside</span>", false, entity).unwrap();
+        script(e, v, b"const menu=document.getElementById('menu');const go=menu.querySelector('#go');const items=menu.querySelectorAll('.item');if(items.length!==2||go.closest('#menu')!==menu||!go.matches('button')){missing();}let total=0;items.forEach(function(item,index,list){total+=index+1;if(list!==items){missing();}});if(total!==3){missing();}menu.classList.remove('closed');menu.classList.add('open','open');if(menu.className!=='open'||!menu.classList.contains('open')){missing();}if(menu.classList.toggle('open',false)!==false||menu.classList.contains('open')){missing();}go.setAttribute('aria-expanded','true');if(go.getAttribute('aria-expanded')!=='true'||!go.hasAttribute('data-state')){missing();}go.removeAttribute('data-state');if(go.getAttribute('data-state')!==null){missing();}").unwrap();
+        assert_eq!(
+            script(e, v, b"items.push(go);"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(script(e, v, b"items[0]=go;"), Err(js::Error::Type));
+        assert_eq!(
+            script(e, v, b"menu.classList.add('safe','invalid token');"),
+            Err(js::Error::Dom)
+        );
+        script(e, v, b"if(menu.classList.contains('safe')){missing();}").unwrap();
+    });
+}
+#[test]
+fn delegated_clicks_bubble_cancel_defaults_and_preserve_retained_event_state() {
+    with_dom(|e, v| {
+        e.parse_markup(
+            b"<div id='menu'><button id='go'>go</button></div>",
+            false,
+            entity,
+        )
+        .unwrap();
+        script(e, v, b"let order='';let saved;const go=document.getElementById('go');go.addEventListener('click',function(event){saved=event;if(order.length<4){order+='t';}event.preventDefault();});document.getElementById('menu').addEventListener('click',function(event){if(event.target!==go||event.currentTarget.id!=='menu'){missing();}if(order.length<4){order+='p';}event.stopPropagation();});document.addEventListener('click',function(){order+='d';});").unwrap();
+        let go = e.find_id("go").unwrap();
+        assert!(v
+            .callback_event(e, e.nodes[go as usize].callback, go)
+            .unwrap());
+        script(
+            e,
+            v,
+            b"if(order!=='tp'||saved.currentTarget!==null||!saved.defaultPrevented){missing();}",
+        )
+        .unwrap();
+        for _ in 0..1000 {
+            v.callback_event(e, e.nodes[go as usize].callback, go)
+                .unwrap();
+        }
+        script(
+            e,
+            v,
+            b"if(saved.currentTarget!==null||!saved.defaultPrevented){missing();}",
+        )
+        .unwrap();
+        v.reset();
+        e.parse_markup(b"<button id='go'>new</button>", false, entity)
+            .unwrap();
+        assert!(!v.callback_event(e, NONE, e.find_id("go").unwrap()).unwrap());
+    });
+}
 #[test]
 fn intrinsic_row_uses_min_content_constraint_and_keeps_definite_children() {
     with_engine(|e, _| {
@@ -311,6 +498,258 @@ fn partial_layout_preserves_stacking_and_extent_without_hiding_the_error() {
         assert_eq!(owners, vec![low, high]);
         assert_eq!(e.height, 20);
         assert_eq!(e.layout_error_node, e.find_id("bad").unwrap());
+    });
+}
+
+#[test]
+fn modules_reject_strict_binding_names_before_source_or_effects_admission() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Safe</p>", false, entity).unwrap();
+        for source in [
+            b"document.getElementById('out').textContent='bad';export let true=1;".as_slice(),
+            b"export function f(arguments){return arguments;}",
+            b"import {value as await} from './dep.js';",
+            b"export let eval=1;",
+        ] {
+            let used = e.used;
+            assert_eq!(
+                v.prepare_module(e, "https://test.invalid/strict.js", source),
+                Err(Error::JavaScript(js::Error::Syntax))
+            );
+            assert_eq!(e.used, used);
+            assert_eq!(v.module_len(), 0);
+        }
+        script(
+            e,
+            v,
+            b"if(document.getElementById('out').textContent!=='Safe'){missing();}",
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn module_loop_lexicals_preserve_tdz_and_invalid_statement_declarations_have_no_effects() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Safe</p>", false, entity).unwrap();
+        let root = v
+            .prepare_module(
+                e,
+                "https://test.invalid/invalid.js",
+                b"document.getElementById('out').textContent='bad';if(true)let wrong=1;",
+            )
+            .unwrap();
+        assert_eq!(v.link_module_graph(e, root), Err(js::Error::Syntax));
+        script(
+            e,
+            v,
+            b"if(document.getElementById('out').textContent!=='Safe'){missing();}",
+        )
+        .unwrap();
+        let root = v
+            .prepare_module(
+                e,
+                "https://test.invalid/loop.js",
+                b"let index=1;for(let index=index;false;index++){missing();}",
+            )
+            .unwrap();
+        v.link_module_graph(e, root).unwrap();
+        assert_eq!(v.evaluate_module(e, root), Err(js::Error::Reference));
+    });
+}
+
+#[test]
+fn module_function_expressions_are_not_hoisted_across_cycles() {
+    with_engine(|e, v| {
+        let root = v
+            .prepare_module(
+                e,
+                "https://test.invalid/a.js",
+                b"import {answer} from './b.js';export const value=function(){return 7;};",
+            )
+            .unwrap();
+        v.prepare_module(
+            e,
+            "https://test.invalid/b.js",
+            b"import {value} from './a.js';export let answer=value();",
+        )
+        .unwrap();
+        resolve_test_modules(e, v);
+        v.link_module_graph(e, root).unwrap();
+        assert_eq!(v.evaluate_module(e, root), Err(js::Error::Reference));
+    });
+}
+
+#[test]
+fn dom_selector_lists_are_static_and_unsupported_selectors_report_errors() {
+    with_dom(|e, v| {
+        e.parse(
+            b"<div id='box' class='old old'><button id='a'>Text</button><a id='b'>Text</a></div>",
+            false,
+            entity,
+        )
+        .unwrap();
+        script(e, v, b"const box=document.getElementById('box');let items=box.querySelectorAll('button, a');if(items.length!==2||items[0].id!=='a'||items[1].id!=='b'){missing();}box.classList.add('new','new');if(box.className!=='old new'){missing();}").unwrap();
+        script(
+            e,
+            v,
+            b"if(box.querySelectorAll('*').length!==2){missing();}",
+        )
+        .unwrap();
+        assert_eq!(
+            script(e, v, b"document.querySelector(':hover');"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(
+            script(e, v, b"box.matches(':not(.old)');"),
+            Err(js::Error::Unsupported)
+        );
+        for source in [
+            b"box.querySelector('.');".as_slice(),
+            b"box.querySelector('#');",
+            b"box.matches('**');",
+        ] {
+            assert_eq!(script(e, v, source), Err(js::Error::Unsupported));
+        }
+        script(
+            e,
+            v,
+            b"if(box.querySelector('missing')!==null||items.length!==2){missing();}",
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn dom_reflected_properties_preserve_attribute_presence_case_and_removal() {
+    with_dom(|e, v| {
+        e.parse(b"<div id='old' class='old'></div>", false, entity)
+            .unwrap();
+        script(e, v, b"const node=document.getElementById('old');node.id='new';node.className='changed';if(node.getAttribute('ID')!=='new'||node.getAttribute('CLASS')!=='changed'){missing();}const empty=document.createElement('div');empty.id='';if(!empty.hasAttribute('id')||empty.getAttribute('id')!==''){missing();}empty.removeAttribute('ID');if(empty.hasAttribute('id')){missing();}").unwrap();
+    });
+}
+
+#[test]
+fn unsupported_dynamic_resources_and_string_handlers_fail_before_attachment_or_mutation() {
+    with_dom(|e, v| {
+        e.parse(
+            b"<div id='box'></div><video id='video' src='original.mpg'></video>",
+            false,
+            entity,
+        )
+        .unwrap();
+        script(e, v, b"const box=document.getElementById('box');const dynamic=document.createElement('script');const video=document.getElementById('video');").unwrap();
+        assert_eq!(
+            script(e, v, b"box.appendChild(dynamic);"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(
+            script(e, v, b"box.setAttribute('onclick','missing()');"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(
+            script(e, v, b"video.removeAttribute('src');"),
+            Err(js::Error::Unsupported)
+        );
+        let generation = v.media_snapshot().generation;
+        assert_eq!(
+            script(e, v, b"video.setAttribute('SRC','');"),
+            Err(js::Error::Media)
+        );
+        assert_eq!(v.media_snapshot().generation, generation);
+        script(e, v, b"if(box.hasAttribute('onclick')||video.getAttribute('src')!=='original.mpg'){missing();}video.setAttribute('SRC','changed.mpg');if(video.getAttribute('SRC')!=='changed.mpg'){missing();}").unwrap();
+        assert!(v.media_snapshot().generation > generation);
+        assert_eq!(e.nodes[e.find_id("box").unwrap() as usize].first, NONE);
+    });
+}
+
+#[test]
+fn listener_removal_and_registration_during_bubbling_keep_original_order() {
+    with_dom(|e, v| {
+        e.parse(
+            b"<div id='parent'><button id='go'>Go</button></div>",
+            false,
+            entity,
+        )
+        .unwrap();
+        script(e, v, b"let order='';const go=document.getElementById('go');function second(){order+='b';}function late(){order+='l';}go.addEventListener('click',function(){order+='a';go.removeEventListener('click',second);go.addEventListener('click',late);});go.addEventListener('click',second);document.getElementById('parent').addEventListener('click',function(){order+='p';});").unwrap();
+        let go = e.find_id("go").unwrap();
+        v.callback_event(e, e.nodes[go as usize].callback, go)
+            .unwrap();
+        script(e, v, b"if(order!=='ap'){missing();}").unwrap();
+        v.callback_event(e, e.nodes[go as usize].callback, go)
+            .unwrap();
+        script(e, v, b"if(order!=='apalp'){missing();}").unwrap();
+    });
+}
+
+#[test]
+fn bubbling_keeps_legacy_onclick_dom_identity_and_false_cancels_navigation() {
+    with_dom(|e, v| {
+        e.parse(b"<a id='go' href='/next'>Go</a>", false, entity)
+            .unwrap();
+        script(e, v, b"const go=document.getElementById('go');let called=0;go.onclick=function(target){if(target!==go){missing();}called++;return false;};go.addEventListener('click',function(event){if(event.target!==go||!event.defaultPrevented){missing();}called++;});").unwrap();
+        let go = e.find_id("go").unwrap();
+        assert!(v
+            .callback_event(e, e.nodes[go as usize].callback, go)
+            .unwrap());
+        script(e, v, b"if(called!==2){missing();}").unwrap();
+    });
+}
+
+#[test]
+fn retained_events_exhaust_explicitly_and_reclaim_only_unrooted_records() {
+    with_dom(|e, v| {
+        e.parse(b"<button id='go'>Go</button>", false, entity)
+            .unwrap();
+        script(e, v, b"const go=document.getElementById('go');let saved=[];go.addEventListener('click',function(event){saved.push(event);});").unwrap();
+        let go = e.find_id("go").unwrap();
+        for _ in 0..js::EVENTS {
+            v.callback_event(e, e.nodes[go as usize].callback, go)
+                .unwrap();
+        }
+        assert_eq!(
+            v.callback_event(e, e.nodes[go as usize].callback, go),
+            Err(js::Error::Events)
+        );
+        script(e, v, b"if(saved.length!==32||saved[0].target!==go||saved[0].currentTarget!==null){missing();}saved.pop();").unwrap();
+        v.callback_event(e, e.nodes[go as usize].callback, go)
+            .unwrap();
+        script(
+            e,
+            v,
+            b"if(saved.length!==32||saved[0].target!==go){missing();}",
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn module_graph_binding_capacity_fails_before_dependency_effects_and_recovers_classic_bindings() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Safe</p>", false, entity).unwrap();
+        let declarations =
+            "let a0=0;let a1=1;let a2=2;let a3=3;let a4=4;let a5=5;let a6=6;let a7=7;";
+        let source =
+            std::format!("document.getElementById('out').textContent='bad';{declarations}");
+        let mut root = std::string::String::new();
+        for index in 0..15 {
+            v.prepare_module(
+                e,
+                &std::format!("https://test.invalid/d{index}.js"),
+                source.as_bytes(),
+            )
+            .unwrap();
+            root.push_str(&std::format!("import './d{index}.js';"));
+        }
+        root.push_str(&source);
+        root.push_str("let excess=1;");
+        let root = v
+            .prepare_module(e, "https://test.invalid/root.js", root.as_bytes())
+            .unwrap();
+        resolve_test_modules(e, v);
+        assert_eq!(v.link_module_graph(e, root), Err(js::Error::Bindings));
+        script(e, v, b"let recovered=1;if(recovered!==1||document.getElementById('out').textContent!=='Safe'){missing();}").unwrap();
     });
 }
 
@@ -2533,10 +2972,21 @@ fn with_engine(f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
     with_engine_strings(STRINGS, f)
 }
 fn with_engine_strings(capacity: usize, f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
+    with_engine_options(capacity, 0, f)
+}
+fn with_dom(f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
+    with_engine_options(STRINGS, 128, f)
+}
+fn with_engine_options(
+    capacity: usize,
+    attributes: usize,
+    f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>),
+) {
     let mut nodes = vec![Node::EMPTY; NODES];
     let mut rules = vec![Rule::EMPTY; RULES];
     let mut paints = vec![Paint::EMPTY; PAINTS];
     let mut strings = vec![0; capacity];
+    let mut attributes = vec![Attribute::EMPTY; attributes];
     let mut ast = vec![js::Ast::EMPTY; js::ASTS];
     let mut bindings = vec![js::Binding::EMPTY; js::BINDINGS];
     let mut objects = vec![js::Object::EMPTY; js::OBJECTS];
@@ -2546,7 +2996,8 @@ fn with_engine_strings(capacity: usize, f: impl FnOnce(&mut Engine<'_>, &mut js:
     let mut events = vec![(NONE, Span::default()); js::EVENTS];
     let mut actions = vec![media::MediaAction::EMPTY; media::ACTIONS];
     f(
-        &mut Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings),
+        &mut Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
+            .with_attributes(&mut attributes),
         &mut js::Vm::new(
             &mut ast,
             &mut bindings,
@@ -2787,9 +3238,18 @@ fn javascript_source_fit_probe() {
     let path = std::env::var("MINIK_JS_SOURCE").expect("explicit unchanged source path");
     let source = std::fs::read(path).unwrap();
     assert!(source.len() <= 1024 * 1024, "host-only probe input limit");
+    let module = match std::env::var("MINIK_JS_MODULE") {
+        Ok(mode) => {
+            assert_eq!(mode, "1");
+            true
+        }
+        Err(std::env::VarError::NotPresent) => false,
+        Err(error) => panic!("invalid module probe setting: {error}"),
+    };
     with_engine_strings(1024 * 1024, |e, v| {
         let span = e.store_script(&source).unwrap();
-        match v.check_source(e, span) {
+        std::println!("JS_SOURCE_MODE module={module}");
+        match if module { v.check_module_source(e, span) } else { v.check_source(e, span) } {
             Ok(nodes) => std::println!("JS_SOURCE_PROBE bytes={} ast={} accepted_grammar=true default_strings={} host_only=true", source.len(), nodes, STRINGS),
             Err(diagnostic) => std::println!("JS_SOURCE_PROBE bytes={} ast={} error={:?} offset={} default_strings={} host_only=true", source.len(), diagnostic.ast_nodes, diagnostic.error, diagnostic.offset, STRINGS),
         }
