@@ -1,5 +1,5 @@
 use super::{engine, os, ui, Buffer, Rect, Row, URL};
-use core::{cell::Cell, fmt::Write};
+use core::{cell::{Cell, RefCell}, fmt::Write};
 use minik_apps::font::{self, container, web, Edge, Font, GlyphMetrics};
 
 #[derive(Clone, Copy)]
@@ -125,7 +125,7 @@ impl Drop for Mapping {
     }
 }
 struct Entry {
-    font: Font<'static>, // Never exported; discarded before its exclusive mapping.
+    font: RefCell<Font<'static>>, // Never exported; discarded before its exclusive mapping.
     _bytes: Mapping,
     family: Buffer<128>,
     ranges: Buffer<256>,
@@ -296,6 +296,176 @@ impl Cache {
         Err(os::http::Error::System(os::UNAVAILABLE).into())
     }
     #[inline(never)]
+    fn decode_source(
+        &mut self,
+        engine: &engine::Engine<'_>,
+        index: usize,
+        bytes: &[u8],
+    ) -> Result<Slot, Error> {
+        let descriptor = &engine.font_faces[index];
+        let family = engine.text(descriptor.family);
+        let size = container::decoded_size(bytes).map_err(Error::Font)?;
+        let pixel_size = if self.profile { 256 * 1024 } else { 64 * 1024 };
+        let auxiliary = if self.pixels.is_none() {
+            pixel_size
+                + font::EDGES * core::mem::size_of::<Edge>()
+                + 128 * core::mem::size_of::<Glyph>()
+                + core::mem::size_of::<Entry>()
+        } else {
+            0
+        };
+        let available = self.available()?;
+        let decoder_data = if bytes.starts_with(b"wOF2") {
+            (container::DICTIONARY_BYTES + 1).div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE
+        } else {
+            0
+        };
+        if size + auxiliary + decoder_data > available {
+            return Err(Error::Budget);
+        }
+        let mut mapping = Mapping::new(size)?;
+        let (length, peak) = if bytes.starts_with(b"wOF2") {
+            let maximum = (available - size - auxiliary - decoder_data)
+                .min(container::WOFF2_SCRATCH)
+                / os::PAGE_SIZE
+                * os::PAGE_SIZE;
+            if maximum < 256 * 1024 {
+                return Err(Error::Budget);
+            }
+            let dictionary = Mapping::dictionary()?;
+            let mut capacity = maximum.min(512 * 1024);
+            loop {
+                let mut scratch = Mapping::new(capacity)?;
+                let result = container::decode_with_dictionary(
+                    bytes,
+                    mapping.bytes_mut(),
+                    scratch.bytes_mut(),
+                    &dictionary.bytes()[..container::DICTIONARY_BYTES],
+                );
+                drop(scratch);
+                match result {
+                    Ok(value) => break value,
+                    Err(font::Error::Storage) if capacity < maximum => {
+                        capacity = (capacity + capacity / 2).min(maximum)
+                            / os::PAGE_SIZE
+                            * os::PAGE_SIZE;
+                    }
+                    Err(error) => return Err(Error::Font(error)),
+                }
+            }
+        } else {
+            (
+                container::decode(bytes, mapping.bytes_mut()).map_err(Error::Font)?,
+                0,
+            )
+        };
+        self.peak_scratch = self.peak_scratch.max(peak);
+        // Parser handles remain private and are retired before their backing mappings.
+        let data =
+            unsafe { core::slice::from_raw_parts(mapping.address as *const u8, length) };
+        let font = Font::parse_web(data).map_err(Error::Font)?;
+        let mut name = Buffer::<128>::default();
+        name.write_str(family)?;
+        let mut ranges = Buffer::<256>::default();
+        ranges.write_str(engine.text(descriptor.ranges))?;
+        if self.pixels.is_none() {
+            let pixels = Mapping::new(pixel_size)?;
+            let edges = Mapping::new(font::EDGES * core::mem::size_of::<Edge>())?;
+            let records = Records::new()?;
+            self.pixels = Some(pixels);
+            self.edges = Some(edges);
+            self.glyphs = Some(records);
+        }
+        let slot = Slot::new(Entry {
+            font: RefCell::new(font),
+            _bytes: mapping,
+            family: name,
+            ranges,
+            weight: descriptor.weight,
+            weight_end: descriptor.weight_end,
+            descriptor: index,
+            active: true,
+        })?;
+        os::println!("browser: font loaded family={} weight={}-{} bytes={} decoded={} arena_peak={}",
+            family, descriptor.weight, descriptor.weight_end, bytes.len(), length, peak);
+        Ok(slot)
+    }
+    #[inline(never)]
+    fn source_address(
+        address: &mut Buffer<URL>,
+        current: &str,
+        base: &str,
+        source: &str,
+    ) -> Result<(), Error> {
+        let target = os::http::Url::parse(base)?.resolve(source)?;
+        write!(address, "{}", target)?;
+        if current.starts_with("https:") && !address.text().starts_with("https:") {
+            return Err(os::http::Error::Downgrade.into());
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    fn load_source(
+        &mut self,
+        engine: &engine::Engine<'_>,
+        index: usize,
+        client: &mut os::http::Client,
+        current: &str,
+        value: &str,
+        referrer: Option<&str>,
+    ) -> Result<Slot, Error> {
+        let descriptor = &engine.font_faces[index];
+        let source = web::source(value).map_err(Error::Font)?;
+        let base = if descriptor.base.len == 0 {
+            current
+        } else {
+            engine.text(descriptor.base)
+        };
+        let mut address = Buffer::<URL>::default();
+        Self::source_address(&mut address, current, base, source.url)?;
+        let response = client.get_resource(address.text(), referrer.map(|_| base))?;
+        if !(200..300).contains(&response.status) {
+            return Err(os::http::Error::Status(response.status).into());
+        }
+        let mime = response.headers().split(|b| *b == b'\n').any(|h| {
+            h.iter()
+                .position(|b| *b == b':')
+                .map(|at| (&h[..at], &h[at + 1..]))
+                .is_some_and(|(key, value)| {
+                    key.eq_ignore_ascii_case(b"content-type")
+                        && value.split(|b| *b == b';').next().is_some_and(|mime| {
+                            [
+                                b"font/ttf".as_slice(),
+                                b"font/woff",
+                                b"font/woff2",
+                                b"application/font-woff",
+                                b"application/x-font-ttf",
+                                b"application/octet-stream",
+                            ]
+                            .iter()
+                            .any(|accepted| mime.trim_ascii().eq_ignore_ascii_case(accepted))
+                        })
+                })
+        });
+        if !mime {
+            return Err(Error::Mime);
+        }
+        let bytes = response.body();
+        let format = match source.format {
+            web::Format::Unspecified => true,
+            web::Format::TrueType => {
+                bytes.starts_with(b"\0\x01\0\0") || bytes.starts_with(b"true")
+            }
+            web::Format::Woff => bytes.starts_with(b"wOFF"),
+            web::Format::Woff2 => bytes.starts_with(b"wOF2"),
+        };
+        if !format {
+            return Err(Error::Font(font::Error::Format));
+        }
+        // Large parser temporaries must not remain on the stack during DNS/TLS.
+        self.decode_source(engine, index, bytes)
+    }
+    #[inline(never)]
     pub fn load(
         &mut self,
         engine: &engine::Engine<'_>,
@@ -303,6 +473,7 @@ impl Cache {
         current: &str,
         width: i32,
         height: i32,
+        scroll: i32,
         referrer: Option<&str>,
     ) {
         for entry in self.entries.iter_mut().flatten() {
@@ -324,12 +495,16 @@ impl Cache {
                     continue;
                 }
                 let family = engine.text(descriptor.family);
-                if !engine.nodes[..engine.count].iter().any(|node| {
-                    node.style.display != 0
-                        && node.text.len != 0
-                        && web::family_matches(engine.text(node.style.font_family), family)
-                        && engine.text(node.text).chars().any(|character| {
-                            if !web::in_ranges(engine.text(descriptor.ranges), character) {
+                let needed_text = |text_node: u16, text: engine::Span| {
+                    let node = &engine.nodes[usize::from(text_node)];
+                    let Some(preformatted) = super::font_text_mode(engine, node) else {
+                        return false;
+                    };
+                    web::family_matches(engine.text(node.style.font_family), family)
+                        && engine.text(text).chars().any(|character| {
+                            if !preformatted && character.is_ascii_whitespace()
+                                || !web::in_ranges(engine.text(descriptor.ranges), character)
+                            {
                                 return false;
                             }
                             let weight = node.style.font_weight;
@@ -346,7 +521,8 @@ impl Cache {
                                             && !self.entries.iter().flatten().any(|slot| {
                                                 let entry = slot.entry();
                                                 entry.descriptor == other
-                                                    && entry.font.has_glyph(character)
+                                                    && (character.is_whitespace()
+                                                        || entry.font.borrow().has_glyph(character))
                                             })
                                         || !candidate.active(width, height)
                                         || !engine
@@ -363,7 +539,15 @@ impl Cache {
                                     other_rank < rank || other_rank == rank && other > index
                                 })
                         })
-                }) {
+                };
+                let needed = engine.paints[..engine.paint_count].iter().any(|paint| {
+                    super::visible_font_paint(engine, paint, width, height, scroll)
+                        && needed_text(paint.text_node, paint.text)
+                }) || engine.nodes[..engine.count].iter().enumerate().any(|(index, node)| {
+                    super::visible_preformatted_space(engine, index as u16, width, height, scroll)
+                        && needed_text(index as u16, node.text)
+                });
+                if !needed {
                     continue;
                 }
                 self.attempted[index] = true;
@@ -375,167 +559,17 @@ impl Cache {
                         failure = Error::Budget;
                         break;
                     }
-                    let result = (|| -> Result<Entry, Error> {
-                        let source = web::source(value).map_err(Error::Font)?;
-                        let base = if descriptor.base.len == 0 {
-                            current
-                        } else {
-                            engine.text(descriptor.base)
-                        };
-                        let target = os::http::Url::parse(base)?.resolve(source.url)?;
-                        let mut address = Buffer::<URL>::default();
-                        write!(address, "{}", target)?;
-                        if current.starts_with("https:") && !address.text().starts_with("https:") {
-                            return Err(os::http::Error::Downgrade.into());
-                        }
-                        let response =
-                            client.get_resource(address.text(), referrer.map(|_| base))?;
-                        if !(200..300).contains(&response.status) {
-                            return Err(os::http::Error::Status(response.status).into());
-                        }
-                        let mime = response.headers().split(|b| *b == b'\n').any(|h| {
-                            h.iter()
-                                .position(|b| *b == b':')
-                                .map(|at| (&h[..at], &h[at + 1..]))
-                                .is_some_and(|(key, value)| {
-                                    key.eq_ignore_ascii_case(b"content-type")
-                                        && value.split(|b| *b == b';').next().is_some_and(|mime| {
-                                            [
-                                                b"font/ttf".as_slice(),
-                                                b"font/woff",
-                                                b"font/woff2",
-                                                b"application/font-woff",
-                                                b"application/x-font-ttf",
-                                                b"application/octet-stream",
-                                            ]
-                                            .iter()
-                                            .any(
-                                                |accepted| {
-                                                    mime.trim_ascii().eq_ignore_ascii_case(accepted)
-                                                },
-                                            )
-                                        })
-                                })
-                        });
-                        if !mime {
-                            return Err(Error::Mime);
-                        }
-                        let bytes = response.body();
-                        let format = match source.format {
-                            web::Format::Unspecified => true,
-                            web::Format::TrueType => {
-                                bytes.starts_with(b"\0\x01\0\0") || bytes.starts_with(b"true")
-                            }
-                            web::Format::Woff => bytes.starts_with(b"wOFF"),
-                            web::Format::Woff2 => bytes.starts_with(b"wOF2"),
-                        };
-                        if !format {
-                            return Err(Error::Font(font::Error::Format));
-                        }
-                        let size = container::decoded_size(bytes).map_err(Error::Font)?;
-                        let pixel_size = if self.profile { 256 * 1024 } else { 64 * 1024 };
-                        let auxiliary = if self.pixels.is_none() {
-                            pixel_size
-                                + font::EDGES * core::mem::size_of::<Edge>()
-                                + 128 * core::mem::size_of::<Glyph>()
-                                + core::mem::size_of::<Entry>()
-                        } else {
-                            0
-                        };
-                        let available = self.available()?;
-                        let decoder_data = if bytes.starts_with(b"wOF2") {
-                            (container::DICTIONARY_BYTES + 1).div_ceil(os::PAGE_SIZE)
-                                * os::PAGE_SIZE
-                        } else {
-                            0
-                        };
-                        if size + auxiliary + decoder_data > available {
-                            return Err(Error::Budget);
-                        }
-                        let mut mapping = Mapping::new(size)?;
-                        let (length, peak) = if bytes.starts_with(b"wOF2") {
-                            let maximum = (available - size - auxiliary - decoder_data)
-                                .min(container::WOFF2_SCRATCH)
-                                / os::PAGE_SIZE
-                                * os::PAGE_SIZE;
-                            if maximum < 256 * 1024 {
-                                return Err(Error::Budget);
-                            }
-                            let dictionary = Mapping::dictionary()?;
-                            let mut capacity = maximum.min(512 * 1024);
-                            loop {
-                                let mut scratch = Mapping::new(capacity)?;
-                                let result = container::decode_with_dictionary(
-                                    bytes,
-                                    mapping.bytes_mut(),
-                                    scratch.bytes_mut(),
-                                    &dictionary.bytes()[..container::DICTIONARY_BYTES],
-                                );
-                                drop(scratch);
-                                match result {
-                                    Ok(value) => break value,
-                                    Err(font::Error::Storage) if capacity < maximum => {
-                                        capacity = (capacity + capacity / 2).min(maximum)
-                                            / os::PAGE_SIZE
-                                            * os::PAGE_SIZE;
-                                    }
-                                    Err(error) => return Err(Error::Font(error)),
-                                }
-                            }
-                        } else {
-                            (
-                                container::decode(bytes, mapping.bytes_mut())
-                                    .map_err(Error::Font)?,
-                                0,
-                            )
-                        };
-                        self.peak_scratch = self.peak_scratch.max(peak);
-                        // The parser reference never escapes the catalog. reset() retires
-                        // all parser handles before dropping their backing mappings.
-                        let data = unsafe {
-                            core::slice::from_raw_parts(mapping.address as *const u8, length)
-                        };
-                        let font = Font::parse_web(data).map_err(Error::Font)?;
-                        let mut name = Buffer::<128>::default();
-                        name.write_str(family)?;
-                        let mut ranges = Buffer::<256>::default();
-                        ranges.write_str(engine.text(descriptor.ranges))?;
-                        if self.pixels.is_none() {
-                            let pixels = Mapping::new(pixel_size)?;
-                            let edges = Mapping::new(font::EDGES * core::mem::size_of::<Edge>())?;
-                            let records = Records::new()?;
-                            self.pixels = Some(pixels);
-                            self.edges = Some(edges);
-                            self.glyphs = Some(records);
-                        }
-                        os::println!("browser: font loaded family={} weight={}-{} bytes={} decoded={} arena_peak={}",
-                        family,descriptor.weight,descriptor.weight_end,bytes.len(),length,peak);
-                        Ok(Entry {
-                            font,
-                            _bytes: mapping,
-                            family: name,
-                            ranges,
-                            weight: descriptor.weight,
-                            weight_end: descriptor.weight_end,
-                            descriptor: index,
-                            active: true,
-                        })
-                    })();
+                    let Some(slot_index) = self.entries.iter().position(Option::is_none) else {
+                        failure = Error::Budget;
+                        break;
+                    };
+                    let result =
+                        self.load_source(engine, index, client, current, value, referrer);
                     match result {
                         Ok(entry) => {
-                            if let Some(slot) = self.entries.iter_mut().find(|e| e.is_none()) {
-                                match Slot::new(entry) {
-                                    Ok(entry) => *slot = Some(entry),
-                                    Err(error) => {
-                                        failure = error;
-                                        break;
-                                    }
-                                }
-                                self.loaded += 1;
-                                loaded = true;
-                                break;
-                            }
-                            failure = Error::Budget;
+                            self.entries[slot_index] = Some(entry);
+                            self.loaded += 1;
+                            loaded = true;
                             break;
                         }
                         Err(error) => {
@@ -579,7 +613,9 @@ impl Cache {
                 }
                 let matched = weight.clamp(entry.weight, entry.weight_end);
                 let candidate = web::weight_rank(weight, matched);
-                if candidate <= rank && character.is_none_or(|c| entry.font.has_glyph(c)) {
+                if candidate <= rank
+                    && character.is_none_or(|c| entry.font.borrow().has_glyph(c))
+                {
                     rank = candidate;
                     best = Some((index, entry, matched));
                 }
@@ -630,7 +666,8 @@ impl Cache {
                     .ok_or(font::Error::MissingGlyph)?
                     .entry();
                 let logical_size = f32::from(style.font_size_fixed()) / 64.;
-                let font = entry.font.design_at(weight, logical_size)?;
+                let mut font = entry.font.borrow_mut();
+                font.set_design_at(weight, logical_size)?;
                 advance = (font.advance_at(character, logical_size)? * 64.0 + 0.5) as i32;
                 let (asc, desc, gap) = font.line_metrics_at(logical_size)?;
                 let normal = asc - desc + gap;
@@ -773,11 +810,10 @@ impl engine::TextMetrics for Cache {
             return Ok(self.generic_advance(family, size, character));
         };
         let size = f32::from(size) / 64.;
+        let mut font = entry.font.borrow_mut();
+        font.set_design_at(matched, size)?;
         Ok(Some(
-            (entry
-                .font
-                .design_at(matched, size)?
-                .advance_at(character, size)?
+            (font.advance_at(character, size)?
                 * 64.0
                 + 0.5) as i32,
         ))
@@ -795,7 +831,9 @@ impl engine::TextMetrics for Cache {
             return Ok(web::proportional_fallback(family).then(|| ui::proportional_height(size)));
         };
         let size = f32::from(size) / 64.;
-        let (asc, desc, gap) = entry.font.design_at(matched, size)?.line_metrics_at(size)?;
+        let mut font = entry.font.borrow_mut();
+        font.set_design_at(matched, size)?;
+        let (asc, desc, gap) = font.line_metrics_at(size)?;
         Ok(Some(libm::ceilf(asc - desc + gap) as i32))
     }
 }

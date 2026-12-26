@@ -126,7 +126,7 @@ def main():
             elif target=="/flex.html": result=response((ROOT/"tools/fixtures/flex.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/grid-patterns.html": result=response((ROOT/"tools/fixtures/grid-repeated-pattern.html").read_bytes(),extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/grid-invalid.html":
-                result=response(b"<style>div{display:grid;grid-template-columns:repeat(3,20px minmax(0px,1fr) 10px)}</style><p>Preserved</p>",
+                result=response(b"<style>div{display:grid;grid-template-columns:repeat(3,20px minmax(0px,1fr) 10px)}</style><div><p>Preserved</p></div>",
                                 extra=b"Content-Type: text/html\r\n")
             elif target=="/f":
                 self.server.grid_selected.set()
@@ -334,7 +334,7 @@ def main():
             screenshot(qmp,root/"grid-link-navigation.ppm")
             result["grid_repeated_pattern_mouse_navigation"]=True
             status,_=load("/grid-invalid.html","grid-invalid-pattern")
-            assert "CSS ERROR: unsupported grid sizing or placement" in status,status
+            assert "PAGE ERROR: unsupported grid sizing or placement" in status,status
             status,_=load("/grid-patterns.html","grid-pattern-recovery")
             assert "PAGE LOADED" in status and "CSS ERROR" not in status,status
             result["grid_invalid_pattern_error_and_recovery"]=True

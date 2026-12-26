@@ -276,6 +276,31 @@ fn runtime_woff2_variable_resource_changes_metrics_and_pixels() {
         heavy.advance_at('W', 40.128).unwrap(),
         heavier.advance_at('W', 40.128).unwrap()
     );
+    let mut reused = font.design_at(400, 40.128).unwrap();
+    for weight in [750, 800, 400, 700, 400] {
+        reused.set_design_at(weight, 40.128).unwrap();
+        let independent = font.design_at(weight, 40.128).unwrap();
+        assert_eq!(
+            reused.advance_at('W', 40.128).unwrap(),
+            independent.advance_at('W', 40.128).unwrap()
+        );
+        assert_eq!(
+            reused.metrics_at('W', 40.128).unwrap(),
+            independent.metrics_at('W', 40.128).unwrap()
+        );
+        let mut reused_pixels = vec![0; GLYPH_PIXELS];
+        let metrics = reused.rasterize_at('W', 40.128, &mut reused_pixels, &mut edges).unwrap();
+        let mut independent_pixels = vec![0; GLYPH_PIXELS];
+        assert_eq!(
+            metrics,
+            independent.rasterize_at('W', 40.128, &mut independent_pixels, &mut edges).unwrap()
+        );
+        assert_eq!(reused_pixels, independent_pixels);
+    }
+    let before = reused.advance_at('W', 40.128).unwrap();
+    assert_eq!(reused.set_design_at(0, 40.128), Err(Error::Features));
+    assert_eq!(reused.set_design_at(700, f32::NAN), Err(Error::Features));
+    assert_eq!(reused.advance_at('W', 40.128).unwrap(), before);
     assert!(regular.advance_at('W', 40.128).unwrap() > regular.advance('W', 40).unwrap());
     assert_eq!(regular.advance_at('W', f32::NAN), Err(Error::GlyphLimit));
     assert_eq!(

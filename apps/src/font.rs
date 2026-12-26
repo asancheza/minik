@@ -188,27 +188,39 @@ impl<'a> Font<'a> {
         self.design_at(weight, f32::from(size))
     }
     pub fn design_at(&self, weight: u16, size: f32) -> Result<Self, Error> {
+        let mut font = Self {
+            face: self.face.clone(),
+            raw: self.raw.clone(),
+        };
+        font.set_design_at(weight, size)?;
+        Ok(font)
+    }
+    pub fn set_design_at(&mut self, weight: u16, size: f32) -> Result<(), Error> {
         if !(1..=1000).contains(&weight) || !(1.0..=256.0).contains(&size) {
             return Err(Error::Features);
         }
-        let mut face = self.face.clone();
+        // ttf-parser rejects 64 or more axes before setting any coordinate.
+        if self.face.variation_axes().len() >= 64
+            && self.face.variation_axes().into_iter().any(|axis| {
+                axis.tag == Tag::from_bytes(b"wght") || axis.tag == Tag::from_bytes(b"opsz")
+            })
+        {
+            return Err(Error::Variable);
+        }
         for (tag, value) in [
             (Tag::from_bytes(b"wght"), f32::from(weight)),
             (Tag::from_bytes(b"opsz"), size),
         ] {
-            if face
+            if self.face
                 .variation_axes()
                 .into_iter()
                 .any(|axis| axis.tag == tag)
-                && face.set_variation(tag, value).is_none()
+                && self.face.set_variation(tag, value).is_none()
             {
                 return Err(Error::Variable);
             }
         }
-        Ok(Self {
-            face,
-            raw: self.raw.clone(),
-        })
+        Ok(())
     }
 
     pub fn line_metrics(&self, size: u16) -> Result<(f32, f32, f32), Error> {

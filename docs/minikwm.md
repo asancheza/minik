@@ -1744,6 +1744,25 @@ Rich GUI installation/distribution must include the build-generated public
 decoderdata` staging path verifies its exact length/hash. No proprietary font
 is bundled. Missing resources and transport/format/budget failures retain
 explicit fallback diagnostics.
+Face demand excludes hidden text and descendants of `display:none`, and does
+not load faces solely for collapsed ASCII whitespace. Preformatted whitespace
+still requests its real face metrics. The native font corpus checks these
+cases through actual resource requests, including an unused failing source.
+Fonts are admitted from viewport-clipped text paints after a first layout with
+currently available metrics; a newly admitted face triggers a second layout
+before painting. Scrolling refreshes this bounded working set. Desktop intrinsic
+cache storage follows the actual DOM count, grows for DOM mutations, and retires
+on admitted navigation rather than reserving all 8192 entries for every page.
+The DOM capacity and existing page limits are unchanged. Matched font design
+coordinates update the private mapped face in place, avoiding large face clones
+in recursive layout or row painting.
+Image downloads finish before reserving their raster output, so TLS and output
+mappings do not compete simultaneously for the same process reservation quota.
+Font URL resolution and decoded face construction use separate non-inlined
+leaves: their large temporaries are not retained while DNS/TLS runs. Use
+`tools/test-layout-stack.py DISASSEMBLY --font-network` on the rich binary to
+guard the retained desktop/navigation/font/DNS chain as well as recursive
+layout; this static check does not replace native HTTPS and lifecycle proofs.
 TLS/network privileges are never exposed to page scripts.
 Runtime insertion of script/style/link resources and string-valued event-handler
 attributes explicitly fail before attachment/mutation; use supported function
@@ -1784,6 +1803,11 @@ The native host fetches at most 16 module graph requests per navigation, require
 2xx/JavaScript MIME and validates requested/final same-origin URLs using the
 existing HTTP/TLS owner. Canonical dot-segment URLs and successful redirect aliases
 share one compilation/evaluation; relative dependencies use the final module URL.
+Requested/final URL validation and normalization run in separate non-inlined
+leaves, so their URL temporaries are not retained during module DNS/TLS requests.
+`tools/test-layout-stack.py DISASSEMBLY --module-network` guards the complete
+desktop/navigation/module-fetch/DNS frame chain without raising the 64 KiB
+stack. The native script corpus also exercises real redirects and origin errors.
 Bare specifiers, URL fragments and cross-origin modules requiring CORS fail
 explicitly. Modules execute in the existing deferred document-order phase;
 nomodule classics are skipped. Asynchronous module/classic scheduling remains

@@ -5,15 +5,13 @@ import re
 from pathlib import Path
 
 
-def frames(text):
+def native_frames(text):
     result = {}
     functions = re.findall(
         r"^[0-9a-f]+ <([^\n]+)>:\n(.*?)(?=\n[0-9a-f]+ <|\Z)",
         text, re.M | re.S,
     )
     for name, body in functions:
-        if "minik_apps::engine::" not in name:
-            continue
         prologue = []
         for line in body.splitlines():
             if re.search(r"\b(call|j[a-z]+|ret)\b", line):
@@ -25,8 +23,72 @@ def frames(text):
             for value in re.findall(r"sub\s+\$0x([0-9a-f]+),%rsp", line)
         )
         saved = sum(bool(re.search(r"\bpush\b", line)) for line in prologue) * 8
-        result[name.split(">::")[-1]] = allocated + saved
+        result[name] = max(result.get(name, 0), allocated + saved)
     return result
+
+
+def frames(text):
+    return {
+        name.split(">::")[-1]: size
+        for name, size in native_frames(text).items()
+        if "minik_apps::engine::" in name
+    }
+
+
+def check_network(text, label, middle):
+    measured = native_frames(text)
+    chain = (
+        "minikwm::run",
+        "minikwm::browser::Browser::key",
+        "minikwm::browser::Browser::navigate",
+        "minikwm::browser::Browser::load",
+        *middle,
+        "minik_user::http::fetch_with",
+        "minik_user::dns::resolve",
+        "minik_user::dns::resolve_at",
+        "minik_user::dns::response",
+    )
+    missing = set(chain) - measured.keys()
+    if missing:
+        raise ValueError(f"missing {label}/DNS native frames: {sorted(missing)}")
+    # Include return addresses and space for dispatch/runtime wrappers. Decoder
+    # and URL-resolution scratch must not be retained across this network chain.
+    used = sum(measured[name] for name in chain) + len(chain) * 8 + 2048
+    if used > 64 * 1024:
+        raise ValueError(f"{label}/DNS navigation chain: {used} > {64 * 1024} bytes")
+    print(f"{label}/DNS navigation chain plus runtime: {used}/{64 * 1024} bytes")
+    for name in chain:
+        print(f"{name}: {measured[name]} bytes including saved registers")
+
+
+def check_font_network(text):
+    check_network(text, "font", (
+        "minikwm::browser::Browser::relayout",
+        "minikwm::browser::Browser::load_visible_fonts",
+        "minikwm::browser::fonts::rich::Cache::load",
+        "minikwm::browser::fonts::rich::Cache::load_source",
+        "minik_user::http::Client::get_resource",
+    ))
+    measured = native_frames(text)
+    for name, limit in (
+        ("<minikwm::browser::fonts::rich::Cache as minik_apps::engine::layout::TextMetrics>::advance_fixed", 1024),
+        ("<minikwm::browser::fonts::rich::Cache as minik_apps::engine::layout::TextMetrics>::height_fixed", 1024),
+        ("minikwm::browser::fonts::rich::Cache::draw", 1536),
+        ("minik_apps::font::Font::set_design_at", 1536),
+    ):
+        if name not in measured:
+            raise ValueError(f"missing native font metric frame: {name}")
+        if measured[name] > limit:
+            raise ValueError(f"font metric frame {name}: {measured[name]} > {limit} bytes")
+        print(f"{name}: {measured[name]}/{limit} bytes")
+
+
+def check_module_network(text):
+    check_network(text, "module", (
+        "minikwm::browser::Browser::load_module",
+        "minikwm::browser::Browser::fetch_module",
+        "minik_user::http::Client::get",
+    ))
 
 
 def check(text):
@@ -80,8 +142,17 @@ def check(text):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("disassembly", type=Path)
+    parser.add_argument("--font-network", action="store_true",
+                        help="Also guard the rich browser's retained font/DNS navigation chain")
+    parser.add_argument("--module-network", action="store_true",
+                        help="Also guard the browser's retained module/DNS navigation chain")
     arguments = parser.parse_args()
     try:
-        check(arguments.disassembly.read_text())
+        text = arguments.disassembly.read_text()
+        check(text)
+        if arguments.font_network:
+            check_font_network(text)
+        if arguments.module_network:
+            check_module_network(text)
     except ValueError as error:
         parser.exit(1, f"layout stack regression: {error}\n")

@@ -2173,6 +2173,7 @@ fn optional_intrinsic_cache_bounds_nested_work_and_resets_after_font_mutation() 
     let mut paints = vec![Paint::EMPTY; 256];
     let mut strings = vec![0; 8192];
     let mut cache = vec![IntrinsicCache::EMPTY; 64];
+    let mut replacement = vec![IntrinsicCache::EMPTY; 64];
     let mut e = Engine::new(&mut nodes, &mut rules, &mut paints, &mut strings)
         .with_intrinsic_cache(&mut cache);
     let page = std::format!(
@@ -2198,6 +2199,13 @@ fn optional_intrinsic_cache_bounds_nested_work_and_resets_after_font_mutation() 
         ),
         (42, 30)
     );
+    e.set_intrinsic_cache(&mut []);
+    assert_eq!(e.layout(300, Metrics::fixed(advance, height)), Err(Error::LayoutOperations));
+    let count = e.count;
+    e.set_intrinsic_cache(&mut replacement[..count]);
+    e.layout(300, Metrics::fixed(advance, height)).unwrap();
+    assert!(e.intrinsic_cache_hits > 0);
+    assert_eq!((e.nodes[leaf as usize].bounds.w, e.nodes[leaf as usize].bounds.h), (42, 30));
 }
 
 #[test]

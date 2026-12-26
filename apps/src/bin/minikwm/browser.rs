@@ -167,6 +167,43 @@ unsafe fn initialize<T: Copy, const N: usize>(array: *mut [T; N], empty: T) {
 pub fn metrics() -> Metrics<'static> {
     Metrics::fixed(ui::web_text_advance, ui::web_text_height)
 }
+struct IntrinsicStore {
+    address: u64,
+    pages: usize,
+    capacity: usize,
+}
+impl IntrinsicStore {
+    fn new(count: usize) -> Result<Self, i64> {
+        let bytes = count * core::mem::size_of::<engine::IntrinsicCache>();
+        let pages = bytes.div_ceil(os::PAGE_SIZE);
+        let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
+        let capacity = pages * os::PAGE_SIZE / core::mem::size_of::<engine::IntrinsicCache>();
+        unsafe {
+            for index in 0..capacity {
+                (address as *mut engine::IntrinsicCache)
+                    .add(index)
+                    .write(engine::IntrinsicCache::EMPTY);
+            }
+        }
+        Ok(Self { address, pages, capacity })
+    }
+    fn entries(&mut self) -> &'static mut [engine::IntrinsicCache] {
+        // The browser replaces the engine view before retiring this owned mapping.
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.address as *mut engine::IntrinsicCache,
+                self.capacity,
+            )
+        }
+    }
+}
+impl Drop for IntrinsicStore {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, self.pages) {
+            os::eprintln!("browser: intrinsic cache unmap: {} ({})", os::error_message(error), error);
+        }
+    }
+}
 fn no_referrer(headers: &[u8]) -> bool {
     headers.split(|b| *b == b'\n').any(|line| {
         line.iter().position(|b| *b == b':').is_some_and(|at| {
@@ -216,6 +253,7 @@ pub struct Browser {
     image_limited: bool,
     device_scale: u32,
     fonts: core::cell::RefCell<&'static mut fonts::Cache>,
+    intrinsic: Option<IntrinsicStore>,
     referrer_allowed: bool,
 }
 impl Browser {
@@ -239,24 +277,6 @@ impl Browser {
                 BASIC_BODY,
             >::new()?)
         }?;
-        if profile {
-            let bytes = DESKTOP_DOM * core::mem::size_of::<engine::IntrinsicCache>();
-            let pointer =
-                os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)
-                    .map_err(|error| {
-                        os::eprintln!(
-                            "browser: intrinsic cache ({} bytes): {} ({})",
-                            bytes,
-                            os::error_message(error),
-                            error
-                        );
-                        error
-                    })? as *mut [engine::IntrinsicCache; DESKTOP_DOM];
-            unsafe { initialize(pointer, engine::IntrinsicCache::EMPTY) };
-            browser.engine = browser
-                .engine
-                .with_intrinsic_cache(unsafe { &mut *pointer });
-        }
         browser.device_scale = device_scale.clamp(1, 4) as u32;
         browser.fonts.get_mut().scale(device_scale);
         Ok(browser)
@@ -334,6 +354,7 @@ impl Browser {
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
             images: images::Cache::new(DOM > engine::NODES)?,
             fonts: core::cell::RefCell::new(fonts::Cache::new(DOM > engine::NODES, 1)?),
+            intrinsic: None,
             referrer_allowed: true,
             image_limited: false,
             device_scale: 1,
@@ -407,10 +428,30 @@ impl Browser {
                                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("no-referrer")))
                 })
     }
-    fn relayout(&mut self) {
-        self.page_error = None;
-        self.engine.set_viewport(self.width, self.viewport_height);
-        self.engine.compute();
+    fn layout_content(&mut self) -> Result<(), engine::Error> {
+        if self.frame_limit > 512
+            && self.engine.count != 0
+            && self.intrinsic.as_ref().is_none_or(|cache| cache.capacity < self.engine.count)
+        {
+            let mut next = IntrinsicStore::new(self.engine.count).map_err(|error| {
+                os::eprintln!("browser: intrinsic cache admission: {} ({})", os::error_message(error), error);
+                engine::Error::IntrinsicCache
+            })?;
+            self.engine.set_intrinsic_cache(next.entries());
+            self.intrinsic = Some(next);
+        }
+        let fonts = self.fonts.borrow();
+        self.engine.layout(
+            self.width,
+            engine::Metrics {
+                fonts: Some(&**fonts),
+                ..metrics()
+            },
+        )
+    }
+    #[inline(never)]
+    fn load_visible_fonts(&mut self) -> bool {
+        let before = self.fonts.borrow().loaded;
         let referrer = self.permits_referrer();
         self.fonts.get_mut().load(
             &self.engine,
@@ -418,16 +459,19 @@ impl Browser {
             self.current.text(),
             self.width,
             self.viewport_height,
+            self.scroll,
             referrer.then(|| self.current.text()),
         );
-        let fonts = self.fonts.borrow();
-        if let Err(e) = self.engine.layout(
-            self.width,
-            engine::Metrics {
-                fonts: Some(&**fonts),
-                ..metrics()
-            },
-        ) {
+        self.fonts.borrow().loaded != before
+    }
+    fn relayout(&mut self) {
+        self.page_error = None;
+        self.engine.set_viewport(self.width, self.viewport_height);
+        let mut result = self.layout_content();
+        if result.is_ok() && self.load_visible_fonts() {
+            result = self.layout_content();
+        }
+        if let Err(e) = result {
             self.page_error = Some(e);
             self.status.clear();
             write!(self.status, "PAGE ERROR: {}", e).expect("bounded engine diagnostic");
@@ -458,15 +502,14 @@ impl Browser {
             {
                 let style = self.engine.nodes[paint.text_node as usize].style;
                 os::println!(
-                    "browser: font text family={} weight={} size64={} rect={},{},{},{} text={}",
+                    "browser: font text family={} weight={} size64={} rect={},{},{},{}",
                     self.engine.text(style.font_family),
                     style.font_weight,
                     style.font_size_fixed(),
                     paint.rect.x,
                     paint.rect.y,
                     paint.rect.w,
-                    paint.rect.h,
-                    self.engine.text(paint.text)
+                    paint.rect.h
                 );
             }
         }
@@ -624,6 +667,8 @@ impl Browser {
             }
         }
         self.images.reset();
+        self.engine.set_intrinsic_cache(&mut []);
+        self.intrinsic = None;
         self.vm.reset();
         self.module_fetches.fill((engine::Span::default(), NONE));
         self.module_requests = 0;
@@ -696,7 +741,7 @@ impl Browser {
                     continue;
                 }
                 if node.script.kind == engine::js::ScriptKind::Module {
-                    match self.load_module(index, node) {
+                    match self.load_module(index, &node) {
                         Ok(()) => {
                             if node.script.external {
                                 self.engine.external_omitted =
@@ -803,6 +848,42 @@ impl Browser {
         }
     }
     #[inline(never)]
+    fn module_address(
+        address: &mut Buffer<URL>,
+        base: &str,
+        specifier: &str,
+    ) -> Result<(), ScriptLoadError> {
+        let target = os::http::Url::parse(base)
+            .and_then(|base| base.resolve(specifier))
+            .and_then(|url| url.normalized())
+            .map_err(ScriptLoadError::Http)?;
+        write!(address, "{}", target)
+            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
+    }
+    #[inline(never)]
+    fn module_origin(current: &str, address: &str) -> Result<(), ScriptLoadError> {
+        let page = os::http::Url::parse(current).map_err(ScriptLoadError::Http)?;
+        let target = os::http::Url::parse(address).map_err(ScriptLoadError::Http)?;
+        if !page.same_origin(&target) {
+            return Err(ScriptLoadError::Origin);
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    fn final_module_address(
+        address: &mut Buffer<URL>,
+        current: &str,
+        url: &os::http::Url,
+    ) -> Result<(), ScriptLoadError> {
+        let page = os::http::Url::parse(current).map_err(ScriptLoadError::Http)?;
+        let target = url.normalized().map_err(ScriptLoadError::Http)?;
+        if !page.same_origin(&target) {
+            return Err(ScriptLoadError::Origin);
+        }
+        write!(address, "{}", target)
+            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
+    }
+    #[inline(never)]
     fn fetch_module(&mut self, address: &str) -> Result<u16, ScriptLoadError> {
         for &(url, module) in &self.module_fetches[..self.module_requests] {
             if module != NONE && self.engine.text(url) == address {
@@ -817,21 +898,15 @@ impl Browser {
         }
         let request = self.module_requests;
         self.module_requests += 1;
-        let page = os::http::Url::parse(self.current.text()).map_err(ScriptLoadError::Http)?;
-        let target = os::http::Url::parse(address).map_err(ScriptLoadError::Http)?;
-        if !page.same_origin(&target) {
-            return Err(ScriptLoadError::Origin);
-        }
+        Self::module_origin(self.current.text(), address)?;
         let response = self.client.get(address).map_err(ScriptLoadError::Http)?;
         if !(200..300).contains(&response.status) {
             return Err(ScriptLoadError::Http(os::http::Error::Status(
                 response.status,
             )));
         }
-        let final_url = response.url.normalized().map_err(ScriptLoadError::Http)?;
-        if !page.same_origin(&final_url) {
-            return Err(ScriptLoadError::Origin);
-        }
+        let mut final_address = Buffer::<URL>::default();
+        Self::final_module_address(&mut final_address, self.current.text(), &response.url)?;
         let javascript = response.headers().split(|&b| b == b'\n').any(|header| {
             header.iter().position(|&b| b == b':').is_some_and(|colon| {
                 header[..colon].eq_ignore_ascii_case(b"content-type")
@@ -847,9 +922,6 @@ impl Browser {
         if !javascript {
             return Err(ScriptLoadError::Mime);
         }
-        let mut final_address = Buffer::<URL>::default();
-        write!(final_address, "{}", final_url)
-            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
         let module = self
             .vm
             .prepare_module(&mut self.engine, final_address.text(), response.body())
@@ -862,7 +934,7 @@ impl Browser {
         Ok(module)
     }
     #[inline(never)]
-    fn load_module(&mut self, index: usize, node: engine::Node) -> Result<(), ScriptLoadError> {
+    fn load_module(&mut self, index: usize, node: &engine::Node) -> Result<(), ScriptLoadError> {
         if node.script.asynchronous {
             return Err(ScriptLoadError::Async);
         }
@@ -873,14 +945,12 @@ impl Browser {
             if self.engine.text(node.href).contains('#') {
                 return Err(ScriptLoadError::Fragment);
             }
-            let base = os::http::Url::parse(self.current.text()).map_err(ScriptLoadError::Http)?;
-            let target = base
-                .resolve(self.engine.text(node.href))
-                .and_then(|url| url.normalized())
-                .map_err(ScriptLoadError::Http)?;
             let mut address = Buffer::<URL>::default();
-            write!(address, "{}", target)
-                .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+            Self::module_address(
+                &mut address,
+                self.current.text(),
+                self.engine.text(node.href),
+            )?;
             self.fetch_module(address.text())?
         } else {
             let mut address = Buffer::<URL>::default();
@@ -914,15 +984,12 @@ impl Browser {
                     {
                         return Err(ScriptLoadError::Specifier);
                     }
-                    let base = os::http::Url::parse(self.engine.text(self.vm.module_url(module)))
-                        .map_err(ScriptLoadError::Http)?;
-                    let target = base
-                        .resolve(value)
-                        .and_then(|url| url.normalized())
-                        .map_err(ScriptLoadError::Http)?;
                     let mut address = Buffer::<URL>::default();
-                    write!(address, "{}", target)
-                        .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+                    Self::module_address(
+                        &mut address,
+                        self.engine.text(self.vm.module_url(module)),
+                        value,
+                    )?;
                     let target = self.fetch_module(address.text())?;
                     self.vm
                         .resolve_module_import(import, target)
@@ -966,6 +1033,9 @@ impl Browser {
         (left < right && top < bottom).then(|| i64::from(right - left) * i64::from(bottom - top))
     }
     fn refresh_images(&mut self) {
+        if self.page_error.is_none() && self.load_visible_fonts() {
+            self.relayout();
+        }
         let mut selected = [NONE; images::ENTRIES];
         let mut areas = [0; images::ENTRIES];
         let mut count = 0;
@@ -1369,7 +1439,12 @@ impl Browser {
         if bytes.is_empty() && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151)) {
             return false;
         }
+        let old_scroll = self.scroll;
         let result = self.handle(code, bytes);
+        if result.is_ok() && !self.editing && self.scroll != old_scroll {
+            self.refresh_images();
+            self.compatibility();
+        }
         self.report(result);
         true
     }

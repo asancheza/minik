@@ -293,6 +293,16 @@ impl Cache {
             fit: n.style.object_fit,
         };
         let result = (|| -> Result<Decoded, Error> {
+            // Release the TLS arena before reserving the raster output.
+            let response = if n.image.vector.len == 0 {
+                let response = client.get(url.text())?;
+                if !(200..300).contains(&response.status) {
+                    return Err(os::http::Error::Status(response.status).into());
+                }
+                Some(response)
+            } else {
+                None
+            };
             if bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE > self.available()? {
                 return Err(Error::Budget);
             }
@@ -313,10 +323,7 @@ impl Cache {
                     raster: size,
                 }
             } else {
-                let response = client.get(url.text())?;
-                if !(200..300).contains(&response.status) {
-                    return Err(os::http::Error::Status(response.status).into());
-                }
+                let response = response.ok_or(Error::Budget)?;
                 let mut mime = "";
                 for h in response.headers().split(|&b| b == b'\n') {
                     if let Some(colon) = h.iter().position(|&b| b == b':') {
@@ -369,7 +376,12 @@ impl Cache {
                         };
                         match decoded {
                             Err(image::Error::Capacity) if attempt < capacity => {
-                                attempt = (attempt * 2).min(capacity);
+                                // Avoid a near-double reservation for a small JPEG plane deficit.
+                                attempt = if attempt < 128 * 1024 {
+                                    attempt * 2
+                                } else {
+                                    attempt + 64 * 1024
+                                }.min(capacity);
                             }
                             result => break result.map_err(Error::Decode)?,
                         }
@@ -402,10 +414,13 @@ impl Cache {
             Err(error) => {
                 self.failed += 1;
                 os::eprintln!(
-                    "browser: image node {} generation {}: {}",
+                    "browser: image node {} generation {}: {} raster={}x{} bytes={}",
                     node,
                     self.generation,
-                    error
+                    error,
+                    size.width,
+                    size.height,
+                    bytes
                 );
                 false
             }

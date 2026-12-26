@@ -566,8 +566,11 @@ impl<'a> Engine<'a> {
         self
     }
     pub fn with_intrinsic_cache(mut self, cache: &'a mut [IntrinsicCache]) -> Self {
-        self.intrinsic_cache = cache;
+        self.set_intrinsic_cache(cache);
         self
+    }
+    pub fn set_intrinsic_cache(&mut self, cache: &'a mut [IntrinsicCache]) {
+        self.intrinsic_cache = cache;
     }
     pub fn attribute(&self, node: u16, name: &str) -> Option<&str> {
         self.attribute_span(node, name).map(|span| self.text(span))

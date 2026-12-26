@@ -84,7 +84,7 @@ def main():
                 result = response(
                     f"@font-face{{font-family:'{args.family}';font-weight:100 900;src:url('font.woff2') format('woff2')}}".encode(),
                     extra=b"Content-Type: text/css\r\n")
-            elif target in ("/400", "/700", "/750", "/800", "/fallback", "/generic", "/bad", "/malformed", "/again", "/apple", "/no-referrer", "/meta-no-referrer", "/weight-fallback"):
+            elif target in ("/400", "/700", "/750", "/800", "/unused", "/spaces", "/fallback", "/generic", "/bad", "/malformed", "/again", "/apple", "/no-referrer", "/meta-no-referrer", "/weight-fallback"):
                 weight = int(target[1:]) if target[1:].isdigit() else 400
                 family = "monospace" if target == "/fallback" else args.family
                 sheet = "" if target in ("/fallback","/generic") else "<link rel='stylesheet' href='/css/redirect.css'>"
@@ -103,8 +103,16 @@ def main():
                 if target=="/generic":
                     family="Missing Face, Helvetica, Arial, sans-serif"
                 family_style=f"'{family}'" if target not in ("/apple","/generic") else family
+                unused = ""
+                if target == "/unused":
+                    unused = ("<style>@font-face{font-family:Unused;src:url('/missing.woff2')}</style>"
+                        "<div style='display:none'><p style='font-family:Unused'>WWWW</p></div>"
+                        "<div style='visibility:hidden;font-family:Unused'>WWWW</div>"
+                        "<span style='font-family:Unused'> \n\t </span>")
+                tag = "pre" if target == "/spaces" else "p"
+                label = "    " if target == "/spaces" else "iiiiWWWW"
                 result = response(
-                    f"{sheet}<p style=\"font-family:{family_style};font-size:40.128px;font-weight:{weight};letter-spacing:-1.40448px;color:#112233\"><a href='/again'>iiiiWWWW</a></p>".encode(),
+                    f"{sheet}<{tag} style=\"font-family:{family_style};font-size:40.128px;font-weight:{weight};letter-spacing:-1.40448px;color:#112233\"><a href='/again'>{label}</a></{tag}>{unused}".encode(),
                     extra=b"Content-Type: text/html\r\n"+(b"Referrer-Policy: no-referrer\r\n" if target=="/no-referrer" else b""))
             elif target == "/truncated.woff2":
                 result=response(font[:-1],extra=b"Content-Type: font/woff2\r\n")
@@ -156,7 +164,7 @@ def main():
             return
         result["ready"] = guest.until("browser: ready", timeout=90)
         captures = {}
-        paths=["/400","/700","/750","/800","/fallback","/generic","/bad","/malformed","/weight-fallback","/no-referrer","/meta-no-referrer","/again"]
+        paths=["/400","/700","/750","/800","/unused","/spaces","/fallback","/generic","/bad","/malformed","/weight-fallback","/no-referrer","/meta-no-referrer","/again"]
         if args.dictionary_mode!="valid":
             paths=["/400","/generic","/again"]
         if args.apple: paths.append("/apple")
@@ -175,6 +183,7 @@ def main():
         def address(path):
             address_url(f"http://10.0.2.2:{server.server_address[1]}{path}")
         for path in paths:
+            request_start = len(server.requests)
             address(path)
             output = guest.until("edit=false status=PAGE", timeout=120)
             output += guest.until("\n", timeout=30)
@@ -185,6 +194,11 @@ def main():
             width, height, pixels = image
             captures[path] = page_pixels(image)
             assert "PAGE LOADED" in output, output
+            if args.profile and args.dictionary_mode=="valid" and path in ("/unused", "/spaces"):
+                assert "FONTS OK 1 FAIL 0" in output, output
+                requests = server.requests[request_start:]
+                assert "/fonts/font.woff2" in requests, requests
+                assert "/missing.woff2" not in requests, requests
             if args.profile and args.dictionary_mode=="valid" and path in ("/400", "/700", "/750", "/800", "/again", "/no-referrer", "/meta-no-referrer", "/weight-fallback"):
                 assert ("FONTS OK 1 FAIL 1" if path=="/weight-fallback" else "FONTS OK 1 FAIL 0") in output, output
                 assert "decoded=" in output and "arena_peak=" in output, output
