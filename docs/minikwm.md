@@ -1003,10 +1003,40 @@ HTML supports nested block and inline elements, headings, paragraphs, sections,
 lists, links, buttons, `br`, `pre`, IDs/classes, quoted/unquoted attributes,
 entities, inline style and style blocks. Common repeated `p`/`li` tags close
 implicitly. This is not the HTML5 tree-reconstruction algorithm: no table
-layout, forms, images, Unicode shaping, accessibility tree or iframe.
+layout, forms, Unicode shaping, accessibility tree or iframe.
 `video`/`source` retain source URLs, `controls`/`muted` and integer width/height.
 Video has a real document-pixel box (320x240 default) for native frame/control
 composition; source/fallback children are not painted as bogus video content.
+
+`img` and `picture/source` use the native HTTP owner and unchanged TLS policy.
+Only HTTP(S) resources are accepted: a remote page cannot read local files,
+data URLs or execute external SVG content. JPEG and PNG MIME/signatures must
+agree; PNG chunks/CRCs and JPEG termination are checked before decoding.
+JPEG retains viewport-selected IDCT samples rather than full-resolution
+color planes; PNG and progressive JPEG must fit the bounded working arena.
+At most eight images and 512 KiB of mapped RGBA pixels are cached in total.
+Eviction, navigation and reload unmap retired pixels; there is no stale
+generation handoff because all loads are synchronous. Scratch mappings are
+released after each decode, capped by current owned-frame headroom (16 pages
+reserved) and at most 256 KiB normally or 4 MiB in the existing desktop profile.
+Insufficient headroom is an explicit logged image failure, not a quota increase.
+
+Source selection supports `x`/`w` srcset descriptors, px/vw sizes and
+min/max-width/height picture media conditions using the actual native DPR.
+Replaced-element intrinsic ratios, centered `object-fit` fill/contain/cover/
+none/scale-down, physical row clipping and enclosing-link hitboxes share the
+document's logical geometry. Inline SVG supports viewBox, filled paths
+(`M/L/H/V/C/S/Q/T/Z`), rectangles, polygons, fill rules and matrix/translate/scale.
+It rejects arcs, strokes, references, filters, gradients, embedded images and
+unsupported attributes explicitly; it is not full SVG or full Apple rendering.
+The SVG subset requires `object-fit:fill`; other SVG fits fail explicitly.
+ICC color management and EXIF orientation are not implemented.
+Site assets are fetched at runtime and never bundled. The MIT codec notice
+is in `apps/image/NOTICE`.
+
+`tools/images-browser-native.py` checks own JPEG/PNG/SVG framebuffer pixels,
+responsive source selection, local-file rejection, navigation reset and
+complete frame restoration after exit using a read-only ISO and private disks.
 
 CSS supports tag/universal/ID/class compound selectors, descendant, child and
 adjacent/general sibling combinators, and comma groups. Static pseudo-classes

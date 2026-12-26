@@ -45,4 +45,44 @@ fn main() {
     println!("cargo:rerun-if-changed=media");
     println!("cargo:rerun-if-env-changed=MINIK_CC");
     println!("cargo:rerun-if-env-changed=MINIK_AR");
+    let cc = env::var("MINIK_CC")
+        .unwrap_or_else(|_| if native { "x86_64-linux-gnu-gcc" } else { "cc" }.into());
+    let mut image = Command::new(cc);
+    image
+        .args([
+            "-std=c11",
+            "-Os",
+            "-fno-strict-aliasing",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wall",
+            "-Wextra",
+            "-c",
+            "image/decoder.c",
+            "-o",
+        ])
+        .arg(out.join("image.o"));
+    if native {
+        image.args([
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-fno-pie",
+            "-mno-red-zone",
+            "-mno-avx",
+            "-I../user/c/include",
+        ]);
+    }
+    assert!(image.status().expect("compile image decoder").success());
+    let ar = env::var("MINIK_AR")
+        .unwrap_or_else(|_| if native { "x86_64-linux-gnu-ar" } else { "ar" }.into());
+    assert!(Command::new(ar)
+        .arg("crs")
+        .arg(out.join("libminik_image.a"))
+        .arg(out.join("image.o"))
+        .status()
+        .expect("archive image decoder")
+        .success());
+    println!("cargo:rustc-link-lib=static=minik_image");
+    println!("cargo:rerun-if-changed=image");
 }

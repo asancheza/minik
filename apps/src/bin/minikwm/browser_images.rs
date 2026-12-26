@@ -1,0 +1,422 @@
+use super::{engine, os, Buffer, Rect, Row, URL};
+use core::fmt::Write;
+use minik_apps::image::{self, Decoded, Fit, Size};
+
+struct Mapping {
+    address: u64,
+    pages: usize,
+    length: usize,
+}
+impl Mapping {
+    fn new(length: usize) -> Result<Self, os::http::Error> {
+        let pages = length.div_ceil(os::PAGE_SIZE);
+        Ok(Self {
+            address: os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?,
+            pages,
+            length,
+        })
+    }
+    fn bytes(&self) -> &[u8] {
+        // Each mapping is exclusive to this cache and lives until its Drop.
+        unsafe { core::slice::from_raw_parts(self.address as *const u8, self.length) }
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.address as *mut u8, self.length) }
+    }
+}
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, self.pages) {
+            os::eprintln!(
+                "browser: image cache unmap: {} ({})",
+                os::error_message(error),
+                error
+            );
+        }
+    }
+}
+struct Entry {
+    node: u16,
+    generation: u64,
+    url: Buffer<URL>,
+    size: Size,
+    pixels: Option<Mapping>,
+    decoded: Option<Decoded>,
+    stamp: u64,
+    density: f32,
+    color: u32,
+    fit: u8,
+}
+pub struct Cache {
+    entries: [Option<Entry>; 8],
+    generation: u64,
+    clock: u64,
+    pub loaded: usize,
+    pub failed: usize,
+    scratch: usize,
+    frame_limit: u64,
+}
+impl Cache {
+    pub fn new(profile: bool) -> Result<&'static mut Self, os::http::Error> {
+        let bytes = core::mem::size_of::<Self>();
+        let address =
+            os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)?;
+        let pointer = address as *mut Self;
+        // Initialize in place: URL-bearing entries must not grow the 64 KiB WM stack.
+        unsafe {
+            for i in 0..8 {
+                core::ptr::addr_of_mut!((*pointer).entries)
+                    .cast::<Option<Entry>>()
+                    .add(i)
+                    .write(None);
+            }
+            core::ptr::addr_of_mut!((*pointer).generation).write(0);
+            core::ptr::addr_of_mut!((*pointer).clock).write(0);
+            core::ptr::addr_of_mut!((*pointer).loaded).write(0);
+            core::ptr::addr_of_mut!((*pointer).failed).write(0);
+            core::ptr::addr_of_mut!((*pointer).scratch).write(if profile {
+                image::SCRATCH
+            } else {
+                256 * 1024
+            });
+            core::ptr::addr_of_mut!((*pointer).frame_limit).write(if profile { 2048 } else { 512 });
+            Ok(&mut *pointer)
+        }
+    }
+    pub fn reset(&mut self) {
+        for entry in &mut self.entries {
+            *entry = None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.loaded = 0;
+        self.failed = 0;
+    }
+    fn available(&self) -> Result<usize, os::http::Error> {
+        let pid = unsafe { os::raw_syscall(os::SELF_PID, 0, 0, 0, 0) };
+        if pid <= 0 {
+            return Err(os::http::Error::System(pid));
+        }
+        for i in 0..16 {
+            if let Some(info) = os::runtime::process_info(i)? {
+                if info.pid == pid as u64 {
+                    return Ok(self
+                        .frame_limit
+                        .saturating_sub(info.owned_frames)
+                        .saturating_sub(16) as usize
+                        * os::PAGE_SIZE);
+                }
+            }
+        }
+        Err(os::http::Error::System(os::UNAVAILABLE))
+    }
+    fn source<'a>(
+        engine: &'a engine::Engine<'_>,
+        node: u16,
+        viewport: Size,
+        dpr: u32,
+    ) -> Result<image::Candidate<'a>, image::Error> {
+        let n = engine.nodes[node as usize];
+        let mut source = n;
+        if n.parent != engine::NONE && engine.text(engine.nodes[n.parent as usize].tag) == "picture"
+        {
+            let mut child = engine.nodes[n.parent as usize].first;
+            while child != engine::NONE && child != node {
+                let candidate = engine.nodes[child as usize];
+                if engine.text(candidate.tag) == "source" {
+                    let mime = engine.text(candidate.image.mime);
+                    if (mime.is_empty()
+                        || matches!(mime, "image/jpeg" | "image/png" | "image/svg+xml"))
+                        && image::media_matches_size(
+                            engine.text(candidate.image.media),
+                            viewport.width,
+                            viewport.height,
+                        )?
+                    {
+                        source = candidate;
+                        break;
+                    }
+                }
+                child = candidate.next;
+            }
+        }
+        let sizes = if source.image.sizes.len == 0 {
+            n.image.sizes
+        } else {
+            source.image.sizes
+        };
+        let slot = image::slot_width(engine.text(sizes), viewport.width, viewport.width)?;
+        image::select_candidate(
+            engine.text(source.image.srcset),
+            engine.text(n.href),
+            slot,
+            dpr,
+        )
+    }
+    pub fn ensure(
+        &mut self,
+        engine: &mut engine::Engine<'_>,
+        client: &mut os::http::Client,
+        base: &str,
+        node: u16,
+        viewport: Size,
+        dpr: u32,
+    ) -> Result<bool, os::http::Error> {
+        let n = engine.nodes[node as usize];
+        let size = Size {
+            width: (n.bounds.w.max(1) as u32).saturating_mul(dpr),
+            height: (n.bounds.h.max(1) as u32).saturating_mul(dpr),
+        }
+        .bounded()
+        .map_err(|_| os::http::Error::Limit)?;
+        let mut url = Buffer::<URL>::default();
+        let mut density = 1.;
+        if n.image.vector.len > 0 {
+            write!(url, "inline:{}", node)?;
+        } else {
+            let source = Self::source(engine, node, viewport, dpr).map_err(|error| {
+                os::eprintln!("browser: image source node {}: {}", node, error);
+                os::http::Error::Encoding
+            })?;
+            density = source.density;
+            let target = os::http::Url::parse(base)?.resolve(source.url)?;
+            write!(url, "{}", target)?;
+            if base.starts_with("https:") && !url.text().starts_with("https:") {
+                return Err(os::http::Error::Downgrade);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(entry) = self.entries.iter_mut().flatten().find(|entry| {
+            entry.node == node
+                && entry.generation == self.generation
+                && entry.url.text() == url.text()
+                && entry.size == size
+                && entry.density == density
+                && entry.color == n.style.color
+                && entry.fit == n.style.object_fit
+        }) {
+            entry.stamp = self.clock;
+            return Ok(false);
+        }
+        for entry in &mut self.entries {
+            if entry.as_ref().is_some_and(|e| e.node == node) {
+                *entry = None;
+            }
+        }
+        let bytes = size.pixels().map_err(|_| os::http::Error::Limit)? * 4;
+        while self
+            .entries
+            .iter()
+            .flatten()
+            .filter_map(|e| e.pixels.as_ref())
+            .map(|m| m.pages * os::PAGE_SIZE)
+            .sum::<usize>()
+            + bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE
+            > image::PIXELS * 4
+            || self.entries.iter().all(Option::is_some)
+        {
+            let oldest = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| e.as_ref().map(|e| (i, e.stamp)))
+                .min_by_key(|&(_, stamp)| stamp)
+                .map(|(i, _)| i)
+                .ok_or(os::http::Error::Limit)?;
+            self.entries[oldest] = None;
+        }
+        let index = self
+            .entries
+            .iter()
+            .position(Option::is_none)
+            .ok_or(os::http::Error::Limit)?;
+        let mut entry = Entry {
+            node,
+            generation: self.generation,
+            url,
+            size,
+            pixels: None,
+            decoded: None,
+            stamp: self.clock,
+            density,
+            color: n.style.color,
+            fit: n.style.object_fit,
+        };
+        let result = (|| -> Result<Decoded, os::http::Error> {
+            if bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE > self.available()? {
+                return Err(os::http::Error::Limit);
+            }
+            let mut output = Mapping::new(bytes)?;
+            let decoded = if n.image.vector.len > 0 {
+                if n.style.object_fit != 0 {
+                    os::eprintln!("browser: SVG object-fit subset requires fill");
+                    return Err(os::http::Error::Encoding);
+                }
+                let natural = image::svg::rasterize(
+                    engine.text(n.image.vector),
+                    size,
+                    output.bytes_mut(),
+                    n.style.color,
+                )
+                .map_err(|error| {
+                    os::eprintln!("browser: SVG node {}: {}", node, error);
+                    os::http::Error::Encoding
+                })?;
+                Decoded {
+                    natural,
+                    raster: size,
+                }
+            } else {
+                let response = client.get(entry.url.text())?;
+                if !(200..300).contains(&response.status) {
+                    return Err(os::http::Error::Status(response.status));
+                }
+                let mut mime = "";
+                for h in response.headers().split(|&b| b == b'\n') {
+                    if let Some(colon) = h.iter().position(|&b| b == b':') {
+                        if h[..colon].eq_ignore_ascii_case(b"content-type") {
+                            mime = core::str::from_utf8(
+                                h[colon + 1..]
+                                    .split(|&b| b == b';')
+                                    .next()
+                                    .unwrap_or_default()
+                                    .trim_ascii(),
+                            )
+                            .map_err(|_| os::http::Error::Encoding)?;
+                        }
+                    }
+                }
+                if mime.eq_ignore_ascii_case("image/svg+xml") {
+                    if n.style.object_fit != 0 {
+                        os::eprintln!("browser: SVG object-fit subset requires fill");
+                        return Err(os::http::Error::Encoding);
+                    }
+                    let text = core::str::from_utf8(response.body())
+                        .map_err(|_| os::http::Error::Encoding)?;
+                    let natural =
+                        image::svg::rasterize(text, size, output.bytes_mut(), n.style.color)
+                            .map_err(|error| {
+                                os::eprintln!("browser: SVG image node {}: {}", node, error);
+                                os::http::Error::Encoding
+                            })?;
+                    Decoded {
+                        natural,
+                        raster: size,
+                    }
+                } else {
+                    let body = response.body();
+                    let jpeg = body.starts_with(&[255, 216]);
+                    let png = body.starts_with(b"\x89PNG\r\n\x1a\n");
+                    if !((jpeg && mime.eq_ignore_ascii_case("image/jpeg"))
+                        || (png && mime.eq_ignore_ascii_case("image/png")))
+                    {
+                        return Err(os::http::Error::Encoding);
+                    }
+                    let available = self
+                        .available()?
+                        .saturating_sub(bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE);
+                    let capacity = self.scratch.min(available);
+                    if capacity < 16 * 1024 {
+                        return Err(os::http::Error::Limit);
+                    }
+                    let mut scratch = Mapping::new(capacity)?;
+                    image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size).map_err(
+                        |error| {
+                            os::eprintln!("browser: decode image node {}: {}", node, error);
+                            if error == image::Error::Capacity {
+                                os::http::Error::Limit
+                            } else {
+                                os::http::Error::Encoding
+                            }
+                        },
+                    )?
+                }
+            };
+            entry.pixels = Some(output);
+            Ok(decoded)
+        })();
+        let changed = match result {
+            Ok(decoded) => {
+                self.loaded += 1;
+                entry.decoded = Some(decoded);
+                let previous = engine.nodes[node as usize].image.natural;
+                engine.nodes[node as usize].image.natural = [
+                    (decoded.natural.width as f32 / density).max(1.) as u32,
+                    (decoded.natural.height as f32 / density).max(1.) as u32,
+                ];
+                previous != engine.nodes[node as usize].image.natural
+            }
+            Err(error) => {
+                self.failed += 1;
+                os::eprintln!(
+                    "browser: image node {} generation {}: {}",
+                    node,
+                    self.generation,
+                    error
+                );
+                false
+            }
+        };
+        self.entries[index] = Some(entry);
+        Ok(changed)
+    }
+    pub fn draw(&self, row: &mut Row<'_>, rect: Rect, node: u16, fit: u8) {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .flatten()
+            .find(|e| e.node == node && e.generation == self.generation)
+        else {
+            return;
+        };
+        let (Some(pixels), Some(decoded)) = (&entry.pixels, entry.decoded) else {
+            return;
+        };
+        let scale = row.scale;
+        let left = (rect.x * scale).max(row.x);
+        let right = ((rect.x + rect.w) * scale).min(row.x + row.pixels.len() as i32);
+        let y = row.physical_y - rect.y * scale;
+        if left >= right || y < 0 || y >= rect.h * scale {
+            return;
+        }
+        let box_size = Size {
+            width: (rect.w * scale) as u32,
+            height: (rect.h * scale) as u32,
+        };
+        let fit = match fit {
+            1 => Fit::Contain,
+            2 => Fit::Cover,
+            3 => Fit::None,
+            4 => Fit::ScaleDown,
+            _ => Fit::Fill,
+        };
+        let intrinsic = Size {
+            width: (decoded.natural.width as f32 / entry.density * scale as f32).max(1.) as u32,
+            height: (decoded.natural.height as f32 / entry.density * scale as f32).max(1.) as u32,
+        };
+        for x in left..right {
+            let Some((sx, sy)) = image::sample(
+                intrinsic,
+                box_size,
+                (x - rect.x * scale) as u32,
+                y as u32,
+                fit,
+            ) else {
+                continue;
+            };
+            let sx = sx as u64 * decoded.raster.width as u64 / intrinsic.width as u64;
+            let sy = sy as u64 * decoded.raster.height as u64 / intrinsic.height as u64;
+            let at = (sy as usize * decoded.raster.width as usize + sx as usize) * 4;
+            let source = &pixels.bytes()[at..at + 4];
+            let target = &mut row.pixels[(x - row.x) as usize];
+            let alpha = source[3] as u32;
+            let mut value = 0;
+            for (i, shift) in [16, 8, 0].into_iter().enumerate() {
+                let channel =
+                    (source[i] as u32 * alpha + (*target >> shift & 255) * (255 - alpha) + 127)
+                        / 255;
+                value |= channel << shift;
+            }
+            *target = value;
+        }
+    }
+}

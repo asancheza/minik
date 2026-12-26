@@ -16,9 +16,9 @@ fn tag_end(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-pub fn attributes(
-    mut bytes: &[u8],
-    mut f: impl FnMut(&[u8], &[u8]) -> Result<(), Error>,
+pub fn attributes<'a>(
+    mut bytes: &'a [u8],
+    mut f: impl FnMut(&'a [u8], &'a [u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     while !bytes.is_empty() {
         bytes = bytes.trim_ascii_start();
@@ -126,6 +126,7 @@ impl Engine<'_> {
                 i = end;
                 continue;
             }
+            let tag_start = i;
             let end = tag_end(&bytes[i + 1..]).ok_or(Error::Html)? + i + 1;
             let raw = bytes[i + 1..end].trim_ascii();
             i = end + 1;
@@ -228,6 +229,9 @@ impl Engine<'_> {
                     return Ok(());
                 }
                 if key.eq_ignore_ascii_case(b"media") {
+                    if name.eq_ignore_ascii_case(b"source") {
+                        self.nodes[id as usize].image.media = self.decode(value, entity)?;
+                    }
                     let media = value.trim_ascii();
                     stylesheet_allowed &= media.is_empty()
                         || media.eq_ignore_ascii_case(b"all")
@@ -245,6 +249,9 @@ impl Engine<'_> {
                     b"muted",
                     b"width",
                     b"height",
+                    b"srcset",
+                    b"sizes",
+                    b"type",
                 ]
                 .iter()
                 .any(|name| key.eq_ignore_ascii_case(name))
@@ -269,6 +276,12 @@ impl Engine<'_> {
                     n.handler = s;
                 } else if key.eq_ignore_ascii_case(b"src") {
                     n.href = s;
+                } else if key.eq_ignore_ascii_case(b"srcset") {
+                    n.image.srcset = s;
+                } else if key.eq_ignore_ascii_case(b"sizes") {
+                    n.image.sizes = s;
+                } else if key.eq_ignore_ascii_case(b"type") {
+                    n.image.mime = s;
                 } else if key.eq_ignore_ascii_case(b"controls") {
                     n.controls = true;
                 } else if key.eq_ignore_ascii_case(b"muted") {
@@ -277,6 +290,8 @@ impl Engine<'_> {
                 {
                     if let Ok(size) = core::str::from_utf8(value).unwrap_or("").parse::<i32>() {
                         if (1..=16384).contains(&size) {
+                            self.nodes[id as usize].image.natural
+                                [usize::from(key.eq_ignore_ascii_case(b"height"))] = size as u32;
                             let key = if key.eq_ignore_ascii_case(b"width") {
                                 "width"
                             } else {
@@ -295,6 +310,15 @@ impl Engine<'_> {
             self.nodes[id as usize].script.kind = script_type
                 .or(script_language)
                 .unwrap_or(js::ScriptKind::Classic);
+            if name.eq_ignore_ascii_case(b"svg") {
+                let end = bytes[i..]
+                    .windows(6)
+                    .position(|s| s.eq_ignore_ascii_case(b"</svg>"))
+                    .ok_or(Error::Html)?
+                    + i
+                    + 6;
+                self.nodes[id as usize].image.vector = self.store(&bytes[tag_start..end])?;
+            }
             self.nodes[id as usize].stylesheet =
                 (stylesheet_rel || name.eq_ignore_ascii_case(b"style")) && stylesheet_allowed;
             if name.eq_ignore_ascii_case(b"link")

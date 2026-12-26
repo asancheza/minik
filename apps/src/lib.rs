@@ -9,6 +9,7 @@ pub mod engine;
 pub mod font;
 pub mod game2048;
 pub mod graphical_games;
+pub mod image;
 pub mod json;
 pub mod markdown;
 pub mod media;

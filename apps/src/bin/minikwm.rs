@@ -1098,14 +1098,16 @@ fn open_application(
     if !existing {
         match app {
             App::Browser => {
-                c.browser = Some(browser::Browser::new(options.profile).map_err(|error| {
-                    os::eprintln!("applications: Browser initialization: {}", error);
-                    if let os::http::Error::System(errno) = error {
-                        errno
-                    } else {
-                        os::UNAVAILABLE
-                    }
-                })?)
+                c.browser = Some(browser::Browser::new(options.profile, c.scale).map_err(
+                    |error| {
+                        os::eprintln!("applications: Browser initialization: {}", error);
+                        if let os::http::Error::System(errno) = error {
+                            errno
+                        } else {
+                            os::UNAVAILABLE
+                        }
+                    },
+                )?)
             }
             App::Video => {
                 if !options.profile {
@@ -1570,10 +1572,12 @@ fn run() -> os::Result<()> {
     };
     if browser_mode {
         d.open_app(2, App::Browser);
-        c.browser = Some(browser::Browser::new(desktop_profile).map_err(|error| {
-            os::eprintln!("browser: initialization: {}", error);
-            os::UNAVAILABLE
-        })?);
+        c.browser = Some(
+            browser::Browser::new(desktop_profile, c.scale).map_err(|error| {
+                os::eprintln!("browser: initialization: {}", error);
+                os::UNAVAILABLE
+            })?,
+        );
         d.windows[2] = Rect {
             x: 100,
             y: 96,

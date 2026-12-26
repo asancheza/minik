@@ -811,6 +811,37 @@ fn stylesheet_rel_and_unused_attribute_storage_keep_real_dom_errors() {
     });
 }
 use super::*;
+
+#[test]
+fn images_preserve_picture_sources_geometry_and_link_hitboxes() {
+    with_engine(|e, _| {
+        e.parse(b"<a id='link' href='/go'><picture><source srcset='small 1x, large 2x' media='(max-width:734px)'><img id='photo' src='fallback' width='80' height='40' style='object-fit:cover'></picture></a>", false, |_| None).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        let photo = e.find_id("photo").unwrap();
+        let node = e.nodes[photo as usize];
+        assert_eq!(node.bounds.w, 80);
+        assert_eq!(node.bounds.h, 40);
+        assert_eq!(node.style.object_fit, 2);
+        assert!(e.paints[..e.paint_count]
+            .iter()
+            .any(|p| p.image && p.node == photo));
+        assert_eq!(
+            e.hit(node.bounds.x + 1, node.bounds.y + 1),
+            e.find_id("link")
+        );
+        let source = e.nodes[node.parent as usize].first;
+        assert_eq!(
+            e.text(e.nodes[source as usize].image.srcset),
+            "small 1x, large 2x"
+        );
+        assert_eq!(
+            e.text(e.nodes[source as usize].image.media),
+            "(max-width:734px)"
+        );
+        e.parse(b"<p>Reset</p>", false, |_| None).unwrap();
+        assert!(e.nodes[..e.count].iter().all(|n| n.image.srcset.len == 0));
+    });
+}
 use std::{vec, vec::Vec};
 
 fn entity(b: &[u8]) -> Option<u8> {

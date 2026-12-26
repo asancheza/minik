@@ -932,7 +932,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 41],
+        ranks: &mut [u64; 52],
         span: Span,
         specificity: u32,
         order: usize,
@@ -970,6 +970,20 @@ impl Engine<'_> {
                     };
                 }
                 match key.trim() {
+                    "object-fit" => {
+                        set!(
+                            51,
+                            style.object_fit,
+                            match value {
+                                "fill" => Some(0),
+                                "contain" => Some(1),
+                                "cover" => Some(2),
+                                "none" => Some(3),
+                                "scale-down" => Some(4),
+                                _ => None,
+                            }
+                        );
+                    }
                     "color" => set!(
                         0,
                         style.color,
@@ -1386,7 +1400,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 41];
+        let mut ranks = [0u64; 52];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule

@@ -8,6 +8,7 @@ mod layout;
 pub mod media;
 mod parser;
 pub use layout::Metrics;
+pub use parser::attributes;
 #[cfg(test)]
 mod tests;
 
@@ -84,6 +85,7 @@ pub struct Style {
     pub display: u8, // 0 hidden, 1 inline, 2 block, 3 flex, 4 grid
     pub flex: Flex,
     pub grid: Grid,
+    pub object_fit: u8,
 }
 
 /// Row-major auto-placement in explicit px/fr/min-content columns.
@@ -101,6 +103,26 @@ impl Default for Grid {
             unsupported: 0,
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ImageAttrs {
+    pub srcset: Span,
+    pub sizes: Span,
+    pub media: Span,
+    pub mime: Span,
+    pub vector: Span,
+    pub natural: [u32; 2],
+}
+impl ImageAttrs {
+    pub const EMPTY: Self = Self {
+        srcset: Span { start: 0, len: 0 },
+        sizes: Span { start: 0, len: 0 },
+        media: Span { start: 0, len: 0 },
+        mime: Span { start: 0, len: 0 },
+        vector: Span { start: 0, len: 0 },
+        natural: [0; 2],
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -158,6 +180,7 @@ pub struct Node {
     pub style: Style,
     pub bounds: BoxRect,
     pub attributes: Span, // indices in the optional attribute arena, not string bytes
+    pub image: ImageAttrs,
 }
 impl Node {
     pub const EMPTY: Self = Self {
@@ -196,6 +219,7 @@ impl Node {
                 count: 1,
                 unsupported: 0,
             },
+            object_fit: 0,
         },
         bounds: BoxRect {
             x: 0,
@@ -204,6 +228,7 @@ impl Node {
             h: 0,
         },
         attributes: Span { start: 0, len: 0 },
+        image: ImageAttrs::EMPTY,
     };
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -262,6 +287,7 @@ pub struct Paint {
     pub font: i32,
     pub node: u16,
     pub text_node: u16,
+    pub image: bool,
 }
 impl Paint {
     pub const EMPTY: Self = Self {
@@ -276,6 +302,7 @@ impl Paint {
         font: 0,
         node: NONE,
         text_node: NONE,
+        image: false,
     };
 }
 
@@ -555,7 +582,27 @@ impl<'a> Engine<'a> {
         self.paints[..self.paint_count]
             .iter()
             .rev()
-            .find(|p| p.node != NONE && p.rect.contains(x, y))
-            .map(|p| p.node)
+            .filter(|p| p.node != NONE && p.rect.contains(x, y))
+            .find_map(|p| {
+                if !p.image {
+                    return Some(p.node);
+                }
+                let mut node = p.node;
+                for _ in 0..32 {
+                    if node == NONE {
+                        return None;
+                    }
+                    let n = self.nodes[node as usize];
+                    if self.text(n.tag) == "a"
+                        || self.text(n.tag) == "button"
+                        || n.handler.len > 0
+                        || n.callback != NONE
+                    {
+                        return Some(node);
+                    }
+                    node = n.parent;
+                }
+                None
+            })
     }
 }

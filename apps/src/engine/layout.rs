@@ -95,34 +95,89 @@ impl Engine<'_> {
         } else {
             interactive
         };
-        if s.display == 3 {
+        let image = matches!(self.text(node.tag), "img" | "svg");
+        if s.display == 3 && !image {
             return self.layout_flex(id, flow, m, interactive, depth);
         }
-        if s.display == 4 {
+        if s.display == 4 && !image {
             return self.layout_grid(id, flow, m, interactive, depth);
         }
-        if self.text(node.tag) == "video" {
-            if flow.line > 0 {
+        if self.text(node.tag) == "video" || image {
+            let block = !image || s.display >= 2;
+            if block && flow.line > 0 {
                 flow.newline();
             }
+            let natural = node.image.natural;
+            let natural_width = if natural[0] > 0 {
+                natural[0] as i32
+            } else {
+                300
+            };
+            let natural_height = if natural[1] > 0 {
+                natural[1] as i32
+            } else {
+                150
+            };
+            let width = s
+                .width
+                .unwrap_or_else(|| {
+                    if image && s.height.is_some() && natural[0] > 0 && natural[1] > 0 {
+                        (s.height.unwrap() as i64 * natural_width as i64 / natural_height as i64)
+                            .clamp(1, 16384) as i32
+                    } else if image {
+                        natural_width
+                    } else {
+                        320
+                    }
+                })
+                .clamp(
+                    1,
+                    if image {
+                        16384
+                    } else {
+                        (flow.right - flow.left).max(1)
+                    },
+                );
+            let height = s
+                .height
+                .unwrap_or_else(|| {
+                    if image {
+                        (width as i64 * natural_height as i64 / natural_width as i64)
+                            .clamp(1, 16384) as i32
+                    } else {
+                        240
+                    }
+                })
+                .clamp(1, 16384);
+            if !block && flow.x > flow.left && flow.x + width > flow.right {
+                flow.newline();
+            }
+            if !block && flow.space && flow.x > flow.left {
+                flow.x += (m.advance)(s.font as u16);
+            }
             let rect = BoxRect {
-                x: flow.left + s.margin[3],
+                x: if block { flow.left } else { flow.x } + s.margin[3],
                 y: flow.y + s.margin[0],
-                w: s.width
-                    .unwrap_or(320)
-                    .clamp(1, (flow.right - flow.left).max(1)),
-                h: s.height.unwrap_or(240).clamp(1, 16384),
+                w: width,
+                h: height,
             };
             self.nodes[id as usize].bounds = rect;
             self.paint(Paint {
                 rect,
                 color: s.background.unwrap_or(0),
                 node: id,
+                image,
                 ..Paint::EMPTY
             })?;
-            flow.y = rect.y + rect.h + s.margin[2];
-            flow.x = flow.left;
-            flow.line = 0;
+            if block {
+                flow.y = rect.y + rect.h + s.margin[2];
+                flow.x = flow.left;
+                flow.line = 0;
+            } else {
+                flow.x = rect.x + rect.w + s.margin[1];
+                flow.used_right = flow.used_right.max(flow.x);
+                flow.line = flow.line.max(rect.h + s.margin[0] + s.margin[2]);
+            }
             flow.space = false;
             return Ok(());
         }
@@ -383,6 +438,7 @@ impl Engine<'_> {
                     font: font as i32,
                     node: interactive,
                     text_node: id,
+                    ..Paint::EMPTY
                 };
                 let mut merged = false;
                 if self.measuring == 0 && self.paint_count > 0 {

@@ -6,6 +6,8 @@ use minik_apps::{
     ui,
 };
 use minik_user::{self as os, buffer::Buffer};
+#[path = "browser_images.rs"]
+mod images;
 
 enum Error {
     Http(os::http::Error),
@@ -184,10 +186,12 @@ pub struct Browser {
     stylesheet_requests: usize,
     script_load_error: Option<ScriptLoadError>,
     frame_limit: u64,
+    images: &'static mut images::Cache,
+    device_scale: u32,
 }
 impl Browser {
-    pub fn new(profile: bool) -> Result<Self, os::http::Error> {
-        if profile {
+    pub fn new(profile: bool, device_scale: i32) -> Result<Self, os::http::Error> {
+        let mut browser = if profile {
             Self::from_arenas(
                 Arenas::<DESKTOP_DOM, DESKTOP_RULES, DESKTOP_STRINGS, { os::http::BODY_LIMIT }>::new()?,
             )
@@ -195,7 +199,9 @@ impl Browser {
             Self::from_arenas(
                 Arenas::<{ engine::NODES }, { engine::RULES }, { engine::STRINGS }, BASIC_BODY>::new()?,
             )
-        }
+        }?;
+        browser.device_scale = device_scale.clamp(1, 4) as u32;
+        Ok(browser)
     }
     fn from_arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize>(
         arenas: &'static mut Arenas<DOM, RULES, STRINGS, BODY>,
@@ -255,6 +261,8 @@ impl Browser {
             stylesheet_requests: if DOM > engine::NODES { 16 } else { 8 },
             script_load_error: None,
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
+            images: images::Cache::new(DOM > engine::NODES)?,
+            device_scale: 1,
         };
         b.status
             .write_str("TYPE HTTP[S] URL THEN ENTER; CTRL-L: NEW URL")?;
@@ -296,6 +304,7 @@ impl Browser {
         self.viewport_height = page.h;
         if self.engine.count > 0 {
             self.relayout();
+            self.refresh_images();
         }
     }
     fn relayout(&mut self) {
@@ -401,6 +410,7 @@ impl Browser {
         self.selected = self.selected.min(self.links.saturating_sub(1));
     }
     fn load(&mut self, url: &str) -> Result<(), Error> {
+        self.images.reset();
         let response = self.client.get(url)?;
         let mut plain = false;
         for h in response.headers().split(|&b| b == b'\n') {
@@ -442,6 +452,7 @@ impl Browser {
         self.load_stylesheets();
         if let Err(e) = parsed {
             self.relayout();
+            self.refresh_images();
             self.status.clear();
             write!(
                 self.status,
@@ -463,6 +474,7 @@ impl Browser {
         self.load_scripts();
         let base = os::http::Url::parse(self.current.text())?;
         self.relayout();
+        self.refresh_images();
         self.compatibility();
         self.rebuild_links(&base);
         self.memory_snapshot();
@@ -570,6 +582,48 @@ impl Browser {
                 }
             }
         }
+    }
+    fn refresh_images(&mut self) {
+        let mut changed = false;
+        let mut requests = 0;
+        for index in 0..self.engine.paint_count {
+            let paint = self.engine.paints[index];
+            if !paint.image
+                || paint.rect.y + paint.rect.h <= self.scroll
+                || paint.rect.y >= self.scroll + self.viewport_height
+            {
+                continue;
+            }
+            requests += 1;
+            if requests > 16 {
+                os::eprintln!("browser: visible image request budget exceeded");
+                break;
+            }
+            match self.images.ensure(
+                &mut self.engine,
+                &mut self.client,
+                self.current.text(),
+                paint.node,
+                minik_apps::image::Size {
+                    width: self.width.max(1) as u32,
+                    height: self.viewport_height.max(1) as u32,
+                },
+                self.device_scale,
+            ) {
+                Ok(update) => changed |= update,
+                Err(error) => {
+                    os::eprintln!("browser: image request node {}: {}", paint.node, error)
+                }
+            }
+        }
+        if changed {
+            self.relayout();
+        }
+        os::println!(
+            "browser: images decoded={} failed={}",
+            self.images.loaded,
+            self.images.failed
+        );
     }
     fn load_stylesheets(&mut self) {
         self.engine.rule_count = 0;
@@ -698,6 +752,9 @@ impl Browser {
             self.status.clear();
             write!(self.status, "ERROR (PAGE UNCHANGED): {}", e).expect("bounded diagnostic");
             os::eprintln!("browser: {}", e);
+        }
+        if !self.editing {
+            self.refresh_images();
         }
         os::println!("browser: state HTTP={} nodes={} paints={} links={} scroll={} selected={} history={} edit={} status={}",
             self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.selected,self.depth,self.editing,self.status.text());
@@ -970,7 +1027,14 @@ impl Browser {
                         h: p.rect.h,
                     };
                     let selected = self.links > 0 && p.node == self.link_nodes[self.selected];
-                    if p.font == 0 {
+                    if p.image {
+                        self.images.draw(
+                            &mut clipped,
+                            rect,
+                            p.node,
+                            self.engine.nodes[p.node as usize].style.object_fit,
+                        );
+                    } else if p.font == 0 {
                         clipped.rect(rect, p.color);
                     } else {
                         if selected {
@@ -1013,7 +1077,7 @@ impl Browser {
         row.small_text(
             x,
             r.y + r.h - 12,
-            "OWN ENGINE: NO FRAMEWORKS/IMAGES/FORMS/WEBGL; BOUNDED JS",
+            "OWN ENGINE: JPEG/PNG/SVG SUBSET; NO FORMS/WEBGL; BOUNDED JS",
             0x153448,
         );
     }
