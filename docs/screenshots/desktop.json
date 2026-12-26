@@ -38,6 +38,15 @@
       "qualification": "Private native CPU visual + CSS integration; final b41 changes only coldboot-oracle documentation and checks."
     },
     {
+      "id": "music-desktop",
+      "source_revision": "2d4e87c411bba98b6aa357106834850fe498c106",
+      "release_revision": "a9e9a990e1b19ed011462aa39724d3686571d43c",
+      "capture_run": "music-g83scsl8",
+      "minikwm_sha256": "c43c68f1573ae0ded09aafa97dbf21062ca926da4c31ce6856c7dc651a836f79",
+      "source_directory": "build/music/integrated-music-2560-4/music-g83scsl8",
+      "qualification": "Independent native Music release. Real MP2/AC97 playback and controls, with PCM captured to a private QEMU WAV; not deployed to the live UTM VM and no physical-speaker claim."
+    },
+    {
       "id": "visual-css-web",
       "source_revision": "6054814cbbb4b289297904db6b6b9ff5618044c8",
       "release_revision": "b41f966d7b36ce09a3d7c06deddda370072a29a2",
@@ -52,6 +61,8 @@
   "screenshots": [
     {"file": "desktop-modern-overview.png", "run": "material-refinement", "source": "desktop-real-widgets.png", "sha256": "3b17454a2ead9067286c6ce2cd466119e9b40c6b944118d655510a7f3219ae29"},
     {"file": "desktop-modern-applications.png", "run": "material-refinement", "source": "00-application-grid.png", "sha256": "feb81be01d31f96d2291fc936f9fb9207466056b1fe04de24bcdd3ef71af47ce"},
+    {"file": "desktop-music-playing.png", "run": "music-desktop", "source": "music-final-bell-playing.png", "sha256": "c8b43fc3a0fe1bea2cec00cabada50c1b4a8489dbb82503abceb5e8f88a63d14"},
+    {"file": "desktop-music-controls.png", "run": "music-desktop", "source": "music-actual-seek-volume.png", "sha256": "d568b49dbf33fdfb430c108809e35f210bb7cb0455123a9711304aae5919205f"},
     {"file": "desktop-modern-search.png", "run": "quick-search", "source": "search-all-applications.png", "sha256": "c46da2bebe303a45cbb6d84858e8b6c750fd1e71c2663f6959ff9143ab1d781e"},
     {"file": "desktop-modern-search-filter.png", "run": "quick-search", "source": "search-terminal-filter.png", "sha256": "67b2c697ef566949e398647d3a0763ddddd85f278e6bc92b292756530de0524d"},
     {"file": "desktop-modern-files-icons.png", "run": "material-refinement", "source": "files-real-icon-view.png", "sha256": "35e61d8a21d8068336168742ece3e624422f8eb3421a2d2b5b8d0b7506ef2436"},
@@ -78,7 +89,8 @@
     "Native Minesweeper and Tetris with keyboard and mouse controls",
     "Unsent Mail compose; no live provider delivery claim",
     "Actual shell execution, 64-line terminal history and restart",
-    "Single Display lease and exact free-page reclamation"
+    "Single Display lease and exact free-page reclamation",
+    "Independent Music release: three complete CC0 songs, native MP2/AC97 PCM, play/pause/seek/stop/volume/repeat, minimized playback and fresh reopen"
   ],
   "limitations": [
     "Experimental development build, not the published signed-package catalog",
@@ -87,7 +99,8 @@
     "The independent material-refinement build and visual + CSS integration are distinct, explicitly identified sources",
     "Browser image uses a frozen public page through a private HTTP fixture; CSS rule limits, overlapping navigation and unsupported JavaScript remain visible",
     "No frame-rate or accelerated-composition performance claim",
-    "NASA Earth footage has accelerated source motion and intentionally no audio"
+    "NASA Earth footage has accelerated source motion and intentionally no audio",
+    "Music is a separate release with nine applications and ten Dock shortcuts; its QEMU PCM capture does not establish physical UTM speaker output"
   ],
   "video_credit": {
     "credit": "NASA; no endorsement implied",

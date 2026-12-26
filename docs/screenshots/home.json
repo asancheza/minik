@@ -24,7 +24,7 @@
       "The revision identifies the desktop source, not a combined boot-choice, PTY, Music or native-port release.",
       "No proof of GPU acceleration, Metal rendering, real hardware or live UTM presentation.",
       "The eight-application grid documents native interfaces; it does not claim connected Mail or complete modern-web Browser support.",
-      "The sixteen desktop gallery captures have their own older source revisions in desktop.json; this additional home capture does not replace their provenance."
+      "The eighteen desktop gallery captures have their own independent source revisions in desktop.json, including the separate Music release; this additional home capture does not replace their provenance."
     ]
   }
 }
