@@ -1,6 +1,7 @@
 {
   "format": 1,
   "captured_on": "2026-12-26",
+  "profile_scope": "Top-level guest/rendering fields describe the earlier seventeen captures. The tmux entry overrides them with its actual native desktop framebuffer profile.",
   "guest": {
     "architecture": "x86_64",
     "cpus": 2,
@@ -40,6 +41,51 @@
   },
   "embedded_tools": ["top", "snake", "mines", "connect4"],
   "screenshots": [
+    {
+      "name": "tmux",
+      "file": "terminal-tmux-native-7ebdf61.png",
+      "command": "/data/tmux -S /data/tmux.sock attach-session -t demo",
+      "sha256": "10a7732ace80c8f1f47fdf6b7aefb4d51729f7d138cbd24657c53918069bcedd",
+      "guest": {
+        "architecture": "x86_64",
+        "cpus": 2,
+        "memory_mib": 128,
+        "network": false,
+        "source_revision": "7ebdf6151e721f9b0b4867faf7795d058fc7599b",
+        "iso_sha256": "a4c327323184ab0c799d16b38cb8c41361869f96b3eb04dd23748c0284076538",
+        "original_disk_sha256": "ca348edf437ec8453b79b9bd0d80ea7237aa0ecf668296cfd27b1a091f0f9d9f",
+        "kernel_sha256": "cb498889f148d3c5546977e4e50acbe19e981b8f8de38cd029f03d9176193ebb",
+        "minikwm_sha256": "963b1836159531371804b71505f25c8265a7d518a827c2caa5e2a7bf3df8e6b6",
+        "tmux_sha256": "d0e23f77a99fa81f334da5e282e9c3e41bdeb4756abb0c3acee4ecd49eab3bee",
+        "desktop_self_quota_pages": 2048
+      },
+      "rendering": {
+        "source": "Original native Minik framebuffer PPM, losslessly converted to PNG without retouching",
+        "columns": 80,
+        "rows": 24,
+        "image_width": 2560,
+        "image_height": 1600,
+        "logical_width": 1280,
+        "logical_height": 800,
+        "device_scale_factor": 2,
+        "composition": "Native software RGB",
+        "input": "Genuine PS/2"
+      },
+      "capture_directory": "build/preview-integration/final-7ebdf61-tmux/desktop-tmux-2-_kjdwe5i",
+      "source_capture": "01-real-panes.ppm",
+      "source_ppm_sha256": "cf682e9be90d976f3f1e51951b9bd81e60c2c92b1008ad4d50fcb1e06d67cf62",
+      "capture_tool": "tools/desktop-tmux.py",
+      "verified": [
+        "Two genuine native tmux panes with both shell-output markers matched against exact framebuffer glyph pixels",
+        "Actual tmux client_width/client_height reported 80x24 through the native controlling PTY",
+        "Complete native pane redraw, including removal of the old launching-shell row"
+      ],
+      "limitations": [
+        "Development/test build; full tmux lifecycle and final UTM validation were pending at capture",
+        "Terminal ANSI compatibility is incomplete; the original unsupported-ANSI counter remains visible",
+        "No GPU, smooth-frame-rate, fast-typing or physical-hardware claim"
+      ]
+    },
     {"name": "top", "file": "terminal-top.png", "command": "top", "sha256": "4fc61be15b38cd392de63042e0a1935549777257699eb9078c1e2db60bed33b8"},
     {"name": "sysmon", "file": "terminal-sysmon.png", "command": "/data/sysmon", "sha256": "71c37485fc58f572f906febe91311c8bbdaa4419110d11baa36c466834294888"},
     {"name": "tetris", "file": "terminal-tetris.png", "command": "/data/tetris", "sha256": "84e245e79afb8861fc46f8fd0398171fe735fadb14215172cb550993413b41a6"},
@@ -69,7 +115,7 @@
     "top reports cumulative boundary counters, not calibrated CPU utilization or physical-device latency.",
     "sysmon does not provide per-process CPU or RSS estimates.",
     "These are still captures, not frame-rate or input-latency measurements.",
-    "No native tmux or Herdr execution is claimed.",
+    "The earlier seventeen terminal captures do not establish tmux or Herdr execution; the separate tmux entry records only its explicitly verified native framebuffer milestone.",
     "Live terminal resize is not implemented in the editor ports."
   ]
 }

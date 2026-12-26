@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="See real captures of Minik's native desktop and seventeen terminal applications: top, Tetris, Snake, 2048, Sudoku, editors, monitors and tools, alongside the signed app catalog.">
+  <meta name="description" content="See real captures of Minik's native desktop and eighteen terminal applications, including tmux, top, games, editors, monitors and tools, alongside the signed app catalog.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08090a">
   <title>Apps — Minik</title>
@@ -88,9 +88,10 @@ pkg run nano /data/prueba.txt</code></pre></div>
     <section id="captures" class="app-view" role="tabpanel" aria-labelledby="tab-captures" tabindex="0" hidden>
       <p class="eyebrow">REAL NATIVE TERMINAL CAPTURES</p>
       <h2 id="captures-title">Inside the terminal.</h2>
-      <p class="app-view-intro">Seventeen real applications, from kernel statistics to falling blocks. Each ran inside native x86_64 Minik under private QEMU: 2 CPUs, 128 MiB and a fresh MinikFSv4 disk. These PNGs render the actual 80 × 24 ANSI terminal cells at 1600 × 960, preserving the guest's text and formatting. No simulated app output or interactive browser OS.</p>
-      <p class="capture-meta"><span>Updated December 26, 2026</span><span>17 native captures</span><span>6 terminal games</span><span>Full-size PNGs · click to open</span></p>
+      <p class="app-view-intro">Eighteen real applications, from tmux and kernel statistics to falling blocks. Each ran inside native x86_64 Minik under private QEMU: 2 CPUs, 128 MiB and a private MinikFSv4 disk. Seventeen captures render actual 80 × 24 ANSI cells at 1600 × 960; tmux is an untouched 2560 × 1600 native desktop framebuffer capture. No simulated app output or interactive browser OS.</p>
+      <p class="capture-meta"><span>Updated December 26, 2026</span><span>18 native captures</span><span>6 terminal games</span><span>Full-size PNGs · click to open</span></p>
       <div class="app-grid capture-grid capture-grid--terminal">
+        <figure class="app-capture"><a href="screenshots/terminal-tmux-native-7ebdf61.png"><img src="screenshots/terminal-tmux-native-7ebdf61.png" width="2560" height="1600" alt="Real tmux 3.5a in Minik's graphical Terminal, with two native shell panes, an 80 by 24 client and the visible unsupported ANSI counter" loading="lazy"></a><figcaption><strong>tmux · test build</strong> · Two real native shell panes in the graphical Terminal, using Minik's own PTY and an actual 80 × 24 client. Untouched 2560 × 1600 guest framebuffer. ANSI support is incomplete; full lifecycle and final UTM validation remain pending.</figcaption></figure>
         <figure class="app-capture app-capture--featured"><a href="screenshots/terminal-top.png"><img src="screenshots/terminal-top.png" width="1600" height="960" alt="Native Minik top showing actual free frames, two CPUs and cumulative per-process CPU and I/O counters" loading="lazy"></a><figcaption><strong>top · inside our kernel</strong> · A real one-shot report of memory, CPUs and processes. The values are cumulative boundary counters, not calibrated utilization percentages or physical-device latency.</figcaption></figure>
         <figure class="app-capture"><a href="screenshots/terminal-sysmon.png"><img src="screenshots/terminal-sysmon.png" width="1600" height="960" alt="Native sysmon refreshing actual kernel page counts and the init, sh and sysmon process states" loading="lazy"></a><figcaption><strong>sysmon</strong> · The live terminal monitor: real free-page counts and process states. Space refreshes; q exits. It does not invent per-process CPU or RSS estimates.</figcaption></figure>
         <figure class="app-capture"><a href="screenshots/terminal-tetris.png"><img src="screenshots/terminal-tetris.png" width="1600" height="960" alt="Minik's terminal Tetris paused after a real hard drop, with locked blocks and a score of 16" loading="lazy"></a><figcaption><strong>Tetris</strong> · A real hard drop, 16 points and pause. Native rotation, gravity, scoring and restart; arrows/A/D move, Space drops and p pauses.</figcaption></figure>
