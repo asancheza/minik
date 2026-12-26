@@ -86,6 +86,46 @@ pub fn parent_path(path: &str) -> &str {
     }
 }
 
+pub const TRASH_ROOT: &str = "/data/.minik-trash";
+pub const TRASH_FILES: &str = "/data/.minik-trash/files";
+pub const TRASH_INFO: &str = "/data/.minik-trash/info";
+
+pub struct TrashRecord {
+    pub original: Text<127>,
+    pub node: u64,
+}
+impl TrashRecord {
+    pub fn original_allowed(path: &str) -> bool {
+        valid_path(path)
+            && path != "/"
+            && path != "/data"
+            && path != TRASH_ROOT
+            && !path.starts_with("/data/.minik-trash/")
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        let mut lines = value.split(' ');
+        if lines.next()? != "MTR1" {
+            return None;
+        }
+        let node = lines.next()?.parse::<u64>().ok()?;
+        let path = lines.next()?;
+        if node == 0 || !Self::original_allowed(path) || lines.next().is_some() {
+            return None;
+        }
+        let mut original = Text::default();
+        original.set(path).ok()?;
+        Some(Self { original, node })
+    }
+    pub fn encode(&self) -> Result<Text<160>, fmt::Error> {
+        if self.node == 0 || !Self::original_allowed(self.original.as_str()) {
+            return Err(fmt::Error);
+        }
+        let mut value = Text::default();
+        write!(value, "MTR1 {} {}", self.node, self.original.as_str())?;
+        Ok(value)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalendarDate {
     pub year: u16,
@@ -201,6 +241,28 @@ impl Preferences {
 mod tests {
     extern crate std;
     use super::*;
+    #[test]
+    fn trash_record_roundtrip_preserves_identity_and_rejects_ambiguous_paths() {
+        let record = TrashRecord::parse("MTR1 42 /data/work/note.txt").unwrap();
+        assert_eq!(record.node, 42);
+        assert_eq!(record.original.as_str(), "/data/work/note.txt");
+        assert_eq!(
+            record.encode().unwrap().as_str(),
+            "MTR1 42 /data/work/note.txt"
+        );
+        for invalid in [
+            "MTR1 42 /data/work/note.txt extra",
+            "MTR1 42 /data/work/note.txt\n",
+            "MTR1 0 /data/work/note.txt",
+            "MTR1 42 /data/../protected",
+            "MTR1 42 /data/.minik-trash/files/x",
+            "MTR1 42 /data",
+            "MTR1 42 /",
+            "MTR2 42 /data/work/note.txt",
+        ] {
+            assert!(TrashRecord::parse(invalid).is_none(), "{invalid}");
+        }
+    }
     #[test]
     fn utc_calendar_handles_leap_midnight_weekday_and_rtc_bounds() {
         let first = CalendarDate::from_unix(946_684_800).unwrap();

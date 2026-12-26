@@ -97,6 +97,55 @@ Files/Settings proof also checked206 actual Inter32 scanout glyph samples.
 The2560 CPU ISO and32MiB standard-VGA profile are explicit prerequisites; this
 does not claim deployment in the user's UTM VM or Mac-native GPU acceleration.
 
+## Safe native Trash
+
+Files has a real Trash sidebar and File-menu actions. `T` asks to move the
+selected item, `G` opens Trash, `U` restores without overwriting, `E` asks before
+emptying all Trash, and `H` repairs demonstrably safe pending metadata. Escape
+cancels either destructive confirmation. The legacy Delete key remains a
+separate permanent-delete confirmation; inside Trash it also retires the journal.
+Rows cache original names, not filesystem reads during painting.
+
+This increment requires the additive atomic `rename_no_replace` syscall272
+(kernel dependency `b8197fd67a4ef5048f20624412aa529bfbf05be1`).
+Persistent operations require writable MinikFSv4. A non-mutating self-rename
+checks capability before creating anything, so missing ABI, v2/v3/v5, read-only,
+cross-mount and permission failures remain explicit; there is no copy or racy
+stat-plus-rename fallback. Ordinary Files moves now use the same atomic operation.
+The first frozen desktop/UTM bundle has not been modified.
+
+Private700 directories `/data/.minik-trash/files` and `/data/.minik-trash/info`
+hold uniquely named payloads and600 metadata. A bounded ASCII `MTR1 NODE ORIGINAL`
+record is created exclusively and flushed before moving the inode. Restore uses
+atomic non-replacement and flushes before retiring metadata. Journal plus rename
+are not one transaction: failed/interrupted operations may leave pending records.
+Recovery removes only records whose absent payload and original inode prove that
+data is still safe; missing/changed data, malformed metadata and unknown payloads
+are preserved with errors, never guessed or automatically deleted.
+
+Confirmed emptying validates all payload metadata and walks trees before deleting
+anything. It is bounded to64 entries,256 nodes and16 descendant levels; oversized
+trees remain restorable. Actual deletion is sequential, not an atomic all-or-none
+empty: concurrent mutation or I/O failure can leave a partial empty and an explicit
+error. Reserved Trash locations cannot be clipboard-moved or overwritten.
+
+`tools/desktop-apps.py --trash` verifies actual PS/2 cancellation/sidebar/restore,
+cold-boot inode persistence, collision preservation of both nodes and byte contents,
+safe and ambiguous journal stages using native writes, unknown-payload protection,
+recursive confirmed empty, a depth17 preflight preserving data and successful restore,
+and exact resource reclamation on two and four CPUs. The original fixture is
+preserved. These reconstructed journal stages do not claim exhaustive power-loss
+coverage of the application; the kernel owner separately proved the rename transaction.
+
+Final native2/4 runs also pass the complete launcher at1280 and true2560/scale2,
+and the actual HiDPI Trash/Files/Settings flow including206 Inter32 glyph samples.
+`--trash-unavailable v5|readonly` verifies explicit errors and byte-identical disks.
+The859704-byte stripped ELF's separate default512 HTTP fixture owns428/429/429
+pages (83-page sampled headroom) and returns the exact baseline. Legacy native
+Video still presents199/200 frames in8000ms on2/4 (24.875fps), with measured
+maximum lateness54ms on each, exact frame/cursor/drag/seek pixels and cleanup. Those
+video figures are not a widgets-enabled or high-resolution frame-rate claim.
+
 ## Native Video window
 
 `/data/minikwm --desktop-profile video /data/earth.mpg` opens real bounded
@@ -194,7 +243,7 @@ then restores the prior rectangle. This is not a display-mode change.
 Title dragging remains real PS/2 input. The terminal stays an actual 80x24
 grid in larger/maximized windows: there is no claimed dynamic terminal resize.
 The dock never launches fake apps. Application menus and real widgets are
-functional as described above; Trash is not implemented in this revision.
+functional as described above, including the separately kernel-gated Trash.
 
 At 1280x800 the terminal starts at (144,124), size 832x548; its first cell is at
 (160,172). Browser chrome starts at (100,96), size 1080x600. Titles are 40px.

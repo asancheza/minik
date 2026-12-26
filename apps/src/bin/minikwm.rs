@@ -17,6 +17,8 @@ mod launcher;
 mod mail;
 #[path = "minikwm/menu.rs"]
 mod menu;
+#[path = "minikwm/trash.rs"]
+mod trash;
 #[path = "minikwm/video.rs"]
 mod video;
 #[path = "minikwm/widgets.rs"]

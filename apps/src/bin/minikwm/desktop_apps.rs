@@ -1,9 +1,16 @@
-use super::{os, ui, Rect, Row};
+use super::{os, trash, ui, Rect, Row};
 use core::fmt::Write;
-use minik_apps::desktop::{child_path, parent_path, valid_path, Preferences, Text};
+use minik_apps::desktop::{
+    child_path, parent_path, valid_path, Preferences, Text, TRASH_FILES, TRASH_ROOT,
+};
 
 const PREFS: &str = "/data/desktop.prefs";
 const PAGE: usize = 12;
+#[derive(Clone, Copy)]
+enum TrashAction {
+    Move,
+    Empty,
+}
 
 fn error(status: &mut Text<160>, operation: &str, error: i64) {
     status.set("").expect("empty");
@@ -14,6 +21,7 @@ fn error(status: &mut Text<160>, operation: &str, error: i64) {
 pub struct Files {
     path: Text<127>,
     entries: [os::DirectoryEntry; PAGE],
+    labels: [Text<127>; PAGE],
     count: usize,
     offset: usize,
     selected: usize,
@@ -23,6 +31,8 @@ pub struct Files {
     prompt: Text<127>,
     editing: bool,
     confirming: bool,
+    trash_action: Option<TrashAction>,
+    trash_nonce: u32,
     clipboard: Option<(Text<127>, bool)>,
 }
 impl Files {
@@ -30,6 +40,7 @@ impl Files {
         let mut files = Self {
             path: Text::default(),
             entries: [os::DirectoryEntry::EMPTY; PAGE],
+            labels: core::array::from_fn(|_| Text::default()),
             count: 0,
             offset: 0,
             selected: 0,
@@ -39,6 +50,8 @@ impl Files {
             prompt: Text::default(),
             editing: false,
             confirming: false,
+            trash_action: None,
+            trash_nonce: 0,
             clipboard: None,
         };
         files.path.set("/data").expect("path");
@@ -48,23 +61,38 @@ impl Files {
     fn refresh_result(&mut self) -> os::Result<()> {
         self.count = 0;
         self.preview.set("").expect("empty");
+        let mut metadata_error = None;
         for index in 0..PAGE {
             let Some(entry) = os::read_dir(self.path.as_str(), self.offset + index)? else {
                 break;
             };
             self.entries[index] = entry;
             self.count += 1;
+            self.labels[index].set("").expect("empty");
+            if self.path.as_str() == TRASH_FILES {
+                match os::name(&entry.name).and_then(trash::original) {
+                    Ok(path) => {
+                        self.labels[index]
+                            .set(path.as_str().rsplit('/').next().ok_or(os::INVALID)?)
+                            .map_err(|_| os::TOO_LARGE)?;
+                    }
+                    Err(error) => metadata_error = Some(error),
+                }
+            }
         }
         self.more = os::read_dir(self.path.as_str(), self.offset + PAGE)?.is_some();
         self.selected = self.selected.min(self.count.saturating_sub(1));
-        Ok(())
+        match metadata_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
     pub fn refresh(&mut self) {
         match self.refresh_result() {
             Ok(()) => {
                 let _ = self
                     .status
-                    .set("Enter opens | C copy | X move | V destination | Delete confirms");
+                    .set("Enter open | C copy | X move | V paste | T Trash | G view Trash | U restore | E empty | H recover");
             }
             Err(e) => error(&mut self.status, "List directory", e),
         }
@@ -141,17 +169,19 @@ impl Files {
         if !valid_path(self.prompt.as_str()) {
             return Err(os::INVALID);
         }
+        if self.prompt.as_str() == TRASH_ROOT
+            || self.prompt.as_str().starts_with("/data/.minik-trash/")
+        {
+            return Err(os::PERMISSION);
+        }
         let Some((source, moving)) = &self.clipboard else {
             return Err(os::INVALID);
         };
         if *moving {
-            match os::control::stat(self.prompt.as_str()) {
-                Ok(_) => return Err(os::EXISTS),
-                Err(os::NOT_FOUND) => (),
-                Err(e) => return Err(e),
+            if source.as_str() == TRASH_ROOT || source.as_str().starts_with("/data/.minik-trash/") {
+                return Err(os::PERMISSION);
             }
-            // Native rename is same-filesystem; there is no concurrent-writer exclusion API.
-            os::rename(source.as_str(), self.prompt.as_str())?;
+            os::rename_no_replace(source.as_str(), self.prompt.as_str())?;
             os::storage_flush()?;
             self.clipboard = None;
         } else {
@@ -170,8 +200,31 @@ impl Files {
             if bytes == b"\r" || bytes == b"\n" {
                 self.confirming = false;
                 (|| {
+                    if let Some(action) = self.trash_action.take() {
+                        match action {
+                            TrashAction::Move => trash::move_selected(
+                                self.selected_path()?.as_str(),
+                                &mut self.trash_nonce,
+                            )?,
+                            TrashAction::Empty => trash::empty()?,
+                        }
+                        self.refresh_result()?;
+                        self.status.set(match action {
+                            TrashAction::Move => "Moved to Trash and flushed. G opens Trash; U restores without overwrites.",
+                            TrashAction::Empty => "Trash emptied and flushed.",
+                        }).map_err(|_| os::TOO_LARGE)?;
+                        return Ok(());
+                    }
                     let path = self.selected_path()?;
-                    os::unlink(path.as_str())?;
+                    if self.path.as_str() == TRASH_FILES {
+                        trash::delete_selected(os::name(&self.entries[self.selected].name)?)?;
+                    } else if self.path.as_str() == TRASH_ROOT
+                        || self.path.as_str().starts_with("/data/.minik-trash/")
+                    {
+                        return Err(os::PERMISSION);
+                    } else {
+                        os::unlink(path.as_str())?;
+                    }
                     os::storage_flush()?;
                     self.refresh_result()?;
                     self.status
@@ -181,6 +234,7 @@ impl Files {
             } else {
                 if key == 1 {
                     self.confirming = false;
+                    self.trash_action = None;
                     self.refresh();
                 }
                 Ok(())
@@ -238,6 +292,46 @@ impl Files {
                         .map_err(|_| os::TOO_LARGE)
                 }
                 _ => match bytes {
+                    b"t" | b"T" => {
+                        if self.count == 0 {
+                            Err(os::NOT_FOUND)
+                        } else {
+                            self.trash_action = Some(TrashAction::Move);
+                            self.confirming = true;
+                            self.status
+                                .set("Move selected item to Trash? Enter confirms; Esc cancels")
+                                .map_err(|_| os::TOO_LARGE)
+                        }
+                    }
+                    b"g" | b"G" => (|| {
+                        trash::ensure()?;
+                        let mut path = Text::default();
+                        path.set(TRASH_FILES).expect("bounded");
+                        self.navigate(path)?;
+                        self.status.set("Trash: U restores without overwrite; E confirms empty; H repairs safe pending metadata").map_err(|_| os::TOO_LARGE)
+                    })(),
+                    b"u" | b"U" if self.path.as_str() == TRASH_FILES => (|| {
+                        if self.count == 0 {
+                            return Err(os::NOT_FOUND);
+                        }
+                        trash::restore(os::name(&self.entries[self.selected].name)?)?;
+                        self.refresh_result()?;
+                        self.status
+                            .set("Restored and flushed without overwriting any destination")
+                            .map_err(|_| os::TOO_LARGE)
+                    })(),
+                    b"e" | b"E" => {
+                        self.trash_action = Some(TrashAction::Empty);
+                        self.confirming = true;
+                        self.status.set("Empty ALL Trash permanently? Enter confirms; Esc cancels. Errors can leave a partial empty.").map_err(|_| os::TOO_LARGE)
+                    }
+                    b"h" | b"H" => (|| {
+                        trash::recover()?;
+                        self.refresh_result()?;
+                        self.status
+                            .set("Safe pending metadata repaired; no payload files deleted")
+                            .map_err(|_| os::TOO_LARGE)
+                    })(),
                     b"\r" | b"\n" => self.open(),
                     b"\x08" | b"\x7f" => {
                         let mut path = Text::default();
@@ -276,7 +370,7 @@ impl Files {
         if let Err(e) = result {
             error(
                 &mut self.status,
-                "Files operation (partial new copy may remain)",
+                "Files operation (pending Trash metadata/partial new copy may remain)",
                 e,
             );
         }
@@ -303,6 +397,8 @@ impl Files {
                     self.preview.set("").expect("empty");
                 }
             }
+        } else if x < r.x + 132 && y >= r.y + 190 && y < r.y + 230 {
+            self.key(0, b"g");
         } else if x < r.x + 132 && y >= r.y + 110 && y < r.y + 190 {
             let mut path = Text::default();
             path.set(if y < r.y + 150 { "/data" } else { "/" })
@@ -327,6 +423,7 @@ impl Files {
         row.text(r.x + 18, r.y + 94, "Locations", muted);
         row.text(r.x + 18, r.y + 122, "Data", ink);
         row.text(r.x + 18, r.y + 162, "Computer", ink);
+        row.text(r.x + 18, r.y + 202, "Trash", ink);
         row.text(r.x + 16, r.y + 52, "<   R", ink);
         row.rounded(
             Rect {
@@ -395,7 +492,17 @@ impl Files {
                 color,
                 12,
             );
-            row.sized_text(r.x + 184, y + 3, name, color, 12);
+            row.sized_text(
+                r.x + 184,
+                y + 3,
+                if self.labels[index].as_str().is_empty() {
+                    name
+                } else {
+                    self.labels[index].as_str()
+                },
+                color,
+                12,
+            );
             let mut size = Text::<24>::default();
             let _ = write!(size, "{}", self.entries[index].size);
             row.sized_text(r.x + r.w - 92, y + 3, size.as_str(), color, 12);

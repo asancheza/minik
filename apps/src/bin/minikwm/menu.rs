@@ -56,6 +56,11 @@ impl Menu {
                     ("Parent folder", Action::Key(0, b"\x08")),
                     ("Refresh", Action::Key(0, b"r")),
                     ("Close window (keep state)", Action::Hide),
+                    ("Move selected to Trash...", Action::Key(0, b"t")),
+                    ("Open Trash", Action::Key(0, b"g")),
+                    ("Restore selected from Trash", Action::Key(0, b"u")),
+                    ("Empty Trash...", Action::Key(0, b"e")),
+                    ("Repair safe pending metadata", Action::Key(0, b"h")),
                 ],
                 App::Browser => &[
                     ("Reload current page", Action::Key(0, b"r")),

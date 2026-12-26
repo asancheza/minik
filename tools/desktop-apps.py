@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Private native Files/Settings/HiDPI proof; never opens a live disk."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -29,6 +30,8 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--trash", action="store_true")
+    parser.add_argument("--trash-unavailable", choices=("v5", "readonly"))
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="desktop-", dir=args.evidence)).resolve()
@@ -46,13 +49,23 @@ def main():
     source = root / "note.txt"
     source.write_text("Real Files native copy/move/preview fixture.\n")
     additions = [f"/data/minikwm={binary}", f"/data/work/note.txt={source}",
-                 f"/data/mono-large.bin={ROOT / 'apps/assets/mono-large.bin'}",
-                 f"/data/inter-gray-32.bin={ROOT / 'apps/assets/inter-gray-32.bin'}",
-                 f"/data/dusk.mwp={ROOT / 'apps/assets/dusk-2560.mwp'}",
                  f"/data/INTER-LICENSE={ROOT / 'apps/assets/INTER-LICENSE'}",
                  f"/data/DEJAVU-LICENSE={ROOT / 'apps/assets/DEJAVU-LICENSE'}",
                  f"/data/UI-ASSETS-NOTICE={ROOT / 'apps/assets/NOTICE.md'}"]
-    upgrade(blank, disk, version=4, additions=additions)
+    if not args.trash or args.scale == 2:
+        additions.extend([
+            f"/data/mono-large.bin={ROOT / 'apps/assets/mono-large.bin'}",
+            f"/data/inter-gray-32.bin={ROOT / 'apps/assets/inter-gray-32.bin'}",
+            f"/data/dusk.mwp={ROOT / 'apps/assets/dusk-2560.mwp'}",
+        ])
+    upgrade(blank, disk, version=5 if args.trash_unavailable == "v5" else 4, additions=additions)
+    def disk_hash():
+        digest = hashlib.sha256()
+        with disk.open("rb") as data:
+            for chunk in iter(lambda: data.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    before_hash = disk_hash() if args.trash_unavailable else None
     # Standard VGA's explicit 32MiB VRAM, not VirtIO's fixed legacy 8MiB.
     original = subprocess.Popen
     def launch(command, **kwargs):
@@ -60,7 +73,8 @@ def main():
             command = command[:1] + ["-vga", "std", "-global", "VGA.vgamem_mb=32"] + command[1:]
         return original(command, **kwargs)
     subprocess.Popen = launch
-    guest = Minik(iso=args.iso, disk=disk, network=False, cpus=args.cpus, qmp=root / "qmp.sock")
+    guest = Minik(iso=args.iso, disk=disk, network=False, cpus=args.cpus, qmp=root / "qmp.sock",
+                  disk_options=",readonly=on" if args.trash_unavailable == "readonly" else "")
     qmp = None
     result = {}
     profile = " --desktop-profile --wallpaper /data/dusk.mwp" if args.scale == 2 else ""
@@ -81,6 +95,21 @@ def main():
         result["scale"] = args.scale
         initial = screenshot(qmp, root / "01-files.ppm")
         assert initial[:2] == (width, height)
+        if args.trash_unavailable:
+            key(qmp, "g")
+            expected = "MinikFS version" if args.trash_unavailable == "v5" else "read-only"
+            guest.until(expected, timeout=120)
+            screenshot(qmp, root / "trash-explicit-unavailable.ppm")
+            key(qmp, "f10")
+            guest.until("minik> ", timeout=120)
+            assert free_pages(guest.command("mem")) == baseline
+            guest.halt()
+            assert disk_hash() == before_hash, "unsupported Trash must not mutate even metadata"
+            result.update(trash_unavailable=args.trash_unavailable, disk_sha256=before_hash,
+                          cpus=args.cpus, cleanup="exact native resources and byte-identical disk")
+            (root / "results.json").write_text(json.dumps(result, indent=2))
+            print(json.dumps({"evidence": str(root), **result}, indent=2))
+            return
         key(qmp, "slash")
         text(qmp, "/data/work")
         key(qmp, "ret")
@@ -115,6 +144,202 @@ def main():
         assert "moved.txt" not in guest.command("ls /data/work")
         assert free_pages(guest.command("mem")) == baseline
         result["native_file_operations"] = "preview/copy/move/delete-cancel/delete-confirm; source retained"
+        if args.trash:
+            def start_files(location="/data/work"):
+                send(guest, command + " files")
+                guest.until("(ESC exits)", timeout=120)
+                key(qmp, "slash")
+                text(qmp, location)
+                key(qmp, "ret")
+                time.sleep(1)
+
+            def stop_files():
+                key(qmp, "f10")
+                guest.until("minik> ", timeout=120)
+                assert free_pages(guest.command("mem")) == baseline
+
+            def move_trash(index=1):
+                for _ in range(index):
+                    key(qmp, "down")
+                key(qmp, "t")
+                guest.until("Move selected item to Trash?", timeout=120)
+                key(qmp, "ret")
+                output = guest.until("Moved to Trash and flushed.", timeout=120)
+                match = re.search(r"trash: moved (t[0-9a-f]{24})", output)
+                assert match, output
+                return match[1]
+
+            def open_trash(sidebar=False):
+                if sidebar:
+                    move(qmp, (600 - 640) * args.scale, (316 - 400) * args.scale)
+                    mouse(qmp, button=True)
+                    mouse(qmp, button=False)
+                    guest.until("minikwm: repaint complete", timeout=120)
+                    screenshot(qmp, root / "trash-real-sidebar.ppm")
+                    return
+                else:
+                    key(qmp, "g")
+                guest.until("Trash: U restores", timeout=120)
+
+            def node(path):
+                return int(re.search(r"node=(\d+)", guest.command("control stat " + path))[1])
+
+            payload = "native-trash-payload"
+            guest.command("write /data/work/trash.txt " + payload)
+            source_node = node("/data/work/trash.txt")
+            start_files()
+            key(qmp, "down")
+            key(qmp, "t")
+            guest.until("Move selected item to Trash?", timeout=120)
+            key(qmp, "esc")
+            time.sleep(0.5)
+            key(qmp, "t")
+            guest.until("Move selected item to Trash?", timeout=120)
+            key(qmp, "ret")
+            moved = guest.until("Moved to Trash and flushed.", timeout=120)
+            tx = re.search(r"trash: moved (t[0-9a-f]{24})", moved)[1]
+            open_trash(sidebar=True)
+            key(qmp, "u")
+            guest.until("Restored and flushed without overwriting", timeout=120)
+            stop_files()
+            assert node("/data/work/trash.txt") == source_node
+            contains(guest.command("cat /data/work/trash.txt"), payload)
+            start_files()
+            tx = move_trash()
+            open_trash()
+            key(qmp, "e")
+            guest.until("Empty ALL Trash permanently?", timeout=120)
+            key(qmp, "esc")
+            screenshot(qmp, root / "trash-empty-cancelled.ppm")
+            stop_files()
+            stored = "/data/.minik-trash/files/" + tx
+            info = "/data/.minik-trash/info/" + tx
+            assert node(stored) == source_node
+            contains(guest.command("cat " + stored), payload)
+            # A real cold boot must preserve both journal and moved inode.
+            guest.halt()
+            qmp.socket.close()
+            qmp = None
+            (root / "trash-before-reboot.log").write_bytes(guest.transcript)
+            guest.close()
+            guest = Minik(iso=args.iso, disk=disk, network=False, cpus=args.cpus, qmp=root / "trash-reboot.sock")
+            guest.until("minik> ")
+            baseline = free_pages(guest.command("mem"))
+            qmp = Monitor(root / "trash-reboot.sock")
+            assert node(stored) == source_node
+            guest.command("write /data/work/trash.txt replacement")
+            replacement_node = node("/data/work/trash.txt")
+            assert replacement_node != source_node
+            start_files()
+            open_trash()
+            key(qmp, "u")
+            guest.until("already exists", timeout=120)
+            screenshot(qmp, root / "trash-restore-collision.ppm")
+            stop_files()
+            assert node(stored) == source_node
+            assert node("/data/work/trash.txt") == replacement_node
+            contains(guest.command("cat " + stored), payload)
+            contains(guest.command("cat /data/work/trash.txt"), "replacement")
+            start_files()
+            key(qmp, "down")
+            key(qmp, "delete")
+            guest.until("Enter confirms; Esc cancels", timeout=120)
+            key(qmp, "ret")
+            guest.until("Deleted and flushed", timeout=120)
+            open_trash()
+            key(qmp, "u")
+            guest.until("Restored and flushed without overwriting", timeout=120)
+            stop_files()
+            assert node("/data/work/trash.txt") == source_node
+            # Simulate interrupted journal stages with actual native writes/stat IDs.
+            record = f"MTR1 {source_node} /data/work/trash.txt"
+            guest.command(f"write {info} {record}")
+            start_files()
+            key(qmp, "h")
+            guest.until("Safe pending metadata repaired", timeout=120)
+            stop_files()
+            assert tx not in guest.command("ls /data/.minik-trash/info")
+            contains(guest.command("cat /data/work/trash.txt"), payload)
+            guest.command(f"write {info} MTR1 {source_node} /data/work/trazh.txt")
+            start_files()
+            key(qmp, "h")
+            guest.until("not found", timeout=120)
+            stop_files()
+            contains(guest.command("cat " + info), "/data/work/trazh.txt")
+            guest.command(f"write {info} {record}")
+            start_files()
+            key(qmp, "h")
+            guest.until("Safe pending metadata repaired", timeout=120)
+            stop_files()
+            start_files()
+            tx = move_trash()
+            stop_files()
+            stored = "/data/.minik-trash/files/" + tx
+            orphan = "t" + "f" * 24
+            orphan_path = "/data/.minik-trash/files/" + orphan
+            guest.command("write " + orphan_path + " orphan-payload")
+            orphan_node = node(orphan_path)
+            start_files()
+            key(qmp, "g")
+            guest.until("not found", timeout=120)
+            key(qmp, "e")
+            guest.until("Empty ALL Trash permanently?", timeout=120)
+            key(qmp, "ret")
+            guest.until("not found", timeout=120)
+            stop_files()
+            contains(guest.command("cat " + stored), payload)
+            contains(guest.command("cat " + orphan_path), "orphan-payload")
+            # Explicit manual metadata repair for this generated orphan, never invented by the UI.
+            guest.command(f"write /data/.minik-trash/info/{orphan} MTR1 {orphan_node} /data/work/orphan.txt")
+            start_files()
+            open_trash()
+            key(qmp, "e")
+            guest.until("Empty ALL Trash permanently?", timeout=120)
+            key(qmp, "ret")
+            guest.until("Trash emptied and flushed.", timeout=120)
+            screenshot(qmp, root / "trash-confirmed-empty.ppm")
+            stop_files()
+            assert tx not in guest.command("ls /data/.minik-trash/files")
+            assert orphan not in guest.command("ls /data/.minik-trash/info")
+            guest.command("mkdir /data/work/tree")
+            guest.command("write /data/work/tree/leaf.txt nested-payload")
+            start_files()
+            tx = move_trash()
+            open_trash()
+            key(qmp, "e")
+            guest.until("Empty ALL Trash permanently?", timeout=120)
+            key(qmp, "ret")
+            guest.until("Trash emptied and flushed.", timeout=120)
+            stop_files()
+            assert "tree" not in guest.command("ls /data/work")
+            if args.scale == 1:
+                # Leave the legacy32-node disk's optional font slots for this deep tree.
+                deep = "/data/work/deep"
+                assert guest.command("mkdir " + deep) == "minik> "
+                for _ in range(16):
+                    deep += "/d"
+                    assert guest.command("mkdir " + deep) == "minik> "
+                assert guest.command("write " + deep + "/leaf.txt depth-bound-payload") == "minik> "
+                start_files()
+                tx = move_trash()
+                open_trash()
+                key(qmp, "e")
+                guest.until("Empty ALL Trash permanently?", timeout=120)
+                key(qmp, "ret")
+                guest.until("too large", timeout=120)
+                stop_files()
+                stored_leaf = "/data/.minik-trash/files/" + tx + "/d" * 16 + "/leaf.txt"
+                contains(guest.command("cat " + stored_leaf), "depth-bound-payload")
+                start_files()
+                open_trash()
+                key(qmp, "u")
+                guest.until("Restored and flushed without overwriting", timeout=120)
+                stop_files()
+                contains(guest.command("cat " + deep + "/leaf.txt"), "depth-bound-payload")
+            contains(guest.command("cat /data/work/note.txt"), source.read_text().strip())
+            result["trash"] = "native cancel/sidebar/move/restore/coldboot/inode+data collision/pending-journal repair/ambiguous-orphan preservation/confirmed recursive empty; protected source unchanged"
+            if args.scale == 1:
+                result["trash_depth"] = "depth17 preflight preserves payload and allows restore"
         send(guest, command + " settings")
         ready = guest.until("(ESC exits)", timeout=120)
         dimensions = re.search(r"pointer=(\d+),(\d+)", ready)
