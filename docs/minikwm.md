@@ -1272,6 +1272,36 @@ with570px CSS height; its predecode width300 is provisional intrinsic metadata,
 not proof of a decoded/native displayed hero. Source completeness and appearance
 remain separate from the fixture/cache geometry proof.
 
+`display:contents` suppresses the element's box while preserving DOM selectors,
+style inheritance and descendant links. Flex/Grid iterate flattened formatting
+children; normal flow shares the enclosing flow. Boxless sizing, backgrounds,
+positioning and legacy clips have no effect, and replaced image/SVG/video boxes
+disappear. Tree-pointer traversal charges skipped wrappers without allocating an
+item arena or recursion scratch arrays. Nested `display:inherit` inherits the
+parent's computed display. `display-contents.html` and its browser geometry JSON
+cover nested wrappers, links, Grid/Flex and following normal-flow boxes.
+
+Inherited `visibility:hidden` suppresses painting and hits, not layout; a
+descendant can explicitly restore `visible`. Hidden indexed backgrounds cannot
+overwrite the first visible child's paint. Visibility uses cascade rank59
+(60 slots), adds one Style byte without growing the current428-byte Node, and
+does not add Paint fields. General `overflow` clipping is still unsupported.
+Layout errors retain their original error/node and work bounds, but valid
+partial paints are sorted by stacking and their extent is retained.
+
+With these genuine formatting/visibility semantics, unchanged Apple still
+reaches20001 operations at gallery overlay1251:430 paints,24375 measured bytes
+and787 cache hits. Its primary JPEG has paint geometry, not decoded-image proof.
+Unchanged EngineerGame completes with1182 paints,13018 operations and38278
+measured bytes. The native build has1049989 text bytes,3224 data bytes,535008 BSS
+bytes and389 page-rounded LOAD pages. This isolated binary still includes the
+old TLS pool; the parent's separately owned TLS mapping fix is not included.
+Native frames including saved registers are648 bytes for auto-column,1064 for
+Flex,1336 for Grid,504 for node contents and1272 for positioned traversal.
+Formatting traversal adds at most80 bytes along its helper call chain. Existing
+stack guards and resource limits are unchanged; no native full-page or default
+quota claim follows from these static frames.
+
 `tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
 Apple markup. Browser measurements at width400 yield column widths
 96.65625/193.34375 and second-column x106.65625; native integer targets are

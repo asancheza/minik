@@ -42,6 +42,7 @@ impl Engine<'_> {
 
     fn grid_row(
         &mut self,
+        parent: u16,
         first: u16,
         widths: &[i32; 8],
         count: usize,
@@ -91,7 +92,7 @@ impl Engine<'_> {
                     column += 1;
                 }
             }
-            child = item.next;
+            child = self.formatting_next(parent, child)?;
         }
         Ok((child, height, occupied))
     }
@@ -157,13 +158,13 @@ impl Engine<'_> {
             let mut used = repeat;
             if s.grid.auto_repeat & 128 != 0 {
                 let mut items = 0usize;
-                let mut child = node.first;
+                let mut child = self.formatting_first(id)?;
                 while child != NONE {
                     self.layout_step()?;
                     if self.grid_item(child) {
                         items += 1;
                     }
-                    child = self.nodes[child as usize].next;
+                    child = self.formatting_next(id, child)?;
                 }
                 used = used.min(items.saturating_sub(count - 1).max(1));
             }
@@ -186,7 +187,7 @@ impl Engine<'_> {
         let mut column = 0;
         let mut layered = false;
         let mut automatic = false;
-        let mut child = node.first;
+        let mut child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -222,7 +223,7 @@ impl Engine<'_> {
                 }
                 column = (column + 1) % count;
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         if layered && (automatic || count != 1) {
             return Err(Error::GridSizing);
@@ -330,9 +331,10 @@ impl Engine<'_> {
         };
         let mut rows = 0;
         let mut natural = 0;
-        child = node.first;
+        child = self.formatting_first(id)?;
         while child != NONE {
             let (next, height, occupied) = self.grid_row(
+                id,
                 child,
                 &widths,
                 count,
@@ -376,7 +378,7 @@ impl Engine<'_> {
         let extra = (height - vertical - natural).max(0);
         let mut row = 0;
         let mut top = y + border + s.padding[0];
-        child = node.first;
+        child = self.formatting_first(id)?;
         while child != NONE {
             // The natural-size pass already retained each independent item's bounds.
             let mut next = child;
@@ -390,7 +392,7 @@ impl Engine<'_> {
                         measured.max(item.bounds.h + item.style.margin[0] + item.style.margin[2]);
                     items += 1;
                 }
-                next = item.next;
+                next = self.formatting_next(id, next)?;
             }
             let row_height = measured
                 + if rows > 0 {
@@ -490,7 +492,7 @@ impl Engine<'_> {
                         }
                     }
                 }
-                child = item.next;
+                child = self.formatting_next(id, child)?;
             }
             top += row_height + s.flex.gap[0];
             row += 1;

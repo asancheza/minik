@@ -69,7 +69,7 @@ impl Engine<'_> {
         Ok(())
     }
     pub(super) fn paint(&mut self, mut p: Paint) -> Result<usize, Error> {
-        if self.measuring != 0 {
+        if self.measuring != 0 || self.nodes[self.paint_owner as usize].style.visibility != 0 {
             return Ok(0);
         }
         if self.paint_count == self.paints.len() {
@@ -170,19 +170,22 @@ impl Engine<'_> {
             align: 0,
             paint_start: 0,
         };
-        self.layout_node(0, &mut flow, metrics, NONE, 0)?;
+        let result = self.layout_node(0, &mut flow, metrics, NONE, 0);
         self.height = (flow.y + flow.line).min(1_000_000);
-        self.layout_positioned_tree(
-            0,
-            BoxRect {
-                x: 0,
-                y: 0,
-                w: self.viewport_width,
-                h: self.viewport_height,
-            },
-            metrics,
-            0,
-        )?;
+        let result = match result {
+            Ok(()) => self.layout_positioned_tree(
+                0,
+                BoxRect {
+                    x: 0,
+                    y: 0,
+                    w: self.viewport_width,
+                    h: self.viewport_height,
+                },
+                metrics,
+                0,
+            ),
+            Err(error) => Err(error),
+        };
         let nodes = &*self.nodes;
         self.paints[..self.paint_count]
             .sort_unstable_by_key(|p| (nodes[p.owner as usize].paint_stacking, p.order));
@@ -194,7 +197,7 @@ impl Engine<'_> {
             .unwrap_or(0)
             .max(self.height)
             .min(1_000_000);
-        Ok(())
+        result
     }
     pub(super) fn layout_node_contents(
         &mut self,
@@ -220,8 +223,19 @@ impl Engine<'_> {
         {
             id
         } else {
-            interactive
+            self.contents_interactive(id, interactive)?
         };
+        if s.display == 5 {
+            self.nodes[id as usize].bounds = BoxRect::default();
+            if !matches!(self.text(node.tag), "img" | "svg" | "video") {
+                let mut child = node.first;
+                while child != NONE {
+                    self.layout_node(child, flow, m, interactive, depth + 1)?;
+                    child = self.nodes[child as usize].next;
+                }
+            }
+            return Ok(());
+        }
         let image = matches!(self.text(node.tag), "img" | "svg");
         if s.display == 3 && !image {
             return self.layout_flex(id, flow, m, interactive, depth);
@@ -396,7 +410,10 @@ impl Engine<'_> {
         }
         let content_left = x + border + s.padding[3];
         let content_right = (x + outer_width - border - s.padding[1]).max(content_left + 1);
-        let bg = if let Some(color) = s.background.filter(|_| self.measuring == 0) {
+        let bg = if let Some(color) = s
+            .background
+            .filter(|_| self.measuring == 0 && s.visibility == 0)
+        {
             Some(self.paint(Paint {
                 rect: BoxRect {
                     x,

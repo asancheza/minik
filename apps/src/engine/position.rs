@@ -3,7 +3,7 @@ use super::*;
 
 impl Engine<'_> {
     fn enter_stacking(&mut self, node: u16, style: Style) -> Result<(), Error> {
-        if style.position != 0 {
+        if style.position != 0 && style.display != 5 {
             if self.stacking_depth == 4 {
                 return Err(Error::PositionSizing);
             }
@@ -36,7 +36,7 @@ impl Engine<'_> {
             return Err(Error::Depth);
         }
         let style = self.nodes[id as usize].style;
-        if style.display != 0 && style.position >= 2 {
+        if style.display != 0 && style.display != 5 && style.position >= 2 {
             self.layout_step()?;
             // Retain the normal-flow static-position anchor without consuming space.
             self.nodes[id as usize].bounds = BoxRect {
@@ -89,6 +89,9 @@ impl Engine<'_> {
             return Err(Error::LayoutSize);
         }
         let old = self.nodes[id as usize].style;
+        if old.display == 5 {
+            return self.layout_node_contents(id, flow, metrics, interactive, depth);
+        }
         let mut resolved = old;
         let width = flow.right - flow.left;
         if old.width.is_none()
@@ -103,7 +106,7 @@ impl Engine<'_> {
         if let Some(max) = old.max_width {
             resolved.width = Some(resolved.width.unwrap_or(width).min(max));
         }
-        let parent = self.nodes[id as usize].parent;
+        let parent = self.box_parent(id)?;
         let parent_height = if parent == NONE || self.text(self.nodes[id as usize].tag) == "html" {
             Some(self.viewport_height)
         } else {
@@ -196,7 +199,10 @@ impl Engine<'_> {
             return Err(Error::Depth);
         }
         let node = self.nodes[id as usize];
-        let s = node.style;
+        let mut s = node.style;
+        if s.display == 5 {
+            s.position = 0;
+        }
         if s.display == 0 {
             return Ok(());
         }
@@ -232,7 +238,10 @@ impl Engine<'_> {
         depth: usize,
     ) -> Result<(), Error> {
         let node = self.nodes[id as usize];
-        let s = node.style;
+        let mut s = node.style;
+        if s.display == 5 {
+            s.position = 0;
+        }
         let containing = if s.position == 3 {
             self.fixed_paint = true;
             BoxRect {
@@ -249,8 +258,9 @@ impl Engine<'_> {
             let right = self.resolve_size(s.inset[1], id, containing.w)?;
             let top = self.resolve_size(s.inset[0], id, containing.h)?;
             let bottom = self.resolve_size(s.inset[2], id, containing.h)?;
-            if node.parent != NONE
-                && self.nodes[node.parent as usize].style.display == 4
+            let parent = self.box_parent(id)?;
+            if parent != NONE
+                && self.nodes[parent as usize].style.display == 4
                 && ((left.is_none() && right.is_none()) || (top.is_none() && bottom.is_none()))
             {
                 return Err(Error::PositionSizing);
@@ -308,9 +318,8 @@ impl Engine<'_> {
             if let Some(min) = s.min_height {
                 used.height = used.height.map(|h| h.max(min));
             }
-            let static_flex = (node.parent != NONE
-                && self.nodes[node.parent as usize].style.display == 3)
-                .then_some(node.parent);
+            let static_flex = (parent != NONE && self.nodes[parent as usize].style.display == 3)
+                .then_some(parent);
             let static_height = if let Some(parent) = static_flex {
                 let flex = self.nodes[parent as usize].style.flex;
                 let needs_height = (flex.direction == 0 && [2, 3].contains(&flex.align))
@@ -468,7 +477,7 @@ impl Engine<'_> {
                 break;
             }
             let n = self.nodes[node as usize];
-            if n.style.position >= 2 && n.style.clip[0] != 0 {
+            if n.style.display != 5 && n.style.position >= 2 && n.style.clip[0] != 0 {
                 let edge = |side: usize, auto| {
                     if n.style.clip[side] == u16::MAX {
                         auto
@@ -497,7 +506,7 @@ impl Engine<'_> {
                     rect
                 });
             }
-            if paint.fixed && n.style.position == 3 {
+            if paint.fixed && n.style.display != 5 && n.style.position == 3 {
                 break;
             }
             node = n.parent;

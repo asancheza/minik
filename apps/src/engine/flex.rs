@@ -15,7 +15,7 @@ impl Engine<'_> {
         {
             return Ok(false);
         }
-        let mut child = self.nodes[id as usize].first;
+        let mut child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -33,7 +33,7 @@ impl Engine<'_> {
                     return Ok(false);
                 }
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         Ok(true)
     }
@@ -65,7 +65,10 @@ impl Engine<'_> {
             w: width,
             h: 0,
         };
-        let background = if let Some(color) = s.background.filter(|_| self.measuring == 0) {
+        let background = if let Some(color) = s
+            .background
+            .filter(|_| self.measuring == 0 && s.visibility == 0)
+        {
             let index = self.paint_count;
             self.paint(Paint {
                 rect,
@@ -81,7 +84,7 @@ impl Engine<'_> {
         };
         let mut top = y + border + s.padding[0];
         let mut count = 0;
-        let mut child = node.first;
+        let mut child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -127,7 +130,7 @@ impl Engine<'_> {
                 top = inside.y + inside.line + old.margin[2];
                 count += 1;
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         rect.h = (top + border + s.padding[2] - y).max(2 * border + s.padding[0] + s.padding[2]);
         if rect.h > 1_000_000 {
@@ -253,7 +256,7 @@ impl Engine<'_> {
             .unwrap_or(flow.right - x - s.margin[1])
             .max(horizontal);
         let cross_width = (width - horizontal).max(1);
-        let mut prepared = node.first;
+        let mut prepared = self.formatting_first(id)?;
         while prepared != NONE {
             self.layout_step()?;
             let item = self.nodes[prepared as usize];
@@ -276,7 +279,7 @@ impl Engine<'_> {
                     }
                 }
             }
-            prepared = item.next;
+            prepared = self.formatting_next(id, prepared)?;
         }
         let gap = s.flex.gap[usize::from(row)];
         let mut count = 0i32;
@@ -284,7 +287,7 @@ impl Engine<'_> {
         let mut hypothetical = 0i32;
         let mut margins = 0i32;
         let mut cross = 0i32;
-        let mut child = node.first;
+        let mut child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -388,7 +391,7 @@ impl Engine<'_> {
                     return Err(Error::LayoutSize);
                 }
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         let gaps = gap * (count - 1).max(0);
         if bases + margins + gaps > 1_000_000 {
@@ -412,7 +415,7 @@ impl Engine<'_> {
         let growing = available >= hypothetical + margins + gaps;
         let mut remaining = available - margins - gaps;
         let mut weight = 0i64;
-        child = node.first;
+        child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -432,13 +435,13 @@ impl Engine<'_> {
                     weight += w;
                 }
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         // Freeze items hitting their automatic minimum, then redistribute the remaining deficit.
         for _ in 0..count {
             self.layout_step()?;
             let mut active_bases = 0i32;
-            child = node.first;
+            child = self.formatting_first(id)?;
             while child != NONE {
                 self.layout_step()?;
                 let item = self.nodes[child as usize];
@@ -449,11 +452,11 @@ impl Engine<'_> {
                 {
                     active_bases += item.bounds.x;
                 }
-                child = item.next;
+                child = self.formatting_next(id, child)?;
             }
             let delta = remaining - active_bases;
             let mut frozen = false;
-            child = node.first;
+            child = self.formatting_first(id)?;
             while child != NONE {
                 self.layout_step()?;
                 let item = self.nodes[child as usize];
@@ -485,14 +488,14 @@ impl Engine<'_> {
                         break;
                     }
                 }
-                child = item.next;
+                child = self.formatting_next(id, child)?;
             }
             if !frozen {
                 break;
             }
         }
         let mut active_bases = 0i32;
-        child = node.first;
+        child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -503,12 +506,12 @@ impl Engine<'_> {
             {
                 active_bases += item.bounds.x;
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         let mut delta = remaining - active_bases;
         let mut total = margins + gaps;
         let mut auto = 0i32;
-        child = node.first;
+        child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -532,7 +535,7 @@ impl Engine<'_> {
                 auto +=
                     (item.style.flex.margin_auto & if row { 10 } else { 5 }).count_ones() as i32;
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         let free = available - total;
         let (mut cursor, spaces) = if auto > 0 && free > 0 {
@@ -579,7 +582,7 @@ impl Engine<'_> {
         let mut placed = 0;
         let mut auto_left = auto;
         let mut auto_free = free.max(0);
-        child = node.first;
+        child = self.formatting_first(id)?;
         while child != NONE {
             self.layout_step()?;
             let item = self.nodes[child as usize];
@@ -693,11 +696,11 @@ impl Engine<'_> {
                     cursor += free * placed / spaces - free * (placed - 1) / spaces;
                 }
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         self.paint_border(rect, s, interactive)?;
         self.nodes[id as usize].bounds = rect;
-        let mut child = node.first;
+        let mut child = self.formatting_first(id)?;
         while child != NONE {
             let item = &mut self.nodes[child as usize];
             if item.style.width_value.len != 0 {
@@ -706,7 +709,7 @@ impl Engine<'_> {
             if item.style.height_value.len != 0 {
                 item.style.height = None;
             }
-            child = item.next;
+            child = self.formatting_next(id, child)?;
         }
         flow.y = y + rect.h + s.margin[2];
         flow.x = flow.left;

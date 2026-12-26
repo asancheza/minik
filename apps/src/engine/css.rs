@@ -1154,7 +1154,7 @@ impl Engine<'_> {
     fn declarations(
         &mut self,
         style: &mut Style,
-        ranks: &mut [u64; 59],
+        ranks: &mut [u64; 60],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1198,6 +1198,22 @@ impl Engine<'_> {
                         decimal(value.strip_suffix("px").unwrap_or(value))
                             .filter(|n| *n <= 65_535_000)
                             .map(|n| ((n + 500) / 1000) as u16)
+                    ),
+                    "visibility" => set!(
+                        59,
+                        style.visibility,
+                        match value {
+                            "visible" => Some(0),
+                            "hidden" => Some(1),
+                            "inherit" => Some(if self.nodes[node as usize].parent == NONE {
+                                0
+                            } else {
+                                self.nodes[self.nodes[node as usize].parent as usize]
+                                    .style
+                                    .visibility
+                            }),
+                            _ => None,
+                        }
                     ),
                     "clip" => set!(54, style.clip, clip_rectangle(value)),
                     "object-fit" => {
@@ -1404,6 +1420,14 @@ impl Engine<'_> {
                             "block" => Some(2),
                             "flex" => Some(3),
                             "grid" => Some(4),
+                            "contents" => Some(5),
+                            "inherit" => Some(if self.nodes[node as usize].parent == NONE {
+                                Node::EMPTY.style.display
+                            } else {
+                                self.nodes[self.nodes[node as usize].parent as usize]
+                                    .style
+                                    .display
+                            }),
                             _ => None,
                         }
                     ),
@@ -1728,6 +1752,7 @@ impl Engine<'_> {
             font_weight: inherited.font_weight,
             line_height: inherited.line_height,
             text_align: inherited.text_align,
+            visibility: inherited.visibility,
             width: (n.image.hints[0] != 0).then_some(i32::from(n.image.hints[0])),
             height: (n.image.hints[1] != 0).then_some(i32::from(n.image.hints[1])),
             display: if block { 2 } else { 1 },
@@ -1769,7 +1794,7 @@ impl Engine<'_> {
             style.height = Some(240);
             style.background = Some(0);
         }
-        let mut ranks = [0u64; 59];
+        let mut ranks = [0u64; 60];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule

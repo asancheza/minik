@@ -1,0 +1,17 @@
+{
+  "source": "independent browser getBoundingClientRect; nested display:inherit inherits contents",
+  "boxes": {
+    "a": [0, 10, 40, 20],
+    "b": [50, 10, 40, 20],
+    "c": [0, 40, 40, 20],
+    "d": [90, 40, 40, 20],
+    "normal1": [0, 80, 30, 10],
+    "normal2": [0, 90, 40, 20],
+    "after": [0, 110, 400, 5],
+    "flex-wrap": [0, 0, 0, 0],
+    "inherited": [0, 0, 0, 0],
+    "link": [0, 0, 0, 0],
+    "grid-wrap": [0, 0, 0, 0],
+    "flow-wrap": [0, 0, 0, 0]
+  }
+}

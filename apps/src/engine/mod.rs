@@ -3,6 +3,7 @@ mod css;
 mod dimension;
 mod flex;
 pub mod fonts;
+mod formatting;
 mod grid;
 pub mod js;
 mod layout;
@@ -92,7 +93,7 @@ pub struct Style {
     pub border: i32,
     pub width: Option<i32>,
     pub height: Option<i32>,
-    pub display: u8, // 0 hidden, 1 inline, 2 block, 3 flex, 4 grid
+    pub display: u8, // hidden, inline, block, flex, grid, contents
     pub flex: Flex,
     pub grid: Grid,
     pub object_fit: u8,
@@ -106,6 +107,7 @@ pub struct Style {
     pub max_width: Option<i32>,
     pub max_height: Option<i32>,
     pub clip: [u16; 4], // zero top disables; px + 4097, u16::MAX means auto
+    pub visibility: u8,
 }
 
 /// Row-major auto-placement in explicit px/fr/min-content columns.
@@ -269,6 +271,7 @@ impl Node {
             max_width: None,
             max_height: None,
             clip: [0; 4],
+            visibility: 0,
         },
         bounds: BoxRect {
             x: 0,

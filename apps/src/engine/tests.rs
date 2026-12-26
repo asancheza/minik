@@ -1,10 +1,158 @@
 extern crate std;
 #[test]
+fn partial_layout_preserves_stacking_and_extent_without_hiding_the_error() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='high' style='position:relative;z-index:3;height:10px;background:red'></div><div id='low' style='position:relative;z-index:1;height:10px;background:blue'></div><div id='bad' style='display:grid;grid-template-columns:subgrid'></div>",false,entity).unwrap();
+        assert_eq!(
+            e.layout(200, Metrics { advance, height }),
+            Err(Error::GridSizing)
+        );
+        let high = e.find_id("high").unwrap();
+        let low = e.find_id("low").unwrap();
+        let owners: std::vec::Vec<_> = e.paints[..e.paint_count]
+            .iter()
+            .filter(|p| p.owner == high || p.owner == low)
+            .map(|p| p.owner)
+            .collect();
+        assert_eq!(owners, vec![low, high]);
+        assert_eq!(e.height, 20);
+        assert_eq!(e.layout_error_node, e.find_id("bad").unwrap());
+    });
+}
+
+#[test]
+fn inherited_visibility_suppresses_paint_not_layout_and_visible_children_can_override() {
+    for display in ["block", "flex;flex-direction:column"] {
+        with_engine(|e, _| {
+            let page=std::format!("<div id='parent' style='display:{display};visibility:hidden;width:100px;background:red;border:1px solid red'><a id='hidden' href='hidden' style='display:block;height:10px;background:yellow'>x</a><a id='visible' href='visible' style='display:block;visibility:visible;height:20px;background:blue'>x</a></div><div id='after' style='height:10px'></div>");
+            e.parse(page.as_bytes(), false, entity).unwrap();
+            e.layout(200, Metrics { advance, height }).unwrap();
+            let hidden = e.find_id("hidden").unwrap();
+            let visible = e.find_id("visible").unwrap();
+            let parent = e.find_id("parent").unwrap();
+            let bounds = e.nodes[parent as usize].bounds;
+            assert_eq!(e.hit(5, 2), None);
+            assert_eq!(e.hit(5, 13), Some(visible));
+            assert!(!e.paints[..e.paint_count].iter().any(|p| p.node == hidden));
+            let bg = e.paints[..e.paint_count]
+                .iter()
+                .find(|p| p.owner == visible && p.text.len == 0)
+                .unwrap();
+            assert_eq!(
+                bg.rect, e.nodes[visible as usize].bounds,
+                "hidden parent background must not overwrite the first visible child's paint"
+            );
+            e.set_style(parent, "visibility", "visible").unwrap();
+            e.layout(200, Metrics { advance, height }).unwrap();
+            assert_eq!(e.nodes[parent as usize].bounds, bounds);
+            assert_eq!(e.hit(5, 2), Some(hidden));
+        });
+    }
+}
+
+#[test]
+fn display_contents_flattens_real_flex_grid_and_normal_boxes_and_preserves_links() {
+    with_engine(|e, _| {
+        e.parse(
+            include_bytes!("../../../tools/fixtures/display-contents.html"),
+            false,
+            entity,
+        )
+        .unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        for (name, x, y, w, h) in [
+            ("a", 0, 10, 40, 20),
+            ("b", 50, 10, 40, 20),
+            ("c", 0, 40, 40, 20),
+            ("d", 90, 40, 40, 20),
+            ("normal1", 0, 80, 30, 10),
+            ("normal2", 0, 90, 40, 20),
+            ("after", 0, 110, 400, 5),
+        ] {
+            assert_eq!(
+                e.nodes[e.find_id(name).unwrap() as usize].bounds,
+                BoxRect { x, y, w, h },
+                "{name}"
+            );
+        }
+        for name in ["flex-wrap", "inherited", "link", "grid-wrap", "flow-wrap"] {
+            let id = e.find_id(name).unwrap();
+            assert_eq!(e.nodes[id as usize].bounds, BoxRect::default());
+            assert!(!e.paints[..e.paint_count]
+                .iter()
+                .any(|p| p.owner == id && p.text.len == 0 && !p.image));
+        }
+        let link = e.find_id("link").unwrap();
+        assert_eq!(e.hit(1, 12), Some(link));
+        let wrapper = e.find_id("flex-wrap").unwrap();
+        e.set_style(wrapper, "display", "block").unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_ne!(e.nodes[wrapper as usize].bounds, BoxRect::default());
+        e.set_style(wrapper, "display", "contents").unwrap();
+        e.layout(400, Metrics { advance, height }).unwrap();
+        assert_eq!(e.hit(1, 12), Some(link));
+    });
+}
+
+#[test]
+fn contents_empty_siblings_and_replaced_elements_do_not_create_grid_or_flex_items() {
+    with_engine(|e, _| {
+        let page=std::format!("<style>.wrap{{display:contents}}</style><div style='display:flex;gap:10px'>{}<img class='wrap' width='100' height='100'><div id='a' style='width:20px;height:10px'></div><div id='b' style='width:20px;height:10px'></div></div>","<div class='wrap'></div>".repeat(64));
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(e.nodes[e.find_id("b").unwrap() as usize].bounds.x, 30);
+        assert!(!e.paints[..e.paint_count].iter().any(|p| p.image));
+    });
+}
+
+#[test]
+fn absolute_children_through_contents_use_the_real_flex_static_position() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='display:flex;position:relative;width:200px;height:40px;align-items:center'><span style='display:contents;position:absolute;top:200px'><a id='abs' href='x' style='position:absolute;width:20px;height:10px;background:red'>x</a></span></div>",false,entity).unwrap();
+        e.layout(300, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[e.find_id("abs").unwrap() as usize].bounds,
+            BoxRect {
+                x: 0,
+                y: 15,
+                w: 20,
+                h: 10
+            }
+        );
+    });
+}
+
+#[test]
+fn boxless_fixed_position_does_not_escape_the_real_fixed_ancestors_clip() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='position:fixed;width:200px;height:40px;clip:rect(0px,100px,30px,0px)'><span style='display:contents;position:fixed;clip:rect(0px,0px,0px,0px)'><a id='child' href='x' style='display:block;width:200px;height:40px;background:red'></a></span></div>",false,entity).unwrap();
+        e.set_viewport(300, 200);
+        e.layout(300, Metrics { advance, height }).unwrap();
+        let child = e.find_id("child").unwrap();
+        let paint = e.paints[..e.paint_count]
+            .iter()
+            .find(|p| p.owner == child)
+            .unwrap();
+        assert!(paint.fixed);
+        assert_eq!(
+            e.paint_clip(paint, 50),
+            Some(BoxRect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 30
+            })
+        );
+    });
+}
+
+#[test]
 fn natural_cache_preserves_positioned_and_layered_render_geometry() {
     for page in [
         include_bytes!("../../../tools/fixtures/absolute-flex-clip.html").as_slice(),
         include_bytes!("../../../tools/fixtures/layered-grid.html").as_slice(),
         include_bytes!("../../../tools/fixtures/positioned-layout.html").as_slice(),
+        include_bytes!("../../../tools/fixtures/display-contents.html").as_slice(),
     ] {
         let mut expected = None;
         for enabled in [false, true] {
