@@ -8,9 +8,10 @@
   <meta name="theme-color" content="#08090a">
   <title>Apps — Minik</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="site.css?v=terminal-captures-2">
+  <link rel="stylesheet" href="site.css?v=capture-lightbox-1">
   <script src="site.js?v=apps-tabs-2" defer></script>
   <script src="apps.js?v=apps-tabs-2" defer></script>
+  <script src="captures.js?v=1" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -53,7 +54,7 @@ pkg run nano /data/prueba.txt</code></pre></div>
     <section id="desktop-captures" class="app-view" role="tabpanel" aria-labelledby="tab-desktop-captures" tabindex="0" hidden>
       <p class="eyebrow">REAL NATIVE FRAMEBUFFER CAPTURES</p>
       <h2>The desktop, up close.</h2>
-      <p class="app-view-intro">Original icons, translucent Docks, desktop widgets and native applications. Twenty-three real framebuffer captures from independent MinikWM development builds, now including Notes, Calendar, Photos, App Store and Activity Monitor. Most use 2560 × 1600 at scale 2 with 4 CPUs; App Store uses its verified 1280 × 800, scale-1, 2-CPU profile. All guests have 128 MiB RAM. Select any image to open the untouched, full-resolution PNG.</p>
+      <p class="app-view-intro">Original icons, translucent Docks, desktop widgets and native applications. Twenty-three real framebuffer captures from independent MinikWM development builds, now including Notes, Calendar, Photos, App Store and Activity Monitor. Most use 2560 × 1600 at scale 2 with 4 CPUs; App Store uses its verified 1280 × 800, scale-1, 2-CPU profile. All guests have 128 MiB RAM. Select an image to open the lightbox. Previous/Next or the arrow keys browse the gallery; Escape closes it. The original full-resolution PNG remains available.</p>
       <p class="capture-meta"><span>Updated December 26, 2026</span><span>23 native captures</span><span>Native scale 1 &amp; HiDPI scale 2</span><span>Software-rendered · QEMU</span></p>
       <div class="app-grid capture-grid capture-grid--desktop">
         <figure class="app-capture app-capture--featured"><a href="screenshots/desktop-modern-overview.png"><img src="screenshots/desktop-modern-overview.png" width="2560" height="1600" alt="Modern Minik desktop with its original ribbon wallpaper, nine colorful Dock shortcuts, UTC clock, calendar and native system widgets" loading="lazy"></a><figcaption><strong>A desktop of our own</strong> · Original artwork, antialiased icons, a compact translucent Dock and real clock, calendar and memory widgets. Drawn inside Minik, not a macOS screenshot or browser mockup.</figcaption></figure>
@@ -119,6 +120,25 @@ pkg run nano /data/prueba.txt</code></pre></div>
       <p><a href="screenshots/terminal.json">Capture provenance and binary hashes</a> · <a href="pkg/NATIVE-SOURCES.txt">Corresponding source and licenses</a> · <a href="guide.html#native-ports">Port limitations</a> · <a href="packages.md">Package recovery</a></p>
     </section>
   </main>
+  <dialog id="capture-lightbox" class="capture-lightbox" aria-labelledby="capture-lightbox-title" aria-describedby="capture-lightbox-caption">
+    <header class="capture-lightbox-header">
+      <h2 id="capture-lightbox-title">Native capture</h2>
+      <span id="capture-lightbox-count" role="status" aria-live="polite" aria-atomic="true"></span>
+      <button id="capture-lightbox-close" type="button" aria-label="Close capture viewer" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div class="capture-lightbox-stage">
+      <img id="capture-lightbox-image" alt="" hidden>
+      <p id="capture-lightbox-message" role="status">Loading capture…</p>
+    </div>
+    <footer class="capture-lightbox-footer">
+      <div class="capture-lightbox-controls">
+        <button id="capture-lightbox-previous" type="button" aria-label="Previous capture"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg><span>Previous</span></button>
+        <button id="capture-lightbox-next" type="button" aria-label="Next capture"><span>Next</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+        <a id="capture-lightbox-original" href="#" target="_blank" rel="noopener">Open original PNG ↗</a>
+      </div>
+      <p id="capture-lightbox-caption"></p>
+    </footer>
+  </dialog>
   <div id="notification" class="notification" role="status"></div>
 </body>
 </html>
