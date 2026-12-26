@@ -507,7 +507,7 @@ impl Engine<'_> {
             top += row_height + s.flex.gap[0];
             row += 1;
         }
-        self.paint_border(rect, s, interactive)?;
+        self.paint_border(rect, &s, interactive)?;
         self.nodes[id as usize].bounds = rect;
         flow.y = y + height + s.margin[2];
         flow.x = flow.left;

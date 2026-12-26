@@ -144,7 +144,7 @@ impl Engine<'_> {
         if let Some(index) = background {
             self.paints[index].rect = rect;
         }
-        self.paint_border(rect, s, interactive)?;
+        self.paint_border(rect, &s, interactive)?;
         self.nodes[id as usize].bounds = rect;
         flow.y = y + rect.h + s.margin[2];
         flow.x = flow.left;
@@ -871,7 +871,7 @@ impl Engine<'_> {
             }
             child = self.formatting_next(id, child)?;
         }
-        self.paint_border(rect, s, interactive)?;
+        self.paint_border(rect, &s, interactive)?;
         self.nodes[id as usize].bounds = rect;
         let mut child = self.formatting_first(id)?;
         while child != NONE {

@@ -1254,6 +1254,29 @@ remains at8,301 operations/1,163 paints/373 hits. Native text is1,104,221 bytes,
 with unchanged data/BSS and frame sizes;275 page-rounded LOAD pages add one
 page over the translation unit. No QEMU run or complete visual parity is claimed.
 
+The subsequent native stack fix separates non-recursive style/positioned-box
+preparation from recursive traversal. Normal layout retains only the original
+width/height for restoration, not whole Style copies; border painting borrows
+Style. Positioned child traversal retains scalar containing boxes rather than
+the full positioned-layout closure at every ancestor. No stack, depth, operation,
+quota, arena or layout guard is increased.
+The exact faulting native artifact had808/840-byte layout-node/contents frames,
+plus664+1,384 bytes per positioned ancestor. New native frames including saved
+registers are232/664, and168+56+136 for positioned traversal; the1,336-byte
+positioned-box helper is one-shot. Flex/Grid/measurement frames are1,656/1,320/248.
+`tools/test-layout-stack.py` consumes demangled GNU x86-64 objdump output without
+launching QEMU. It rejects the preserved faulting artifact's71,280-byte modeled
+32-level normal chain and accepts47,488 bytes for the new binary, including
+temporary work and16KiB runtime allowance. It checks the existing per-path guards
+separately; this static frame evidence is not a substitute for combined guest proof.
+A deep positioned/normal/Flex host regression preserves geometry, linked hits,
+percentage-size restoration and repeated layout. The unchanged Apple/EngineerGame
+host results remain15,900/8,301 operations. Node/Style/Paint/cache and10,720-byte
+BSS remain unchanged; the native ELF is274 LOAD pages. Combined native rerun
+belongs to the coordinator; this unit launches no QEMU.
+For a locally generated demangled disassembly, run
+`python3 tools/test-layout-stack.py path/to/minikwm-disassembly.txt`.
+
 Relative positioning offsets actual layout origins while preserving flow.
 Absolute/fixed elements are excluded from normal/Flex/Grid flow, then laid out
 against the nearest positioned ancestor's padding box or viewport. Explicit

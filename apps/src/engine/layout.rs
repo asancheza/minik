@@ -94,7 +94,7 @@ impl Engine<'_> {
     pub(super) fn paint_border(
         &mut self,
         rect: BoxRect,
-        style: Style,
+        style: &Style,
         node: u16,
     ) -> Result<(), Error> {
         let border = style.border.min(64);
@@ -254,15 +254,17 @@ impl Engine<'_> {
         if depth >= 32 {
             return Err(Error::Depth);
         }
-        let node = self.nodes[id as usize];
-        let s = node.style;
+        let s = self.nodes[id as usize].style;
+        let tag = self.nodes[id as usize].tag;
+        let text = self.nodes[id as usize].text;
+        let first = self.nodes[id as usize].first;
         if s.display == 0 {
             return Ok(());
         }
-        let interactive = if node.href.len > 0
-            || node.handler.len > 0
-            || node.callback != NONE
-            || self.text(node.tag) == "button"
+        let interactive = if self.nodes[id as usize].href.len > 0
+            || self.nodes[id as usize].handler.len > 0
+            || self.nodes[id as usize].callback != NONE
+            || self.text(tag) == "button"
         {
             id
         } else {
@@ -270,8 +272,8 @@ impl Engine<'_> {
         };
         if s.display == 5 {
             self.nodes[id as usize].bounds = BoxRect::default();
-            if !matches!(self.text(node.tag), "img" | "svg" | "video") {
-                let mut child = node.first;
+            if !matches!(self.text(tag), "img" | "svg" | "video") {
+                let mut child = first;
                 while child != NONE {
                     self.layout_node(child, flow, m, interactive, depth + 1)?;
                     child = self.nodes[child as usize].next;
@@ -279,11 +281,8 @@ impl Engine<'_> {
             }
             return Ok(());
         }
-        let image = matches!(self.text(node.tag), "img" | "svg");
-        if self.measuring != 0
-            && matches!(s.display, 2..=4)
-            && !image
-            && self.text(node.tag) != "video"
+        let image = matches!(self.text(tag), "img" | "svg");
+        if self.measuring != 0 && matches!(s.display, 2..=4) && !image && self.text(tag) != "video"
         {
             if let (Some(w), Some(h)) = (s.width, s.height) {
                 // Definite border-box extents do not depend on the children's formatting.
@@ -324,12 +323,12 @@ impl Engine<'_> {
         if s.display == 4 && !image {
             return self.layout_grid(id, flow, m, interactive, depth);
         }
-        if self.text(node.tag) == "video" || image {
+        if self.text(tag) == "video" || image {
             let block = !image || s.display >= 2;
             if block && flow.line > 0 {
                 self.newline(flow);
             }
-            let natural = node.image.natural;
+            let natural = self.nodes[id as usize].image.natural;
             let natural_width = if natural[0] > 0 {
                 natural[0] as i32
             } else {
@@ -421,11 +420,11 @@ impl Engine<'_> {
             flow.space = false;
             return Ok(());
         }
-        if node.tag.len == 0 {
-            self.layout_text(id, node.text, flow, m, interactive)?;
+        if tag.len == 0 {
+            self.layout_text(id, text, flow, m, interactive)?;
             return Ok(());
         }
-        if self.text(node.tag) == "br" {
+        if self.text(tag) == "br" {
             flow.line = flow.line.max(
                 s.line_height
                     .pixels(s.font as u16, (m.height)(s.font as u16)),
@@ -445,7 +444,7 @@ impl Engine<'_> {
         {
             let start_x = flow.x;
             let start_y = flow.y;
-            let mut child = node.first;
+            let mut child = first;
             while child != NONE {
                 self.layout_node(child, flow, m, interactive, depth + 1)?;
                 child = self.nodes[child as usize].next;
@@ -534,11 +533,12 @@ impl Engine<'_> {
             align: s.text_align,
             paint_start: self.paint_count,
         };
-        let mut child = node.first;
+        let mut child = first;
         while child != NONE {
             self.layout_node(child, &mut inside, m, interactive, depth + 1)?;
             child = self.nodes[child as usize].next;
         }
+        let s = self.nodes[id as usize].style;
         if block {
             self.align_line(&mut inside);
         }
@@ -568,7 +568,7 @@ impl Engine<'_> {
         if let Some(bg) = bg {
             self.paints[bg].rect = rect;
         }
-        self.paint_border(rect, s, interactive)?;
+        self.paint_border(rect, &s, interactive)?;
         if block {
             flow.x = flow.left;
             flow.y = y + height + s.margin[2];

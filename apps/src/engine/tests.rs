@@ -1,5 +1,49 @@
 extern crate std;
 #[test]
+fn deep_positioned_subtrees_keep_scalar_traversal_and_restore_resolved_sizes() {
+    with_engine(|e, _| {
+        let page=std::format!(
+            "{}<div id='absolute' style='position:absolute;top:0;left:0;width:60px'>{}<div style='display:flex;width:30px;height:10px'><a id='leaf' href='leaf' style='width:10px;height:10px;background:red'></a></div>{}</div>{}",
+            "<div style='position:relative;padding:1px'>".repeat(12),
+            "<div style='padding:1px'>".repeat(8),
+            "</div>".repeat(8),
+            "</div>".repeat(12)
+        );
+        e.parse(page.as_bytes(), false, entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let leaf = e.find_id("leaf").unwrap();
+        let rect = e.nodes[leaf as usize].bounds;
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (19, 19, 10, 10));
+        assert_eq!(e.hit(20, 20), Some(leaf));
+        assert_eq!(e.layout_stack, 0);
+        e.parse(b"<div style='width:100px;height:40px'><a id='child' href='child' style='display:block;position:relative;left:5px;width:50%;height:50%;background:red'></a></div>",false,entity).unwrap();
+        e.layout(200, Metrics { advance, height }).unwrap();
+        let child = e.find_id("child").unwrap();
+        assert_eq!(
+            e.nodes[child as usize].bounds,
+            BoxRect {
+                x: 5,
+                y: 0,
+                w: 50,
+                h: 20
+            }
+        );
+        assert_eq!(e.nodes[child as usize].style.width, None);
+        assert_eq!(e.nodes[child as usize].style.height, None);
+        e.layout(200, Metrics { advance, height }).unwrap();
+        assert_eq!(
+            e.nodes[child as usize].bounds,
+            BoxRect {
+                x: 5,
+                y: 0,
+                w: 50,
+                h: 20
+            }
+        );
+    });
+}
+
+#[test]
 fn reversed_flex_keeps_physical_margins_logical_alignment_and_absolute_static_positions() {
     with_engine(|e, _| {
         e.parse(

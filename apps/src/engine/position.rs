@@ -89,8 +89,9 @@ impl Engine<'_> {
         )
     }
 
-    fn enter_stacking(&mut self, node: u16, style: Style) -> Result<(), Error> {
-        let n = self.nodes[node as usize];
+    fn enter_stacking(&mut self, node: u16) -> Result<(), Error> {
+        let n = &self.nodes[node as usize];
+        let style = &n.style;
         if n.first == NONE
             && n.text.len == 0
             && style.background.is_none()
@@ -185,14 +186,12 @@ impl Engine<'_> {
         result
     }
 
-    fn layout_regular(
+    #[inline(never)]
+    fn prepare_regular(
         &mut self,
         id: u16,
-        flow: &mut Flow,
-        metrics: Metrics,
-        interactive: u16,
-        depth: usize,
-    ) -> Result<(), Error> {
+        flow: &Flow,
+    ) -> Result<(i32, i32, Option<i32>, Option<i32>), Error> {
         if [flow.x, flow.y, flow.left, flow.right]
             .iter()
             .any(|v| !(-1_000_000..=1_000_000).contains(v))
@@ -203,35 +202,32 @@ impl Engine<'_> {
         if old.overflow.contains(&4) && (matches!(old.display, 2..=4) || old.position >= 2) {
             return Err(Error::OverflowSizing);
         }
-        self.nodes[id as usize].bounds_ready &= 4;
-        if old.display == 5 {
-            return self.layout_node_contents(id, flow, metrics, interactive, depth);
-        }
-        let mut resolved = old;
+        let mut resolved_width = old.width;
+        let mut resolved_height = old.height;
         let width = flow.right - flow.left;
         if old.width.is_none()
             && old.width_value.len != 0
             && !((self.measuring == 1 || self.measuring == 2)
                 && self.text(old.width_value).contains('%'))
         {
-            resolved.width = self
+            resolved_width = self
                 .resolve_size(old.width_value, id, width)?
                 .map(|v| v.max(0));
         }
         if let Some(max) = old.max_width {
-            resolved.width = Some(resolved.width.unwrap_or(width).min(max));
+            resolved_width = Some(resolved_width.unwrap_or(width).min(max));
         }
         let parent_height = self.containing_height(id)?;
         if old.height.is_none() && old.height_value.len != 0 {
             let text = self.text(old.height_value);
             if !text.contains('%') || parent_height.is_some() {
-                resolved.height = self
+                resolved_height = self
                     .resolve_size(old.height_value, id, parent_height.unwrap_or(0))?
                     .map(|v| v.max(0));
             }
         }
         if let Some(max) = old.max_height {
-            resolved.height = resolved.height.map(|h| h.min(max));
+            resolved_height = resolved_height.map(|h| h.min(max));
         }
         let mut dx = 0;
         let mut dy = 0;
@@ -254,13 +250,41 @@ impl Engine<'_> {
             };
             dy = top.or(bottom.map(|v| -v)).unwrap_or(0);
         }
+        self.enter_stacking(id)?;
+        self.nodes[id as usize].style.width = resolved_width;
+        self.nodes[id as usize].style.height = resolved_height;
+        Ok((dx, dy, old.width, old.height))
+    }
+
+    fn layout_regular(
+        &mut self,
+        id: u16,
+        flow: &mut Flow,
+        metrics: Metrics,
+        interactive: u16,
+        depth: usize,
+    ) -> Result<(), Error> {
+        self.nodes[id as usize].bounds_ready &= 4;
+        if self.nodes[id as usize].style.display == 5 {
+            if self.nodes[id as usize].style.position >= 2
+                && self.nodes[id as usize].style.overflow.contains(&4)
+            {
+                return Err(Error::OverflowSizing);
+            }
+            if [flow.x, flow.y, flow.left, flow.right]
+                .iter()
+                .any(|v| !(-1_000_000..=1_000_000).contains(v))
+            {
+                return Err(Error::LayoutSize);
+            }
+            return self.layout_node_contents(id, flow, metrics, interactive, depth);
+        }
         let key = (
             self.paint_stacking,
             self.context_stacking,
             self.stacking_depth,
         );
-        self.enter_stacking(id, old)?;
-        self.nodes[id as usize].style = resolved;
+        let (dx, dy, old_width, old_height) = self.prepare_regular(id, flow)?;
         let owner = self.paint_owner;
         let first_paint = self.paint_count;
         self.paint_owner = id;
@@ -271,7 +295,8 @@ impl Engine<'_> {
         shifted.used_right += dx;
         shifted.y += dy;
         let result = self.layout_node_contents(id, &mut shifted, metrics, interactive, depth);
-        self.nodes[id as usize].style = old;
+        self.nodes[id as usize].style.width = old_width;
+        self.nodes[id as usize].style.height = old_height;
         self.paint_owner = owner;
         self.paint_stacking = key.0;
         self.context_stacking = key.1;
@@ -317,12 +342,7 @@ impl Engine<'_> {
         if depth >= 32 {
             return Err(Error::Depth);
         }
-        let node = self.nodes[id as usize];
-        let mut s = node.style;
-        if s.display == 5 {
-            s.position = 0;
-        }
-        if s.display == 0 {
+        if self.nodes[id as usize].style.display == 0 {
             return Ok(());
         }
         if self.layout_stack + 1536 > 48 * 1024 {
@@ -335,9 +355,14 @@ impl Engine<'_> {
             self.context_stacking,
             self.stacking_depth,
         );
-        let result = self.enter_stacking(id, s).and_then(|_| {
-            self.positioned_contents(id, containing, fixed_containing, metrics, depth)
-        });
+        let result = match self.enter_stacking(id) {
+            Ok(()) => self
+                .positioned_contents(id, containing, fixed_containing, metrics, depth)
+                .and_then(|()| {
+                    self.positioned_children(id, containing, fixed_containing, metrics, depth)
+                }),
+            Err(error) => Err(error),
+        };
         self.fixed_paint = state.0;
         self.paint_stacking = state.1;
         self.context_stacking = state.2;
@@ -349,6 +374,7 @@ impl Engine<'_> {
         result
     }
 
+    #[inline(never)]
     fn positioned_contents(
         &mut self,
         id: u16,
@@ -595,9 +621,22 @@ impl Engine<'_> {
                 self.nodes[id as usize].bounds_ready |= 16;
             }
         }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn positioned_children(
+        &mut self,
+        id: u16,
+        containing: BoxRect,
+        fixed_containing: Option<BoxRect>,
+        metrics: Metrics,
+        depth: usize,
+    ) -> Result<(), Error> {
+        let s = &self.nodes[id as usize].style;
         let transformed =
             s.transform.len != 0 && super::transform::transformable(self.nodes, self.strings, id);
-        let own_containing = if s.position != 0 || transformed {
+        let own_containing = if (s.display != 5 && s.position != 0) || transformed {
             let rect = self.nodes[id as usize].bounds;
             let border = s.border.min(64);
             BoxRect {
@@ -614,7 +653,7 @@ impl Engine<'_> {
         } else {
             fixed_containing
         };
-        let mut child = node.first;
+        let mut child = self.nodes[id as usize].first;
         while child != NONE {
             self.layout_positioned_tree(
                 child,
