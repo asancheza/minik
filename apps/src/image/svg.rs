@@ -669,7 +669,9 @@ pub fn rasterize(
                     "width" => w = numeric(value)?,
                     "height" => h = numeric(value)?,
                     "fill" => {
-                        state.filled = value != "none";
+                        // Bit 24 is the browser's fully transparent foreground marker.
+                        state.filled = value != "none"
+                            && !(value == "currentColor" && current_color == 1 << 24);
                         if state.filled {
                             state.color = color(value, current_color)?;
                         }
@@ -795,6 +797,13 @@ pub fn rasterize(
 mod tests {
     extern crate std;
     use super::*;
+    #[test]
+    fn transparent_css_current_color_does_not_turn_into_opaque_black() {
+        let mut pixels = [255; 4 * 4 * 4];
+        rasterize("<svg viewBox='0 0 4 4'><path fill='currentColor' d='M0 0h4v4H0z'/></svg>",
+            Size { width: 4, height: 4 }, &mut pixels, 1 << 24).unwrap();
+        assert!(pixels.iter().all(|&pixel| pixel == 0));
+    }
     #[test]
     fn actual_path_pixels_and_viewbox() {
         let mut pixels = [0; 8 * 8 * 4];

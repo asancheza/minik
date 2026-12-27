@@ -1,6 +1,6 @@
 use crate::{http::Error, raw_syscall, SocketIo, MONOTONIC_MS, RANDOM_BYTES, UNIX_TIME};
 use core::ffi::{c_char, c_int};
-use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 extern "C" {
     fn minik_tls_open(
@@ -31,15 +31,48 @@ extern "C" {
 
 static IO_ERROR: AtomicI64 = AtomicI64::new(0);
 static OWNED: AtomicBool = AtomicBool::new(false);
+static WORKSPACE: AtomicU64 = AtomicU64::new(0);
 
 const ARENA_PAGES: usize = 128;
 const RUNTIME_RESERVE: usize = 16;
 
-struct Arena(u64);
+struct Arena(u64, bool);
+
+/// Opt in to one process-lifetime TLS workspace before admitting large caches.
+/// The existing exclusive session lease still serializes every use.
+pub fn preallocate_workspace() -> Result<(), Error> {
+    let _lease = Lease::acquire()?;
+    if WORKSPACE.load(Ordering::Acquire) == 0 {
+        let arena = Arena::new(0)?;
+        // Charge all pages now, so later cache admission includes the workspace.
+        unsafe { core::ptr::write_bytes(arena.0 as *mut u8, 0, ARENA_PAGES * crate::PAGE_SIZE) };
+        WORKSPACE.store(arena.0, Ordering::Release);
+        core::mem::forget(arena);
+    }
+    Ok(())
+}
+
+pub fn with_idle_workspace<R>(length: usize, operation: impl FnOnce(&mut [u8]) -> R)
+    -> Result<Option<R>, Error>
+{
+    if length > ARENA_PAGES * crate::PAGE_SIZE {
+        return Ok(None);
+    }
+    let _lease = Lease::acquire()?;
+    let address = WORKSPACE.load(Ordering::Acquire);
+    if address == 0 {
+        return Ok(None);
+    }
+    let arena = Arena(address, false);
+    // The lease excludes both live TLS sessions and another scratch borrower.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(arena.0 as *mut u8, length) };
+    Ok(Some(operation(bytes)))
+}
 
 impl Arena {
     fn new(additional_bytes: usize) -> Result<Self, Error> {
-        let required = ARENA_PAGES
+        let workspace = WORKSPACE.load(Ordering::Acquire);
+        let required = (if workspace == 0 { ARENA_PAGES } else { 0 })
             .checked_add(additional_bytes.div_ceil(crate::PAGE_SIZE))
             .and_then(|n| n.checked_add(RUNTIME_RESERVE))
             .ok_or(Error::TlsPlatform("arena reserve overflow", crate::INVALID))?;
@@ -74,8 +107,11 @@ impl Arena {
                 return Err(Error::TlsPlatform("arena group page quota", crate::QUOTA));
             }
             if group.parent == 0 {
+                if workspace != 0 {
+                    return Ok(Self(workspace, false));
+                }
                 return crate::memory::reserve(ARENA_PAGES, crate::VM_READ | crate::VM_WRITE)
-                    .map(Self)
+                    .map(|address| Self(address, true))
                     .map_err(|error| Error::TlsPlatform("arena mapping", error));
             }
             group = crate::control::group_info(group.parent)
@@ -90,6 +126,13 @@ impl Arena {
 
 impl Drop for Arena {
     fn drop(&mut self) {
+        if !self.1 {
+            // Do not retain a prior connection's secrets in the reusable arena.
+            for index in 0..ARENA_PAGES * crate::PAGE_SIZE / 8 {
+                unsafe { core::ptr::write_volatile((self.0 as *mut u64).add(index), 0) };
+            }
+            return;
+        }
         if let Err(error) = crate::memory::unmap(self.0, ARENA_PAGES) {
             crate::eprintln!("TLS arena unmap failed: {}", error);
         }

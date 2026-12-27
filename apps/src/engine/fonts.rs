@@ -97,6 +97,26 @@ pub fn size_fixed(value: &str) -> Option<(i32, i16)> {
     let integer = (fixed + 32) / 64;
     Some((integer, (fixed - integer * 64) as i16))
 }
+pub fn relative_size(value: &str, parent: u16, root: u16) -> Option<(i32, i16)> {
+    let fixed = if let Some(number) = value.strip_suffix("rem") {
+        LetterSpacing::decimal_micro(number)?.checked_mul(u64::from(root))?
+            .checked_add(500_000)? / 1_000_000
+    } else if let Some(number) = value.strip_suffix("em") {
+        LetterSpacing::decimal_micro(number)?.checked_mul(u64::from(parent))?
+            .checked_add(500_000)? / 1_000_000
+    } else if let Some(number) = value.strip_suffix('%') {
+        LetterSpacing::decimal_micro(number)?.checked_mul(u64::from(parent))?
+            .checked_add(50_000_000)? / 100_000_000
+    } else {
+        return size_fixed(value);
+    };
+    if !(7 * 64..=256 * 64).contains(&fixed) {
+        return None;
+    }
+    let fixed = i32::try_from(fixed).ok()?;
+    let integer = (fixed + 32) / 64;
+    Some((integer, (fixed - integer * 64) as i16))
+}
 fn decimal(value: &str) -> Option<u32> {
     let micro = LetterSpacing::decimal_micro(value)?;
     u32::try_from(micro.checked_add(500)? / 1000).ok()

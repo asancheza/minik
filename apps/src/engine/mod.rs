@@ -487,6 +487,8 @@ pub struct Engine<'a> {
     pub paint_count: usize,
     pub used: usize,
     pub height: i32,
+    pub content_width: i32,
+    pub scroll_x: i32,
     pub css_ignored: usize,
     pub external_omitted: usize,
     pub script_error: Option<js::Error>,
@@ -504,7 +506,7 @@ pub struct Engine<'a> {
     paint_owner: u16,
     stacking_depth: u8,
     deep_stacking: bool,
-    root_font: i32,
+    root_font_fixed: u16,
     compute_order: u16,
     align_serial: u32,
     layout_stack: usize,
@@ -533,6 +535,8 @@ impl<'a> Engine<'a> {
             paint_count: 0,
             used: 0,
             height: 0,
+            content_width: 0,
+            scroll_x: 0,
             css_ignored: 0,
             external_omitted: 0,
             script_error: None,
@@ -550,7 +554,7 @@ impl<'a> Engine<'a> {
             paint_owner: 0,
             stacking_depth: 0,
             deep_stacking: false,
-            root_font: 14,
+            root_font_fixed: 14 * 64,
             compute_order: 0,
             align_serial: 0,
             layout_stack: 0,
@@ -560,6 +564,9 @@ impl<'a> Engine<'a> {
     pub fn set_viewport(&mut self, width: i32, height: i32) {
         self.viewport_width = width.clamp(16, 16384);
         self.viewport_height = height.clamp(16, 16384);
+    }
+    pub fn set_scroll_x(&mut self, offset: i32) {
+        self.scroll_x = offset.clamp(0, (self.content_width - self.viewport_width).max(0));
     }
     pub fn with_attributes(mut self, attributes: &'a mut [Attribute]) -> Self {
         self.attributes = attributes;
@@ -885,7 +892,8 @@ impl<'a> Engine<'a> {
             .filter(|p| {
                 p.node != NONE
                     && p.rect
-                        .contains(x, if p.fixed { y } else { y.saturating_add(scroll) })
+                        .contains(if p.fixed { x } else { x.saturating_add(self.scroll_x) },
+                            if p.fixed { y } else { y.saturating_add(scroll) })
                     && self
                         .paint_clip(p, scroll)
                         .is_none_or(|clip| clip.contains(x, y))

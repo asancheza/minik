@@ -159,6 +159,7 @@ impl Drop for Slot {
 }
 #[derive(Clone, Copy)]
 struct Glyph {
+    hits: u16,
     face: usize,
     character: char,
     weight: u16,
@@ -168,9 +169,11 @@ struct Glyph {
     length: usize,
     metrics: GlyphMetrics,
     valid: bool,
+    error: Option<font::Error>,
 }
 impl Glyph {
     const EMPTY: Self = Self {
+        hits: 0,
         face: 0,
         character: '\0',
         weight: 0,
@@ -186,6 +189,7 @@ impl Glyph {
             height: 0,
         },
         valid: false,
+        error: None,
     };
 }
 struct Records(Mapping);
@@ -208,10 +212,39 @@ impl Records {
         unsafe { core::slice::from_raw_parts_mut(self.0.address as *mut Glyph, 128) }
     }
 }
+#[derive(Clone, Copy)]
+struct Band {
+    top: i32,
+    bottom: i32,
+}
+impl Band {
+    const EMPTY: Self = Self { top: 1, bottom: 0 };
+}
+struct Bands(Mapping);
+impl Bands {
+    fn new() -> Result<Self, os::http::Error> {
+        let length = engine::PAINTS * core::mem::size_of::<Band>();
+        let pages = length.div_ceil(os::PAGE_SIZE);
+        let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
+        let mut bands = Self(Mapping { address, pages, length });
+        bands.clear();
+        Ok(bands)
+    }
+    fn items(&self) -> &[Band] {
+        unsafe { core::slice::from_raw_parts(self.0.address as *const Band, engine::PAINTS) }
+    }
+    fn items_mut(&mut self) -> &mut [Band] {
+        unsafe { core::slice::from_raw_parts_mut(self.0.address as *mut Band, engine::PAINTS) }
+    }
+    fn clear(&mut self) {
+        self.items_mut().fill(Band::EMPTY);
+    }
+}
 pub struct Cache {
     entries: [Option<Slot>; web::FACES],
     attempted: [bool; web::DESCRIPTORS],
     glyphs: Option<Records>,
+    bands: Bands,
     pixels: Option<Mapping>,
     edges: Option<Mapping>,
     used: usize,
@@ -225,9 +258,12 @@ pub struct Cache {
     pub fallback: Cell<usize>,
     raster_error: Cell<Option<font::Error>>,
     generic_notice: Cell<bool>,
+    builtin_attempted: [bool; 4],
+    builtin_loaded: usize,
 }
 impl Cache {
     pub fn new(profile: bool, scale: i32) -> Result<&'static mut Self, os::http::Error> {
+        let bands = Bands::new()?;
         let bytes = core::mem::size_of::<Self>();
         let address =
             os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)?;
@@ -241,6 +277,7 @@ impl Cache {
             }
             core::ptr::addr_of_mut!((*pointer).attempted).write([false; web::DESCRIPTORS]);
             core::ptr::addr_of_mut!((*pointer).glyphs).write(None);
+            core::ptr::addr_of_mut!((*pointer).bands).write(bands);
             core::ptr::addr_of_mut!((*pointer).pixels).write(None);
             core::ptr::addr_of_mut!((*pointer).edges).write(None);
             core::ptr::addr_of_mut!((*pointer).used).write(0);
@@ -254,10 +291,13 @@ impl Cache {
             core::ptr::addr_of_mut!((*pointer).fallback).write(Cell::new(0));
             core::ptr::addr_of_mut!((*pointer).raster_error).write(Cell::new(None));
             core::ptr::addr_of_mut!((*pointer).generic_notice).write(Cell::new(false));
+            core::ptr::addr_of_mut!((*pointer).builtin_attempted).write([false; 4]);
+            core::ptr::addr_of_mut!((*pointer).builtin_loaded).write(0);
             Ok(&mut *pointer)
         }
     }
     pub fn reset(&mut self) {
+        self.invalidate_paints();
         self.glyphs = None;
         self.used = 0;
         self.pixels = None;
@@ -272,10 +312,16 @@ impl Cache {
         self.fallback.set(0);
         self.raster_error.set(None);
         self.generic_notice.set(false);
+        self.builtin_attempted.fill(false);
+        self.builtin_loaded = 0;
         self.generation = self.generation.wrapping_add(1);
     }
     pub fn scale(&mut self, scale: i32) {
         self.scale = scale.clamp(1, 4) as u16;
+        self.invalidate_paints();
+    }
+    pub fn invalidate_paints(&mut self) {
+        self.bands.clear();
     }
     fn available(&self) -> Result<usize, Error> {
         let pid = unsafe { os::raw_syscall(os::SELF_PID, 0, 0, 0, 0) };
@@ -287,6 +333,8 @@ impl Cache {
                 if info.pid == pid as u64 {
                     return Ok((if self.profile { 2048u64 } else { 512u64 })
                         .saturating_sub(info.owned_frames)
+                        .min((if self.profile { 2048u64 } else { 512u64 })
+                            .saturating_sub(os::memory::reserved_pages() as u64))
                         .saturating_sub(if self.profile { 208 } else { 168 })
                         as usize
                         * os::PAGE_SIZE);
@@ -360,6 +408,24 @@ impl Cache {
             )
         };
         self.peak_scratch = self.peak_scratch.max(peak);
+        let slot = self.face_slot(
+            mapping, length, family, engine.text(descriptor.ranges),
+            [descriptor.weight, descriptor.weight_end], index,
+        )?;
+        os::println!("browser: font loaded family={} weight={}-{} bytes={} decoded={} arena_peak={}",
+            family, descriptor.weight, descriptor.weight_end, bytes.len(), length, peak);
+        Ok(slot)
+    }
+    #[inline(never)]
+    fn face_slot(
+        &mut self,
+        mapping: Mapping,
+        length: usize,
+        family: &str,
+        unicode_ranges: &str,
+        weights: [u16; 2],
+        descriptor: usize,
+    ) -> Result<Slot, Error> {
         // Parser handles remain private and are retired before their backing mappings.
         let data =
             unsafe { core::slice::from_raw_parts(mapping.address as *const u8, length) };
@@ -367,9 +433,9 @@ impl Cache {
         let mut name = Buffer::<128>::default();
         name.write_str(family)?;
         let mut ranges = Buffer::<256>::default();
-        ranges.write_str(engine.text(descriptor.ranges))?;
+        ranges.write_str(unicode_ranges)?;
         if self.pixels.is_none() {
-            let pixels = Mapping::new(pixel_size)?;
+            let pixels = Mapping::new(if self.profile { 256 * 1024 } else { 64 * 1024 })?;
             let edges = Mapping::new(font::EDGES * core::mem::size_of::<Edge>())?;
             let records = Records::new()?;
             self.pixels = Some(pixels);
@@ -381,14 +447,34 @@ impl Cache {
             _bytes: mapping,
             family: name,
             ranges,
-            weight: descriptor.weight,
-            weight_end: descriptor.weight_end,
-            descriptor: index,
+            weight: weights[0],
+            weight_end: weights[1],
+            descriptor,
             active: true,
         })?;
-        os::println!("browser: font loaded family={} weight={}-{} bytes={} decoded={} arena_peak={}",
-            family, descriptor.weight, descriptor.weight_end, bytes.len(), length, peak);
         Ok(slot)
+    }
+    #[inline(never)]
+    fn load_builtin(&mut self, index: usize) -> Result<Slot, Error> {
+        let path = [
+            "/data/browser-sans.ttf", "/data/browser-sans-bold.ttf",
+            "/data/browser-serif.ttf", "/data/browser-serif-bold.ttf",
+        ][index];
+        let length = usize::try_from(os::control::stat(path).map_err(Error::Resource)?.size)
+            .map_err(|_| Error::Budget)?;
+        if length == 0 || length > font::FONT_BYTES || length > self.available()? {
+            return Err(Error::Budget);
+        }
+        let mapping = Mapping::resource(path, length, length + 1)?;
+        let weight = if index % 2 == 0 { 400 } else { 700 };
+        let slot = self.face_slot(mapping, length,
+            if index < 2 { "Minik Sans" } else { "Minik Serif" },
+            "", [weight, weight], usize::MAX)?;
+        os::println!("browser: licensed DejaVu fallback loaded={} bytes={}", path, length);
+        Ok(slot)
+    }
+    pub fn revision(&self) -> usize {
+        self.loaded + self.builtin_loaded
     }
     #[inline(never)]
     fn source_address(
@@ -478,7 +564,7 @@ impl Cache {
     ) {
         for entry in self.entries.iter_mut().flatten() {
             let entry = entry.entry_mut();
-            entry.active = engine.font_faces.get(entry.descriptor).is_some_and(|face| {
+            entry.active = entry.descriptor == usize::MAX || engine.font_faces.get(entry.descriptor).is_some_and(|face| {
                 entry.descriptor < engine.font_face_count && face.active(width, height)
             });
         }
@@ -587,6 +673,44 @@ impl Cache {
                 break;
             }
         }
+        self.load_builtins(engine, width, height, scroll);
+    }
+    #[inline(never)]
+    fn load_builtins(&mut self, engine: &engine::Engine<'_>, width: i32, height: i32, scroll: i32) {
+        for (index, node) in engine.nodes[..engine.count].iter().enumerate() {
+            let text_node = index as u16;
+            let visible = super::visible_preformatted_space(engine, text_node, width, height, scroll)
+                || engine.paints[..engine.paint_count].iter().any(|paint| {
+                    paint.text_node == text_node && super::visible_font_paint(engine, paint, width, height, scroll)
+                });
+            if !visible {
+                continue;
+            }
+            let family = engine.text(node.style.font_family);
+            let generic = web::List::new(family).find_map(web::generic_family)
+                .unwrap_or(web::GenericFamily::Serif);
+            if generic == web::GenericFamily::Mono || !engine.text(node.text).chars().any(|character| {
+                self.select(family, node.style.font_weight, Some(character)).is_none()
+            }) {
+                continue;
+            }
+            let index = usize::from(generic == web::GenericFamily::Serif) * 2
+                + usize::from(node.style.font_weight >= 600);
+            if self.builtin_attempted[index] {
+                continue;
+            }
+            self.builtin_attempted[index] = true;
+            let result = self.entries.iter().position(Option::is_none)
+                .ok_or(Error::Budget)
+                .and_then(|slot| self.load_builtin(index).map(|entry| (slot, entry)));
+            match result {
+                Ok((slot, entry)) => {
+                    self.entries[slot] = Some(entry);
+                    self.builtin_loaded += 1;
+                }
+                Err(error) => os::eprintln!("browser: bundled font unavailable; atlas fallback: {}", error),
+            }
+        }
     }
     fn select(
         &self,
@@ -594,40 +718,48 @@ impl Cache {
         weight: u16,
         character: Option<char>,
     ) -> Option<(usize, &Entry, u16)> {
+        if self.loaded == 0 && self.builtin_loaded == 0 {
+            return None;
+        }
         for raw in web::List::new(family) {
             let Some(name) = web::families(raw).next() else {
                 continue;
             };
-            let mut best = None;
-            let mut rank = u32::MAX;
-            for (index, entry) in self.entries.iter().enumerate() {
-                let Some(entry) = entry else {
-                    continue;
-                };
-                let entry = entry.entry();
-                if !entry.active
-                    || !entry.family.text().eq_ignore_ascii_case(name)
-                    || character.is_some_and(|c| !web::in_ranges(entry.ranges.text(), c))
-                {
-                    continue;
-                }
-                let matched = weight.clamp(entry.weight, entry.weight_end);
-                let candidate = web::weight_rank(weight, matched);
-                if candidate <= rank
-                    && character.is_none_or(|c| entry.font.borrow().has_glyph(c))
-                {
-                    rank = candidate;
-                    best = Some((index, entry, matched));
-                }
-            }
+            let best = self.select_named(name, weight, character);
             if best.is_some() {
                 return best;
             }
-            if web::generic_fallback(raw).is_some() {
-                return None;
+            if let Some(generic) = web::generic_family(raw) {
+                return self.select_named(match generic {
+                    web::GenericFamily::Sans => "Minik Sans",
+                    web::GenericFamily::Serif => "Minik Serif",
+                    web::GenericFamily::Mono => return None,
+                }, weight, character);
             }
         }
-        None
+        self.select_named("Minik Serif", weight, character)
+    }
+    fn select_named(&self, name: &str, weight: u16, character: Option<char>)
+        -> Option<(usize, &Entry, u16)>
+    {
+        let mut best = None;
+        let mut rank = u32::MAX;
+        for (index, entry) in self.entries.iter().enumerate() {
+            let Some(entry) = entry else { continue };
+            let entry = entry.entry();
+            if !entry.active || !entry.family.text().eq_ignore_ascii_case(name)
+                || character.is_some_and(|c| !web::in_ranges(entry.ranges.text(), c))
+            {
+                continue;
+            }
+            let matched = weight.clamp(entry.weight, entry.weight_end);
+            let candidate = web::weight_rank(weight, matched);
+            if candidate <= rank && character.is_none_or(|c| entry.font.borrow().has_glyph(c)) {
+                rank = candidate;
+                best = Some((index, entry, matched));
+            }
+        }
+        best
     }
     fn note(&self, error: font::Error) {
         if self.raster_error.replace(Some(error)) != Some(error) {
@@ -638,7 +770,36 @@ impl Cache {
         super::generic_advance(&self.generic_notice, family, size, character)
     }
     pub fn has_text_metrics(&self) -> bool {
-        self.loaded != 0 || self.generic_notice.get()
+        self.revision() != 0 || self.generic_notice.get()
+    }
+    #[inline(never)]
+    fn ink_band(&self, text: &str, style: engine::Style, family: &str, height: i32) -> Band {
+        let fallback_height = ui::web_text_height(style.font as u16)
+            .max(ui::proportional_height(style.font_size_fixed()));
+        let fallback_top = (height - fallback_height) / 2;
+        let scale = i32::from(self.scale);
+        let mut band = Band {
+            top: fallback_top * scale - 2,
+            bottom: (fallback_top + fallback_height) * scale + 2,
+        };
+        let logical_size = f32::from(style.font_size_fixed()) / 64.;
+        for character in text.chars() {
+            let Some((_, entry, weight)) = self.select(family, style.font_weight, Some(character)) else {
+                continue;
+            };
+            let mut font = entry.font.borrow_mut();
+            let bounds = font.set_design_at(weight, logical_size).and_then(|()| {
+                font.ink_bounds_at(character, logical_size * f32::from(self.scale), height * scale)
+            });
+            match bounds {
+                Ok((top, bottom)) => {
+                    band.top = band.top.min(top);
+                    band.bottom = band.bottom.max(bottom);
+                }
+                Err(error) => self.note(error),
+            }
+        }
+        band
     }
     #[inline(never)]
     pub fn draw(
@@ -649,7 +810,17 @@ impl Cache {
         style: engine::Style,
         family: &str,
         color: u32,
+        paint_index: usize,
     ) {
+        let mut band = self.bands.items()[paint_index];
+        if band.top > band.bottom {
+            band = self.ink_band(text, style, family, rect.h);
+            self.bands.items_mut()[paint_index] = band;
+        }
+        let origin = rect.y * row.scale;
+        if row.physical_y < origin + band.top || row.physical_y >= origin + band.bottom {
+            return;
+        }
         let mut x = 0i64;
         for character in text.chars() {
             let css_x = rect.x + ((x + 32) / 64) as i32;
@@ -683,10 +854,13 @@ impl Cache {
                 );
                 let records = self.glyphs.as_mut().ok_or(font::Error::Storage)?;
                 let mut cached = records
-                    .items()
-                    .iter()
+                    .items_mut()
+                    .iter_mut()
                     .find(|g| g.valid && (g.face, g.character, g.weight, g.size, g.scale) == key)
-                    .copied();
+                    .map(|glyph| {
+                        glyph.hits = glyph.hits.saturating_add(1);
+                        *glyph
+                    });
                 if cached.is_none() {
                     let metrics = font.metrics_at(character, size)?;
                     let top = (baseline + 0.5) as i32 + i32::from(metrics.top);
@@ -698,41 +872,58 @@ impl Cache {
                     if length > pixels.length {
                         return Err(font::Error::Storage);
                     }
-                    if self.used + length > pixels.length || records.items().iter().all(|g| g.valid)
-                    {
+                    let mut slot = records.items().iter().position(|g| !g.valid).unwrap_or_else(|| {
+                        records.items().iter().enumerate().min_by_key(|(_, glyph)| (
+                            usize::from(glyph.hits) * (usize::from(glyph.metrics.width)
+                                * usize::from(glyph.metrics.height)).max(1),
+                            usize::from(glyph.length < length),
+                        )).expect("nonempty bounded glyph cache").0
+                    });
+                    let previous = records.items()[slot];
+                    let reuse = previous.valid && previous.length >= length;
+                    if !reuse && self.used + length > pixels.length {
                         records.items_mut().fill(Glyph::EMPTY);
                         self.used = 0;
+                        slot = 0;
                     }
+                    let start = if reuse { previous.start } else { self.used };
                     let edges = self.edges.as_mut().ok_or(font::Error::Storage)?;
                     let edge_slice = unsafe {
                         core::slice::from_raw_parts_mut(edges.address as *mut Edge, font::EDGES)
                     };
-                    let metrics = font.rasterize_at(
+                    let rendered = font.rasterize_at(
                         character,
                         size,
-                        &mut pixels.bytes_mut()[self.used..],
+                        &mut pixels.bytes_mut()[start..start + length],
                         edge_slice,
-                    )?;
+                    );
+                    let (metrics, error, length) = match rendered {
+                        Ok(metrics) => (metrics, None, length),
+                        Err(error) => (metrics, Some(error), 0),
+                    };
                     let glyph = Glyph {
+                        hits: 1,
                         face: index,
                         character,
                         weight,
                         size: style.font_size_fixed(),
                         scale: self.scale,
-                        start: self.used,
+                        start,
                         length,
                         metrics,
                         valid: true,
+                        error,
                     };
-                    self.used += length;
-                    *records
-                        .items_mut()
-                        .iter_mut()
-                        .find(|g| !g.valid)
-                        .ok_or(font::Error::Storage)? = glyph;
+                    if !reuse {
+                        self.used += length;
+                    }
+                    records.items_mut()[slot] = glyph;
                     cached = Some(glyph);
                 }
                 let glyph = cached.ok_or(font::Error::Storage)?;
+                if let Some(error) = glyph.error {
+                    return Err(error);
+                }
                 let y = row.physical_y - (baseline + 0.5) as i32 - i32::from(glyph.metrics.top);
                 if y >= 0 && y < i32::from(glyph.metrics.height) {
                     let pixels = self

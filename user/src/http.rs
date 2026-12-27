@@ -511,6 +511,19 @@ impl Response<'_> {
     pub fn body(&self) -> &[u8] {
         &self.body[..self.body_len]
     }
+
+    /// Rewrite within the existing response capacity; publish only a checked length.
+    pub fn rewrite_body<E: From<Error>>(
+        &mut self,
+        operation: impl FnOnce(&mut [u8], usize) -> core::result::Result<usize, E>,
+    ) -> core::result::Result<(), E> {
+        let length = operation(self.body, self.body_len)?;
+        if length > self.body.len() {
+            return Err(Error::Limit.into());
+        }
+        self.body_len = length;
+        Ok(())
+    }
 }
 
 pub struct Client {
@@ -611,6 +624,18 @@ fn request_head(
 }
 
 impl Client {
+    /// Reserve reusable, process-lifetime TLS storage before loading rich caches.
+    pub fn preallocate_tls_workspace(&mut self) -> Result<()> {
+        crate::tls::preallocate_workspace()
+    }
+    /// Temporarily reuse the exclusively idle workspace; never borrow a live session.
+    pub fn with_idle_tls_workspace<R>(
+        length: usize,
+        operation: impl FnOnce(&mut [u8]) -> R,
+    ) -> Result<Option<R>> {
+        crate::tls::with_idle_workspace(length, operation)
+    }
+
     /// Reuse caller-owned process-lifetime storage (at least 4 KiB / 256 KiB).
     pub fn with_buffers(headers: &'static mut [u8], body: &'static mut [u8]) -> Result<Self> {
         if headers.len() < HEADER_LIMIT || body.len() < BODY_LIMIT {
@@ -674,6 +699,42 @@ impl Client {
         Ok(Response {
             headers: self.headers,
             body: self.body,
+            header_len,
+            body_len,
+            status,
+            url,
+        })
+    }
+
+    /// Stream a resource into temporary caller-owned storage, preserving headers and redirects.
+    pub fn get_resource_into<'a>(
+        &'a mut self,
+        input: &str,
+        referrer: Option<&str>,
+        body: &'a mut [u8],
+    ) -> Result<Response<'a>> {
+        if body.is_empty() || body.len() > STREAM_LIMIT {
+            return Err(Error::Limit);
+        }
+        let mut offset = 0;
+        let (status, url, header_len, body_len) = fetch_with::<2048>(
+            self.headers,
+            input,
+            body.len(),
+            STREAM_LIMIT + 512 * 1024,
+            self.memory_reserve + body.len(),
+            None,
+            None,
+            referrer,
+            |bytes| {
+                body[offset..offset + bytes.len()].copy_from_slice(bytes);
+                offset += bytes.len();
+                Ok(())
+            },
+        )?;
+        Ok(Response {
+            headers: self.headers,
+            body,
             header_len,
             body_len,
             status,

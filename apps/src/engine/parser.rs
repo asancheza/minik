@@ -139,6 +139,8 @@ impl Engine<'_> {
         self.font_face_count = 0;
         self.font_face_error = None;
         self.paint_count = 0;
+        self.content_width = 0;
+        self.scroll_x = 0;
         self.css_ignored = 0;
         self.external_omitted = 0;
         self.script_error = None;

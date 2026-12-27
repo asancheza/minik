@@ -187,10 +187,23 @@ pub fn families(value: &str) -> impl Iterator<Item = &str> {
 pub fn family_matches(list: &str, name: &str) -> bool {
     families(list).any(|candidate| candidate.eq_ignore_ascii_case(name))
 }
-pub fn generic_fallback(value: &str) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GenericFamily {
+    Sans,
+    Serif,
+    Mono,
+}
+pub fn generic_family(value: &str) -> Option<GenericFamily> {
     let name = unquote(value).ok()?;
-    if name.eq_ignore_ascii_case("Helvetica") || name.eq_ignore_ascii_case("Arial") {
-        return Some(true);
+    if ["Helvetica", "Arial", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto", "Lato"]
+        .iter().any(|alias| name.eq_ignore_ascii_case(alias))
+    {
+        return Some(GenericFamily::Sans);
+    }
+    if ["Times", "Times New Roman", "Georgia", "Linux Libertine", "Hoefler Text"]
+        .iter().any(|alias| name.eq_ignore_ascii_case(alias))
+    {
+        return Some(GenericFamily::Serif);
     }
     if value.trim().starts_with(['\'', '"']) {
         return None;
@@ -199,15 +212,20 @@ pub fn generic_fallback(value: &str) -> Option<bool> {
         .iter()
         .any(|v| name.eq_ignore_ascii_case(v))
     {
-        Some(true)
-    } else if ["serif", "monospace", "ui-monospace", "cursive", "fantasy"]
+        Some(GenericFamily::Sans)
+    } else if ["serif", "ui-serif", "cursive", "fantasy"]
         .iter()
         .any(|v| name.eq_ignore_ascii_case(v))
     {
-        Some(false)
+        Some(GenericFamily::Serif)
+    } else if ["monospace", "ui-monospace"].iter().any(|v| name.eq_ignore_ascii_case(v)) {
+        Some(GenericFamily::Mono)
     } else {
         None
     }
+}
+pub fn generic_fallback(value: &str) -> Option<bool> {
+    generic_family(value).map(|family| family == GenericFamily::Sans)
 }
 pub fn proportional_fallback(list: &str) -> bool {
     List::new(list).find_map(generic_fallback).unwrap_or(false)

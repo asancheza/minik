@@ -309,6 +309,8 @@ fn grid_tracks(value: &str) -> Option<Grid> {
     }
     (grid.count > 0).then_some(grid)
 }
+pub(super) const TRANSPARENT_COLOR: u32 = 1 << 24;
+
 fn color(value: &str) -> Option<u32> {
     let value = value.trim();
     if let Some(inner) = value.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
@@ -323,6 +325,7 @@ fn color(value: &str) -> Option<u32> {
         };
     }
     match value {
+        "transparent" => Some(TRANSPARENT_COLOR),
         "black" => Some(0),
         "white" => Some(0xffffff),
         "red" => Some(0xff0000),
@@ -1496,7 +1499,29 @@ impl Engine<'_> {
                         }
                     }
                     "font-size" => {
-                        set!(2, (style.font, style.font_delta), fonts::size_fixed(value))
+                        let parent = self.nodes[node as usize].parent;
+                        let inherited = if parent == NONE || self.text(self.nodes[node as usize].tag) == "html" {
+                            16 * 64
+                        } else {
+                            self.nodes[parent as usize].style.font_size_fixed()
+                        };
+                        let size = match value {
+                            "inherit" | "unset" => Some((
+                                i32::from(inherited + 32) / 64,
+                                (i32::from(inherited) - (i32::from(inherited + 32) / 64) * 64) as i16,
+                            )),
+                            "initial" | "medium" => Some((16, 0)),
+                            _ => fonts::relative_size(
+                                value,
+                                inherited,
+                                if self.text(self.nodes[node as usize].tag) == "html" {
+                                    16 * 64
+                                } else {
+                                    self.root_font_fixed
+                                },
+                            ),
+                        };
+                        set!(2, (style.font, style.font_delta), size);
                     }
                     "font-family" => {
                         let family = if value == "inherit" {
@@ -1965,10 +1990,11 @@ impl Engine<'_> {
         self.selector_exhausted.set(false);
         // DOM is arena-ordered on parse; mutations can reparent later nodes, so traverse the tree.
         self.compute_node(0, Node::EMPTY.style, 0);
-        self.root_font = self.nodes[..self.count]
+        let root_style = self.nodes[..self.count]
             .iter()
             .find(|n| self.text(n.tag) == "html")
-            .map_or(self.nodes[0].style.font, |n| n.style.font);
+            .map_or(self.nodes[0].style, |n| n.style);
+        self.root_font_fixed = root_style.font_size_fixed();
         if self.selector_exhausted.get() {
             self.css_ignored += 1;
         }
@@ -2027,8 +2053,14 @@ impl Engine<'_> {
         {
             style.display = 0;
         }
-        if tag == "body" {
+        if tag == "body"
+            && (n.parent == NONE || self.text(self.nodes[n.parent as usize].tag) != "html")
+        {
             style.font = 14;
+            style.font_delta = 0;
+        }
+        if tag == "html" {
+            style.font = 16;
             style.font_delta = 0;
         }
         if tag == "p" {
@@ -2106,6 +2138,9 @@ impl Engine<'_> {
             }
         }
         self.nodes[node as usize].style = style;
+        if node == 0 || self.text(n.tag) == "html" {
+            self.root_font_fixed = style.font_size_fixed();
+        }
         let mut child = n.first;
         while child != NONE {
             self.compute_node(child, style, depth + 1);

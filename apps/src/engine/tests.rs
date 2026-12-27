@@ -1,5 +1,45 @@
 extern crate std;
 #[test]
+fn authored_html_body_inherits_the_root_font_while_fragments_keep_legacy_metrics() {
+    with_engine(|e, _| {
+        for (html, expected) in [
+            ("<html><body><p id='text'>Root default</p></body></html>", 1024),
+            ("<html style='font-size:62.5%'><body><p id='text'>Root relative</p></body></html>", 640),
+            ("<p id='text'>Fragment default</p>", 896),
+        ] {
+            e.parse(html.as_bytes(), false, entity).unwrap();
+            e.layout(300, Metrics::fixed(advance, height)).unwrap();
+            assert_eq!(e.nodes[e.find_id("text").unwrap() as usize].style.font_size_fixed(), expected);
+        }
+    });
+}
+
+#[test]
+fn root_percent_fonts_drive_rem_positions_on_the_first_layout_and_after_mutation() {
+    with_engine(|e, _| {
+        e.parse(include_bytes!("../../../tools/fixtures/root-font-positioning.html"), false, entity).unwrap();
+        e.layout(1056, Metrics::fixed(advance, height)).unwrap();
+        let portal = e.find_id("portal").unwrap();
+        let language = e.find_id("language").unwrap();
+        assert_eq!(e.nodes[portal as usize].bounds, BoxRect { x:255, y:0, w:546, h:325 });
+        assert_eq!(e.nodes[language as usize].style.font_size_fixed(), 16 * 64);
+        assert_eq!(e.nodes[language as usize].bounds.x, 637);
+        assert_eq!(e.nodes[language as usize].bounds.y, 65);
+        assert_eq!(e.nodes[e.find_id("relative").unwrap() as usize].style.font_size_fixed(), 1120);
+        assert_eq!(e.nodes[e.find_id("nested").unwrap() as usize].style.font_size_fixed(), 1344);
+        let html = e.nodes[..e.count].iter().position(|node| e.text(node.tag) == "html").unwrap() as u16;
+        e.set_style(html, "font-size", "80%").unwrap();
+        e.layout(1056, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.root_font_fixed, 819);
+        assert_eq!(e.nodes[portal as usize].bounds.w, 699);
+        assert_eq!(e.nodes[portal as usize].bounds.h, 416);
+        e.set_style(language, "font-size", "-1em").unwrap();
+        e.layout(1056, Metrics::fixed(advance, height)).unwrap();
+        assert!(e.css_ignored > 0);
+    });
+}
+
+#[test]
 fn authored_nowrap_grid_ctas_measure_full_labels_and_logical_padding() {
     with_engine(|e, _| {
         e.parse(
@@ -655,6 +695,57 @@ fn auto_overflow_is_supported_without_scrolling_but_real_scroll_requests_diagnos
             e.layout(200, Metrics::fixed(advance, height)),
             Err(Error::OverflowSizing)
         );
+    });
+}
+
+#[test]
+fn root_vertical_overflow_uses_document_scrolling_without_erasing_offscreen_content() {
+    with_engine(|e, _| {
+        for source in [
+            "<html style='height:100%;overflow-x:hidden;overflow-y:scroll'><body><div style='height:600px;background:red'></div><a id='bottom' href='/end'>End</a></body></html>",
+            "<html><body style='height:200px;overflow-y:auto'><div style='height:600px;background:red'></div><a id='bottom' href='/end'>End</a></body></html>",
+        ] {
+            e.parse(source.as_bytes(), false, entity).unwrap();
+            e.viewport_height = 200;
+            e.layout(300, Metrics::fixed(advance, height)).unwrap();
+            assert!(e.height >= 600);
+            let bottom = e.find_id("bottom").unwrap();
+            let paint = e.paints[..e.paint_count].iter().find(|p| p.node == bottom && p.text.len > 0).unwrap();
+            assert!(e.paint_clip(paint, 0).is_none_or(|clip| clip.y + clip.h > 600));
+            assert_eq!(e.hit_scrolled(paint.rect.x + 1, paint.rect.y - 550 + 1, 550), Some(bottom));
+        }
+        e.parse(b"<html style='overflow-x:scroll'><body><p>Horizontal viewport scrolling</p></body></html>", false, entity).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+    });
+}
+
+#[test]
+fn horizontal_viewport_scrolling_preserves_extents_clips_and_fixed_hit_targets() {
+    with_engine(|e, _| {
+        let source = std::format!("<!doctype html><html style='overflow-y:scroll'><body><div style='height:40px'></div><a id='wide' href='/wide' style='white-space:nowrap'>{}</a><div id='frame' style='width:50px;height:30px;overflow:hidden'><a id='clipped' href='/clipped' style='white-space:nowrap'>{}</a></div><a id='fixed' href='/fixed' style='position:fixed;left:5px;top:5px'>F</a><div style='position:fixed;left:90000px;width:20px;height:20px;background:red'></div></body></html>",
+            "Wide ".repeat(40), "Hidden ".repeat(40));
+        e.parse(source.as_bytes(), false, entity).unwrap();
+        e.set_viewport(200, 200);
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
+        assert!(e.content_width > 400 && e.content_width < 90000, "extent={}", e.content_width);
+        e.set_scroll_x(120);
+        let wide = e.find_id("wide").unwrap();
+        let paint = e.paints[..e.paint_count].iter().find(|p| p.node == wide).unwrap();
+        assert_eq!(e.hit_scrolled(10, paint.rect.y + 1, 0), Some(wide));
+        assert_eq!(e.hit_scrolled(6, 6, 0), e.find_id("fixed"));
+        let clipped = e.find_id("clipped").unwrap();
+        let paint = e.paints[..e.paint_count].iter().find(|p| p.node == clipped).unwrap();
+        let clip = e.paint_clip(paint, 0).unwrap();
+        assert_eq!(clip.x, e.nodes[e.find_id("frame").unwrap() as usize].bounds.x - 120);
+        assert_eq!(clip.w, 50);
+        let extent = e.content_width;
+        e.layout(200, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.content_width, extent);
+        assert_eq!(e.scroll_x, 120);
+        e.set_scroll_x(i32::MAX);
+        assert_eq!(e.scroll_x, extent - 200);
+        e.parse(b"<p>New document</p>", false, entity).unwrap();
+        assert_eq!(e.scroll_x, 0);
     });
 }
 
@@ -4150,6 +4241,28 @@ fn stylesheet_rel_and_unused_attribute_storage_keep_real_dom_errors() {
     });
 }
 use super::*;
+
+#[test]
+fn transparent_inherited_text_keeps_geometry_without_opaque_text_or_border_paints() {
+    with_engine(|e, _| {
+        e.parse(b"<div id='hidden' style='color:transparent;border:2px solid transparent;width:180px'>Invisible <span>inherited</span></div><div id='visible'>Visible</div>", false, entity).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+        let hidden = e.find_id("hidden").unwrap();
+        let visible = e.find_id("visible").unwrap();
+        assert!(e.nodes[hidden as usize].bounds.h > 0);
+        assert!(e.nodes[visible as usize].bounds.y >= e.nodes[hidden as usize].bounds.h);
+        let paints = &e.paints[..e.paint_count];
+        assert!(paints.iter().filter(|p| e.text(p.text).contains("Invisible") || e.text(p.text).contains("inherited")).all(|p| p.alpha == 0));
+        assert!(paints.iter().any(|p| e.text(p.text).contains("Visible")));
+        assert!(!paints.iter().any(|p| p.node == hidden && p.text.len == 0));
+        e.parse(b"<a id='hidden' href='/go' style='color:transparent'>Clickable</a>", false, entity).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+        let link = e.find_id("hidden").unwrap();
+        let paint = &e.paints[..e.paint_count].iter().find(|p| p.node == link).unwrap();
+        assert_eq!(paint.alpha, 0);
+        assert_eq!(e.hit(paint.rect.x + 1, paint.rect.y + 1), Some(link));
+    });
+}
 
 #[test]
 fn images_preserve_picture_sources_geometry_and_link_hitboxes() {

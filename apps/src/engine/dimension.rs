@@ -102,8 +102,8 @@ fn evaluate<'a>(
         return evaluate(value, context, depth + 1, node, pixels_only, resolve);
     }
     for (unit, factor, divisor) in [
-        ("rem", context.root, 1),
-        ("em", context.font, 1),
+        ("rem", context.root, 64),
+        ("em", context.font, 64),
         ("vw", context.width, 100),
         ("vh", context.height, 100),
         ("%", context.basis, 100),
@@ -143,8 +143,8 @@ impl Engine<'_> {
     pub(super) fn length_value(&self, value: &str, node: u16, basis: i32) -> Option<i32> {
         let context = LengthContext {
             basis,
-            font: self.nodes[node as usize].style.font,
-            root: self.root_font,
+            font: i32::from(self.nodes[node as usize].style.font_size_fixed()),
+            root: i32::from(self.root_font_fixed),
             width: self.viewport_width,
             height: self.viewport_height,
         };
@@ -167,8 +167,8 @@ impl Engine<'_> {
             value,
             LengthContext {
                 basis: 100,
-                font: 14,
-                root: 14,
+                font: 14 * 64,
+                root: 14 * 64,
                 width: 1024,
                 height: 768,
             },

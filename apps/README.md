@@ -62,6 +62,63 @@ Build it with `--features web-fonts` added to the existing native MinikWM
 Cargo command; retain the default and rich executables separately before
 another build overwrites the shared target filename.
 
+The rich profile can load the four licensed DejaVu fallback outline subsets in
+`apps/assets/browser-*.ttf` from the corresponding `/data/` paths. They provide
+real regular/bold proportional sans and serif glyphs, including Greek/Cyrillic,
+within the existing eight face slots and 256KiB glyph-pixel cache. They are
+fallbacks, not exact Arial/Times/SF faces, and do not supply CJK/Indic shaping.
+See `apps/assets/NOTICE.md` and `browser-fonts.json` for licensing, coverage and
+reproduction. Missing files are diagnosed; the default atlas build is unchanged.
+Glyph-record pressure replaces cold, inexpensive records and reuses their
+pixel blocks when possible; only pixel-pool exhaustion clears the entire rich
+glyph cache. This avoids cycling all 128 entries on every framebuffer row of
+multilingual text. Coverage still uses exactly the same 4×4 samples: bounded
+intersections are sorted once per vertical sample rather than recomputed for
+each horizontal sample. The 512-edge and 64Mi work limits are unchanged.
+Non-retryable glyph raster failures are also recorded in that bounded cache:
+the same excessive outline is not flattened again for every framebuffer row,
+and its diagnostic/bitmap fallback remains explicit.
+The rich renderer keeps one 8-byte ink band per paint in a 16KiB mapped arena.
+It computes actual selected-font bounds once, including glyph overhang and
+bitmap fallback, and skips rows outside that band before measuring characters.
+Relayout, font/scale changes and navigation invalidate the bands; scrolling
+translates their origin without discarding them. The default atlas renderer
+uses its known bitmap heights without allocating this arena.
+
+Actual HTML roots start at 16px and bodies inherit their root font; synthetic
+fragments preserve the previous 14px body default. Percentage/em/rem font sizes
+and em/rem geometry retain 1/64px root precision before integer box rounding.
+Transparent text/borders preserve layout without emitting opaque paint.
+`auto`/`scroll` overflow on the HTML viewport, or a body whose overflow
+propagates to it, uses the existing browser document scroll and retains
+offscreen extents/hit targets. Left/right arrows or `h`/`l` move horizontally;
+font/image visibility, clipped drawing, fixed targets and history use the same
+offset. Real nested scrollers still
+diagnose unsupported behavior instead of disappearing.
+
+Rich stylesheet requests use temporary, bounded 1MiB response storage rather
+than rejecting otherwise valid 350KiB CSS at the old 256KiB buffer boundary.
+Status, MIME, redirected origins, certificate checks and referrer policy remain
+checked; oversized responses still fail. The default 96KiB browser buffer and
+the 512/2048-page profiles are unchanged. Rich startup explicitly reserves one
+512KiB process-lifetime TLS workspace before admitting fonts/images: navigation
+reuses it under the existing exclusive TLS lease, zeroizes it between sessions,
+and does not discard the previous page to make room for another HTTPS request.
+After the connection finishes, bounded image decoding can borrow that same
+exclusively idle scratch space instead of reserving another JPEG-plane arena.
+It is erased after each borrow; a live TLS session can never lend its memory.
+The mapping is reclaimed with the process, not retained across MinikWM exits.
+Resource admission checks both resident frames and successful virtual
+reservations, including untouched pages. Rich image rasterization reuses idle
+TLS scratch without unnecessarily halving the unchanged 512KiB pixel budget.
+Explicit UTF-8 and Windows-1252/ISO-8859-1 HTML declarations are decoded within
+the existing response buffer before DOM parsing. UTF-8 BOM takes priority over
+HTTP charset, then HTTP over a bounded 1024-byte metadata prescan; absent a
+declaration retains the existing UTF-8 default. Expansion capacity, invalid
+UTF-8 and unsupported encodings are diagnosed before replacing the previous
+page, rather than publishing an empty invalid-encoding document. This is not
+full HTML encoding sniffing or support for other legacy encodings.
+
 The rich browser fetches needed `@font-face` resources through the existing
 HTTP/TLS client, resolving URLs against the final redirected stylesheet URL.
 Thirty-two descriptors, eight mapped faces and eight source attempts per descriptor are bounded; family,
@@ -120,6 +177,72 @@ that context. No hidden fallback font fetch is performed.
 `tools/web-fonts-native.py` accepts an explicitly supplied runtime-downloaded
 variable font, and checks native variable-weight pixels, proportional layout,
 redirect resolution, malformed/404 errors, reset and exact exit reclamation.
+
+### Twelve-site live rendering battery
+
+`tools/fixtures/web-equivalence-sites.json` contains twelve unchanged public
+HTTPS pages, including photography, multilingual positioning, large CSS,
+documentation, tables and JavaScript-heavy pages. Capture Chrome references at
+1056×446 with an explicit light color preference, rather than inheriting the
+comparison host's dark theme; capture Minik at 1280×800 and compare the exact 1056×446 page crop
+without scaling. Chrome is only the independent reference, never Minik's engine.
+
+```sh
+python3 tools/web-equivalence.py reference --out build/web-equivalence/reference
+python3 tools/css-browser-native.py --iso PRIVATE_PROOF.iso \
+  --binary SEALED_RICH_MINIKWM --snapshot PRIVATE_FIXTURES \
+  --decoder-data build/brotli-dictionary.bin --fallback-fonts apps/assets \
+  --evidence build/web-equivalence/native --cpus 4 --profile --scale 1 --phase after \
+  --live-urls tools/fixtures/web-equivalence-sites.json
+python3 tools/web-equivalence.py compare --native NATIVE_CAPTURE_DIRECTORY \
+  --reference build/web-equivalence/reference --out build/web-equivalence/comparison
+```
+
+Install `tools/requirements-web-equivalence.txt` on the comparison host.
+Use only isolated stopped proof disks: the native tool creates its own guest,
+records each requested URL/diagnostic/binary hash and final exact F10 reclamation.
+Retained/rejected/partial pages are failures, never visual-equivalence samples.
+The comparison command returns nonzero for failed rendering/capture/reclamation.
+It also emits a native contact sheet; failed/retained pages are explicitly
+labelled, never substituted with the previous website.
+Live-source equality is not established, and pixel differences are not
+compatibility percentages. SVG effects/references, complex scripts, modern
+framework APIs, CSS backgrounds/floats and unsupported layouts can still prevent
+equivalence; HTTP200 and a screenshot are not a compatibility claim.
+
+Use the native tool's `--resource-proof` option with `--phase after` and no live
+URLs for the focused 350KiB CSS success / greater-than-1MiB rejection and real
+legacy-encoding pixels, horizontal pixels, mouse activation, history and exact-exit tests. Run it once
+with the default binary/two CPUs, and once with the rich binary/four CPUs and
+`--profile --decoder-data ... --fallback-fonts apps/assets`.
+For one unchanged live URL, add `--scroll-proof`: two real PageDown captures
+must have increasing document offsets and changed page pixels, then PageUp
+must return to offset zero. These are additional native interaction evidence,
+not replacements for the top-of-page comparison crop.
+
+The recorded four-CPU rich run at
+`build/web-equivalence/final-native-charset/css-after-4-1-0sy_1hr0` captured all
+twelve URLs with binary SHA-256
+`fc3d4349b099e7796898d4da7f34da087249ddcadd04951da326e3d9e7970b49`.
+Exact F10 reclamation was 28329 -> 28329 free pages. Ten requested pages
+produced native page frames; this does not establish functional or visual
+equivalence. Lua now decodes its declared ISO-8859-1 document, but its GIF logo
+remains unsupported. MDN still fails on Grid sizing/placement and exceeds the
+16-stylesheet request limit; OpenStreetMap still fails on intrinsic Flex sizing
+and unsupported/over-budget JavaScript.
+
+Fresh light-preference Chrome references and final measured comparisons are
+under `build/web-equivalence/reference-light` and
+`build/web-equivalence/final-comparison-light`. The comparison correctly exits
+nonzero for those two failures. Typography, image formats/SVG, backgrounds,
+layout and JavaScript gaps remain in the ten other captures too. Both current
+default/two-CPU and rich/four-CPU focused resource runs passed real legacy-text
+and horizontal interaction pixels with exact reclamation. Separate unchanged
+Apple PageDown captures reached offsets 446 and 892 and returned to zero; lower
+sections still expose missing responsive images and blank areas.
+
+### Earlier font proof history
+
 No acquired site font is committed. Normal same-origin resource context returned
 Apple's advertised CSS and SF Pro Display regular/semibold WOFF2 with HTTP200 in
 host probes; genuine decoder tests show distinct advances/pixels for the two

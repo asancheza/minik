@@ -139,9 +139,8 @@ impl Cache {
         for i in 0..16 {
             if let Some(info) = os::runtime::process_info(i)? {
                 if info.pid == pid as u64 {
-                    return Ok(self
-                        .frame_limit
-                        .saturating_sub(info.owned_frames)
+                    return Ok(self.frame_limit.saturating_sub(info.owned_frames)
+                        .min(self.frame_limit.saturating_sub(os::memory::reserved_pages() as u64))
                         .saturating_sub(16) as usize
                         * os::PAGE_SIZE);
                 }
@@ -155,7 +154,12 @@ impl Cache {
             .map(|mapping| mapping.pages * os::PAGE_SIZE)
             .sum();
         let available = self.available()?.saturating_add(reclaimable);
-        Ok((available.saturating_sub(64 * 1024) / 2 / os::PAGE_SIZE)
+        let raster = if self.frame_limit > 512 {
+            available
+        } else {
+            available.saturating_sub(64 * 1024) / 2
+        };
+        Ok((raster / os::PAGE_SIZE)
             .min(image::PIXELS * 4 / os::PAGE_SIZE))
     }
     fn source<'a>(
@@ -293,7 +297,7 @@ impl Cache {
             fit: n.style.object_fit,
         };
         let result = (|| -> Result<Decoded, Error> {
-            // Release the TLS arena before reserving the raster output.
+            // Finish TLS before borrowing its idle workspace for raster decoding.
             let response = if n.image.vector.len == 0 {
                 let response = client.get(url.text())?;
                 if !(200..300).contains(&response.status) {
@@ -364,15 +368,24 @@ impl Cache {
                     let available = self
                         .available()?
                         .saturating_sub(bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE);
-                    let capacity = self.scratch.min(available);
+                    let reusable = os::http::Client::with_idle_tls_workspace(0, |_| 512 * 1024)?
+                        .unwrap_or(0);
+                    let capacity = self.scratch.min(available.max(reusable));
                     if capacity < 16 * 1024 {
                         return Err(Error::Budget);
                     }
                     let mut attempt = 16 * 1024;
                     loop {
                         let decoded = {
-                            let mut scratch = Mapping::new(attempt)?;
-                            image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size)
+                            match os::http::Client::with_idle_tls_workspace(attempt, |scratch| {
+                                image::decode(body, scratch, output.bytes_mut(), size)
+                            })? {
+                                Some(result) => result,
+                                None => {
+                                    let mut scratch = Mapping::new(attempt)?;
+                                    image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size)
+                                }
+                            }
                         };
                         match decoded {
                             Err(image::Error::Capacity) if attempt < capacity => {

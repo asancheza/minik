@@ -36,13 +36,14 @@ fn visible_font_paint(
     height: i32,
     scroll: i32,
 ) -> bool {
-    if paint.text_node == engine::NONE || paint.text.len == 0 {
+    if paint.text_node == engine::NONE || paint.text.len == 0 || paint.alpha == 0 {
         return false;
     }
     let y = paint.rect.y - if paint.fixed { 0 } else { scroll };
-    let mut left = paint.rect.x.max(0);
+    let x = paint.rect.x - if paint.fixed { 0 } else { engine.scroll_x };
+    let mut left = x.max(0);
     let mut top = y.max(0);
-    let mut right = (paint.rect.x + paint.rect.w).min(width);
+    let mut right = (x + paint.rect.w).min(width);
     let mut bottom = (y + paint.rect.h).min(height);
     if let Some(clip) = engine.paint_clip(paint, scroll) {
         left = left.max(clip.x);
@@ -212,6 +213,10 @@ mod basic {
         pub fn has_text_metrics(&self) -> bool {
             self.generic_notice.get()
         }
+        pub fn revision(&self) -> usize {
+            self.loaded
+        }
+        pub fn invalidate_paints(&mut self) {}
         pub fn draw(
             &mut self,
             row: &mut Row<'_>,
@@ -220,8 +225,17 @@ mod basic {
             style: engine::Style,
             family: &str,
             color: u32,
+            _paint_index: usize,
         ) {
             debug_assert_eq!(row.scale, self.scale);
+            let height = ui::web_text_height(style.font as u16)
+                .max(ui::proportional_height(style.font_size_fixed()));
+            let top = rect.y + (rect.h - height) / 2;
+            if row.physical_y < top * row.scale
+                || row.physical_y >= (top + height) * row.scale
+            {
+                return;
+            }
             let mut x = 0i64;
             for character in text.chars() {
                 self.fallback.set(self.fallback.get().saturating_add(1));

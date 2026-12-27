@@ -53,6 +53,7 @@ def main():
     parser.add_argument("--iso",type=Path,required=True)
     parser.add_argument("--binary",type=Path,required=True)
     parser.add_argument("--decoder-data",type=Path,help="Generated Brotli dictionary installed only on the private proof disk")
+    parser.add_argument("--fallback-fonts",type=Path,help="Directory containing the four licensed browser fallback faces")
     parser.add_argument("--snapshot",type=Path,required=True)
     parser.add_argument("--evidence",type=Path,required=True)
     parser.add_argument("--cpus",type=int,choices=(2,4),required=True)
@@ -60,17 +61,40 @@ def main():
     parser.add_argument("--profile",action="store_true")
     parser.add_argument("--https-smoke",action="store_true",help="Unmodified public HTTPS transport; 403 is not bypassed")
     parser.add_argument("--live-url",help="Capture an unchanged HTTPS page; preserve render errors without claiming completeness")
+    parser.add_argument("--live-urls",type=Path,help="JSON site manifest; capture up to 20 real HTTPS pages in one private guest")
     parser.add_argument("--phase",choices=("before","after"),required=True)
     parser.add_argument("--flex",action="store_true")
+    parser.add_argument("--resource-proof",action="store_true",help="Focused stylesheet limits, horizontal pixels/hits/history and exact exit reclamation")
+    parser.add_argument("--scroll-proof",action="store_true",help="Capture and verify two real PageDown views and return to the top of one live HTTPS page")
     parser.add_argument("--grid-patterns",action="store_true",help="Verify actual repeated Grid pixels, link hitbox and invalid-pattern recovery")
     parser.add_argument("--flex-baseline",action="store_true",help="Capture last-good pre-flex ELF without asserting new geometry")
     args = parser.parse_args()
+    live_sites = []
+    if args.live_url and args.live_urls:
+        parser.error("choose --live-url or --live-urls")
+    if args.live_urls:
+        live_sites = json.loads(args.live_urls.read_text())
+        if not isinstance(live_sites,list) or not 1 <= len(live_sites) <= 20:
+            parser.error("--live-urls requires 1 to 20 sites")
+        seen = set()
+        for site in live_sites:
+            if (not isinstance(site,dict) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}",site.get("id",""))
+                or not isinstance(site.get("url"),str) or not site["url"].startswith("https://")
+                or site["id"] in seen):
+                parser.error("invalid or duplicate HTTPS site")
+            seen.add(site["id"])
+    elif args.live_url:
+        live_sites = [{"id":"live-web","url":args.live_url}]
     if args.live_url and not args.live_url.startswith("https://"):
         parser.error("--live-url requires HTTPS")
     if args.scale==2 and not args.profile:
         parser.error("native scale2 requires the existing --desktop-profile")
     if args.grid_patterns and args.phase!="after":
         parser.error("--grid-patterns requires --phase after")
+    if args.resource_proof and (args.phase!="after" or live_sites):
+        parser.error("--resource-proof requires --phase after without live URLs")
+    if args.scroll_proof and (args.phase!="after" or len(live_sites)!=1):
+        parser.error("--scroll-proof requires --phase after and exactly one live HTTPS page")
     launch_command="/data/minikwm browser --trace"+(" --desktop-profile" if args.profile else "")+(" --scale 2" if args.scale==2 else "")
     if args.scale==2:
         original=subprocess.Popen
@@ -84,7 +108,7 @@ def main():
     root=Path(tempfile.mkdtemp(prefix=f"css-{args.phase}-{args.cpus}-{args.scale}-",dir=args.evidence)).resolve()
     html=(args.snapshot/"page.html").read_bytes()
     css=(args.snapshot/"site.css").read_bytes()
-    fixture=("<p id='out' class='box' style='font-size:16px'>Guía Diagnóstico</p>"
+    fixture=("<p id='out' class='box' style='font-size:16px;font-family:monospace'>Guía Diagnóstico</p>"
              "<style>#out{color:red}</style><link rel='STYLESHEET' href='../styles/start.css'>"
              "<style>#out{color:#1a2b3c}</style>").encode()
     class Handler(socketserver.BaseRequestHandler):
@@ -102,9 +126,28 @@ def main():
             elif target=="/pages/fixture.html": result=response(fixture,extra=b"Content-Type: text/html; charset=utf-8\r\n")
             elif target=="/styles/start.css": result=response(b"",b"302 Found",b"Location: /css/main.css\r\n")
             elif target=="/css/main.css": result=response(b":root{--ink:blue}.box{padding:14px;background:#eaf2ff;color:var(--ink)}",extra=b"Content-Type: text/css\r\n")
-            elif target=="/inline-bad.html": result=response(b"<style>p{</style><p id='out'>Before</p><script>document.getElementById('out').textContent='Preserved';</script>",extra=b"Content-Type: text/html\r\n")
+            elif target=="/inline-bad.html": result=response(b"<style>p{</style><p id='out' style='font-size:16px;font-family:monospace'>Before</p><script>document.getElementById('out').textContent='Preserved';</script>",extra=b"Content-Type: text/html\r\n")
             elif target=="/limit.html": result=response(b"<p>Preserved</p>"+b"<link rel='stylesheet' href='/small.css'>"*(17 if args.profile else 9),extra=b"Content-Type: text/html\r\n")
             elif target=="/basic-large.html": result=response(b"<p>Large page</p><!--"+b"x"*(97*1024)+b"-->",extra=b"Content-Type: text/html\r\n")
+            elif target=="/large-css.html":
+                result=response(b"<p style='font-size:16px;font-family:monospace'>Gu\xc3\xada</p><link rel='stylesheet' href='/large.css'>",
+                                extra=b"Content-Type: text/html\r\n")
+            elif target=="/large.css":
+                result=response(b"/*"+b"x"*(350*1024)+b"*/p{color:#1a2b3c;background:#eaf2ff;padding:14px}",
+                                extra=b"Content-Type: text/css\r\n")
+            elif target=="/legacy.html":
+                result=response(b"<META HTTP-EQUIV='content-type' CONTENT='text/html; charset=iso-8859-1'>"
+                    b"<p style='font-size:16px;font-family:monospace;color:#1a2b3c'>Gu\xeda</p>",
+                    extra=b"Content-Type: text/html\r\n")
+            elif target=="/oversized-css.html":
+                result=response(b"<p>Preserved</p><link rel='stylesheet' href='/oversized.css'>",
+                                extra=b"Content-Type: text/html\r\n")
+            elif target=="/oversized.css":
+                result=response(b"/*"+b"x"*(1024*1024)+b"*/p{color:red}",
+                                extra=b"Content-Type: text/css\r\n")
+            elif target=="/horizontal.html":
+                result=response(b"<html style='overflow-y:scroll'><body><a href='/start' style='display:block;position:relative;left:1200px;width:20px;height:20px;background:#ff0077'>F</a></body></html>",
+                                extra=b"Content-Type: text/html\r\n")
             elif target=="/many-links.html": result=response(b"<a href='/start'>A</a>"*64+b"<a href='/last'>Last</a>",extra=b"Content-Type: text/html\r\n")
             elif target=="/last": result=response(b"<p>65th link reached</p>",extra=b"Content-Type: text/html\r\n")
             elif target=="/responsive-attrs.html": result=response(b"<style>@media(max-height:600px){[data-test=x]{width:81px;height:23px;background:#112233}}</style><div data-test=x></div>",extra=b"Content-Type: text/html\r\n")
@@ -163,6 +206,12 @@ def main():
         f"/data/inter-gray-32.bin={ROOT/'apps/assets/inter-gray-32.bin'}"]
     if args.decoder_data:
         additions.append(f"/data/brotli-dictionary.bin={args.decoder_data.resolve()}")
+    if args.fallback_fonts:
+        for name in ("browser-sans.ttf","browser-sans-bold.ttf","browser-serif.ttf","browser-serif-bold.ttf"):
+            source = args.fallback_fonts / name
+            if not source.is_file():
+                parser.error(f"missing fallback font: {source}")
+            additions.append(f"/data/{name}={source.resolve()}")
     upgrade(blank,disk,additions=additions)
     guest=Minik(iso=args.iso,disk=disk,cpus=args.cpus,qmp=root/"qmp.sock",
                 capture=str(root.relative_to(ROOT/"build")/"network.pcap"))
@@ -184,33 +233,74 @@ def main():
             key(qmp,"ret")
         def load(path,label):
             address(path)
-            output=guest.until("status=" if path.startswith("https://") else "edit=false status=PAGE",timeout=300 if args.live_url else 120)
+            output=guest.until("status=" if path.startswith("https://") else "edit=false status=PAGE",timeout=300 if live_sites else 120)
             output+=guest.until("\n",timeout=30)
-            guest.until("minikwm: repaint complete",timeout=90)
+            output+=guest.until("minikwm: repaint complete",timeout=90)
             image=screenshot(qmp,root/f"{label}.ppm")
             assert image[:2]==((1280,800) if args.scale==1 else (2560,1600))
             return output,image
-        if args.live_url:
-            output,image=load(args.live_url,"live-web")
-            move(qmp,-image[0],-image[1])
-            image=screenshot(qmp,root/"live-web.ppm")
-            result={
-                "requested_url":args.live_url,
+        if live_sites:
+            captures = []
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            for site in live_sites:
+                target = root if args.live_url else root / site["id"]
+                target.mkdir(exist_ok=True)
+                output,image=load(site["url"],str((target/"live-web").relative_to(root)))
+                move(qmp,-image[0],-image[1])
+                top_image=screenshot(qmp,target/"live-web.ppm")
+                result={
+                "requested_url":site["url"],
                 "renderer":"native Minik own engine; no host browser or rewritten response",
                 "status":output,"cpus":args.cpus,"profile":args.profile,"scale":args.scale,
                 "width":image[0],"height":image[1],
-                "binary_sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
+                "binary_sha256":digest,
                 "screenshot":"live-web.png","native_stack_bytes":65536,
                 "baseline_free_pages":baseline,
                 "page_retained":"PAGE UNCHANGED" in output,
                 "cursor_moved_outside_page":True,
-            }
-            if args.decoder_data:
-                result["decoder_data_sha256"]=hashlib.sha256(args.decoder_data.read_bytes()).hexdigest()
+                }
+                if args.decoder_data:
+                    result["decoder_data_sha256"]=hashlib.sha256(args.decoder_data.read_bytes()).hexdigest()
+                if args.scroll_proof:
+                    positions=[]
+                    for step in range(1,3):
+                        key(qmp,"pgdn")
+                        state=guest.until("browser: state HTTP=",timeout=120)
+                        state+=guest.until("\n",timeout=30)
+                        state+=guest.until("minikwm: repaint complete",timeout=90)
+                        position=re.search(r"\bscroll=(\d+)\b",state)
+                        assert position and int(position[1])>(positions[-1] if positions else 0),state
+                        positions.append(int(position[1]))
+                        scrolled=screenshot(qmp,target/f"live-web-scrolled-{step}.ppm")
+                        changed=sum(pixel(top_image,x,y)!=pixel(scrolled,x,y)
+                            for y in range(172*args.scale,618*args.scale)
+                            for x in range(112*args.scale,1168*args.scale))
+                        assert changed>0,"PageDown did not change actual page pixels"
+                        result[f"scroll_{step}"]={"offset":positions[-1],
+                            "changed_page_pixels":changed,"status":state,
+                            "screenshot":f"live-web-scrolled-{step}.png"}
+                    for _ in positions:
+                        key(qmp,"pgup")
+                        state=guest.until("browser: state HTTP=",timeout=120)
+                        state+=guest.until("\n",timeout=30)
+                        guest.until("minikwm: repaint complete",timeout=90)
+                    assert re.search(r"\bscroll=0\b",state),state
+                    screenshot(qmp,target/"live-web-returned-top.ppm")
+                    result["vertical_scroll_returned_to_top"]=True
+                (target/"preview.json").write_text(json.dumps(result,indent=2)+"\n")
+                captures.append((target,result))
+                print(f"CAPTURE native {site['id']}: {target}",flush=True)
             key(qmp,"f10");guest.until("minik> ",timeout=90)
             final=free_pages(guest.command("mem"))
-            result["final_free_pages"]=final
-            (root/"preview.json").write_text(json.dumps(result,indent=2)+"\n")
+            for target,result in captures:
+                result["final_free_pages"]=final
+                (target/"preview.json").write_text(json.dumps(result,indent=2)+"\n")
+            if args.live_urls:
+                (root/"battery.json").write_text(json.dumps({
+                    "sites":live_sites,"binary_sha256":digest,"scale":args.scale,
+                    "baseline_free_pages":baseline,"final_free_pages":final,
+                    "captures":[str(target.relative_to(root)) for target,_ in captures],
+                },indent=2)+"\n")
             assert final==baseline,(baseline,final)
             guest.halt()
             print(f"CAPTURE native web (render diagnostics retained): {root}",flush=True)
@@ -244,6 +334,47 @@ def main():
                        for y in range(172*args.scale,270*args.scale))>500*args.scale
             for path in ("/mime.html","/bad.html"):
                 status,_=load(path,path[1:-5]); assert "CSS ERROR" in status,status
+            status,image=load("/large-css.html","streamed-large-css")
+            if args.profile:
+                assert "PAGE LOADED" in status and "STYLES OK 1 FAIL 0" in status,status
+                result["large_stylesheet_actual_native_pixels"]=find_latin(image,args.scale)
+            else:
+                assert "CSS ERROR: HTTP size or receive budget exceeded" in status,status
+            status,_=load("/oversized-css.html","streamed-css-budget")
+            assert "CSS ERROR: HTTP size or receive budget exceeded" in status,status
+            result["streamed_stylesheet_budget_remains_bounded"]=True
+            if args.resource_proof:
+                status,image=load("/legacy.html","declared-legacy-encoding")
+                assert "document decoded=windows-1252" in status and "PAGE LOADED" in status,status
+                result["declared_legacy_encoding_native_pixels"]=find_latin(image,args.scale)
+            status,image=load("/horizontal.html","horizontal-before")
+            assert "PAGE LOADED" in status and "unsupported nested scrolling" not in status,status
+            for _ in range(10):
+                key(qmp,"right")
+                guest.until("minikwm: repaint complete",timeout=90)
+            image=screenshot(qmp,root/"horizontal-after.ppm")
+            assert pixel(image,1166*args.scale,190*args.scale)==(255,0,119),pixel(image,1166*args.scale,190*args.scale)
+            move(qmp,-image[0],-image[1]);move(qmp,1154*args.scale,180*args.scale)
+            mouse(qmp,button=True);mouse(qmp,button=False)
+            guest.until("edit=false status=PAGE LOADED",timeout=90)
+            guest.until("minikwm: repaint complete",timeout=90)
+            assert server.requests[-4:]==["/start","/pages/fixture.html","/styles/start.css","/css/main.css"],server.requests[-4:]
+            key(qmp,"b");guest.until("edit=false status=PAGE LOADED",timeout=90)
+            guest.until("minikwm: repaint complete",timeout=90)
+            restored=screenshot(qmp,root/"horizontal-history.ppm")
+            assert pixel(restored,1166*args.scale,190*args.scale)==(255,0,119)
+            key(qmp,"b");guest.until("edit=false status=PAGE LOADED",timeout=90)
+            guest.until("minikwm: repaint complete",timeout=90)
+            result["horizontal_viewport_actual_native_pixels_and_hit"]=True
+            if args.resource_proof:
+                key(qmp,"f10");guest.until("minik> ",timeout=90)
+                final=free_pages(guest.command("mem"))
+                assert final==baseline,(baseline,final)
+                result.update(baseline_free_pages=baseline,final_free_pages=final,
+                    native_stack_bytes=65536,requests=server.requests)
+                (root/"evidence.json").write_text(json.dumps(result,indent=2)+"\n")
+                guest.halt();print(f"PASS native resource/horizontal proof: {root}",flush=True)
+                return
             status,image=load("/inline-bad.html","inline-error-preserved-dom")
             assert "PAGE LOADED" in status and "CSS ERROR: malformed stylesheet" in status,status
             result["css_error_preserved_js_pixels"]=find_latin(image,args.scale,"Preserved",(21,52,72))
@@ -405,6 +536,7 @@ def main():
     except AssertionError:
         if qmp:
             screenshot(qmp,root/"capture-failed.ppm")
+            (root/"cpu-failed.txt").write_text(qmp.hmp("info cpus"))
         raise
     finally:
         if qmp:qmp.close()

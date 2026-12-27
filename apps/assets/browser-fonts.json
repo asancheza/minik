@@ -1,0 +1,50 @@
+[
+  {
+    "file": "browser-sans.ttf",
+    "bytes": 218104,
+    "sha256": "c6a97a952f5aef0aa459e341559a1ef7779f8e75858c6a7b239db52dd9913fc7",
+    "source": "DejaVuSans.ttf",
+    "source_sha256": "abdc775b21b1bc470d50c97e790d276f2054b7504e56e5bd3e64f48d68582322",
+    "requested_unicode_ranges": [
+      "U+0020-052F",
+      "U+2000-22FF"
+    ],
+    "license": "apps/assets/DEJAVU-LICENSE"
+  },
+  {
+    "file": "browser-sans-bold.ttf",
+    "bytes": 193768,
+    "sha256": "96dba7a87afb21eace21a56f6d5b653fe93e806cc886fa82f7914a2d27c4868e",
+    "source": "DejaVuSans-Bold.ttf",
+    "source_sha256": "0d977336a6d5fba34eab8e3199eb218327161b5143749f802982c2bc34df0c96",
+    "requested_unicode_ranges": [
+      "U+0020-052F",
+      "U+2000-22FF"
+    ],
+    "license": "apps/assets/DEJAVU-LICENSE"
+  },
+  {
+    "file": "browser-serif.ttf",
+    "bytes": 154800,
+    "sha256": "8209817febc081d8ab16353cce9a7474fdbfb216687eee035445b13cf9c8be69",
+    "source": "DejaVuSerif.ttf",
+    "source_sha256": "13e61509f5c81d7c3132810f4f903e3523df89c802bf6e0674621e8f659cdfe1",
+    "requested_unicode_ranges": [
+      "U+0020-052F",
+      "U+2000-22FF"
+    ],
+    "license": "apps/assets/DEJAVU-LICENSE"
+  },
+  {
+    "file": "browser-serif-bold.ttf",
+    "bytes": 139336,
+    "sha256": "7a80667c6c2fc735d70746b2a4d321c56031bda7e948d75a78a2edd15ac33d97",
+    "source": "DejaVuSerif-Bold.ttf",
+    "source_sha256": "e2fd85eba2de65ac270d1cdb1685e252eb827f600850cf62af2d20c41b22e945",
+    "requested_unicode_ranges": [
+      "U+0020-052F",
+      "U+2000-22FF"
+    ],
+    "license": "apps/assets/DEJAVU-LICENSE"
+  }
+]

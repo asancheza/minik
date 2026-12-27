@@ -1,8 +1,9 @@
 # Native MinikWM assets
 
-These are real software-rasterized fonts, optional photographs and original
+These are real font outlines, software-rasterized fonts, optional photographs and original
 procedural artwork, not Apple fonts, icons, branding or wallpaper. No runtime
-font parser is needed; native MWP1/MWP2 image decoding is bounded.
+font parser is needed for the UI atlases; the optional browser outline faces use
+Minik's bounded TrueType parser. Native MWP1/MWP2 image decoding is bounded.
 Minik's geometric dock icons and default gradient are original code.
 
 ## Inter
@@ -50,6 +51,28 @@ Reproduce offline with cached ImageMagick and the licensed source:
 ```sh
 python3 tools/generate-latin-font.py --out apps/assets/latin-gray.bin
 ```
+
+## Browser fallback outline faces
+
+`browser-sans.ttf`, `browser-sans-bold.ttf`, `browser-serif.ttf` and
+`browser-serif-bold.ttf` are subsets of DejaVu Sans/Sans Bold/Serif/Serif Bold
+2.37. The cached `minik-storage-dev` image supplies the originals in
+`/usr/share/fonts/truetype/dejavu/`. `DEJAVU-LICENSE` applies to all four;
+the modified fonts retain DejaVu names, not reserved Bitstream/Vera names.
+`browser-fonts.json` records source and subset hashes, sizes and coverage.
+
+These are real proportional fallback outlines, not exact Arial, Times or SF
+substitutes. General Latin, Greek, Cyrillic and selected punctuation are retained
+(U+0020–052F and U+2000–22FF). CJK, Indic and complex-script shaping are not
+provided. Each face stays below the existing 512KiB font limit; fonts are runtime
+disk resources, not extra native ELF BSS. They share the existing eight face
+slots and bounded glyph cache with downloaded web fonts.
+
+Use `tools/generate-browser-fonts.py --source SOURCE_DIRECTORY --out apps/assets`
+with the four originals and `tools/requirements-web-equivalence.txt` to reproduce
+the subsets. Stage the four `.ttf` files at `/data/` in a rich-profile installation;
+`css-browser-native.py --fallback-fonts apps/assets` does this on its isolated
+proof disk. Missing resources are diagnosed and leave the existing atlas fallback.
 
 ## Photograph
 

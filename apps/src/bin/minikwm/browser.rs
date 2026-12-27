@@ -16,6 +16,12 @@ enum Error {
     Mime,
     Address,
     Clock(ScriptLoadError),
+    Encoding(minik_apps::web::EncodingError),
+}
+impl From<minik_apps::web::EncodingError> for Error {
+    fn from(error: minik_apps::web::EncodingError) -> Self {
+        Self::Encoding(error)
+    }
 }
 impl From<os::http::Error> for Error {
     fn from(e: os::http::Error) -> Self {
@@ -34,6 +40,7 @@ impl core::fmt::Display for Error {
             Self::Mime => f.write_str("unsupported Content-Type (need HTML or plain text)"),
             Self::Address => f.write_str("URL entry full (1100 bytes); Backspace or Ctrl-L"),
             Self::Clock(error) => write!(f, "JavaScript clock: {}", error),
+            Self::Encoding(error) => write!(f, "{}", error),
         }
     }
 }
@@ -172,6 +179,34 @@ struct IntrinsicStore {
     pages: usize,
     capacity: usize,
 }
+struct StylesheetStore {
+    address: u64,
+    pages: usize,
+}
+impl StylesheetStore {
+    fn new() -> Result<Self, os::http::Error> {
+        let pages = os::http::STREAM_LIMIT / os::PAGE_SIZE;
+        Ok(Self {
+            address: os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?,
+            pages,
+        })
+    }
+    fn bytes(&mut self) -> &mut [u8] {
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.address as *mut u8,
+                self.pages * os::PAGE_SIZE,
+            )
+        }
+    }
+}
+impl Drop for StylesheetStore {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, self.pages) {
+            os::eprintln!("browser: stylesheet unmap: {} ({})", os::error_message(error), error);
+        }
+    }
+}
 impl IntrinsicStore {
     fn new(count: usize) -> Result<Self, i64> {
         let bytes = count * core::mem::size_of::<engine::IntrinsicCache>();
@@ -229,6 +264,7 @@ pub struct Browser {
     history: &'static mut [u8],
     lengths: [usize; HISTORY],
     scrolls: [i32; HISTORY],
+    horizontal_scrolls: [i32; HISTORY],
     selections: [usize; HISTORY],
     depth: usize,
     current: Buffer<URL>,
@@ -277,6 +313,9 @@ impl Browser {
                 BASIC_BODY,
             >::new()?)
         }?;
+        if profile {
+            browser.client.preallocate_tls_workspace()?;
+        }
         browser.device_scale = device_scale.clamp(1, 4) as u32;
         browser.fonts.get_mut().scale(device_scale);
         Ok(browser)
@@ -332,6 +371,7 @@ impl Browser {
             history: &mut arenas.history,
             lengths: [0; HISTORY],
             scrolls: [0; HISTORY],
+            horizontal_scrolls: [0; HISTORY],
             selections: [0; HISTORY],
             depth: 0,
             current: Buffer::default(),
@@ -451,7 +491,7 @@ impl Browser {
     }
     #[inline(never)]
     fn load_visible_fonts(&mut self) -> bool {
-        let before = self.fonts.borrow().loaded;
+        let before = self.fonts.borrow().revision();
         let referrer = self.permits_referrer();
         self.fonts.get_mut().load(
             &self.engine,
@@ -462,9 +502,10 @@ impl Browser {
             self.scroll,
             referrer.then(|| self.current.text()),
         );
-        self.fonts.borrow().loaded != before
+        self.fonts.borrow().revision() != before
     }
     fn relayout(&mut self) {
+        self.fonts.get_mut().invalidate_paints();
         self.page_error = None;
         self.engine.set_viewport(self.width, self.viewport_height);
         let mut result = self.layout_content();
@@ -485,6 +526,11 @@ impl Browser {
             self.engine.layout_error_node,
             self.engine.intrinsic_cache_hits
         );
+        if let Some(node) = self.engine.nodes.get(self.engine.layout_error_node as usize) {
+            os::eprintln!("browser: layout error tag={} parent={} overflow={:?} position={} display={}",
+                self.engine.text(node.tag), node.parent, node.style.overflow,
+                node.style.position, node.style.display);
+        }
         if self.fonts.borrow().has_text_metrics() {
             for paint in self.engine.paints[..self.engine.paint_count]
                 .iter()
@@ -641,7 +687,7 @@ impl Browser {
         self.selected = self.selected.min(self.links.saturating_sub(1));
     }
     fn load(&mut self, url: &str) -> Result<(), Error> {
-        let response = self.client.get(url)?;
+        let mut response = self.client.get(url)?;
         let allowed = !no_referrer(response.headers());
         let mut plain = false;
         for h in response.headers().split(|&b| b == b'\n') {
@@ -665,6 +711,12 @@ impl Browser {
                     plain = mime.eq_ignore_ascii_case(b"text/plain");
                 }
             }
+        }
+        let encoding = minik_apps::web::document_encoding(response.headers(), response.body(), plain)?;
+        response.rewrite_body::<Error>(|storage, length|
+            minik_apps::web::decode_document(storage, length, encoding).map_err(Error::from))?;
+        if encoding == minik_apps::web::TextEncoding::Windows1252 {
+            os::println!("browser: document decoded=windows-1252 bytes={}", response.body().len());
         }
         self.images.reset();
         self.engine.set_intrinsic_cache(&mut []);
@@ -1020,9 +1072,10 @@ impl Browser {
             return None;
         }
         let y = paint.rect.y - if paint.fixed { 0 } else { self.scroll };
-        let mut left = paint.rect.x.max(0);
+        let x = paint.rect.x - if paint.fixed { 0 } else { self.engine.scroll_x };
+        let mut left = x.max(0);
         let mut top = y.max(0);
-        let mut right = (paint.rect.x + paint.rect.w).min(self.width);
+        let mut right = (x + paint.rect.w).min(self.width);
         let mut bottom = (y + paint.rect.h).min(self.viewport_height);
         if let Some(clip) = self.engine.paint_clip(&paint, self.scroll) {
             left = left.max(clip.x);
@@ -1213,9 +1266,22 @@ impl Browser {
                     return Err(os::http::Error::Downgrade);
                 }
                 let allowed = self.permits_referrer();
-                let response = self
-                    .client
-                    .get_resource(address.text(), allowed.then(|| self.current.text()))?;
+                let mut staging = if self.frame_limit > 512 {
+                    Some(StylesheetStore::new()?)
+                } else {
+                    None
+                };
+                let response = match &mut staging {
+                    Some(staging) => self.client.get_resource_into(
+                        address.text(),
+                        allowed.then(|| self.current.text()),
+                        staging.bytes(),
+                    )?,
+                    None => self.client.get_resource(
+                        address.text(),
+                        allowed.then(|| self.current.text()),
+                    )?,
+                };
                 if !(200..300).contains(&response.status) {
                     return Err(os::http::Error::Status(response.status));
                 }
@@ -1281,7 +1347,7 @@ impl Browser {
         }
         let mut previous = Buffer::<URL>::default();
         previous.write_str(self.current.text())?;
-        let (scroll, selected) = (self.scroll, self.selected);
+        let (scroll, horizontal, selected) = (self.scroll, self.engine.scroll_x, self.selected);
         self.load(target)?;
         if !previous.bytes().is_empty() {
             let i = self.depth;
@@ -1289,6 +1355,7 @@ impl Browser {
                 .copy_from_slice(previous.bytes());
             self.lengths[i] = previous.bytes().len();
             self.scrolls[i] = scroll;
+            self.horizontal_scrolls[i] = horizontal;
             self.selections[i] = selected;
             self.depth += 1;
         }
@@ -1429,19 +1496,19 @@ impl Browser {
         page.contains(x, y)
             && self
                 .engine
-                .hit(x - page.x, y - page.y + self.scroll)
+                .hit_scrolled(x - page.x, y - page.y, self.scroll)
                 .is_some_and(|id| self.engine.nodes[id as usize].href.len > 0)
     }
     pub fn key(&mut self, code: u64, bytes: &[u8]) -> bool {
         if code & 128 != 0 {
             return false;
         }
-        if bytes.is_empty() && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151)) {
+        if bytes.is_empty() && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151 | 0x14b | 0x14d)) {
             return false;
         }
-        let old_scroll = self.scroll;
+        let old_scroll = (self.scroll, self.engine.scroll_x);
         let result = self.handle(code, bytes);
-        if result.is_ok() && !self.editing && self.scroll != old_scroll {
+        if result.is_ok() && !self.editing && (self.scroll, self.engine.scroll_x) != old_scroll {
             self.refresh_images();
             self.compatibility();
         }
@@ -1491,10 +1558,14 @@ impl Browser {
             match code {
                 0x148 | 0x150 => self.select(code == 0x150),
                 0x149 | 0x151 => self.scroll_by(code == 0x151, self.viewport_height),
+                0x14b | 0x14d => self.engine.set_scroll_x(
+                    self.engine.scroll_x + if code == 0x14d { 18 } else { -18 }),
                 _ => match bytes {
                     [9] => self.select(true),
                     [b'j'] | [b'k'] => self.select(bytes == b"j"),
                     [b'd'] | [b'u'] => self.scroll_by(bytes == b"d", 18),
+                    [b'h'] | [b'l'] => self.engine.set_scroll_x(
+                        self.engine.scroll_x + if bytes == b"l" { 18 } else { -18 }),
                     [13] if self.links > 0 => return self.activate(self.link_nodes[self.selected]),
                     [b'b'] | [8] | [127] => {
                         if self.depth == 0 {
@@ -1513,6 +1584,7 @@ impl Browser {
                             self.depth = i;
                             self.scroll = self.scrolls[i]
                                 .min((self.engine.height - self.viewport_height).max(0));
+                            self.engine.set_scroll_x(self.horizontal_scrolls[i]);
                             self.selected = self.selections[i].min(self.links.saturating_sub(1));
                         }
                     }
@@ -1554,6 +1626,9 @@ impl Browser {
                 node = self.engine.nodes[node as usize].parent;
             }
             let r = self.engine.nodes[self.link_nodes[self.selected] as usize].bounds;
+            if r.x < self.engine.scroll_x || r.x + r.w > self.engine.scroll_x + self.width {
+                self.engine.set_scroll_x(r.x - self.width / 2);
+            }
             if r.y < self.scroll || r.y + r.h > self.scroll + self.viewport_height {
                 self.scroll = (r.y - self.viewport_height / 2)
                     .clamp(0, (self.engine.height - self.viewport_height).max(0));
@@ -1641,7 +1716,7 @@ impl Browser {
                     inter2: row.inter2,
                     pixels: &mut row.pixels[begin..end],
                 };
-                for p in &self.engine.paints[..self.engine.paint_count] {
+                for (paint_index, p) in self.engine.paints[..self.engine.paint_count].iter().enumerate() {
                     let mut left = clipped.x;
                     let mut right = clipped.x + clipped.pixels.len() as i32;
                     if let Some(clip) = self.engine.paint_clip(p, self.scroll) {
@@ -1667,7 +1742,7 @@ impl Browser {
                         pixels: &mut clipped.pixels[begin..end],
                     };
                     let rect = Rect {
-                        x: page.x + p.rect.x,
+                        x: page.x + p.rect.x - if p.fixed { 0 } else { self.engine.scroll_x },
                         y: page.y + p.rect.y - if p.fixed { 0 } else { self.scroll },
                         w: p.rect.w,
                         h: p.rect.h,
@@ -1713,7 +1788,7 @@ impl Browser {
                         } else {
                             clipped.rounded(rect, i32::from(p.radius), p.color, p.alpha);
                         }
-                    } else {
+                    } else if p.alpha != 0 {
                         if selected {
                             clipped.rect(rect, if active { 0x167b80 } else { 0x435d70 });
                         }
@@ -1732,6 +1807,7 @@ impl Browser {
                             style,
                             self.engine.text(style.font_family),
                             color,
+                            paint_index,
                         );
                     }
                 }
@@ -1749,10 +1825,12 @@ impl Browser {
         let mut info = Buffer::<128>::default();
         write!(
             info,
-            "HTTP {} SCROLL {}/{} LINK {}/{} BACK {}/16",
+            "HTTP {} SCROLL {}/{} X {}/{} LINK {}/{} BACK {}/16",
             self.code,
             self.scroll,
             self.engine.height,
+            self.engine.scroll_x,
+            self.engine.content_width,
             usize::from(self.links > 0) * (self.selected + 1),
             self.links,
             self.depth

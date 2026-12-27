@@ -167,6 +167,9 @@ try {
   await page("Emulation.setDeviceMetricsOverride", {
     width, height, deviceScaleFactor: 1, mobile: false,
   });
+  await page("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "light" }],
+  });
   if (values["disable-js"]) await page("Emulation.setScriptExecutionDisabled", { value: true });
   if (frozen.size) await page("Fetch.enable", {
     patterns: [...frozen.keys()].map(urlPattern => ({ urlPattern, requestStage: "Request" })),
@@ -263,6 +266,7 @@ try {
   }
   await writeFile(join(values.out, "reference.json"), JSON.stringify({
     renderer: "Installed Chrome reference, NOT native Minik",
+    preferredColorScheme: "light",
     capturedAt: new Date().toISOString(), javascriptDisabled: values["disable-js"],
     sourceBasis: frozen.size ? "unchanged supplied HTML/CSS; other resources live" : "live HTTPS",
     frozen: [...frozen].map(([url, { bytes }]) => ({

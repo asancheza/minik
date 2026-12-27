@@ -74,7 +74,10 @@ def check_font_network(text):
         ("<minikwm::browser::fonts::rich::Cache as minik_apps::engine::layout::TextMetrics>::advance_fixed", 1024),
         ("<minikwm::browser::fonts::rich::Cache as minik_apps::engine::layout::TextMetrics>::height_fixed", 1024),
         ("minikwm::browser::fonts::rich::Cache::draw", 1536),
+        ("minikwm::browser::fonts::rich::Cache::ink_band", 1536),
         ("minik_apps::font::Font::set_design_at", 1536),
+        ("minik_apps::font::Font::rasterize_at", 1536),
+        ("minik_apps::font::raster_sample", 6144),
     ):
         if name not in measured:
             raise ValueError(f"missing native font metric frame: {name}")

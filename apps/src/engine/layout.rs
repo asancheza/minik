@@ -156,8 +156,14 @@ impl Engine<'_> {
         Ok(())
     }
     pub(super) fn paint(&mut self, mut p: Paint) -> Result<usize, Error> {
-        if self.measuring != 0 || self.nodes[self.paint_owner as usize].style.visibility != 0 {
+        if self.measuring != 0
+            || self.nodes[self.paint_owner as usize].style.visibility != 0
+            || p.color == super::css::TRANSPARENT_COLOR && p.text.len == 0
+        {
             return Ok(0);
+        }
+        if p.color == super::css::TRANSPARENT_COLOR {
+            p.alpha = 0;
         }
         if self.paint_count == self.paints.len() {
             return Err(Error::Paint);
@@ -327,6 +333,8 @@ impl Engine<'_> {
             .unwrap_or(0)
             .max(self.height)
             .min(1_000_000);
+        self.content_width = self.horizontal_extent();
+        self.set_scroll_x(self.scroll_x);
         result
     }
     pub(super) fn layout_node_contents(

@@ -410,6 +410,20 @@ impl<'a> Font<'a> {
         })
     }
 
+    pub fn ink_bounds_at(
+        &self,
+        character: char,
+        size: f32,
+        line_height: i32,
+    ) -> Result<(i32, i32), Error> {
+        let metrics = self.metrics_at(character, size)?;
+        let (asc, desc, gap) = self.line_metrics_at(size)?;
+        let baseline = (line_height as f32 - (asc - desc + gap)) * 0.5 + asc;
+        let top = (baseline + 0.5) as i32 + i32::from(metrics.top);
+        // Cover rounding differences when the absolute baseline is scaled later.
+        Ok((top - 2, top + i32::from(metrics.height) + 2))
+    }
+
     /// Fill grayscale pixels with 4x4 subpixel nonzero-winding coverage.
     /// Outlines (including composites) are decoded by ttf-parser without allocation.
     pub fn rasterize(
@@ -437,8 +451,9 @@ impl<'a> Font<'a> {
         if length == 0 {
             return Ok(metrics);
         }
+        let edge_capacity = edges.len().min(EDGES);
         let mut outline = Outline {
-            edges,
+            edges: &mut edges[..edge_capacity],
             used: 0,
             overflow: false,
             current: (0.0, 0.0),
@@ -458,38 +473,56 @@ impl<'a> Font<'a> {
             return Err(Error::RasterLimit);
         }
         let width = usize::from(metrics.width);
-        // Four vertical samples, accumulating horizontal coverage directly into
-        // the caller's pixel row. No intersection or full-frame allocation.
         for y in 0..usize::from(metrics.height) {
             for sy in 0..4 {
                 let sample_y = y as f32 + (sy as f32 + 0.5) * 0.25;
-                for x in 0..width {
-                    let mut covered = 0;
-                    for sx in 0..4 {
-                        let sample_x = x as f32 + (sx as f32 + 0.5) * 0.25;
-                        let mut winding = 0i32;
-                        for edge in &outline.edges[..outline.used] {
-                            if edge.y0 <= sample_y && edge.y1 > sample_y
-                                || edge.y1 <= sample_y && edge.y0 > sample_y
-                            {
-                                let intersection = edge.x0
-                                    + (sample_y - edge.y0) * (edge.x1 - edge.x0)
-                                        / (edge.y1 - edge.y0);
-                                if intersection > sample_x {
-                                    winding += if edge.y1 > edge.y0 { 1 } else { -1 };
-                                }
-                            }
-                        }
-                        covered += u8::from(winding != 0);
-                    }
-                    pixels[y * width + x] += covered;
-                }
+                raster_sample(&outline.edges[..outline.used], sample_y,
+                    &mut pixels[y * width..(y + 1) * width]);
             }
         }
         for pixel in &mut pixels[..length] {
             *pixel = ((u16::from(*pixel) * 255 + 8) / 16) as u8;
         }
         Ok(metrics)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Crossing {
+    x: f32,
+    winding: i32,
+}
+
+#[inline(never)]
+fn raster_sample(edges: &[Edge], sample_y: f32, row: &mut [u8]) {
+    // The same 4x4 samples, with each intersection computed once per scanline.
+    let mut crossings = [Crossing { x: 0., winding: 0 }; EDGES];
+    let mut count = 0;
+    let mut winding = 0;
+    for edge in edges {
+        if edge.y0 <= sample_y && edge.y1 > sample_y
+            || edge.y1 <= sample_y && edge.y0 > sample_y
+        {
+            let direction = if edge.y1 > edge.y0 { 1 } else { -1 };
+            crossings[count] = Crossing {
+                x: edge.x0 + (sample_y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0),
+                winding: direction,
+            };
+            winding += direction;
+            count += 1;
+        }
+    }
+    crossings[..count].sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+    let mut at = 0;
+    for (x, pixel) in row.iter_mut().enumerate() {
+        for sx in 0..4 {
+            let sample_x = x as f32 + (sx as f32 + 0.5) * 0.25;
+            while at < count && crossings[at].x <= sample_x {
+                winding -= crossings[at].winding;
+                at += 1;
+            }
+            *pixel += u8::from(winding != 0);
+        }
     }
 }
 

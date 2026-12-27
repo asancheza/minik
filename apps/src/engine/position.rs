@@ -207,7 +207,10 @@ impl Engine<'_> {
             return Err(Error::LayoutSize);
         }
         let old = self.nodes[id as usize].style;
-        if old.overflow.contains(&4) && (matches!(old.display, 2..=4) || old.position >= 2) {
+        if old.overflow.contains(&4)
+            && !self.viewport_scrolling(id)
+            && (matches!(old.display, 2..=4) || old.position >= 2)
+        {
             return Err(Error::OverflowSizing);
         }
         let mut resolved_width = old.width;
@@ -676,8 +679,54 @@ impl Engine<'_> {
     }
 
     /// Viewport clipping without changing the original glyph/image paint origin.
+    fn viewport_scrolling(&self, id: u16) -> bool {
+        let n = &self.nodes[id as usize];
+        if n.style.position >= 2 {
+            return false;
+        }
+        match self.text(n.tag) {
+            "html" => n.parent == 0,
+            "body" => id == 0 || n.parent == 0 || n.parent != NONE
+                && self.text(self.nodes[n.parent as usize].tag) == "html"
+                && self.nodes[n.parent as usize].style.overflow == [0, 0],
+            _ => false,
+        }
+    }
     pub fn paint_clip(&self, paint: &Paint, scroll: i32) -> Option<BoxRect> {
-        self.paint_clip_inner(paint, scroll, true, false)
+        self.paint_clip_inner(paint, scroll, true, false).map(|mut rect| {
+            if !paint.fixed {
+                rect.x -= self.scroll_x;
+            }
+            rect
+        })
+    }
+
+    #[inline(never)]
+    pub(super) fn horizontal_extent(&self) -> i32 {
+        let right = |paint: &Paint| {
+            let clip = self.paint_clip_inner(paint, 0, true, false);
+            clip.map_or(paint.rect.x + paint.rect.w, |r|
+                (paint.rect.x + paint.rect.w).min(r.x + r.w))
+        };
+        let mut width = self.viewport_width;
+        for (index, node) in self.nodes[..self.count].iter().enumerate() {
+            if node.bounds_ready & 1 == 0 || node.bounds_ready & 8 != 0
+                || node.style.display == 0 || node.style.display == 5
+            {
+                continue;
+            }
+            width = width.max(right(&Paint {
+                owner: index as u16,
+                rect: BoxRect { w: node.bounds.w + node.style.margin[1].max(0), ..node.bounds },
+                ..Paint::EMPTY
+            }));
+        }
+        for paint in &self.paints[..self.paint_count] {
+            if !paint.fixed {
+                width = width.max(right(paint));
+            }
+        }
+        width.min(1_000_000)
     }
 
     pub(super) fn paint_bottom(&self, paint: &Paint) -> Option<i32> {
@@ -739,6 +788,7 @@ impl Engine<'_> {
                 let border = n.style.border.min(64);
                 if n.style.overflow[0] != 0
                     && (auto || n.style.overflow[0] != 3)
+                    && !(n.style.overflow[0] >= 3 && self.viewport_scrolling(node))
                     && n.bounds_ready & 1 != 0
                 {
                     rect.x = n.bounds.x - ox + border;
@@ -747,6 +797,7 @@ impl Engine<'_> {
                 }
                 if n.style.overflow[1] != 0
                     && (auto || n.style.overflow[1] != 3)
+                    && !(n.style.overflow[1] >= 3 && self.viewport_scrolling(node))
                     && n.bounds_ready & 2 != 0
                 {
                     rect.y = (n.bounds.y - oy + border).saturating_sub(if paint.fixed {
@@ -884,9 +935,11 @@ impl Engine<'_> {
             if id != paint.owner && !escapes && n.style.display != 5 {
                 let border = n.style.border.min(64);
                 if (n.style.overflow[0] == 3
+                    && !self.viewport_scrolling(id)
                     && n.bounds_ready & 1 != 0
                     && right > n.bounds.x - offset[0] + n.bounds.w - border)
                     || (n.style.overflow[1] == 3
+                        && !self.viewport_scrolling(id)
                         && n.bounds_ready & 2 != 0
                         && bottom > n.bounds.y - offset[1] + n.bounds.h - border)
                 {
