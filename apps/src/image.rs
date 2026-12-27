@@ -17,7 +17,7 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Self::Format => "invalid or unsupported image (JPEG/PNG)",
+            Self::Format => "invalid or unsupported image (JPEG/PNG/GIF first frame)",
             Self::Capacity => "image memory or input budget exceeded",
             Self::Busy => "image decoder busy",
             Self::Source => "invalid image source candidate",
@@ -374,6 +374,7 @@ pub fn select_candidate<'a>(
     let mut largest = None;
     let mut mode = 0;
     let mut count = 0;
+    let mut explicit_one = false;
     for part in srcset.split(',') {
         count += 1;
         if count > 32 {
@@ -409,6 +410,7 @@ pub fn select_candidate<'a>(
             return Err(Error::Source);
         }
         mode = kind;
+        explicit_one |= kind == 2 && number == 1000;
         let target = if kind == 1 {
             slot.saturating_mul(dpr.clamp(1, 4))
         } else {
@@ -429,6 +431,15 @@ pub fn select_candidate<'a>(
             best = Some((candidate, number));
         }
     }
+    if mode == 2 && !explicit_one && network_source(fallback) {
+        let candidate = Candidate { url: fallback, density: 1. };
+        if largest.is_none_or(|(_, n)| 1000 > n) {
+            largest = Some((candidate, 1000));
+        }
+        if dpr.clamp(1, 4) == 1 && best.is_none_or(|(_, n)| 1000 < n) {
+            best = Some((candidate, 1000));
+        }
+    }
     best.or(largest)
         .map(|(candidate, _)| candidate)
         .ok_or(Error::Source)
@@ -438,10 +449,17 @@ pub fn select_candidate<'a>(
 mod tests {
     extern crate std;
     use super::*;
+    static DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     fn responsive_candidates_use_slot_and_real_dpr() {
         assert_eq!(select("one 1x, two 2x", "", 800, 1), Ok("one"));
         assert_eq!(select("one 1x, two 2x", "", 800, 2), Ok("two"));
+        assert_eq!(select("two 2x", "one", 800, 1), Ok("one"));
+        assert_eq!(select("two 2x", "one", 800, 2), Ok("two"));
+        assert_eq!(select("explicit 1x, two 2x", "one", 800, 1), Ok("explicit"));
+        assert_eq!(select("two 2x, explicit 1x", "one", 800, 1), Ok("explicit"));
+        assert_eq!(select("small .5x", "one", 800, 2), Ok("one"));
+        assert_eq!(select("large 1600w", "one", 800, 1), Ok("large"));
         assert_eq!(
             select("small 400w, medium 800w, large 1600w", "", 600, 2),
             Ok("large")
@@ -510,6 +528,7 @@ mod tests {
     }
     #[test]
     fn decoding_errors_never_become_pixels() {
+        let _decoder = DECODE_LOCK.lock().unwrap();
         let mut scratch = std::vec![0; 64 * 1024];
         let mut pixels = [0; 16];
         assert_eq!(
@@ -536,6 +555,19 @@ mod tests {
             ),
             Err(Error::Capacity)
         );
+    }
+    #[test]
+    fn gif_first_frame_has_real_color_and_rejects_truncation_and_tiny_scratch() {
+        let _decoder = DECODE_LOCK.lock().unwrap();
+        let input = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+        let size = Size { width: 2, height: 2 };
+        let mut scratch = std::vec![0; 64 * 1024];
+        let mut output = [0; 16];
+        let decoded = decode(input, &mut scratch, &mut output, size).unwrap();
+        assert_eq!(decoded.natural, Size { width: 1, height: 1 });
+        assert_eq!(output.as_slice(), [255, 0, 0, 255].repeat(4).as_slice());
+        assert_eq!(decode(&input[..input.len() - 1], &mut scratch, &mut output, size), Err(Error::Format));
+        assert_eq!(decode(input, &mut scratch[..16], &mut output, size), Err(Error::Capacity));
     }
     #[test]
     fn proportional_rasters_use_the_budget_without_power_of_two_waste() {
@@ -567,6 +599,7 @@ mod tests {
     }
     #[test]
     fn own_jpeg_and_png_decode_actual_pixels_scaled_and_bounded() {
+        let _decoder = DECODE_LOCK.lock().unwrap();
         let mut scratch = std::vec![0; 256 * 1024];
         let mut output = [0; 4 * 4 * 4];
         let size = Size {

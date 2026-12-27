@@ -35,6 +35,7 @@ static void *image_reallocate(void *old, size_t size) {
 static void image_idct(void *jpeg, int component, int x, int y, short *coefficients);
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
+#define STBI_ONLY_GIF
 #define STBI_NO_STDIO
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
@@ -143,7 +144,9 @@ int minik_image_decode(const uint8_t *input, size_t length,
                        uint32_t *natural_width, uint32_t *natural_height) {
     if (!length || length > 256 * 1024 || !width || !height) return -1;
     int jpeg = length >= 2 && input[0] == 255 && input[1] == 216;
-    if (!jpeg && !valid_png(input, length)) return -1;
+    int gif = length >= 14 && (!memcmp(input, "GIF87a", 6) || !memcmp(input, "GIF89a", 6));
+    if (gif && input[length-1] != 0x3b) return -1;
+    if (!jpeg && !gif && !valid_png(input, length)) return -1;
     size_t padding = (16 - ((uintptr_t)scratch & 15)) & 15;
     if (capacity < padding) return -2;
     image_arena arena = { .memory=scratch+padding, .output=rgba, .capacity=capacity-padding,

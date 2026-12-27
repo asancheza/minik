@@ -180,6 +180,38 @@ redirect resolution, malformed/404 errors, reset and exact exit reclamation.
 
 ### Twelve-site live rendering battery
 
+CSS traversal is iterative: per-node cascade ranks and deferred box lengths do
+not remain on recursive frames. Parent inheritance, document order and the
+existing 32-level traversal cutoff are preserved without larger stacks or arenas.
+The bounded engine supports atomic, shrink-to-fit `inline-block` boxes and
+relative `em`/`rem` margin/padding lengths. Physical box spacing uses the final
+cascaded font, independent of declaration order. Semantic navigation and
+sectioning elements establish block boxes. Screen stylesheet media conditions
+include `only screen`, negated bare non-screen media, OR alternatives and
+px/em/rem width/height breakpoints and forward range comparisons. Media-query
+relative units use the initial 16px font, not the document's root font.
+Unknown conditions remain diagnosed; the stylesheet request limits are unchanged.
+
+JPEG/PNG and the first GIF frame share the existing bounded decoder and raster
+cache. GIF animation is not implemented. Image maximum dimensions preserve
+Resizing preserves a previously decoded raster if a larger replacement fails;
+the failure stays diagnosed and does not become a successful high-resolution
+decode. The old and prospective mappings share the unchanged raster budget.
+Only the same generation/source/density/color/fit may retain that raster, so
+source changes or navigation cannot display an old resource. Image maximum dimensions preserve
+automatic aspect ratios, HTML image percentage widths are retained, and a
+density `srcset` without an explicit 1x candidate includes the image's `src` as
+implicit 1x. Explicit 1x candidates take precedence regardless of list order;
+picture-source candidates and width-descriptor sets do not acquire that fallback.
+Indefinite intrinsic Flex supports auto/percentage bases with grow factors
+zero/one using content contributions, without inventing free space. Fixed bases
+and larger grow ratios in that intrinsic path still fail explicitly.
+
+`apps/examples/layout_probe.rs` diagnoses original HTML/CSS geometry on the
+host using fixed metrics and the shared declared-document decoder. It is not
+a rendering reference or native visual evidence. The native stack guard also
+measures the inline-block intrinsic path without increasing the 64KiB stack.
+
 `tools/fixtures/web-equivalence-sites.json` contains twelve unchanged public
 HTTPS pages, including photography, multilingual positioning, large CSS,
 documentation, tables and JavaScript-heavy pages. Capture Chrome references at
@@ -220,14 +252,55 @@ must have increasing document offsets and changed page pixels, then PageUp
 must return to offset zero. These are additional native interaction evidence,
 not replacements for the top-of-page comparison crop.
 
-The recorded four-CPU rich run at
+For the full corpus, `--corpus-scroll-proof` records two PageDown attempts and
+return-to-top captures for each loaded page. Native state includes actual
+document and viewport heights: offsets must stay within those extents, increasing
+offsets must change page pixels, and saturation is allowed only at the document
+end. Documents fitting the viewport are recorded as non-scrollable; failed
+renderings are explicitly skipped, never counted as successful scroll proofs.
+The stricter single-page `--scroll-proof` still requires two increasing offsets.
+
+The latest twelve-site run is
+`build/web-equivalence/polish-reviewed-native/css-after-4-1-tqj23vk9`, with
+executed rich ELF SHA-256
+`19bad228ca54eafcbabdde9ca3ec6f09313819bfbaa68dd75299dde207fb809c`.
+Eleven pages produced native content. All ten loaded long documents scrolled
+with changed pixels and returned to the top; example.org fits the viewport.
+MDN failed explicitly on Grid placement and its scroll proof was skipped.
+Exact exit reclamation was 28329 -> 28329 free pages. The Python image-triggered
+CSS stack fault did not recur after replacing recursive style traversal.
+Wikipedia's globe and Lua's first-frame GIF now appear. Lua retains its prior
+real raster when a larger decode exceeds the existing budget, with an explicit
+diagnostic rather than a blank image.
+
+The corresponding fresh light Chrome comparisons and native gallery are in
+`build/web-equivalence/polish-reviewed-comparison`, using references from
+`build/web-equivalence/polish-reference-all`. The comparison correctly returns
+nonzero for MDN; eleven content frames do not establish equivalence. Some
+reference full-load events and identical live source bytes were not established.
+OpenStreetMap's page now lays out, but its JavaScript/map still does not work.
+MDN needs unsupported named/spanning Grid placement and additional stylesheet
+admission; floats, tables, SVG effects, backgrounds, complete font fallback and
+modern JavaScript still leave visible differences on other sites.
+
+Focused native GIF, legacy-text, horizontal-interaction and exact-exit proofs
+are in `build/web-equivalence/polish-resource-default-final/css-after-2-1-si9gude2`
+and `build/web-equivalence/polish-resource-rich-verified/css-after-4-1-bf9j89s8`.
+The default 512-page build successfully resizes to its smaller adaptive raster;
+the rich build proves actual pixels survive a failed replacement. Separate
+immutable-kernel runs in `build/web-equivalence/polish-final-gate/rich2-reviewed`
+and `rich4-reviewed` execute the same rich ELF on two/four CPUs, reclaim exactly
+27984/27952 free pages, and finish with HALT exit 33. Actual kernel dispatch-stack
+margins are at least 12192 bytes; no kernel quota or stack was increased.
+
+The earlier recorded four-CPU rich run at
 `build/web-equivalence/final-native-charset/css-after-4-1-0sy_1hr0` captured all
 twelve URLs with binary SHA-256
 `fc3d4349b099e7796898d4da7f34da087249ddcadd04951da326e3d9e7970b49`.
 Exact F10 reclamation was 28329 -> 28329 free pages. Ten requested pages
 produced native page frames; this does not establish functional or visual
-equivalence. Lua now decodes its declared ISO-8859-1 document, but its GIF logo
-remains unsupported. MDN still fails on Grid sizing/placement and exceeds the
+equivalence. At that earlier revision Lua decoded its declared ISO-8859-1 document, but its
+GIF logo remained unsupported. MDN still fails on Grid sizing/placement and exceeds the
 16-stylesheet request limit; OpenStreetMap still fails on intrinsic Flex sizing
 and unsupported/over-budget JavaScript.
 

@@ -144,7 +144,7 @@ impl Engine<'_> {
         metrics: Metrics,
     ) -> Result<BoxRect, Error> {
         let style = self.nodes[id as usize].style;
-        let inline = style.display == 1;
+        let inline = matches!(style.display, 1 | 6);
         let space = if inline && flow.space {
             (metrics.scalar(style, self.text(style.font_family), ' ')? + 32) / 64
         } else {
@@ -775,7 +775,7 @@ impl Engine<'_> {
             {
                 escapes_overflow = false;
             }
-            let overflow_box = matches!(n.style.display, 2..=4) || n.style.position >= 2;
+            let overflow_box = matches!(n.style.display, 2..=4 | 6) || n.style.position >= 2;
             let own_decoration = paint.owner == node && !paint.image && paint.text.len == 0;
             if overflow_box && !own_decoration && !escapes_overflow && n.bounds_ready != 0 {
                 let mut rect = BoxRect {

@@ -66,6 +66,7 @@ def main():
     parser.add_argument("--flex",action="store_true")
     parser.add_argument("--resource-proof",action="store_true",help="Focused stylesheet limits, horizontal pixels/hits/history and exact exit reclamation")
     parser.add_argument("--scroll-proof",action="store_true",help="Capture and verify two real PageDown views and return to the top of one live HTTPS page")
+    parser.add_argument("--corpus-scroll-proof",action="store_true",help="Verify bounded PageDown offsets/pixels and return to top for loaded corpus pages; record errors and documents fitting the viewport")
     parser.add_argument("--grid-patterns",action="store_true",help="Verify actual repeated Grid pixels, link hitbox and invalid-pattern recovery")
     parser.add_argument("--flex-baseline",action="store_true",help="Capture last-good pre-flex ELF without asserting new geometry")
     args = parser.parse_args()
@@ -95,6 +96,8 @@ def main():
         parser.error("--resource-proof requires --phase after without live URLs")
     if args.scroll_proof and (args.phase!="after" or len(live_sites)!=1):
         parser.error("--scroll-proof requires --phase after and exactly one live HTTPS page")
+    if args.corpus_scroll_proof and (args.phase!="after" or not live_sites or args.scroll_proof):
+        parser.error("--corpus-scroll-proof requires --phase after with live URLs and without --scroll-proof")
     launch_command="/data/minikwm browser --trace"+(" --desktop-profile" if args.profile else "")+(" --scale 2" if args.scale==2 else "")
     if args.scale==2:
         original=subprocess.Popen
@@ -138,6 +141,18 @@ def main():
             elif target=="/legacy.html":
                 result=response(b"<META HTTP-EQUIV='content-type' CONTENT='text/html; charset=iso-8859-1'>"
                     b"<p style='font-size:16px;font-family:monospace;color:#1a2b3c'>Gu\xeda</p>",
+                    extra=b"Content-Type: text/html\r\n")
+            elif target=="/gif-first-frame.html":
+                result=response(b"<img src='/red.gif' style='width:32px;height:32px'>",
+                                extra=b"Content-Type: text/html\r\n")
+            elif target=="/red.gif":
+                result=response(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b",
+                                extra=b"Content-Type: image/gif\r\n")
+            elif target=="/gif-resize.html":
+                result=response(b"<img id='picture' src='/red.gif' style='width:32px;height:32px'>"
+                    b"<button style='display:block;width:64px;height:24px' "
+                    b"onclick=\"document.getElementById('picture').style.width='1024px';"
+                    b"document.getElementById('picture').style.height='1024px'\">Resize</button>",
                     extra=b"Content-Type: text/html\r\n")
             elif target=="/oversized-css.html":
                 result=response(b"<p>Preserved</p><link rel='stylesheet' href='/oversized.css'>",
@@ -261,21 +276,41 @@ def main():
                 }
                 if args.decoder_data:
                     result["decoder_data_sha256"]=hashlib.sha256(args.decoder_data.read_bytes()).hexdigest()
-                if args.scroll_proof:
+                if args.corpus_scroll_proof and "status=PAGE LOADED" not in output:
+                    result["scroll_proof_skipped"]="Requested page did not render completely"
+                if args.scroll_proof or args.corpus_scroll_proof and "status=PAGE LOADED" in output:
                     positions=[]
+                    previous_image=top_image
+                    previous_offset=0
                     for step in range(1,3):
                         key(qmp,"pgdn")
                         state=guest.until("browser: state HTTP=",timeout=120)
                         state+=guest.until("\n",timeout=30)
                         state+=guest.until("minikwm: repaint complete",timeout=90)
                         position=re.search(r"\bscroll=(\d+)\b",state)
-                        assert position and int(position[1])>(positions[-1] if positions else 0),state
+                        assert position,state
+                        if args.scroll_proof:
+                            assert int(position[1])>previous_offset,state
+                        else:
+                            extent=re.search(r"\bdocument=(\d+) viewport=(\d+)\b",state)
+                            assert extent,state
+                            maximum=max(0,int(extent[1])-int(extent[2]))
+                            assert min(previous_offset,maximum)<=int(position[1])<=maximum,state
+                            assert int(position[1])>previous_offset or int(position[1])==maximum,state
                         positions.append(int(position[1]))
                         scrolled=screenshot(qmp,target/f"live-web-scrolled-{step}.ppm")
                         changed=sum(pixel(top_image,x,y)!=pixel(scrolled,x,y)
                             for y in range(172*args.scale,618*args.scale)
                             for x in range(112*args.scale,1168*args.scale))
-                        assert changed>0,"PageDown did not change actual page pixels"
+                        if args.scroll_proof or positions[-1]>0:
+                            assert changed>0,"PageDown did not change actual page pixels"
+                        if args.corpus_scroll_proof:
+                            moved=sum(pixel(previous_image,x,y)!=pixel(scrolled,x,y)
+                                for y in range(172*args.scale,618*args.scale)
+                                for x in range(112*args.scale,1168*args.scale))
+                            assert positions[-1]==previous_offset or moved>0,"Increasing scroll did not change actual page pixels"
+                        previous_image=scrolled
+                        previous_offset=positions[-1]
                         result[f"scroll_{step}"]={"offset":positions[-1],
                             "changed_page_pixels":changed,"status":state,
                             "screenshot":f"live-web-scrolled-{step}.png"}
@@ -287,6 +322,8 @@ def main():
                     assert re.search(r"\bscroll=0\b",state),state
                     screenshot(qmp,target/"live-web-returned-top.ppm")
                     result["vertical_scroll_returned_to_top"]=True
+                    if args.corpus_scroll_proof:
+                        result["scrollable_document"]=any(positions)
                 (target/"preview.json").write_text(json.dumps(result,indent=2)+"\n")
                 captures.append((target,result))
                 print(f"CAPTURE native {site['id']}: {target}",flush=True)
@@ -347,6 +384,23 @@ def main():
                 status,image=load("/legacy.html","declared-legacy-encoding")
                 assert "document decoded=windows-1252" in status and "PAGE LOADED" in status,status
                 result["declared_legacy_encoding_native_pixels"]=find_latin(image,args.scale)
+                status,image=load("/gif-first-frame.html","gif-first-frame-native")
+                assert "PAGE LOADED" in status and "images decoded=1 failed=0" in status,status
+                assert pixel(image,116*args.scale,176*args.scale)==(255,0,0),pixel(image,116*args.scale,176*args.scale)
+                result["gif_first_frame_actual_native_pixels"]=True
+                status,image=load("/gif-resize.html","gif-before-resize")
+                assert "PAGE LOADED" in status and pixel(image,116*args.scale,176*args.scale)==(255,0,0),status
+                move(qmp,-image[0],-image[1]);move(qmp,120*args.scale,214*args.scale)
+                mouse(qmp,button=True);mouse(qmp,button=False)
+                if args.profile:
+                    guest.until("browser: image request node",timeout=90)
+                else:
+                    guest.until("browser: images decoded=2 failed=0",timeout=90)
+                guest.until("minikwm: repaint complete",timeout=90)
+                resized=screenshot(qmp,root/"gif-retained-after-resize.ppm")
+                assert pixel(resized,116*args.scale,176*args.scale)==(255,0,0),pixel(resized,116*args.scale,176*args.scale)
+                result["failed_resize_preserved_actual_native_raster" if args.profile
+                       else "adaptive_resize_actual_native_pixels"]=True
             status,image=load("/horizontal.html","horizontal-before")
             assert "PAGE LOADED" in status and "unsupported nested scrolling" not in status,status
             for _ in range(10):

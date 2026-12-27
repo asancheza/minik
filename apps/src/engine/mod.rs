@@ -13,6 +13,7 @@ mod position;
 mod transform;
 pub use layout::{Metrics, TextMetrics};
 pub use parser::attributes;
+pub use css::screen_media_matches;
 #[cfg(test)]
 mod tests;
 
@@ -102,7 +103,7 @@ pub struct Style {
     pub border: i32,
     pub width: Option<i32>,
     pub height: Option<i32>,
-    pub display: u8, // hidden, inline, block, flex, grid, contents
+    pub display: u8, // hidden, inline, block, flex, grid, contents, inline-block
     pub flex: Flex,
     pub grid: Grid,
     pub object_fit: u8,

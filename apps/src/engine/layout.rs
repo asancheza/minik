@@ -419,7 +419,7 @@ impl Engine<'_> {
             return self.layout_grid(id, flow, m, interactive, depth);
         }
         if self.text(tag) == "video" || image {
-            let block = !image || s.display >= 2;
+            let block = !image || matches!(s.display, 2..=4);
             if block && flow.line > 0 {
                 self.newline(flow);
             }
@@ -434,7 +434,7 @@ impl Engine<'_> {
             } else {
                 150
             };
-            let width = s
+            let mut width = s
                 .width
                 .unwrap_or_else(|| {
                     if image && s.height.is_some() && natural[0] > 0 && natural[1] > 0 {
@@ -454,7 +454,7 @@ impl Engine<'_> {
                         (flow.right - flow.left).max(1)
                     },
                 );
-            let height = s
+            let mut height = s
                 .height
                 .unwrap_or_else(|| {
                     if image {
@@ -465,6 +465,24 @@ impl Engine<'_> {
                     }
                 })
                 .clamp(1, 16384);
+            if image {
+                if let Some(maximum) = s.max_width {
+                    if width > maximum.max(1) {
+                        if s.height.is_none() {
+                            height = (i64::from(height) * i64::from(maximum.max(1)) / i64::from(width)).max(1) as i32;
+                        }
+                        width = maximum.max(1);
+                    }
+                }
+                if let Some(maximum) = s.max_height {
+                    if height > maximum.max(1) {
+                        if s.width.is_none() {
+                            width = (i64::from(width) * i64::from(maximum.max(1)) / i64::from(height)).max(1) as i32;
+                        }
+                        height = maximum.max(1);
+                    }
+                }
+            }
             if !block && flow.x > flow.left && flow.x + width > flow.right {
                 flow.newline();
             }
@@ -525,7 +543,9 @@ impl Engine<'_> {
             return Ok(());
         }
         let block = s.display == 2;
+        let atomic = s.display == 6;
         if !block
+            && !atomic
             && s.border == 0
             && s.padding == [0; 4]
             && s.margin == [0; 4]
@@ -562,6 +582,27 @@ impl Engine<'_> {
         if block && flow.line > 0 {
             self.newline(flow);
         }
+        let atomic_width = if atomic {
+            let available = (flow.right - flow.left - s.margin[1] - s.margin[3]).max(1);
+            let width = if let Some(width) = s.width {
+                width
+            } else if self.measuring == 0 || self.measuring == 3 {
+                self.inline_block_width(id, available, m, depth)?
+            } else {
+                available
+            };
+            Some(width.min(s.max_width.unwrap_or(1_000_000)).max(0))
+        } else {
+            None
+        };
+        if let Some(width) = atomic_width {
+            let space = if flow.space && flow.x > flow.left {
+                (m.scalar(s, self.text(s.font_family), ' ')? + 32) / 64
+            } else { 0 };
+            if flow.x > flow.left && flow.x + space + s.margin[3] + width + s.margin[1] > flow.right {
+                self.newline(flow);
+            }
+        }
         if !block && flow.space && flow.x > flow.left {
             flow.x += (m.scalar(s, self.text(s.font_family), ' ')? + 32) / 64;
             flow.space = false;
@@ -571,12 +612,12 @@ impl Engine<'_> {
         let y = flow.y + s.margin[0];
         let border = s.border.min(64);
         let natural = (flow.right - x - s.margin[1]).max(1);
-        let width = s
+        let width = atomic_width.unwrap_or_else(|| s
             .width
             .unwrap_or(natural)
             .min(natural)
-            .max(if s.width == Some(0) { 0 } else { 1 });
-        let outer_width = width.min(natural);
+            .max(if s.width == Some(0) { 0 } else { 1 }));
+        let outer_width = if atomic { width } else { width.min(natural) };
         if block && s.flex.margin_auto & 8 != 0 {
             x += (natural - outer_width).max(0) / if s.flex.margin_auto & 2 != 0 { 2 } else { 1 };
         }
@@ -631,7 +672,7 @@ impl Engine<'_> {
             child = self.nodes[child as usize].next;
         }
         let s = self.nodes[id as usize].style;
-        if block {
+        if block || atomic {
             self.align_line(&mut inside);
         }
         let height = s
@@ -642,7 +683,7 @@ impl Engine<'_> {
             .max(border * 2 + s.padding[0] + s.padding[2]);
         let used_width = if (self.measuring == 1 || self.measuring == 2) && s.width.is_none() {
             (inside.used_right - x + border + s.padding[1]).max(1)
-        } else if block || s.width.is_some() {
+        } else if block || atomic || s.width.is_some() {
             outer_width
         } else {
             (inside.x - x + border + s.padding[1])
@@ -669,9 +710,26 @@ impl Engine<'_> {
         } else {
             flow.x = x + used_width + s.margin[1];
             flow.line = flow.line.max(height + s.margin[0] + s.margin[2]);
-            flow.space = inside.space;
+            flow.space = if atomic { false } else { inside.space };
         }
         Ok(())
+    }
+    #[inline(never)]
+    fn inline_block_width(&mut self, id: u16, available: i32, metrics: Metrics, depth: usize) -> Result<i32, Error> {
+        let old = self.nodes[id as usize].style;
+        self.nodes[id as usize].style.display = 2;
+        self.nodes[id as usize].style.margin = [0; 4];
+        let maximum = self.flex_measure(id, 16_384, 1, metrics, depth + 1);
+        self.nodes[id as usize].style = old;
+        let maximum = maximum?.w;
+        if maximum <= available {
+            return Ok(maximum);
+        }
+        self.nodes[id as usize].style.display = 2;
+        self.nodes[id as usize].style.margin = [0; 4];
+        let minimum = self.flex_measure(id, 1, 2, metrics, depth + 1);
+        self.nodes[id as usize].style = old;
+        Ok(maximum.min(available.max(minimum?.w)))
     }
     fn layout_text(
         &mut self,

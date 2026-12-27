@@ -170,6 +170,7 @@ impl Cache {
     ) -> Result<image::Candidate<'a>, image::Error> {
         let n = engine.nodes[node as usize];
         let mut source = n;
+        let mut picture_source = false;
         if n.parent != engine::NONE && engine.text(engine.nodes[n.parent as usize].tag) == "picture"
         {
             let mut child = engine.nodes[n.parent as usize].first;
@@ -178,7 +179,7 @@ impl Cache {
                 if engine.text(candidate.tag) == "source" {
                     let mime = engine.text(candidate.image.mime);
                     if (mime.is_empty()
-                        || matches!(mime, "image/jpeg" | "image/png" | "image/svg+xml"))
+                        || matches!(mime, "image/jpeg" | "image/png" | "image/gif" | "image/svg+xml"))
                         && image::media_matches_size(
                             engine.text(candidate.image.media),
                             viewport.width,
@@ -186,6 +187,7 @@ impl Cache {
                         )?
                     {
                         source = candidate;
+                        picture_source = true;
                         break;
                     }
                 }
@@ -200,7 +202,7 @@ impl Cache {
         let slot = image::slot_width(engine.text(sizes), viewport.width, viewport.width)?;
         image::select_candidate(
             engine.text(source.image.srcset),
-            engine.text(n.href),
+            if picture_source { "" } else { engine.text(n.href) },
             slot,
             dpr,
         )
@@ -224,21 +226,34 @@ impl Cache {
         .map_err(Error::Decode)?;
         let mut url = Buffer::<URL>::default();
         let mut density = 1.;
-        if n.image.vector.len > 0 {
-            write!(url, "inline:{}", node)?;
-        } else {
-            let source = Self::source(engine, node, viewport, dpr).map_err(Error::Source)?;
-            density = source.density;
-            let target = os::http::Url::parse(base)?.resolve(source.url)?;
-            write!(url, "{}", target)?;
-            if base.starts_with("https:") && !url.text().starts_with("https:") {
-                return Err(os::http::Error::Downgrade.into());
+        let identity = (|| -> Result<[u8; 32], Error> {
+            if n.image.vector.len > 0 {
+                write!(url, "inline:{}", node)?;
+            } else {
+                let source = Self::source(engine, node, viewport, dpr).map_err(Error::Source)?;
+                density = source.density;
+                let target = os::http::Url::parse(base)?.resolve(source.url)?;
+                write!(url, "{}", target)?;
+                if base.starts_with("https:") && !url.text().starts_with("https:") {
+                    return Err(os::http::Error::Downgrade.into());
+                }
             }
-        }
-        let source_digest = os::crypto::sha256(url.text().as_bytes()).map_err(|error| {
-            os::eprintln!("browser: image source digest: {}", error);
-            Error::Digest
-        })?;
+            os::crypto::sha256(url.text().as_bytes()).map_err(|error| {
+                os::eprintln!("browser: image source digest: {}", error);
+                Error::Digest
+            })
+        })();
+        let source_digest = match identity {
+            Ok(digest) => digest,
+            Err(error) => {
+                for entry in &mut self.entries {
+                    if entry.as_ref().is_some_and(|e| e.node == node) {
+                        *entry = None;
+                    }
+                }
+                return Err(error);
+            }
+        };
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.iter_mut().flatten().find(|entry| {
             entry.node == node
@@ -252,8 +267,14 @@ impl Cache {
             entry.stamp = self.clock;
             return Ok(false);
         }
-        for entry in &mut self.entries {
-            if entry.as_ref().is_some_and(|e| e.node == node) {
+        // Keep a compatible raster charged to the budget until its replacement succeeds.
+        let fallback = self.entries.iter().position(|entry| entry.as_ref().is_some_and(|e| {
+            e.node == node && e.generation == self.generation && e.source_digest == source_digest
+                && e.density == density && e.color == n.style.color && e.fit == n.style.object_fit
+                && e.pixels.is_some() && e.decoded.is_some()
+        }));
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            if Some(index) != fallback && entry.as_ref().is_some_and(|e| e.node == node) {
                 *entry = None;
             }
         }
@@ -273,6 +294,7 @@ impl Cache {
                 .entries
                 .iter()
                 .enumerate()
+                .filter(|(i, _)| Some(*i) != fallback)
                 .filter_map(|(i, e)| e.as_ref().map(|e| (i, e.stamp)))
                 .min_by_key(|&(_, stamp)| stamp)
                 .map(|(i, _)| i)
@@ -360,8 +382,10 @@ impl Cache {
                     let body = response.body();
                     let jpeg = body.starts_with(&[255, 216]);
                     let png = body.starts_with(b"\x89PNG\r\n\x1a\n");
+                    let gif = body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a");
                     if !((jpeg && mime.eq_ignore_ascii_case("image/jpeg"))
-                        || (png && mime.eq_ignore_ascii_case("image/png")))
+                        || (png && mime.eq_ignore_ascii_case("image/png"))
+                        || (gif && mime.eq_ignore_ascii_case("image/gif")))
                     {
                         return Err(Error::Mime);
                     }
@@ -435,9 +459,18 @@ impl Cache {
                     size.height,
                     bytes
                 );
+                if let Some(index) = fallback {
+                    let previous = self.entries[index].take().expect("retained raster");
+                    entry.pixels = previous.pixels;
+                    entry.decoded = previous.decoded;
+                    os::eprintln!("browser: image node {} retained prior decoded raster after resize failure", node);
+                }
                 false
             }
         };
+        if let Some(index) = fallback {
+            self.entries[index] = None;
+        }
         self.entries[index] = Some(entry);
         Ok(changed)
     }

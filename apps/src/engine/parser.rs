@@ -220,6 +220,19 @@ impl Engine<'_> {
             {
                 depth -= 1;
             }
+            let new_cell = name.eq_ignore_ascii_case(b"td") || name.eq_ignore_ascii_case(b"th");
+            if new_cell || name.eq_ignore_ascii_case(b"tr") {
+                for d in (1..depth).rev() {
+                    let ancestor = self.text(self.nodes[stack[d] as usize].tag);
+                    if ancestor == "table" || new_cell && ancestor == "tr" {
+                        break;
+                    }
+                    if new_cell && matches!(ancestor, "td" | "th") || !new_cell && ancestor == "tr" {
+                        depth = d;
+                        break;
+                    }
+                }
+            }
             let tag = self.store(name)?;
             self.strings[tag.start as usize..(tag.start + tag.len) as usize].make_ascii_lowercase();
             let id = self.element(tag)?;
@@ -293,13 +306,14 @@ impl Engine<'_> {
                     return Ok(());
                 }
                 if key.eq_ignore_ascii_case(b"media") {
-                    if name.eq_ignore_ascii_case(b"source") {
+                    if name.eq_ignore_ascii_case(b"source")
+                        || name.eq_ignore_ascii_case(b"link")
+                        || name.eq_ignore_ascii_case(b"style")
+                    {
                         self.nodes[id as usize].image.media = self.decode(value, entity)?;
                     }
                     let media = value.trim_ascii();
-                    stylesheet_allowed &= media.is_empty()
-                        || media.eq_ignore_ascii_case(b"all")
-                        || media.eq_ignore_ascii_case(b"screen");
+                    stylesheet_allowed &= !matches!(media, b"print" | b"braille" | b"embossed" | b"speech" | b"tty");
                     return Ok(());
                 }
                 if ![
@@ -352,6 +366,14 @@ impl Engine<'_> {
                     n.muted = true;
                 } else if key.eq_ignore_ascii_case(b"width") || key.eq_ignore_ascii_case(b"height")
                 {
+                    if name.eq_ignore_ascii_case(b"img") && key.eq_ignore_ascii_case(b"width") {
+                        if let Ok(value) = core::str::from_utf8(value) {
+                            if value.strip_suffix('%').is_some_and(|v| v.parse::<u16>().is_ok_and(|n| (1..=100).contains(&n))) {
+                                self.set_style(id, "width", value)?;
+                                return Ok(());
+                            }
+                        }
+                    }
                     if let Ok(size) = core::str::from_utf8(value).unwrap_or("").parse::<i32>() {
                         if (1..=16384).contains(&size) {
                             self.nodes[id as usize].image.natural

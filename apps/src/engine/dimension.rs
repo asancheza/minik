@@ -122,6 +122,36 @@ fn evaluate<'a>(
     number(value)
 }
 impl Engine<'_> {
+    pub(super) fn relative_box_span(&self, value: &str) -> Span {
+        if value.contains("em") {
+            Span { start: (value.as_ptr() as usize - self.strings.as_ptr() as usize) as u32, len: value.len() as u32 }
+        } else { Span::default() }
+    }
+    pub(super) fn relative_box_spans(&self, value: &str) -> [Span; 4] {
+        let mut spans = [Span::default(); 4];
+        let mut count = 0;
+        for (index, part) in value.split_whitespace().take(4).enumerate() {
+            spans[index] = self.relative_box_span(part);
+            count += 1;
+        }
+        match count {
+            1 => [spans[0]; 4],
+            2 => [spans[0], spans[1], spans[0], spans[1]],
+            3 => [spans[0], spans[1], spans[2], spans[1]],
+            _ => spans,
+        }
+    }
+    pub(super) fn box_length(&self, value: &str, node: u16, font: u16) -> Option<i32> {
+        if value.contains('%') || value.contains("vw") || value.contains("vh") {
+            return None;
+        }
+        let milli = evaluate(value, LengthContext {
+            basis: 0, font: i32::from(font), root: i32::from(self.root_font_fixed),
+            width: 0, height: 0,
+        }, 0, node, false, &|_, _, _| None)?;
+        let pixels = (milli + milli.signum() * 500) / 1000;
+        (-4096..=4096).contains(&pixels).then_some(pixels as i32)
+    }
     pub(super) fn fixed_css_length(&self, value: &str, node: u16) -> Option<i32> {
         let milli = evaluate(
             value,

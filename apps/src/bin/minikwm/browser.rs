@@ -1232,6 +1232,21 @@ impl Browser {
         let mut requests = 0;
         for index in 1..self.engine.count {
             let node = self.engine.nodes[index];
+            if node.stylesheet {
+                match engine::screen_media_matches(
+                    self.engine.text(node.image.media),
+                    self.width,
+                    self.viewport_height,
+                ) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        self.engine.css_ignored += 1;
+                        os::eprintln!("browser: unsupported stylesheet media condition");
+                        continue;
+                    }
+                }
+            }
             if self.engine.text(node.tag) == "style" {
                 if !node.stylesheet {
                     self.engine.css_ignored += 1;
@@ -1422,8 +1437,8 @@ impl Browser {
         if !self.editing {
             self.refresh_images();
         }
-        os::println!("browser: state HTTP={} nodes={} paints={} links={} scroll={} selected={} history={} edit={} status={}",
-            self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.selected,self.depth,self.editing,self.status.text());
+        os::println!("browser: state HTTP={} nodes={} paints={} links={} scroll={} document={} viewport={} selected={} history={} edit={} status={}",
+            self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.engine.height,self.viewport_height,self.selected,self.depth,self.editing,self.status.text());
     }
     fn activate(&mut self, id: u16) -> Result<(), Error> {
         Self::sync_clock(&mut self.vm).map_err(Error::Clock)?;

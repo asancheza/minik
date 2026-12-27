@@ -100,6 +100,8 @@ def check(text):
         "layout_node", "layout_node_contents", "layout_flex", "layout_grid",
         "flex_measure", "prepare_regular", "layout_positioned_tree",
         "positioned_contents", "positioned_children",
+        "inline_block_width",
+        "compute_node", "compute_style",
     )
     essential = {"layout_node", "layout_node_contents", "layout_flex", "flex_measure"}
     missing = essential - measured.keys()
@@ -120,6 +122,8 @@ def check(text):
         raise ValueError(f"missing native frames: {sorted(missing)}")
     flex = normal + measured["layout_flex"] + measured["flex_measure"] + 16
     grid = normal + measured["layout_grid"] + measured["flex_measure"] + 16
+    inline_block = normal + measured["inline_block_width"] + measured["flex_measure"] + 16
+    css = measured["compute_node"] + measured["compute_style"] + measured.get("declarations", 0) + 24
     positioned = (
         measured["layout_positioned_tree"] + measured["positioned_children"]
         + measured.get("layout_positioned_tree::{{closure}}", 0) + 24
@@ -128,11 +132,14 @@ def check(text):
         measured["prepare_regular"], measured["positioned_contents"],
         measured["layout_flex"] + measured["flex_measure"] + 16,
         measured["layout_grid"] + measured["flex_measure"] + 16,
+        measured["inline_block_width"] + measured["flex_measure"] + 16,
     )
     worst = 32 * max(normal, positioned) + temporary + 16 * 1024
     for label, used, limit in (
         ("normal guard", normal, 1920), ("Flex guard", flex, 3584),
         ("Grid guard", grid, 3584), ("positioned guard", positioned, 1536),
+        ("inline-block guard", inline_block, 1920),
+        ("nonrecursive CSS computation guard", css, 3584),
         ("32-level chain plus temporary work and runtime", worst, 64 * 1024),
     ):
         if used > limit:

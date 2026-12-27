@@ -1,5 +1,133 @@
 extern crate std;
 #[test]
+fn omitted_table_cells_and_rows_close_before_appending_the_next_sibling() {
+    with_engine(|e, _| {
+        e.parse(b"<table><tr><td id='a' width='320'><a href='logo'><img id='logo' width='100%'></a><td id='b'>Menu<tr><td id='c'>C<td>D</table>",false,entity).unwrap();
+        let a = e.nodes[e.find_id("a").unwrap() as usize];
+        let b = e.nodes[e.find_id("b").unwrap() as usize];
+        let c = e.nodes[e.find_id("c").unwrap() as usize];
+        assert_eq!(a.parent,b.parent);
+        assert_ne!(a.parent,c.parent);
+        assert_eq!(e.text(e.nodes[a.parent as usize].tag),"tr");
+        e.layout(1056,Metrics::fixed(advance,height)).unwrap();
+        let logo = e.nodes[e.find_id("logo").unwrap() as usize];
+        assert_eq!(e.text(logo.style.width_value),"100%");
+        assert_eq!(e.nodes[logo.parent as usize].parent,e.find_id("a").unwrap());
+    });
+}
+
+#[test]
+fn semantic_navigation_centers_relative_boxes_and_keeps_negative_margins() {
+    with_engine(|e, _| {
+        e.parse(b"<html style='font-size:10px'><body><div id='heading' style='width:270px;height:70px;margin:4rem auto .5rem'></div><nav id='portal' style='position:relative;width:54.6rem;height:32.5rem;margin:0 auto'><a id='language' href='language' style='position:absolute;top:20%;left:70%;width:15.6rem;padding:.2rem;margin-top:-.5em'>Language</a></nav></body></html>", false, entity).unwrap();
+        e.layout(1056, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.nodes[e.find_id("heading").unwrap() as usize].bounds, BoxRect { x:393, y:40, w:270, h:70 });
+        let portal = e.nodes[e.find_id("portal").unwrap() as usize].bounds;
+        assert_eq!(portal, BoxRect { x:255, y:115, w:546, h:325 });
+        let language = e.nodes[e.find_id("language").unwrap() as usize];
+        assert_eq!((language.bounds.x, language.bounds.y), (637, 175));
+        assert_eq!(language.style.padding, [2; 4]);
+        assert_eq!(language.style.margin[0], -5);
+        assert_eq!(e.hit(language.bounds.x + 3, language.bounds.y + 3), e.find_id("language"));
+    });
+}
+
+#[test]
+fn relative_box_spacing_uses_the_winning_font_independent_of_declaration_order() {
+    with_engine(|e, _| {
+        for style in ["margin:2em;padding-left:1em;font-size:24px", "font-size:24px;margin:2em;padding-left:1em"] {
+            let html = std::format!("<div id='a' style='{style}'>A</div>");
+            e.parse(html.as_bytes(),false,entity).unwrap();
+            e.layout(300, Metrics::fixed(advance,height)).unwrap();
+            let style = e.nodes[e.find_id("a").unwrap() as usize].style;
+            assert_eq!(style.margin,[48;4]);
+            assert_eq!(style.padding[3],24);
+        }
+
+        e.parse(b"<style>#a{margin:2em;padding:1em}div{font-size:24px}#a{margin-left:3px;padding-right:4px}</style><div id='a'>A</div>",false,entity).unwrap();
+        e.layout(300, Metrics::fixed(advance,height)).unwrap();
+        let style = e.nodes[e.find_id("a").unwrap() as usize].style;
+        assert_eq!(style.margin,[48,48,48,3]);
+        assert_eq!(style.padding,[24,4,24,24]);
+    });
+}
+
+#[test]
+fn screen_media_keeps_relative_breakpoints_ranges_and_link_alternatives() {
+    assert_eq!(screen_media_matches("not print, braille, embossed, speech, tty", 1056, 446), Some(true));
+    assert_eq!(screen_media_matches("print, speech", 1056, 446), Some(false));
+    assert_eq!(screen_media_matches("(width > 40em) and (height <= 30rem)", 640, 446), Some(false));
+    assert_eq!(screen_media_matches("(width > 40em) and (height <= 30rem)", 641, 480), Some(true));
+    assert_eq!(screen_media_matches("(width < 640px)", 640, 446), Some(false));
+    assert_eq!(screen_media_matches("(width < 640.5px)", 640, 446), Some(true));
+    assert_eq!(screen_media_matches("(width >= 640.5px)", 640, 446), Some(false));
+    assert_eq!(screen_media_matches("(orientation:portrait)", 640, 446), None);
+    with_engine(|e, _| {
+        e.parse(b"<html style='font-size:10px'><body><p id='a'>A</p><style>@media screen and (min-width:40em){#a{height:60px}}@media (width < 40rem){#a{height:30px}}</style><link rel='stylesheet' href='mq.css' media='not print, braille'></body></html>", false, entity).unwrap();
+        let link = e.nodes[..e.count].iter().find(|n| e.text(n.tag) == "link").unwrap();
+        assert!(link.stylesheet);
+        assert_eq!(e.text(link.image.media), "not print, braille");
+        e.layout(640, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.h, 60);
+        e.layout(639, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].bounds.h, 30);
+    });
+}
+
+#[test]
+fn deep_style_traversal_preserves_sibling_inheritance_and_relative_boxes() {
+    with_engine(|e, _| {
+        let html = std::format!("<section style='font-size:24px'>{}<div id='deep' style='padding:1em'>A</div>{}<p id='sibling' style='padding:2em'>B</p></section><p id='outside'>C</p>",
+            "<div>".repeat(29),"</div>".repeat(29));
+        e.parse(html.as_bytes(),false,entity).unwrap();
+        e.compute();
+        let deep = e.nodes[e.find_id("deep").unwrap() as usize];
+        let sibling = e.nodes[e.find_id("sibling").unwrap() as usize];
+        let outside = e.nodes[e.find_id("outside").unwrap() as usize];
+        assert_eq!(deep.style.padding,[24;4]);
+        assert_eq!(sibling.style.padding,[48;4]);
+        assert_eq!(deep.style.font_size_fixed(),24*64);
+        assert_eq!(outside.style.font_size_fixed(),14*64);
+        assert!(deep.tree_order<sibling.tree_order && sibling.tree_order<outside.tree_order);
+    });
+}
+
+#[test]
+fn inline_blocks_shrink_wrap_and_move_as_whole_boxes() {
+    with_engine(|e, _| {
+        e.parse(b"<div style='font-size:16px'><a id='a' href='a' style='display:inline-block;padding:2px;background:red'>AB</a><a id='b' href='b' style='display:inline-block;width:50px;height:20px;background:blue'>CD</a><a id='c' href='c' style='display:inline-block;width:50px;height:20px'>EF</a></div>", false, entity).unwrap();
+        e.layout(100, Metrics::fixed(advance, height)).unwrap();
+        let a = e.nodes[e.find_id("a").unwrap() as usize].bounds;
+        let b = e.nodes[e.find_id("b").unwrap() as usize].bounds;
+        let c = e.nodes[e.find_id("c").unwrap() as usize].bounds;
+        assert_eq!((a.x, a.w), (0, 2 * advance(16) + 4));
+        assert_eq!((b.x, b.y, b.w), (a.w, 0, 50));
+        assert_eq!((c.x, c.y, c.w), (0, a.h.max(b.h), 50));
+        assert_eq!(e.hit(b.x + 2, 2), e.find_id("b"));
+        assert_eq!(e.hit(2, c.y + 2), e.find_id("c"));
+        assert_eq!(e.nodes[e.find_id("a").unwrap() as usize].style.display, 6);
+        e.layout(70, Metrics::fixed(advance, height)).unwrap();
+        assert!(e.nodes[e.find_id("b").unwrap() as usize].bounds.y > 0);
+    });
+}
+
+#[test]
+fn image_maximums_preserve_auto_aspect_ratios_and_explicit_axes() {
+    with_engine(|e, _| {
+        e.parse(b"<img id='a' style='max-width:100px'><img id='b' style='max-height:25px'><img id='c' style='width:200px;height:80px;max-width:100px'>", false, entity).unwrap();
+        for name in ["a", "b", "c"] {
+            let id = e.find_id(name).unwrap();
+            e.nodes[id as usize].image.natural = [400, 200];
+        }
+        e.layout(600, Metrics::fixed(advance, height)).unwrap();
+        for (name, w, h) in [("a", 100, 50), ("b", 50, 25), ("c", 100, 80)] {
+            let bounds = e.nodes[e.find_id(name).unwrap() as usize].bounds;
+            assert_eq!((bounds.w, bounds.h), (w, h));
+        }
+    });
+}
+
+#[test]
 fn authored_html_body_inherits_the_root_font_while_fragments_keep_legacy_metrics() {
     with_engine(|e, _| {
         for (html, expected) in [
@@ -3284,8 +3412,8 @@ fn responsive_grid_geometry_and_interaction_follow_tracks_and_flow() {
 fn media_nested_conditions_recompute_cascade_without_readmitting_rules() {
     with_engine(|e, _| {
         e.parse(b"<style>#a{height:10px} @media(max-width:400px){#a{height:20px!important} @media(min-height:600px){#a{width:80px}}} @media print{#a{height:999px}} #a{height:30px}</style><div id='a'></div>",false,entity).unwrap();
-        assert_eq!(e.rule_count, 4);
-        assert!(e.css_ignored > 0);
+        assert_eq!(e.rule_count, 5);
+        assert_eq!(e.css_ignored, 0);
         e.set_viewport(400, 600);
         e.layout(400, Metrics::fixed(advance, height)).unwrap();
         let a = e.find_id("a").unwrap() as usize;
@@ -3303,7 +3431,7 @@ fn media_nested_conditions_recompute_cascade_without_readmitting_rules() {
         assert_eq!(e.nodes[a].bounds.w, 400);
         e.layout(401, Metrics::fixed(advance, height)).unwrap();
         assert_eq!(e.nodes[a].bounds.h, 30);
-        assert_eq!(e.rule_count, 4);
+        assert_eq!(e.rule_count, 5);
         e.external_stylesheet(b"@media(min-width:401px){#a{height:40px}}")
             .unwrap();
         e.layout(401, Metrics::fixed(advance, height)).unwrap();
@@ -3848,13 +3976,20 @@ fn flex_automatic_minimum_preserves_words_across_inline_nodes_and_zero_sizes() {
 }
 
 #[test]
-fn indefinite_nested_flexible_intrinsics_reject_instead_of_approximating() {
+fn indefinite_flex_auto_bases_use_content_contributions_without_artificial_free_space() {
     with_engine(|e, _| {
-        e.parse(b"<div style='display:flex'><div style='display:flex'><span style='flex:1'>A</span></div></div>",false,entity).unwrap();
-        assert_eq!(
-            e.layout(300, Metrics::fixed(advance, height)),
-            Err(Error::FlexSizing)
-        );
+        e.parse(b"<div style='display:flex;font-size:16px'><div id='nested' style='display:flex'><span id='item' style='flex:1'>AB CD</span></div></div>",false,entity).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.nodes[e.find_id("nested").unwrap() as usize].bounds.w, 5 * advance(16));
+        assert_eq!(e.nodes[e.find_id("item").unwrap() as usize].bounds.w, 5 * advance(16));
+        e.parse(b"<div style='display:flex;font-size:16px'><div id='nested' style='display:flex;flex-direction:column;justify-content:space-between'><p id='item' style='flex:auto;margin:0'>AB CD</p><span>EF</span></div></div>",false,entity).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.nodes[e.find_id("nested").unwrap() as usize].bounds.w, 5 * advance(16));
+        assert_eq!(e.nodes[e.find_id("nested").unwrap() as usize].bounds.h, 2 * height(16));
+        e.parse(b"<div style='display:flex'><div style='display:flex'><span style='flex:2'>A</span></div></div>",false,entity).unwrap();
+        assert_eq!(e.layout(300, Metrics::fixed(advance, height)), Err(Error::FlexSizing));
+        e.parse(b"<div style='display:flex'><div style='display:flex'><span style='flex-basis:10px'>A</span></div></div>",false,entity).unwrap();
+        assert_eq!(e.layout(300, Metrics::fixed(advance, height)), Err(Error::FlexSizing));
         e.parse(b"<div style='display:flex'><div style='display:flex;width:100px;min-width:0'><span style='flex:1'>A</span></div></div>",false,entity).unwrap();
         e.layout(300, Metrics::fixed(advance, height)).unwrap();
     });

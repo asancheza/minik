@@ -407,7 +407,8 @@ impl Engine<'_> {
                     } else {
                         s.height.is_none()
                     })
-                    && (item.style.flex.grow != 0 || item.style.flex.basis.is_some())
+                    && (item.style.flex.grow > 1
+                        || item.style.flex.basis.is_some() && !item.style.flex.basis_percent)
                 {
                     return Err(Error::FlexSizing);
                 }

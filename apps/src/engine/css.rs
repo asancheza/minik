@@ -425,7 +425,7 @@ fn background_color(value: &str) -> Option<(Option<u32>, Option<u8>)> {
     }
     color(value).map(|color| (Some(color), None))
 }
-fn edges(value: &str, margin: bool) -> Option<([i32; 4], u8)> {
+fn edges(value: &str, margin: bool, mut length: impl FnMut(&str) -> Option<i32>) -> Option<([i32; 4], u8)> {
     let mut vals = [0; 4];
     let mut auto = [false; 4];
     let mut count = 0;
@@ -435,10 +435,11 @@ fn edges(value: &str, margin: bool) -> Option<([i32; 4], u8)> {
         }
         if margin && v == "auto" {
             auto[count] = true;
-        } else if margin && v.starts_with('-') {
-            vals[count] = -length(&v[1..])?;
         } else {
             vals[count] = length(v)?;
+            if !margin && vals[count] < 0 {
+                return None;
+            }
         }
         count += 1;
     }
@@ -462,6 +463,18 @@ fn edges(value: &str, margin: bool) -> Option<([i32; 4], u8)> {
 
 fn media_query(query: &str, mut media: Media) -> Option<Media> {
     let mut query = query.trim();
+    query = query.strip_prefix("only ").unwrap_or(query).trim_start();
+    if let Some(rest) = query.strip_prefix("not ") {
+        if matches!(rest.trim(), "print" | "braille" | "embossed" | "speech" | "tty") {
+            return Some(media);
+        }
+        return None;
+    }
+    if matches!(query, "print" | "braille" | "embossed" | "speech" | "tty") {
+        media.min_width = 16_385;
+        media.max_width = 0;
+        return Some(media);
+    }
     if let Some(rest) = query
         .strip_prefix("screen")
         .or_else(|| query.strip_prefix("all"))
@@ -474,10 +487,35 @@ fn media_query(query: &str, mut media: Media) -> Option<Media> {
     }
     loop {
         let end = query.strip_prefix('(')?.find(')')? + 1;
-        let (feature, value) = query[1..end].split_once(':')?;
+        let condition = query[1..end].trim();
+        let (feature, value, strict) = if let Some((feature, value)) = condition.split_once(':') {
+            (feature.trim(), value.trim(), false)
+        } else {
+            let (feature, operator, value) = if let Some((feature, value)) = condition.split_once(">=") {
+                (feature.trim(), ">=", value.trim())
+            } else if let Some((feature, value)) = condition.split_once("<=") {
+                (feature.trim(), "<=", value.trim())
+            } else if let Some((feature, value)) = condition.split_once('>') {
+                (feature.trim(), ">", value.trim())
+            } else if let Some((feature, value)) = condition.split_once('<') {
+                (feature.trim(), "<", value.trim())
+            } else {
+                return None;
+            };
+            let feature = match (feature, operator) {
+                ("width", ">" | ">=") => "min-width",
+                ("width", "<" | "<=") => "max-width",
+                ("height", ">" | ">=") => "min-height",
+                ("height", "<" | "<=") => "max-height",
+                _ => return None,
+            };
+            (feature, value, operator == ">" || operator == "<")
+        };
         let raw = value.trim();
         let value = if let Some(px) = raw.strip_suffix("px") {
             decimal(px)?
+        } else if let Some(em) = raw.strip_suffix("rem").or_else(|| raw.strip_suffix("em")) {
+            decimal(em)?.checked_mul(16)?
         } else if raw == "0" {
             0
         } else {
@@ -486,12 +524,12 @@ fn media_query(query: &str, mut media: Media) -> Option<Media> {
         if value > 16_384_000 {
             return None;
         }
-        let value = if feature.trim().starts_with("min-") {
-            (value + 999) / 1000
+        let value = if feature.starts_with("min-") {
+            if strict { value / 1000 + 1 } else { (value + 999) / 1000 }
         } else {
-            value / 1000
+            if strict { (value + 999) / 1000 - 1 } else { value / 1000 }
         };
-        match feature.trim() {
+        match feature {
             "min-width" => media.min_width = media.min_width.max(value),
             "max-width" => media.max_width = media.max_width.min(value),
             "min-height" => media.min_height = media.min_height.max(value),
@@ -504,6 +542,25 @@ fn media_query(query: &str, mut media: Media) -> Option<Media> {
         }
         query = query.strip_prefix("and")?.trim_start();
     }
+}
+
+/// Screen medium, initial 16px media-query font, and bounded OR alternatives.
+pub fn screen_media_matches(query: &str, width: i32, height: i32) -> Option<bool> {
+    if query.trim().is_empty() {
+        return Some(true);
+    }
+    let mut unsupported = false;
+    for (index, query) in query.split(',').enumerate() {
+        if index >= 16 {
+            return None;
+        }
+        match media_query(query, Media::ALL) {
+            Some(media) if media.matches(width, height) => return Some(true),
+            Some(_) => {}
+            None => unsupported = true,
+        }
+    }
+    if unsupported { None } else { Some(false) }
 }
 
 fn selector_tail(selector: &str) -> Option<(&str, &str, u8)> {
@@ -1320,6 +1377,7 @@ impl Engine<'_> {
         &mut self,
         style: &mut Style,
         ranks: &mut [u64; 65],
+        box_values: &mut [Span; 8],
         span: Span,
         specificity: u32,
         order: usize,
@@ -1701,6 +1759,7 @@ impl Engine<'_> {
                             "flex" => Some(3),
                             "grid" => Some(4),
                             "contents" => Some(5),
+                            "inline-block" => Some(6),
                             "inherit" => Some(if self.nodes[node as usize].parent == NONE {
                                 Node::EMPTY.style.display
                             } else {
@@ -1913,10 +1972,13 @@ impl Engine<'_> {
                         }
                     }
                     "margin" | "padding" => {
-                        if let Some((e, auto)) = edges(value, key.trim() == "margin") {
+                        if let Some((e, auto)) = edges(value, key.trim() == "margin",
+                            |value| self.box_length(value, node, style.font_size_fixed())) {
                             let base = if key.trim() == "margin" { 6 } else { 10 };
+                            let spans = self.relative_box_spans(value);
                             for j in 0..4 {
                                 if rank >= ranks[base + j] {
+                                    box_values[base - 6 + j] = spans[j];
                                     if base == 6 {
                                         style.margin[j] = e[j];
                                         style.flex.margin_auto = (style.flex.margin_auto
@@ -1941,21 +2003,24 @@ impl Engine<'_> {
                         };
                         let n = if value == "auto" {
                             Some(0)
-                        } else if let Some(v) = value.strip_prefix('-') {
-                            length(v).map(|v| -v)
                         } else {
-                            length(value)
+                            self.box_length(value, node, style.font_size_fixed())
                         };
                         if rank >= ranks[6 + side] && n.is_some() {
+                            box_values[side] = self.relative_box_span(value);
                             style.flex.margin_auto = (style.flex.margin_auto & !(1 << side))
                                 | if value == "auto" { 1 << side } else { 0 };
                         }
                         set!(6 + side, style.margin[side], n);
                     }
-                    "padding-top" => set!(10, style.padding[0], length(value)),
-                    "padding-right" => set!(11, style.padding[1], length(value)),
-                    "padding-bottom" => set!(12, style.padding[2], length(value)),
-                    "padding-left" => set!(13, style.padding[3], length(value)),
+                    "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+                        let side = match key.trim() { "padding-top" => 0, "padding-right" => 1, "padding-bottom" => 2, _ => 3 };
+                        let pixels = self.box_length(value, node, style.font_size_fixed()).filter(|v| *v >= 0);
+                        if rank >= ranks[10 + side] && pixels.is_some() {
+                            box_values[4 + side] = self.relative_box_span(value);
+                        }
+                        set!(10 + side, style.padding[side], pixels);
+                    }
                     "border-width" => set!(14, style.border, length(value)),
                     "border-color" => set!(15, style.border_color, color(value)),
                     "border" if matches!(value, "0" | "0px" | "none") => {
@@ -1999,10 +2064,42 @@ impl Engine<'_> {
             self.css_ignored += 1;
         }
     }
+    #[inline(never)]
     fn compute_node(&mut self, node: u16, inherited: Style, depth: usize) {
         if depth >= 32 {
             return;
         }
+        let root = node;
+        let mut node = node;
+        let mut inherited = inherited;
+        let mut depth = depth;
+        loop {
+            let style = self.compute_style(node, inherited);
+            self.nodes[node as usize].style = style;
+            let child = self.nodes[node as usize].first;
+            if child != NONE && depth + 1 < 32 {
+                node = child;
+                inherited = style;
+                depth += 1;
+                continue;
+            }
+            loop {
+                if node == root {
+                    return;
+                }
+                let next = self.nodes[node as usize].next;
+                if next != NONE {
+                    node = next;
+                    inherited = self.nodes[self.nodes[node as usize].parent as usize].style;
+                    break;
+                }
+                node = self.nodes[node as usize].parent;
+                depth -= 1;
+            }
+        }
+    }
+    #[inline(never)]
+    fn compute_style(&mut self, node: u16, inherited: Style) -> Style {
         self.nodes[node as usize].tree_order = self.compute_order;
         self.nodes[node as usize].aligned_line = 0;
         self.compute_order += 1;
@@ -2017,6 +2114,14 @@ impl Engine<'_> {
             "header",
             "footer",
             "main",
+            "nav",
+            "aside",
+            "figure",
+            "figcaption",
+            "address",
+            "dl",
+            "dt",
+            "dd",
             "p",
             "pre",
             "ul",
@@ -2092,6 +2197,7 @@ impl Engine<'_> {
             style.background = Some(0);
         }
         let mut ranks = [0u64; 65];
+        let mut box_values = [Span::default(); 8];
         for i in 0..self.rule_count {
             let rule = self.rules[i];
             if !rule
@@ -2107,6 +2213,7 @@ impl Engine<'_> {
                 self.declarations(
                     &mut style,
                     &mut ranks,
+                    &mut box_values,
                     rule.declarations,
                     score,
                     i + 1,
@@ -2117,6 +2224,7 @@ impl Engine<'_> {
         self.declarations(
             &mut style,
             &mut ranks,
+            &mut box_values,
             n.inline,
             1000,
             self.rule_count + 1,
@@ -2125,6 +2233,19 @@ impl Engine<'_> {
         if style.display == 3 && style.flex.unsupported != 0 {
             style.display = 2;
             self.css_ignored += 1;
+        }
+        if node == 0 || self.text(n.tag) == "html" {
+            self.root_font_fixed = style.font_size_fixed();
+        }
+        for (side, span) in box_values.into_iter().enumerate() {
+            if span.len != 0 {
+                if let Some(pixels) = self.box_length(self.text(span), node, style.font_size_fixed()) {
+                    if side < 4 { style.margin[side] = pixels; }
+                    else { style.padding[side - 4] = pixels; }
+                } else {
+                    self.css_ignored += 1;
+                }
+            }
         }
         style.line_height = style.line_height.computed_fixed(style.font_size_fixed());
         style.letter_spacing = style.letter_spacing.computed_fixed(style.font_size_fixed());
@@ -2137,15 +2258,10 @@ impl Engine<'_> {
                 }
             }
         }
-        self.nodes[node as usize].style = style;
         if node == 0 || self.text(n.tag) == "html" {
             self.root_font_fixed = style.font_size_fixed();
         }
-        let mut child = n.first;
-        while child != NONE {
-            self.compute_node(child, style, depth + 1);
-            child = self.nodes[child as usize].next;
-        }
+        style
     }
     pub fn set_style(&mut self, node: u16, property: &str, value: &str) -> Result<(), Error> {
         let old = self.nodes[node as usize].inline;
