@@ -53,6 +53,39 @@ fn relative_box_spacing_uses_the_winning_font_independent_of_declaration_order()
 }
 
 #[test]
+fn physical_padding_math_clamps_after_the_final_font_without_accepting_negative_literals() {
+    with_engine(|e, _| {
+        for (expression, expected) in [("calc(2rem - 1em)", 0), ("calc(1em - 2rem)", 16)] {
+            for style in [
+                std::format!("padding-left:{expression};font-size:48px"),
+                std::format!("font-size:48px;padding-left:{expression}"),
+            ] {
+                let html = std::format!("<html style='font-size:16px'><body><div id='parent' style='{style}'><div id='child' style='width:20px;height:20px;background:red'></div></div></body></html>");
+                e.parse(html.as_bytes(), false, entity).unwrap();
+                e.layout(300, Metrics::fixed(advance, height)).unwrap();
+                let parent = e.nodes[e.find_id("parent").unwrap() as usize];
+                let child = e.nodes[e.find_id("child").unwrap() as usize];
+                assert_eq!(parent.style.padding[3], expected, "{style}");
+                assert_eq!(child.bounds.x, parent.bounds.x + expected, "{style}");
+                assert_eq!(e.css_ignored, 0, "{style}");
+            }
+        }
+        for invalid in ["padding-left:-1px", "padding-left:-1em", "padding-left:-.001px", "padding:4px -1px"] {
+            let html = std::format!("<div id='parent' style='padding:6px;{invalid};font-size:48px'>A</div>");
+            e.parse(html.as_bytes(), false, entity).unwrap();
+            e.layout(300, Metrics::fixed(advance, height)).unwrap();
+            assert_eq!(e.nodes[e.find_id("parent").unwrap() as usize].style.padding, [6; 4], "{invalid}");
+            assert_eq!(e.css_ignored, 1, "{invalid}");
+        }
+        e.parse(b"<html style='font-size:16px'><body><div id='parent' style='margin-left:calc(2rem - 1em);font-size:48px'><div id='child' style='width:20px;height:20px;background:red'></div></div></body></html>", false, entity).unwrap();
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+        assert_eq!(e.nodes[e.find_id("parent").unwrap() as usize].style.margin[3], -16);
+        assert_eq!(e.nodes[e.find_id("child").unwrap() as usize].bounds.x, -16);
+        assert_eq!(e.css_ignored, 0);
+    });
+}
+
+#[test]
 fn screen_media_keeps_relative_breakpoints_ranges_and_link_alternatives() {
     assert_eq!(screen_media_matches("not print, braille, embossed, speech, tty", 1056, 446), Some(true));
     assert_eq!(screen_media_matches("print, speech", 1056, 446), Some(false));

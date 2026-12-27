@@ -163,6 +163,12 @@ def main():
             elif target=="/horizontal.html":
                 result=response(b"<html style='overflow-y:scroll'><body><a href='/start' style='display:block;position:relative;left:1200px;width:20px;height:20px;background:#ff0077'>F</a></body></html>",
                                 extra=b"Content-Type: text/html\r\n")
+            elif target=="/padding-final-font.html":
+                result=response(b"<html style='font-size:16px'><body>"
+                    b"<div style='padding-left:calc(2rem - 1em);font-size:48px'><div style='width:20px;height:20px;background:red'></div></div>"
+                    b"<div style='font-size:48px;padding-left:calc(2rem - 1em)'><div style='width:20px;height:20px;background:#00ff00'></div></div>"
+                    b"<div style='padding-left:calc(1em - 2rem);font-size:48px'><div style='width:20px;height:20px;background:blue'></div></div>"
+                    b"</body></html>", extra=b"Content-Type: text/html\r\n")
             elif target=="/many-links.html": result=response(b"<a href='/start'>A</a>"*64+b"<a href='/last'>Last</a>",extra=b"Content-Type: text/html\r\n")
             elif target=="/last": result=response(b"<p>65th link reached</p>",extra=b"Content-Type: text/html\r\n")
             elif target=="/responsive-attrs.html": result=response(b"<style>@media(max-height:600px){[data-test=x]{width:81px;height:23px;background:#112233}}</style><div data-test=x></div>",extra=b"Content-Type: text/html\r\n")
@@ -381,6 +387,11 @@ def main():
             assert "CSS ERROR: HTTP size or receive budget exceeded" in status,status
             result["streamed_stylesheet_budget_remains_bounded"]=True
             if args.resource_proof:
+                status,image=load("/padding-final-font.html","padding-final-font")
+                assert "PAGE LOADED" in status,status
+                for x,y,color in [(116,176,(255,0,0)),(116,196,(0,255,0)),(132,216,(0,0,255))]:
+                    assert pixel(image,x*args.scale,y*args.scale)==color,(x,y,pixel(image,x*args.scale,y*args.scale),color)
+                result["physical_padding_final_font_actual_native_pixels"]=True
                 status,image=load("/legacy.html","declared-legacy-encoding")
                 assert "document decoded=windows-1252" in status and "PAGE LOADED" in status,status
                 result["declared_legacy_encoding_native_pixels"]=find_latin(image,args.scale)

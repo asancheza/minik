@@ -260,7 +260,7 @@ end. Documents fitting the viewport are recorded as non-scrollable; failed
 renderings are explicitly skipped, never counted as successful scroll proofs.
 The stricter single-page `--scroll-proof` still requires two increasing offsets.
 
-The latest twelve-site run is
+The recorded twelve-site run is
 `build/web-equivalence/polish-reviewed-native/css-after-4-1-tqj23vk9`, with
 executed rich ELF SHA-256
 `19bad228ca54eafcbabdde9ca3ec6f09313819bfbaa68dd75299dde207fb809c`.
@@ -292,6 +292,23 @@ immutable-kernel runs in `build/web-equivalence/polish-final-gate/rich2-reviewed
 and `rich4-reviewed` execute the same rich ELF on two/four CPUs, reclaim exactly
 27984/27952 free pages, and finish with HALT exit 33. Actual kernel dispatch-stack
 margins are at least 12192 bytes; no kernel quota or stack was increased.
+
+The subsequent physical-padding correction clamps supported `calc()` results
+to zero after resolving the final font, independent of declaration order.
+Negative literal padding declarations remain invalid; negative margins remain
+valid. The preceding `985066c`/`19bad...` revision is preserved as negative
+evidence: its real native padding fixture paints white where red is required.
+The corrected rich runtime is
+`dfb64d9f04850ca4a26db2f751555fec52f8e49e73d7fedbacaa2d76bcfdf93b`,
+at `build/web-equivalence/padding-range-native/fixed-runtime.elf`.
+Actual red/green/blue padding pixels and exact resource-exit reclamation pass
+in `build/web-equivalence/padding-range-proof/fixed-verified/css-after-4-1-xl0rez0l`
+and `padding-range-proof/default/css-after-2-1-mnmlyr7v`, under the unchanged
+rich/default limits. Its separate immutable-kernel two/four-CPU gates are in
+`build/web-equivalence/padding-range-gates/rich2` and `rich4`; both reclaim
+exactly, HALT with exit 33, and retain at least 12192 bytes of actual dispatch
+stack margin. The full twelve-site figures above belong to the preceding
+runtime, not this targeted padding-correction verification.
 
 The earlier recorded four-CPU rich run at
 `build/web-equivalence/final-native-charset/css-after-4-1-0sy_1hr0` captured all

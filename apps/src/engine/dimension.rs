@@ -152,6 +152,14 @@ impl Engine<'_> {
         let pixels = (milli + milli.signum() * 500) / 1000;
         (-4096..=4096).contains(&pixels).then_some(pixels as i32)
     }
+    pub(super) fn padding_length(&self, value: &str, node: u16, font: u16) -> Option<i32> {
+        let pixels = self.box_length(value, node, font)?;
+        if value.starts_with("calc(") {
+            Some(pixels.max(0))
+        } else {
+            (!value.starts_with('-') && pixels >= 0).then_some(pixels)
+        }
+    }
     pub(super) fn fixed_css_length(&self, value: &str, node: u16) -> Option<i32> {
         let milli = evaluate(
             value,

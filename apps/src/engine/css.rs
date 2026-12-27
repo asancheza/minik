@@ -1973,7 +1973,11 @@ impl Engine<'_> {
                     }
                     "margin" | "padding" => {
                         if let Some((e, auto)) = edges(value, key.trim() == "margin",
-                            |value| self.box_length(value, node, style.font_size_fixed())) {
+                            |value| if key.trim() == "margin" {
+                                self.box_length(value, node, style.font_size_fixed())
+                            } else {
+                                self.padding_length(value, node, style.font_size_fixed())
+                            }) {
                             let base = if key.trim() == "margin" { 6 } else { 10 };
                             let spans = self.relative_box_spans(value);
                             for j in 0..4 {
@@ -2015,7 +2019,7 @@ impl Engine<'_> {
                     }
                     "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
                         let side = match key.trim() { "padding-top" => 0, "padding-right" => 1, "padding-bottom" => 2, _ => 3 };
-                        let pixels = self.box_length(value, node, style.font_size_fixed()).filter(|v| *v >= 0);
+                        let pixels = self.padding_length(value, node, style.font_size_fixed());
                         if rank >= ranks[10 + side] && pixels.is_some() {
                             box_values[4 + side] = self.relative_box_span(value);
                         }
@@ -2241,7 +2245,7 @@ impl Engine<'_> {
             if span.len != 0 {
                 if let Some(pixels) = self.box_length(self.text(span), node, style.font_size_fixed()) {
                     if side < 4 { style.margin[side] = pixels; }
-                    else { style.padding[side - 4] = pixels; }
+                    else { style.padding[side - 4] = pixels.max(0); }
                 } else {
                     self.css_ignored += 1;
                 }
