@@ -153,12 +153,17 @@ impl Engine<'_> {
         (-4096..=4096).contains(&pixels).then_some(pixels as i32)
     }
     pub(super) fn padding_length(&self, value: &str, node: u16, font: u16) -> Option<i32> {
-        let pixels = self.box_length(value, node, font)?;
-        if value.starts_with("calc(") {
-            Some(pixels.max(0))
-        } else {
-            (!value.starts_with('-') && pixels >= 0).then_some(pixels)
+        if !value.starts_with("calc(") {
+            let numeric = value.strip_suffix("rem")
+                .or_else(|| value.strip_suffix("em"))
+                .or_else(|| value.strip_suffix("px"))
+                .unwrap_or(value);
+            number(numeric)?;
+            if numeric.starts_with('-') && numeric.bytes().any(|digit| matches!(digit, b'1'..=b'9')) {
+                return None;
+            }
         }
+        self.box_length(value, node, font).map(|pixels| pixels.max(0))
     }
     pub(super) fn fixed_css_length(&self, value: &str, node: u16) -> Option<i32> {
         let milli = evaluate(

@@ -310,6 +310,20 @@ exactly, HALT with exit 33, and retain at least 12192 bytes of actual dispatch
 stack margin. The full twelve-site figures above belong to the preceding
 runtime, not this targeted padding-correction verification.
 
+The signed-zero follow-up validates literal numeric values before rounding:
+`-0px`, `-0em` and unitless `-0` replace preceding padding with zero, while tiny
+negative nonzero literals remain invalid. The primary `75d20e1`/`dfb64...`
+proof is unchanged; its signed-zero negative fixture is recorded separately.
+The successor rich ELF is
+`83c1ed714ef8da784c5424ad5d567669050ce862e480af413aaed6be731d8067`,
+in `build/web-equivalence/padding-zero-native/fixed-runtime.elf`.
+Six actual padding-color assertions and exact exits pass in
+`build/web-equivalence/padding-zero-proof/rich/css-after-4-1-y6t5zqo5`
+and `padding-zero-proof/default/css-after-2-1-yk36_w1e`.
+Separate immutable-kernel gates in `build/web-equivalence/padding-zero-gates`
+pass on two/four CPUs, with exact reclamation, HALT33 and actual stack margins
+of at least 12192 bytes. No full-corpus rerun or deployment is claimed.
+
 The earlier recorded four-CPU rich run at
 `build/web-equivalence/final-native-charset/css-after-4-1-0sy_1hr0` captured all
 twelve URLs with binary SHA-256

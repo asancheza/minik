@@ -70,12 +70,20 @@ fn physical_padding_math_clamps_after_the_final_font_without_accepting_negative_
                 assert_eq!(e.css_ignored, 0, "{style}");
             }
         }
-        for invalid in ["padding-left:-1px", "padding-left:-1em", "padding-left:-.001px", "padding:4px -1px"] {
+        for invalid in ["padding-left:-1px", "padding-left:-1em", "padding-left:-.001px", "padding-left:-.001em", "padding-left:-.000001px", "padding:4px -1px"] {
             let html = std::format!("<div id='parent' style='padding:6px;{invalid};font-size:48px'>A</div>");
             e.parse(html.as_bytes(), false, entity).unwrap();
             e.layout(300, Metrics::fixed(advance, height)).unwrap();
             assert_eq!(e.nodes[e.find_id("parent").unwrap() as usize].style.padding, [6; 4], "{invalid}");
             assert_eq!(e.css_ignored, 1, "{invalid}");
+        }
+        for zero in ["-0px", "-0em", "-0", "-0.000em"] {
+            let html = std::format!("<div id='parent' style='padding:6px;padding-left:{zero}'><div id='child' style='width:20px;height:20px'></div></div>");
+            e.parse(html.as_bytes(), false, entity).unwrap();
+            e.layout(300, Metrics::fixed(advance, height)).unwrap();
+            assert_eq!(e.nodes[e.find_id("parent").unwrap() as usize].style.padding, [6,6,6,0], "{zero}");
+            assert_eq!(e.nodes[e.find_id("child").unwrap() as usize].bounds.x, 0, "{zero}");
+            assert_eq!(e.css_ignored, 0, "{zero}");
         }
         e.parse(b"<html style='font-size:16px'><body><div id='parent' style='margin-left:calc(2rem - 1em);font-size:48px'><div id='child' style='width:20px;height:20px;background:red'></div></div></body></html>", false, entity).unwrap();
         e.layout(300, Metrics::fixed(advance, height)).unwrap();

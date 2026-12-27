@@ -168,6 +168,9 @@ def main():
                     b"<div style='padding-left:calc(2rem - 1em);font-size:48px'><div style='width:20px;height:20px;background:red'></div></div>"
                     b"<div style='font-size:48px;padding-left:calc(2rem - 1em)'><div style='width:20px;height:20px;background:#00ff00'></div></div>"
                     b"<div style='padding-left:calc(1em - 2rem);font-size:48px'><div style='width:20px;height:20px;background:blue'></div></div>"
+                    b"<div style='padding-left:6px;padding-left:-0px'><div style='width:20px;height:20px;background:#ffff00'></div></div>"
+                    b"<div style='padding-left:6px;padding-left:-0em'><div style='width:20px;height:20px;background:#00ffff'></div></div>"
+                    b"<div style='padding-left:6px;padding-left:-0'><div style='width:20px;height:20px;background:#ff00ff'></div></div>"
                     b"</body></html>", extra=b"Content-Type: text/html\r\n")
             elif target=="/many-links.html": result=response(b"<a href='/start'>A</a>"*64+b"<a href='/last'>Last</a>",extra=b"Content-Type: text/html\r\n")
             elif target=="/last": result=response(b"<p>65th link reached</p>",extra=b"Content-Type: text/html\r\n")
@@ -389,7 +392,8 @@ def main():
             if args.resource_proof:
                 status,image=load("/padding-final-font.html","padding-final-font")
                 assert "PAGE LOADED" in status,status
-                for x,y,color in [(116,176,(255,0,0)),(116,196,(0,255,0)),(132,216,(0,0,255))]:
+                for x,y,color in [(116,176,(255,0,0)),(116,196,(0,255,0)),(132,216,(0,0,255)),
+                                  (116,236,(255,255,0)),(116,256,(0,255,255)),(116,276,(255,0,255))]:
                     assert pixel(image,x*args.scale,y*args.scale)==color,(x,y,pixel(image,x*args.scale,y*args.scale),color)
                 result["physical_padding_final_font_actual_native_pixels"]=True
                 status,image=load("/legacy.html","declared-legacy-encoding")
