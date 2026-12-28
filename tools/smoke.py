@@ -18,7 +18,7 @@ class Minik:
     def __init__(self, network=True, capture="network-test.pcap", filters=(),
                  cpu="qemu64,+nx,+rdrand", rtc="base=utc", iso=None,
                  disk=None, disk_options="", netdev="user,id=net0", cpus=None,
-                 cpu_topology=None, qmp=None, qemu_args=(), devices=()):
+                 cpu_topology=None, qmp=None, qemu_args=(), devices=(), audio=None):
         cpus = int(os.environ.get("CPUS", "2")) if cpus is None else cpus
         if not isinstance(cpus, int) or not 1 <= cpus <= 255:
             raise ValueError("cpus must be an integer in 1..255")
@@ -33,6 +33,10 @@ class Minik:
             "-drive", f"if=none,id=data,format=raw,file={disk},cache=writeback{disk_options}",
             "-device", "virtio-blk-pci,drive=data,disable-modern=on",
         ] if disk is not None else []
+        sound = [
+            "-audiodev", f"wav,id=minikaudio,path={audio},out.frequency=48000,out.channels=2,out.format=s16",
+            "-device", "AC97,audiodev=minikaudio",
+        ] if audio is not None else []
         self.process = subprocess.Popen(
             [
                 "qemu-system-x86_64",
@@ -51,6 +55,7 @@ class Minik:
                 *networking,
                 *storage,
                 *(argument for device in devices for argument in ("-device", device)),
+                *sound,
                 "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
                 "-cdrom", str(iso or os.environ.get("MINIK_TEST_ISO") or ROOT / "build/minik.iso"),
             ],

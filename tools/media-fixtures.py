@@ -7,9 +7,23 @@ ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--out",type=Path,default=ROOT/"build/media-fixtures")
 parser.add_argument("--reference-frames",type=int,default=0)
+parser.add_argument("--audio",action="store_true",help="Generate original MP2/AV fixtures instead")
 args = parser.parse_args()
 OUT = args.out.resolve()
 OUT.mkdir(parents=True, exist_ok=True)
+if args.audio:
+    source = "aevalsrc=0.2*sin(2*PI*440*t)|0.2*sin(2*PI*660*t):s=48000:d=2"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",source,
+                    "-c:a","mp2","-b:a","128k","-f","mp2","-y",str(OUT/"tone.mp2")],check=True)
+    subprocess.run(["ffmpeg","-v","error","-i",str(OUT/"tone.mp2"),
+                    "-f","s16le","-y",str(OUT/"reference.pcm")],check=True)
+    for name,seconds in (("av.mpg",2),("av-short.mpg",0.5)):
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",
+                        "testsrc2=size=160x120:rate=25:duration=2",
+                        "-f","lavfi","-i",source.replace(":d=2",f":d={seconds}"),
+                        "-c:v","mpeg1video","-g","12","-bf","0","-b:v","200k",
+                        "-c:a","mp2","-b:a","128k","-f","mpeg","-y",str(OUT/name)],check=True)
+    raise SystemExit(0)
 def encode(name, size, seconds, rate, container, gop):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                     f"testsrc2=size={size}:rate=25:duration={seconds}", "-an",

@@ -5,8 +5,11 @@ WebM, YouTube, Netflix or DRM. Maximum dimensions are 320x240;
 width/height must be even for the decoder's 2x2 YUV conversion. Complete
 compressed inputs/segments are limited to 1 MiB, and at most 1800 pictures
 are accepted. MPEG-1 program streams and elementary streams are supported.
-MPEG audio is not presented: `audio_supported()` is false. No audio device,
-PCM syscall or physical-speaker proof is implemented.
+Program streams can additionally contain bounded MPEG-1 Layer-II (MP2)
+audio through native AC97 when available. `audio_supported()` means an
+output device is actually attached; missing hardware is reported explicitly,
+with video-only playback still available. Modern audio codecs and TS/HLS
+audio remain unsupported.
 
 `apps::media::Player` owns 497 mapped 4-KiB pages, including a fixed decoder
 arena and two RGB24 buffers. `frame()` borrows the displayed buffer; decoding
@@ -29,6 +32,58 @@ limits/timeouts. A browser must dispatch it through its network owner, never
 from a WM paint/tick callback. No worker or concurrent TLS context is created
 by this module. Drop releases player mappings; kernel process exit/kill also
 reclaims mappings and the existing exclusive Display lease.
+
+## Native audio
+
+The optional MP2 decoder uses a separate 82-page process-owned mapping.
+Its short-video profile accepts fixed 48-kHz MPEG-1 Layer-II with constant
+bitrate/channel mode, no CRC/free bitrate/padding, at most 256 KiB compressed
+audio and 1800 MP2 frames. Output is interleaved stereo S16. Frame bounds,
+allocation failures and invalid bitrate indices are checked; rewind clears
+synthesis history. Decoding is approximate, not bit-exact/high-fidelity:
+the original stereo fixture measured relative RMS error 5.71% and correlation
+0.99971 against independently decoded FFmpeg PCM.
+
+`Player::enable_audio()`, `audio_present()`, `audio_supported()`,
+`audio_error()`, `audio_status()` and `set_volume(0..1000, muted)` expose the
+backend. `native::open` attempts attachment; `open_bytes` leaves that choice
+to its caller. Play, pause, seek, restart and end control both tracks.
+Actual consumed PCM frames drive video timing, not queued samples.
+After shorter audio genuinely drains, video continues with monotonic time.
+Arbitrary timestamp offsets/discontinuities are not implemented. Queue
+filling is bounded/nonblocking; drop stops output before freeing mappings.
+
+Syscalls 267--271 provide OPEN, WRITE, STATUS, CONTROL and CLOSE with a single
+administrator/non-jail PID-owned lease. OPEN accepts 48000 Hz, stereo, S16.
+WRITE copies 2..2048 interleaved samples (an even count) into kernel-owned
+DMA; a full queue returns `WOULD_BLOCK`. STATUS contains six 64-bit fields:
+rate, played stereo frames, queued stereo frames, underruns, flags and error.
+PAUSED/RUNNING describe requested state; DRAINED reports consumed queued
+frames after a requested drain. Actual device failures return errors.
+CONTROL operations PLAY=1, PAUSE=2, FLUSH=3, DRAIN=4 and VOLUME=5 accept zero
+values except VOLUME: lower 16 bits are 0..1000 and bit 16 is mute.
+Volume is quantized AC97 attenuation, not linear software gain; FLUSH resets
+the hardware clock.
+
+Close, normal/fault/kill exit, UID drop and jail entry retire the lease.
+The Intel 8086:2415 ICH driver uses 33 kernel-owned boot DMA pages, bounded
+polling, disabled own INTx/engine IRQs and unchanged shared device routes.
+Stop/reset timeout is 100 ms; failure quarantines DMA rather than recycling
+possibly active pages. No user DMA/MMIO, global quota or stack increase is
+introduced.
+
+Generate original test-only stereo/AV fixtures with
+`python3 tools/media-fixtures.py --audio --out build/audio-fixtures`.
+After building native apps and a private full-root ISO, run
+`python3 tools/media-audio.py --iso build/minik-audio.iso --cpus 2
+--evidence build/NEW-AUDIO-PROOF` (also 4, using fresh evidence paths).
+The proof checks guest MP2/AC97 PCM against independent FFmpeg output,
+pause/mute/seek/drain, underrun/recovery, AV controls/shorter audio,
+permissions/ownership and normal/fault/kill/UID/jail cleanup, plus explicit
+missing-device fallback. Its private QEMU WAV capture checks actual stereo
+440/660-Hz channels and silence. This is **not physical UTM/Mac speaker
+proof**. NASA Earth Views footage is intentionally silent; test tones are
+never represented as its original audio.
 
 ## Desktop resource lifetime
 
@@ -65,6 +120,49 @@ The standalone process footprint must be measured from guest `mem`/process
 information; 497 pages is the media mapping, not total app ownership.
 The probe prints actual `owned_pages` from the kernel runtime process metric,
 including its executable, page tables, stack and touched media pages.
+
+## Free music player
+
+`apps::music::Player` and the optional `music` executable reuse MP2/AC97,
+without acquiring Display or starting another WM. The three complete
+CC0-1.0 instrumental works by pauliuw are Final Bell (54.168 s), Night
+(43.512 s) and Inspiration (128.136 s), published at
+<https://opengameart.org/content/instrumental-music3>.
+Original/converted hashes, license and conversion provenance are in
+`apps/music/catalog.json` and `apps/music/NOTICE`. Complete recordings are
+converted without trimming to stereo MP2, 64 kbps / 48 kHz; no MP3 runtime
+decoder is implied.
+
+Stage the stripped `music` binary as `/data/music-player`, songs/catalog
+under `/data/music/`, and the decoder/music notices. Run it with an optional
+song number, or `--list` without an audio device. Space toggles playback;
+N/P select next/previous, 1/2/3 select directly, R repeats, M mutes,
++/- change volume, A/D seek ten seconds, S stops/rewinds and Q quits.
+`--background &` never reads shared terminal input and can be stopped with
+PID-specific shell kill. Foreground exit restores the actual prior terminal
+mode. Actual PCM drain advances the playlist; the final song stops.
+Switching is bounded, not gapless.
+
+The shared Player exposes selection, next/previous, play/pause/stop, position,
+duration/state, repeat, seek, volume, PCM status and bounded tick. Stop resets
+both position and PCM clock. Its explicit full-song decoder profile permits
+1 MiB compressed input and 18000 MP2 frames in 274 mapped pages; the short
+video profile remains unchanged. The standalone executable opts into a
+1024-page process limit before loading; kernel/global defaults are unchanged.
+Missing files, unsupported media and unavailable hardware return explicit
+errors, never simulated playback.
+
+Reproduce assets with `python3 tools/music-assets.py`; pinned original hashes
+reject changed downloads. FFmpeg is a host encoding/reference tool only.
+Run `python3 tools/music-native.py --iso build/minik-audio.iso --cpus 2
+--evidence build/NEW-MUSIC-PROOF` (also 4) for native PCM controls,
+stop/seek/drain/advance/repeat, background input isolation and cleanup/absence;
+`--full-playlist` plays all three songs in real time. The ignored
+`full_music_independent_pcm_reference` test uses `MINIK_MUSIC_REFERENCE`
+pointing to `{final-bell,night,inspiration}.pcm`. Full-song reference
+comparisons measured relative RMS errors 8.11%, 6.33% and 4.79%, with
+correlations above 0.9993. These guest WAV proofs do not establish deployment
+or physical UTM/Mac speaker audibility.
 
 ## Adaptive streaming subset
 

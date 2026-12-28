@@ -74,7 +74,7 @@ fn present(
     }
     let chunk = row.len().min(display.info.max_span as usize);
     if centered {
-        let help = b"MPEG-1 video | Space pause | R restart | Esc close | Audio unsupported";
+        let help = b"MPEG-1 video | Space pause | R restart | Esc close";
         for y in 0..7 {
             for start in (0..width).step_by(chunk) {
                 let count = chunk.min(width - start);
@@ -210,7 +210,14 @@ fn run() -> Result<(), i64> {
     }
     let now = os::monotonic_ms()?;
     player.play(now).map_err(|_| os::INVALID)?;
-    os::println!("media: ready pages={OWNED_PAGES} audio=unsupported");
+    os::println!(
+        "media: ready pages={OWNED_PAGES} audio={}",
+        if player.audio_supported() {
+            "AC97"
+        } else {
+            "unsupported"
+        }
+    );
     os::println!("media: dimensions={:?}", player.dimensions());
     if centered {
         os::println!("media: centered scale<=4 Space=pause R=restart Esc=close");
@@ -278,6 +285,12 @@ fn run() -> Result<(), i64> {
             }
         }
         if player.state() == State::Ended {
+            if player.audio_supported() {
+                os::println!(
+                    "media: audio status={:?}",
+                    player.audio_status().map_err(|_| os::INVALID)?
+                );
+            }
             os::println!(
                 "media: ended duration={} position={} stats={:?}",
                 player.duration_ms(),
