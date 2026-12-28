@@ -222,3 +222,24 @@ state/reuse checks pass both profiles on that same ISO. Logs
 and `68b510bf7db89930d4ed120d6e8801ff6c0efb748a13f1cb2b32bd4205d44b43`.
 This closes the isolated native compatibility gate, not final ROOT physical
 Console/USB/Linux integration.
+
+The subsequent physical-Console PTY proxy exposed two shell regressions:
+missing nonzero exit reports and discarded command typeahead. Neither the
+application nor the original tmux marker-based driver was changed to hide them.
+The owner's frozen correction
+`a08be9a7fd8a156c150ac5aface8c7dbbfb5abb9` fixes both. A complete private rebuild,
+ISO `7a6015b33dcea46d7b288038f0303d26b731d7e982888b2b2f6209a40e8c6363`,
+passes all sixteen command/error/exclusive/decoded-size-limit oracles, original
+outer C compatibility, C foundation, full numeric/FPU isolation and the unchanged
+tmux attachment/typeahead/detach/client-status-zero/reclamation gates with
+2/4 CPUs and 128 MiB. The native terminal probe now observes genuine RAW flags 0,
+min 1, time 0. Production ELF
+`a5d0ea0e02dd5d6000f74342c59890382e9e0c0c29542c35a8ae8d6f6231ce92`
+remains uninstrumented and unchanged.
+The complete log `build/ports-integration/a08-full-native.log` has SHA-256
+`fd5d45182dbd74e05d3e6e1c74672d5a799739472df15ef819fed27e2f2d3c17`;
+attachment transcripts have SHA-256
+`3449f4222325e32e71252fe363da78cb90899df5a71c209d99cc7effcb15b462`
+and `eb405aec41987c3243a8c8826960e568170c0ab0c73e6299faa552797af0284b`.
+This is the closed physical-proxy gate, still separate from the ROOT writer's
+final USB/Linux composition.
