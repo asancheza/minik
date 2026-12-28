@@ -26,6 +26,36 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def opening_preflight():
+    source = ROOT / "apps/src/wm.rs"
+    launcher = ROOT / "apps/src/bin/minikwm/launcher.rs"
+    menu = re.search(r"pub const APPS[^=]+=\s*\[(.*?)\];", source.read_text(), re.S)
+    dock = re.search(r"pub const DOCK[^=]+=\s*\[(.*?)\];", launcher.read_text(), re.S)
+    assert menu and dock, "native application/dock order missing"
+    names = re.findall(r"App::(\w+)", menu[1])
+    entries = re.findall(r"DockItem::(?:App\(App::(\w+)\)|(Applications|Trash))", dock[1])
+    dock_names = [app or special for app, special in entries]
+    assert len(names) == len(set(names)) == 22, names
+    assert len(dock_names) == len(set(dock_names)) == 12, dock_names
+    assert all(name in names for name in dock_names if name not in ("Applications", "Trash"))
+    indices = {name: names.index(name) for name in ("Browser", "Music", "Video")}
+    # Frozen 1280x800 Rust geometry; indices come from the actual source order.
+    columns = 5 if len(names) > 16 else 4
+    width = min(648, 1280 - 24)
+    height = 104 + ((len(names) + columns - 1) // columns) * 118
+    step = (width - 36) // columns
+    clicks = {name: [(1280 - width) // 2 + 18 + index % columns * step + 48,
+                     (800 - height) // 2 + 52 + index // columns * 118 + 40]
+              for name, index in indices.items()}
+    dock_step = min(76, (1280 - 24) // len(dock_names))
+    dock_left = (1280 - (dock_step * len(dock_names) + 24)) // 2
+    return {"retained_indices": indices, "launcher_clicks": clicks, "dock": dock_names,
+            "video_dock_click": [dock_left + 12 + dock_names.index("Video") * dock_step
+                                 + (dock_step - 12) // 2, 800 - 116 + 8 + 24],
+            "source_sha256": {str(path.relative_to(ROOT)): digest(path)
+                              for path in (source, launcher)}}
+
+
 class Fixture(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -139,14 +169,7 @@ def main():
         parser.error("--canonical-binary and --public-url must be supplied together")
     if (args.canonical_binary or args.retained_clients) and not args.seed:
         parser.error("canonical/retained coverage requires a preverified full seed")
-    retained_apps = {}
-    if args.retained_clients:
-        source = (ROOT / "apps/src/wm.rs").read_text()
-        menu = re.search(r"pub const APPS[^=]+=\s*\[(.*?)\];", source, re.S)
-        assert menu, "native application order missing"
-        names = re.findall(r"App::(\w+)", menu[1])
-        assert len(names) == len(set(names)) == 22, names
-        retained_apps = {name: names.index(name) for name in ("Browser", "Music", "Video")}
+    openings = opening_preflight()
     root = args.evidence.resolve()
     root.mkdir(parents=True, exist_ok=False)
     assert digest(args.iso) == args.iso_sha256, "authorized read-only ISO identity mismatch"
@@ -185,9 +208,10 @@ def main():
                "binary_sha256": digest(args.binary), "binary_bytes": args.binary.stat().st_size,
                "observer_sha256": digest(args.probe),
                "fixture_sha256": digest(args.clip), "fixture_ca_sha256": digest(FIXTURES / "ca.pem"),
-               "youtube_playback": False, "cases": []}
-    if retained_apps:
-        results["retained_launcher_indices"] = retained_apps
+               "youtube_playback": False, "cases": [], "opening_observations": [],
+               "opening_preflight": openings}
+    if args.retained_clients:
+        results["retained_launcher_indices"] = openings["retained_indices"]
     if args.seed:
         results["seed_sha256"] = args.seed_sha256
     if args.canonical_binary:
@@ -205,6 +229,14 @@ def main():
         def line(prefix, timeout=90):
             guest.until(prefix, timeout=timeout)
             return prefix + guest.until("\n", timeout=timeout)
+
+        def expect_opened(title, new=False):
+            output = line("applications: opened ", timeout=60)
+            results["opening_observations"].append({"expected": title, "actual": output})
+            actual = output.removeprefix("applications: opened ").split(" existing=", 1)
+            assert len(actual) == 2 and actual[0] == title, (title, output)
+            if new:
+                assert actual[1].startswith("false"), output
 
         def capture(name):
             guest.until("minikwm: repaint complete", timeout=90)
@@ -409,8 +441,8 @@ def main():
         guest.until("video-ui: closed;", timeout=10)
         time.sleep(0.5)
         manager_baseline = manager_pages()
-        click_at(444, 716)
-        guest.until("applications: opened Video existing=false", timeout=60)
+        click_at(*openings["video_dock_click"])
+        expect_opened("Video", new=True)
         loaded("same WM desktop reopens actual Video")
         server.slow.clear()
         open_url(base + "/slow")
@@ -427,8 +459,8 @@ def main():
             assert time.monotonic() < deadline, (manager_baseline, retired)
             time.sleep(0.1)
         results["same_wm_closed_free_pages"] = [manager_baseline, retired]
-        click_at(444, 716)
-        guest.until("applications: opened Video existing=false", timeout=60)
+        click_at(*openings["video_dock_click"])
+        expect_opened("Video", new=True)
         loaded("same WM reopen after active cancellation")
         close_desktop(background=True)
         if args.retained_clients:
@@ -441,9 +473,8 @@ def main():
                 if not initial:
                     key(qmp, "f1")
                     guest.until("menu=true", timeout=30)
-                index = retained_apps[title]
-                click_at(334 + index % 5 * 122 + 48, 105 + index // 5 * 118 + 40)
-                guest.until(f"applications: opened {title}", timeout=60)
+                click_at(*openings["launcher_clicks"][title])
+                expect_opened(title)
 
             launch("Browser", initial=True)
             open_url("https://www.apple.com/")
