@@ -2,6 +2,7 @@
 """Private native Music window/input/PCM/lifecycle proof, never a user's VM."""
 import argparse
 import array
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -27,12 +28,14 @@ def main():
     parser.add_argument("--error", choices=("missing", "audio", "profile"))
     parser.add_argument("--arcade-dock", action="store_true",
                         help="Use the eleven-item Music/Arcade Dock")
+    parser.add_argument("--expanded-dock", action="store_true",
+                        help="Use the production twelve-item Dock including Trash")
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="music-", dir=args.evidence)).resolve()
     blank, disk, binary = root / "blank.img", root / "desktop.img", root / "minikwm"
     subprocess.run(["x86_64-linux-gnu-objcopy", "--strip-all", args.binary, binary], check=True)
-    assert binary.stat().st_size < 1024 * 1024, "preserve signed ELF limit"
+    assert binary.stat().st_size <= 2 * 1024 * 1024, "preserve MinikFS file capacity"
     qemu_args = ["-vga", "std", "-global", "VGA.vgamem_mb=32",
                  "-global", "VGA.xres=2560", "-global", "VGA.yres=1600"] if args.scale == 2 else []
     provision(blank)
@@ -52,12 +55,16 @@ def main():
                       ("final-bell.mp2", "night.mp2", "inspiration.mp2", "catalog.json")]
     upgrade(blank, disk, version=4, additions=additions)
     capture = root / "music.wav"
+    if args.error != "audio":
+        qemu_args += ["-audiodev", f"wav,id=music,path={capture},out.frequency=48000,out.channels=2,out.format=s16",
+                      "-device", "AC97,audiodev=music"]
     guest = Minik(iso=args.iso, disk=disk, network=False, cpus=args.cpus, qmp=root / "qmp.sock",
-                  qemu_args=qemu_args, audio=None if args.error == "audio" else capture)
+                  qemu_args=qemu_args)
     qmp = None
     position = [640, 400]
     snapshots = []
     launch = "/data/minikwm --loop apps --trace"
+    dock_music_x = 900 if args.expanded_dock else 938 if args.arcade_dock else 976
     if args.error != "profile":
         launch += " --desktop-profile"
     if args.scale == 2:
@@ -178,7 +185,7 @@ def main():
             guest.until("minikwm: repaint complete", timeout=120)
             keys(qmp, "s")
             time.sleep(1.1)
-            click(938 if args.arcade_dock else 976, 708)
+            click(dock_music_x, 708)
             guest.until("applications: opened Music existing=true", timeout=120)
             resumed = expect(1, "Some(Playing)")
             assert int(resumed["position"]) >= 1000, "minimize must retain real playing owner; hidden S cannot stop it"
@@ -187,7 +194,7 @@ def main():
         click(116, 111)
         guest.until("music-ui: closed; decoder/audio released", timeout=120)
         guest.until("minikwm: repaint complete", timeout=120)
-        click(938 if args.arcade_dock else 976, 708)
+        click(dock_music_x, 708)
         guest.until("applications: opened Music existing=false", timeout=120)
         expect(0, "None", loaded=False)
         guest.until("minikwm: repaint complete", timeout=120)
@@ -214,6 +221,8 @@ def main():
             assert samples and max(map(abs, samples)) > 100, "actual CC0 PCM, not silent fake controls"
             pcm = {"rate": 48000, "channels": 2, "frames": len(samples) // 2, "peak": max(map(abs, samples))}
     result = {"cpus": args.cpus, "physical": [1280 * args.scale, 800 * args.scale],
+              "host_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+              "iso_sha256": hashlib.sha256(args.iso.read_bytes()).hexdigest(),
               "snapshots": snapshots, "pcm": pcm, "error": args.error,
               "baseline_free": baseline, "final_free": final, "binary_bytes": binary.stat().st_size,
               "launch": launch, "hardware_utm_audio": "not verified"}

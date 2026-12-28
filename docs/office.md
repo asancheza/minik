@@ -2,7 +2,7 @@
 
 Office is a separate native x86-64 ELF client of the Minik desktop, not a
 window-manager built-in, web page, LibreOffice port, or Office-format emulator.
-Docs and Sheets share one external window. The private Office launch now opens
+Docs and Sheets share one external window. The production Office launch opens
 a 980x640 logical work area (982x681 including desktop chrome), positioned at
 (160,60) on the 1280x800 logical desktop; HiDPI scales it by two. It remains
 an ordinary resizable desktop window, not a fullscreen takeover.
@@ -164,29 +164,29 @@ The host's existing 32-event queue remains bounded: an overrun is an explicit
 transport failure, not buffered unlimited input. The private proof paces long
 path/formula input against actual rendered frame acknowledgements.
 
-## Build and private proof
+## Native build and composed proof
 
-From the worktree, using the existing offline `minik-poll-dev` toolchain:
+From the worktree, using the existing offline `minik-storage-dev` toolchain:
 
 ```sh
-cargo +1.85.1 test --offline -p minik-apps --lib office
-cargo +1.85.1 test --offline -p minik-apps --lib calculator
+cargo test --offline -p minik-apps --lib office
+cargo test --offline -p minik-apps --lib calculator
 CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="-C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes" \
-  cargo +1.85.1 build --offline --release --target x86_64-unknown-none \
+  cargo build --offline --release --target x86_64-unknown-none \
   -p minik-apps --bin office
 ```
 
-`tools/office-host.patch` is a private launch-only hook replacing the protocol
-probe registry entry with `/data/office`; it is not a final release change.
-First apply the host-only dependency diff from frozen desktop
-`92c2cbdcf2a5125ee4158b9ca03ed37d555fa423` to the optional source revision
-above (`apps/src/bin/minikwm.rs` and `apps/src/bin/minikwm/external.rs`).
-Then apply the launch hook only to a private host build and reverse both
-patches afterward. The Office source branch does not change the release host.
+The composed desktop registers `/data/office` in Applications and as the second
+visible F7 entry. It does not replace the SDK probe or require a private launch
+patch. The host needs the canonical guarded-close SDK and descriptor runtime
+prerequisites. Build it with `web-fonts,messages-async` for the full app cut and
+launch it with explicit `--desktop-profile`; global defaults stay unchanged.
 `tools/office-native.py` consumes explicit ISO/host/client artifacts and
 creates its own disposable QEMU disks and unmodified framebuffer captures.
-It never touches existing UTM disks. The final desktop integrator owns any
-future release registration.
+Use `--extended --cpus 2`, then repeat with CPUs 4 to check real editing, native
+save/reboot and read-only rejection. It never touches existing UTM disks.
+Historical owner evidence below describes earlier private hosts and launch
+hooks, not current build instructions or the identity of the composed release.
 
 ## Historical compact-window native evidence
 

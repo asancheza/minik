@@ -18,6 +18,7 @@ from minikwm import Monitor, move, mouse, provision, screenshot, send, upgrade, 
 terminal = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))
 keys, text = terminal["keys"], terminal["text"]
 read_for = runpy.run_path(str(ROOT / "tools/boot-choice.py"))["read_for"]
+CLIENT_X, CLIENT_Y, CLIENT_HEIGHT = 161, 100, 600
 
 
 def digest(path):
@@ -121,7 +122,7 @@ def main():
 
         def click(i, x, y, client=True):
             if client:
-                x, y = 161 + x, 100 + y
+                x, y = CLIENT_X + x, CLIENT_Y + y
             pos = positions[i]
             move(monitors[i], (x-pos[0])*args.scale, (y-pos[1])*args.scale)
             pos[:] = [x, y]
@@ -148,14 +149,17 @@ def main():
                     # The production client starts in the default dark theme.
                     bg = (30,58,95) if peers else (37,99,235) if own and not composer else (31,41,55)
                     ink = (255,255,255) if own and not composer else (241,245,249)
-                    left, top = ((215,174) if peers else (173,472) if composer
-                                 else (161 + (36 if own else 16), 100 + 124 + row * 40))
+                    left, top = ((CLIENT_X + 54, CLIENT_Y + 74) if peers
+                                 else (CLIENT_X + 12, CLIENT_Y + CLIENT_HEIGHT - 108) if composer
+                                 else (CLIENT_X + (36 if own else 16), CLIENT_Y + 124 + row * 40))
                     checks = [(value, left, top, bg, ink)]
                     if name in ("A-saved-ack", "B-saved-ack"):
-                        checks.append(("Delivered: peer accepted and saved", 173, 522,
+                        checks.append(("Delivered: peer accepted and saved",
+                                       CLIENT_X + 12, CLIENT_Y + CLIENT_HEIGHT - 58,
                                        (17,24,39), (148,163,184)))
                     elif name in ("A-idle-native-receive", "B-idle-native-receive"):
-                        checks.append(("Peer message saved; ACK transmitted", 173, 522,
+                        checks.append(("Peer message saved; ACK transmitted",
+                                       CLIENT_X + 12, CLIENT_Y + CLIENT_HEIGHT - 58,
                                        (17,24,39), (148,163,184)))
                     for label, left, top, bg, ink in checks:
                         for col, char in enumerate(label):
@@ -243,7 +247,7 @@ def main():
         time.sleep(5)
         send(guests[1], launch)
         guests[1].until("gui: spawned pid=", timeout=120)
-        click(0, 125, 455)
+        click(0, 125, CLIENT_HEIGHT - 25)
         guests[0].until("messages: delivered node=2 id=2", timeout=120)
         guests[1].until("messages: accepted node=1 id=2 records=5", timeout=120)
         capture(1, "B-reopened-retry", "peer was down", row=4)
@@ -301,11 +305,13 @@ def main():
             if storage_monitor:
                 storage_monitor.close()
             storage.close()
-        build = json.loads((args.client.parent/"build-manifest.json").read_text())
         result = {
             "cpus_each": args.cpus, "memory_mib_each": 128, "scale": args.scale,
-            "base": "92c2cbdcf2a5125ee4158b9ca03ed37d555fa423",
-            "optional_sdk_host": build["prerequisite"],
+            "host_integration": "production Messages registry; guarded close and idle paint exercised",
+            "sdk_source_sha256": {
+                name: digest(ROOT / "packages/gui/src" / name)
+                for name in ("lib.rs", "client.rs")
+            },
             "iso_sha256": digest(args.iso), "host_sha256": digest(args.host),
             "client_sha256": digest(args.client), "host_bytes": args.host.stat().st_size,
             "client_bytes": args.client.stat().st_size, "loopback_ports": args.ports,

@@ -11,7 +11,9 @@ Do not expose its listening port publicly.
 ## Native interaction
 
 The content surface supports 320x400 through the frozen SDK's 1280x800 logical
-maximum, including scale 1/2. The private proof host opens a 360x480 content area.
+maximum, including scale 1/2. The production host opens an 800x600 content area
+at (161,100) inside its ordinary window. Applications and F7 launch the actual
+`/data/messages` client; no SDK-probe replacement is required.
 Click **Setup** and enter `ID PORT NAME`, for example `1 4040 Alice`, then Enter
 or Save. Identity can change only before adding peers or messages. Click
 **Peers**, **Add peer**, then enter `ID IPv4 PORT NAME`, for example
@@ -120,35 +122,28 @@ only after successful durable save; save/flush failure cancels Close visibly.
 After Accept the client stops pumping/invalidation while awaiting terminal Close.
 Legacy Close is terminal and does not provide this optional unsaved-draft guard.
 
-## Reproduce without changing the release
+## Native production build and proof
 
 Build the default frozen client with Rust 1.85.1 and the existing native flags:
 
 ```sh
 CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS='-C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes' \
 cargo build --offline --release --target x86_64-unknown-none -p minik-apps \
-  --bin messages --config 'profile.release.package.minik-apps.opt-level="z"'
+  --bin minikwm --bin messages --features web-fonts,messages-async
 cargo test --offline -p minik-apps --lib messages
 ```
 
-For optional input-independent presentation, `python3 tools/messages-build.py`
-exports the exact prerequisite into a new ignored build directory, copies only
-the Messages implementation, and applies `tools/messages-host.patch`.
-That patch adds library build declarations and a **private** Messages registration
-and `--gui messages` selector. It does not add messaging code to the host or
-change its networking, window framework, kernel, main branch, UTM, release image,
-website, or public registry. The recipe builds/strips/size-checks both ELFs and
-writes their exact hashes/prerequisite/patch identity. Run inside the existing
-`minik-tls-dev` image (which already provides Rust 1.85.1, freestanding dependency
-sources, QEMU and objcopy), with this worktree and a read-only Git object store
-mounted at the absolute path named by its `.git` file; no image/toolchain upgrade
-is necessary.
+The composed desktop uses the canonical guarded-close SDK, pipe poll/nonblocking
+runtime and the `messages-async` feature for input-independent repaint. It
+launches with explicit `--desktop-profile`; the kernel/global defaults remain
+unchanged. Use the existing offline `minik-storage-dev` image with QEMU and
+objcopy. The old private build wrapper and probe-replacement patch are not part
+of this production integration.
 
 ```sh
-python3 tools/messages-build.py
 python3 tools/messages-native.py \
-  --iso /path/to/frozen/minik-modular-1280.iso \
-  --host build/messages/minikwm-messages --client build/messages/messages-async \
+  --iso /path/to/composed/minik-1280.iso \
+  --host /path/to/composed/minikwm --client /path/to/composed/messages \
   --evidence build/messages/final-native --cpus 2 --scale 1
 ```
 
@@ -174,7 +169,19 @@ arena allocation. A passing protocol/model test is not a native guest proof.
 No fault-injected post-rename flush, public-network security, hardware/UTM,
 FPS, or unread-notification claim is made.
 
-## Verified native evidence
+## Composed desktop acceptance
+
+The production 1280x800 composition passed the complete two-guest native runner
+with both 2 and 4 CPUs per 128 MiB guest. Both use host SHA-256
+`04c50800aa78d0be08704db34b447807c80f4fdb187249bb8251ba8792f47448`,
+Messages `bb667e5fad475dbf24c4a8dc9586b34129b7997f69e8f7074f832c6dd7db47d8`
+and ISO `46074fc29a05e67776936a3a43e2e6717fd137757b8f0a5c57bc11ccc0c35199`.
+Each run checks eleven actual message/card/draft captures, saved ACKs, input-free
+repaint, malformed packet rejection, retry, reboot persistence, storage rejection
+and exact memory/socket recovery. These are QEMU production-registry checks,
+not public-provider, encrypted-messaging or UTM hardware claims.
+
+## Historical private-unit native evidence
 
 All four refreshed-UI profiles passed with the same 74,832-byte independent Messages ELF,
 SHA-256 `1d246363fc869c7893dea1204dd6519736e8bc1170b1977a04017be3f59a786d`,
