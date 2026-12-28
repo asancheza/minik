@@ -66,6 +66,7 @@ struct Shell {
     console: bool,
     cooked: bool,
     interactive: bool,
+    terminal_input: os::shell::TerminalInput,
 }
 
 #[derive(Clone, Copy)]
@@ -304,11 +305,13 @@ impl Shell {
             os::runtime::console_owner(0)?;
             self.console = true;
         }
-        if self.interactive && !background
-            && (self.console || os::pty::session(0)?.tty != 0)
-        {
+        if self.interactive && !background && (self.console || os::pty::session(0)?.tty != 0) {
             os::terminal::mode(os::TERMINAL_RAW)?;
-            return os::shell::foreground_terminal(expanded.text(), self.cooked);
+            return os::shell::foreground_terminal(
+                expanded.text(),
+                self.cooked,
+                &mut self.terminal_input,
+            );
         }
         // Restore the editor only after its foreground job releases Console input.
         if self.interactive {
@@ -353,7 +356,10 @@ impl Shell {
                         Ok(status) => i32::try_from(status).map_err(|_| os::INVALID),
                         Err(error) => {
                             if let Err(cancel) = pipeline.cancel() {
-                                os::println!("sh: foreground cleanup: {}", os::error_message(cancel));
+                                os::println!(
+                                    "sh: foreground cleanup: {}",
+                                    os::error_message(cancel)
+                                );
                             }
                             pipeline.wait()?;
                             Err(error)
@@ -438,6 +444,7 @@ fn main() -> i32 {
         console: false,
         cooked: false,
         interactive: true,
+        terminal_input: os::shell::TerminalInput::EMPTY,
     };
     let argv = match os::arguments::argv() {
         Ok(argv) => argv,
@@ -504,7 +511,11 @@ fn main() -> i32 {
                     }
                 }
             }
-            let byte = match os::require(os::poll_key(), "sh: read") {
+            let next = shell
+                .terminal_input
+                .pop()
+                .map_or_else(os::poll_key, |byte| Ok(Some(byte)));
+            let byte = match os::require(next, "sh: read") {
                 Some(byte) => byte,
                 None => {
                     os::yield_now();

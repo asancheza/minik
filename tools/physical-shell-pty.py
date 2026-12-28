@@ -18,6 +18,14 @@ def verify(iso, output, cpus):
     try:
         guest.until("minik> ")
         baseline = free_pages(guest.command("mem"))
+        contains(guest.command("sh -c 'exit 7'"), "sh: exit status 7")
+        for index in range(10):
+            marker = f"PTY_TYPEAHEAD_DONE_{index}"
+            guest.process.stdin.write(f"mem\recho {marker}\r".encode())
+            guest.process.stdin.flush()
+            guest.until(marker)
+            guest.until(marker)
+            guest.until("minik> ")
         contains(guest.command("probe io"), "descriptor offsets")
         for _ in range(2):
             contains(guest.command("control run 1000 1000 0 sh"), "Minik shell.")
