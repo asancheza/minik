@@ -42,6 +42,11 @@ impl Thread {
         self.tid
     }
 
+    /// Relinquish the join result; the kernel reaps this task on completion.
+    pub fn detach(self) -> Result<()> {
+        result(unsafe { raw_syscall(crate::THREAD_DETACH, self.tid, 0, 0, 0) }).map(|_| ())
+    }
+
     /// Dropping a handle does not detach/reap its task; join before process exit.
     pub fn join(self) -> Result<i64> {
         let mut code = 0i64;

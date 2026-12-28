@@ -24,6 +24,8 @@ mod lock_tests;
 mod memory_tests;
 #[path = "../runtimeprobe.rs"]
 mod runtime_tests;
+#[path = "../appruntimeprobe.rs"]
+mod app_runtime_tests;
 #[path = "../shellterminalprobe.rs"]
 mod shellterminal_tests;
 #[path = "../smpprobe.rs"]
@@ -34,6 +36,9 @@ mod thread_tests;
 fn main() -> i32 {
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut buffer), "probe: args");
+    if args.split_whitespace().nth(1).is_some_and(|s| s.starts_with("app-runtime")) {
+        return app_runtime_tests::run(args);
+    }
     if args
         .split_whitespace()
         .nth(1)

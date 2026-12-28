@@ -229,6 +229,51 @@ pub const GRAPHICAL_CONSOLE_OPEN: u64 = 255;
 pub const GRAPHICAL_CONSOLE_INPUT: u64 = 256;
 pub const GRAPHICAL_CONSOLE_OUTPUT: u64 = 257;
 pub const GRAPHICAL_CONSOLE_CLOSE: u64 = 258;
+pub const AUDIO_OPEN: u64 = 267;
+pub const AUDIO_WRITE: u64 = 268;
+pub const AUDIO_STATUS: u64 = 269;
+pub const AUDIO_CONTROL: u64 = 270;
+pub const AUDIO_CLOSE: u64 = 271;
+pub const AUDIO_PLAY: u64 = 1;
+pub const AUDIO_PAUSE: u64 = 2;
+pub const AUDIO_FLUSH: u64 = 3;
+pub const AUDIO_DRAIN: u64 = 4;
+pub const AUDIO_VOLUME: u64 = 5;
+pub const AUDIO_PAUSED: u64 = 1;
+pub const AUDIO_RUNNING: u64 = 2;
+pub const AUDIO_DRAINED: u64 = 4;
+pub const AUDIO_FAILED: u64 = 8;
+pub const AUDIO_MAX_SAMPLES: usize = 2048;
+pub const FD_FLAGS: u64 = 280;
+pub const FD_POLL: u64 = 281;
+pub const FD_COUNT: u64 = 295;
+pub const FD_NONBLOCK: u64 = 1;
+pub const POLL_READ: u64 = 1;
+pub const POLL_WRITE: u64 = 2;
+pub const POLL_HUP: u64 = 4;
+pub const POLL_ERROR: u64 = 8;
+pub const POLL_INVALID: u64 = 16;
+pub const THREAD_DETACH: u64 = 296;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct PollFd {
+    pub fd: i64,
+    pub events: u64,
+    pub revents: u64,
+}
+
+/// Fixed 48-kHz stereo signed-16 PCM; frames count stereo pairs since open/flush.
+#[derive(Clone, Copy, Default, Debug)]
+#[repr(C)]
+pub struct AudioStatus {
+    pub rate: u64,
+    pub played_frames: u64,
+    pub queued_frames: u64,
+    pub underruns: u64,
+    pub flags: u64,
+    pub error: i64,
+}
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]

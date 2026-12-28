@@ -920,6 +920,23 @@ are unchanged. Legacy `WRITE` now targets fd 1 (and may return a partial write);
 The Rust runtime loops for complete output and reports diagnostics on fd 2.
 This is a Minik API, not a POSIX ABI or a PTY layer.
 
+Desktop clients additionally use `FD_FLAGS` (280), `FD_POLL` (281),
+`FD_COUNT` (295), and `THREAD_DETACH` (296). Nonblocking flags belong to the
+shared open description. Poll reports actual pipe/file/console readiness,
+hangup and invalid descriptors, with bounded arrays of at most `MAX_FDS`
+records and monotonic timeouts; native socket IDs are not descriptors.
+The `user::pty` module exposes only these descriptor operations, not PTYs.
+Detached native tasks release their task slots and guarded stacks on completion.
+
+Audio calls 267-271 expose PID-owned, administrator-only ICH AC97 output at
+48 kHz stereo S16. Writes contain at most 2048 samples; no user DMA or MMIO
+addresses are accepted. Pause, resume, volume, flush and drain report real
+hardware state. Missing devices fail explicitly. The driver uses 33 kernel
+DMA pages when present and retires ownership on exit or privilege loss.
+`tools/app-runtime.py --iso PATH --cpus 2 --evidence NEW_DIRECTORY` verifies
+descriptor semantics, 100 detached tasks, exact process-memory reclamation,
+and nonzero captured PCM in the actual guest; repeat with `--cpus 4`.
+
 ## Verified HTTPS implementation
 
 HTTPS runs **inside the ring-3 guest**, using Mbed TLS **3.6.8 LTS** pinned at

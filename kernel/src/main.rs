@@ -5,6 +5,7 @@
 
 mod access;
 mod arch;
+mod audio;
 mod block;
 mod boot;
 mod clock;
@@ -48,6 +49,9 @@ pub extern "C" fn _start() -> ! {
     process::init_stacks();
     arch::init();
     irq::init();
+    if let Err(error) = audio::init() {
+        log!("audio: AC97 unavailable ({})\n", error);
+    }
     groups::init();
     match net::init() {
         Ok(()) => log!("network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2\n"),

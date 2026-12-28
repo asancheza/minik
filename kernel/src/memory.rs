@@ -124,6 +124,16 @@ pub fn allocate_dma_pages(count: usize) -> Result<u64, i64> {
     Err(NO_MEMORY)
 }
 
+/// # Safety
+/// The caller must own these DMA pages and stop device access before release.
+pub unsafe fn release_dma_pages(address: u64, count: usize) {
+    assert!(count > 0 && count <= 16 && address != 0 && address % PAGE_SIZE as u64 == 0);
+    assert!(address + (count * PAGE_SIZE) as u64 <= (MAX_FRAMES * PAGE_SIZE) as u64);
+    for page in 0..count {
+        free_frame(address + (page * PAGE_SIZE) as u64);
+    }
+}
+
 pub fn direct(physical: u64) -> *mut u8 {
     unsafe { (DIRECT + physical) as *mut u8 }
 }

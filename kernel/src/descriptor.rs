@@ -21,6 +21,7 @@ struct Description {
     flags: u64,
     offset: usize,
     locked: bool,
+    nonblocking: bool,
 }
 
 const FREE: Description = Description {
@@ -29,6 +30,7 @@ const FREE: Description = Description {
     flags: 0,
     offset: 0,
     locked: false,
+    nonblocking: false,
 };
 static mut DESCRIPTIONS: [Description; MAX_DESCRIPTIONS] = [FREE; MAX_DESCRIPTIONS];
 static mut LOCKS: [crate::jobs::Mutex; MAX_DESCRIPTIONS] =
@@ -132,6 +134,7 @@ fn allocate(kind: Kind, flags: u64) -> Result<usize, i64> {
             flags,
             offset: 0,
             locked: false,
+            nonblocking: false,
         };
         Ok(id)
     }
@@ -143,6 +146,78 @@ fn id(table: &Table, fd: u64) -> Result<usize, i64> {
         .copied()
         .filter(|&id| id != NONE)
         .ok_or(BAD_FD)
+}
+
+pub fn flags(table: &Table, fd: u64, flags: Option<u64>) -> Result<i64, i64> {
+    let id = id(table, fd)?;
+    unsafe {
+        if let Some(flags) = flags {
+            if flags & !FD_NONBLOCK != 0 {
+                return Err(INVALID);
+            }
+            DESCRIPTIONS[id].nonblocking = flags != 0;
+        }
+        Ok(if DESCRIPTIONS[id].nonblocking {
+            FD_NONBLOCK as i64
+        } else {
+            0
+        })
+    }
+}
+
+pub fn blocking(table: &Table, fd: u64) -> bool {
+    id(table, fd).is_ok_and(|id| unsafe { !DESCRIPTIONS[id].nonblocking })
+}
+
+pub fn count(table: &Table) -> i64 {
+    table.iter().filter(|&&id| id != NONE).count() as i64
+}
+
+pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
+    if fd < 0 {
+        return 0;
+    }
+    let Ok(id) = id(table, fd as u64) else {
+        return POLL_INVALID;
+    };
+    unsafe {
+        let d = DESCRIPTIONS[id];
+        match d.kind {
+            Kind::Pipe(index, writing) => {
+                let p = &PIPES[index];
+                if writing {
+                    if p.readers == 0 {
+                        POLL_HUP | POLL_ERROR
+                    } else if p.len < PIPE_CAPACITY {
+                        POLL_WRITE
+                    } else {
+                        0
+                    }
+                } else {
+                    (if p.len != 0 || p.writers == 0 { POLL_READ } else { 0 })
+                        | if p.writers == 0 { POLL_HUP } else { 0 }
+                }
+            }
+            Kind::Console => {
+                let mut events = if d.flags & OPEN_WRITE != 0 { POLL_WRITE } else { 0 };
+                if d.flags & OPEN_READ != 0
+                    && crate::process::console_input()
+                    && if graphical {
+                        crate::graphical_console::ready(false)
+                    } else {
+                        console_ready()
+                    }
+                {
+                    events |= POLL_READ;
+                }
+                events
+            }
+            Kind::File(_) => {
+                (if d.flags & OPEN_READ != 0 { POLL_READ } else { 0 })
+                    | if d.flags & OPEN_WRITE != 0 { POLL_WRITE } else { 0 }
+            }
+        }
+    }
 }
 
 pub fn initial() -> Result<Table, i64> {

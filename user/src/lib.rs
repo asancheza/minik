@@ -7,6 +7,7 @@ use core::{
 };
 pub use minik_abi::*;
 pub mod arguments;
+pub mod audio;
 pub use arguments::{argv, env_set, env_unset, environment, spawn_vector};
 pub mod buffer;
 pub mod control;
@@ -20,6 +21,7 @@ pub mod graphics;
 pub mod html;
 pub mod http;
 pub mod memory;
+pub mod pty;
 pub mod runtime;
 pub mod shell;
 pub mod shellinput;

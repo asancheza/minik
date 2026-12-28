@@ -26,6 +26,7 @@ enum State {
     Running,
     Waiting,
     Blocked,
+    Polling,
     Zombie,
     Sleeping,
     Joining,
@@ -110,6 +111,7 @@ struct Task {
     frame: Frame,
     fpu: crate::fpu::State,
     leader: bool,
+    detached: bool,
     waiting: u64,
     waiter: u64,
     result_address: u64,
@@ -124,6 +126,10 @@ struct Task {
     poll_at: u64,
     io_start: Option<u64>,
     io_pending: Option<u64>,
+    poll_fds: [PollFd; MAX_FDS],
+    poll_count: usize,
+    poll_deadline: Option<u64>,
+    poll_active: bool,
 }
 
 impl Task {
@@ -134,6 +140,7 @@ impl Task {
         frame: Frame::EMPTY,
         fpu: crate::fpu::State::CLEAN,
         leader: false,
+        detached: false,
         waiting: 0,
         waiter: 0,
         result_address: 0,
@@ -148,6 +155,10 @@ impl Task {
         poll_at: 0,
         io_start: None,
         io_pending: None,
+        poll_fds: [PollFd { fd: -1, events: 0, revents: 0 }; MAX_FDS],
+        poll_count: 0,
+        poll_deadline: None,
+        poll_active: false,
     };
 }
 
@@ -744,6 +755,7 @@ fn finish_process(owner: usize, code: i64) {
         }
         socket::release(pid);
         crate::display::retire(pid);
+        crate::audio::retire(pid);
         retire_graphical_console(pid);
         crate::graphical_console::retire(pid);
         if CONSOLE_CONTROLLER == pid {
@@ -912,7 +924,7 @@ fn thread_exit(code: i64) {
         let task = &mut TASKS[current_task()];
         task.state = State::Zombie;
         task.code = code;
-        task.reap = false;
+        task.reap = task.detached;
         let waiter = task.waiter;
         let target = TASKS
             .iter()
@@ -961,6 +973,9 @@ fn join(tid: u64, address: u64) -> Result<i64, i64> {
                 .position(|t| t.tid == next && t.state != State::Free)
                 .ok_or(NO_TASK)?;
         }
+        if TASKS[index].detached {
+            return Err(INVALID);
+        }
         if TASKS[index].waiter != 0 {
             return Err(BUSY);
         }
@@ -974,6 +989,39 @@ fn join(tid: u64, address: u64) -> Result<i64, i64> {
             TASKS[current_task()].result_address = address;
         }
         Ok(0)
+    }
+}
+
+fn detach(tid: u64) -> Result<i64, i64> {
+    unsafe {
+        let task = TASKS
+            .iter_mut()
+            .find(|t| t.tid == tid && t.owner == current() && t.state != State::Free)
+            .ok_or(NO_TASK)?;
+        if task.leader || task.detached {
+            return Err(INVALID);
+        }
+        if task.waiter != 0 || task.reap {
+            return Err(BUSY);
+        }
+        task.detached = true;
+        task.reap = true;
+        Ok(0)
+    }
+}
+
+fn poll_events(owner: usize, fd: i64) -> u64 {
+    unsafe {
+        let cpu = crate::smp::cpu();
+        let previous = CURRENTS[cpu];
+        CURRENTS[cpu] = owner;
+        let events = descriptor::events(
+            &PROCESSES[owner].fds,
+            fd,
+            PROCESSES[owner].graphical_console != 0,
+        );
+        CURRENTS[cpu] = previous;
+        events
     }
 }
 
@@ -1027,6 +1075,71 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         return Err(PERMISSION);
     }
     match frame.rax {
+        FD_COUNT => {
+            if a != 0 || b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            Ok(unsafe { descriptor::count(&PROCESSES[current()].fds) })
+        }
+        FD_POLL => {
+            if d != 0 || b > MAX_FDS as u64 || (c as i64) < -1 {
+                return Err(INVALID);
+            }
+            let len = b as usize;
+            let mut records = [PollFd::default(); MAX_FDS];
+            let mut bytes = [0; size_of::<PollFd>() * MAX_FDS];
+            unsafe {
+                PROCESSES[current()].space.check_write(a, len * size_of::<PollFd>())?;
+                PROCESSES[current()].space.read(a, &mut bytes[..len * size_of::<PollFd>()])?;
+                ptr::copy_nonoverlapping(bytes.as_ptr(), records.as_mut_ptr().cast(), len * size_of::<PollFd>());
+                let task_index = current_task();
+                let mut count = 0;
+                for record in &mut records[..len] {
+                    if record.events & !(POLL_READ | POLL_WRITE) != 0 {
+                        return Err(INVALID);
+                    }
+                    record.revents = poll_events(current(), record.fd)
+                        & (record.events | POLL_HUP | POLL_ERROR | POLL_INVALID);
+                    count += usize::from(record.revents != 0);
+                }
+                let task = &mut TASKS[task_index];
+                let timeout = task.poll_active
+                    && task.poll_deadline.is_some_and(|t| crate::clock::millis() >= t);
+                if count != 0 || c == 0 || timeout {
+                    task.poll_active = false;
+                    let data = slice::from_raw_parts(records.as_ptr().cast::<u8>(), len * size_of::<PollFd>());
+                    PROCESSES[current()].space.write(a, data)?;
+                    return Ok(count as i64);
+                }
+                if !task.poll_active {
+                    task.poll_deadline = if c == u64::MAX {
+                        None
+                    } else {
+                        Some(crate::clock::millis().checked_add(c).ok_or(INVALID)?)
+                    };
+                    task.poll_active = true;
+                }
+                task.poll_fds = records;
+                task.poll_count = len;
+                Err(WOULD_BLOCK)
+            }
+        }
+        FD_FLAGS => unsafe {
+            if d != 0 || c > 1 {
+                return Err(INVALID);
+            }
+            descriptor::flags(
+                &PROCESSES[current()].fds,
+                a,
+                if c == 0 { None } else { Some(b) },
+            )
+        },
+        THREAD_DETACH => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            detach(a)
+        }
         VM_LIMIT => {
             crate::access::admin()?;
             if b != 0 || c != 0 || d != 0 {
@@ -1221,6 +1334,42 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 }
             }
         }
+        AUDIO_OPEN | AUDIO_WRITE | AUDIO_STATUS | AUDIO_CONTROL | AUDIO_CLOSE => {
+            crate::access::admin()?;
+            let pid = unsafe { PROCESSES[current()].pid };
+            if d != 0 { return Err(INVALID); }
+            match frame.rax {
+                AUDIO_OPEN => { crate::audio::open(pid, a, b, c)?; Ok(0) }
+                AUDIO_WRITE => {
+                    if c != 0 || b == 0 || b > AUDIO_MAX_SAMPLES as u64 || b & 1 != 0 {
+                        return Err(INVALID);
+                    }
+                    crate::audio::check(pid)?;
+                    let mut bytes = [0u8; AUDIO_MAX_SAMPLES * 2];
+                    let bytes = &mut bytes[..b as usize * 2];
+                    unsafe { PROCESSES[current()].space.read(a, bytes)?; }
+                    crate::audio::write(pid, bytes).map(|count| count as i64)
+                }
+                AUDIO_STATUS => {
+                    if b != 0 || c != 0 { return Err(INVALID); }
+                    crate::audio::check(pid)?;
+                    unsafe { PROCESSES[current()].space.check_write(a, size_of::<AudioStatus>())?; }
+                    let info = crate::audio::status(pid)?;
+                    write_value(a, &info)?;
+                    Ok(0)
+                }
+                AUDIO_CONTROL => {
+                    if c != 0 { return Err(INVALID); }
+                    crate::audio::control(pid, a, b)?;
+                    Ok(0)
+                }
+                _ => {
+                    if a != 0 || b != 0 || c != 0 { return Err(INVALID); }
+                    crate::audio::close(pid)?;
+                    Ok(0)
+                }
+            }
+        }
         DISPLAY_ACQUIRE | DISPLAY_SPAN | DISPLAY_INPUT | DISPLAY_RELEASE => {
             crate::access::admin()?;
             let pid = unsafe { PROCESSES[current()].pid };
@@ -1309,6 +1458,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 fs::retain(node);
                 socket::release(pid);
                 crate::display::retire(pid);
+                crate::audio::retire(pid);
                 retire_graphical_console(pid);
                 descriptor::release(&mut PROCESSES[index].fds);
                 fs::release(PROCESSES[index].cwd);
@@ -1649,6 +1799,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             if next.uid != 0 {
                 crate::display::retire(unsafe { PROCESSES[current()].pid });
+                crate::audio::retire(unsafe { PROCESSES[current()].pid });
                 retire_graphical_console(unsafe { PROCESSES[current()].pid });
             }
             unsafe { PROCESSES[current()].identity = next };
@@ -2222,6 +2373,15 @@ fn schedule() -> *const Frame {
         let next = loop {
             let now = crate::clock::millis();
             for task in TASKS.iter_mut() {
+                if task.state == State::Polling
+                    && (task.poll_deadline.is_some_and(|end| now >= end)
+                        || task.poll_fds[..task.poll_count].iter().any(|p| {
+                            poll_events(task.owner, p.fd)
+                                & (p.events | POLL_HUP | POLL_ERROR | POLL_INVALID) != 0
+                        }))
+                {
+                    task.state = State::Ready;
+                }
                 if task.state == State::Blocked
                     && (task.io_write
                         || console_for(task.owner)
@@ -2362,7 +2522,15 @@ unsafe fn poll_job(index: usize) {
                 metrics.io_max_us = metrics.io_max_us.max(elapsed);
             }
         }
-        if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
+        if result == WOULD_BLOCK && frame.rax == FD_POLL {
+            TASKS[index].state = State::Polling;
+            TASKS[index].frame.rip -= 2;
+        } else if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ)
+            && descriptor::blocking(
+                &PROCESSES[current()].fds,
+                if frame.rax == WRITE { 1 } else { frame.rdi },
+            )
+        {
             TASKS[index].state = State::Blocked;
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
             TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE);
