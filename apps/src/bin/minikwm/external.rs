@@ -307,13 +307,6 @@ impl Channel {
                 os::UNAVAILABLE
             });
         }
-        if (self.awaiting || self.close_sent) && now.saturating_sub(self.started) > DEADLINE {
-            return Err(os::TIMED_OUT);
-        }
-        if !self.awaiting && self.header_len != 0 && now.saturating_sub(self.rx_started) > DEADLINE
-        {
-            return Err(os::TIMED_OUT);
-        }
         if self.tx_len != 0 {
             match os::write_fd(self.input.0, &self.tx[self.tx_at..self.tx_len]) {
                 Ok(0) => return Err(os::BROKEN_PIPE),
@@ -516,6 +509,14 @@ impl Channel {
             if budget == 0 {
                 break;
             }
+        }
+        // A complete queued reply must survive time spent painting the desktop.
+        if (self.awaiting || self.close_sent) && now.saturating_sub(self.started) > DEADLINE {
+            return Err(os::TIMED_OUT);
+        }
+        if !self.awaiting && self.header_len != 0 && now.saturating_sub(self.rx_started) > DEADLINE
+        {
+            return Err(os::TIMED_OUT);
         }
         Ok(false)
     }

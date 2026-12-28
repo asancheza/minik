@@ -661,8 +661,9 @@ fn menu_context(desktop: &Desktop, content: &Content, width: i32) -> menu::Conte
 }
 fn shortcut_modal(desktop: &Desktop, content: &Content) -> bool {
     content.external.modal()
-        || (desktop.order[2] == 1 && content.files_app.modal())
-        || (desktop.apps[desktop.order[2]] == App::Notes
+        || (desktop.order[2] == 1 && desktop.visible(1) && content.files_app.modal())
+        || (desktop.visible(desktop.order[2])
+            && desktop.apps[desktop.order[2]] == App::Notes
             && content.notes.as_ref().is_some_and(|notes| notes.modal()))
 }
 impl Content {

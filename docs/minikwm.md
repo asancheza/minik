@@ -234,6 +234,11 @@ application/window commands; F6/F7 retain their existing external focus/registry
 semantics. Ordinary typing, Ctrl chords and right-Alt/AltGr are not new desktop
 bindings. Each Meta command owns its repeats and release until key-up; releases
 of keys previously delivered to a client still reach that client.
+Hidden built-in windows do not retain keyboard-modal ownership.
+The external GUI pump validates complete queued replies before checking its
+unchanged timeout; a slow desktop repaint must not discard an already completed
+client frame. Partial or stalled replies still time out within the existing
+bounded read budget.
 Browser reload is unavailable during address entry; it cannot append an `r`
 to the URL, and the help omits it in that context.
 Notes confirmations and independent-client guarded close also retain input
