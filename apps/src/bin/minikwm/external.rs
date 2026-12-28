@@ -1,4 +1,4 @@
-use super::{os, ui, Rect, Row};
+use super::{os, ui, App, Desktop, NativeModel, Rect, Row};
 use core::fmt::Write;
 use minik_gui::{self as gui, Event, Frame, GuardEvent, Header, Op, View};
 
@@ -88,6 +88,11 @@ impl Surface {
 }
 fn get16(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+struct ReadBudget {
+    calls: usize,
+    bytes: usize,
 }
 
 struct Channel {
@@ -290,11 +295,13 @@ impl Channel {
             self.awaiting = true;
             if let GuardEvent::Event(Event::Configure(v)) = event {
                 self.view = v;
+            } else if let GuardEvent::Event(Event::Focus(focused)) = event {
+                self.view.focused = focused;
             }
         }
         Ok(())
     }
-    fn pump(&mut self, now: u64) -> os::Result<bool> {
+    fn pump(&mut self, now: u64, budget: &mut ReadBudget) -> os::Result<bool> {
         if let Some(status) = os::runtime::wait_poll(self.pid)? {
             self.reaped = true;
             os::println!(
@@ -323,8 +330,8 @@ impl Channel {
             }
         }
         // At most four read syscalls and 4096 payload bytes per desktop iteration.
-        let mut budget = 4096;
-        for _ in 0..4 {
+        while budget.calls != 0 && budget.bytes != 0 {
+            budget.calls -= 1;
             if self.receiving.is_none() {
                 match os::read(self.output.0, &mut self.header[self.header_len..]) {
                     Ok(0) => return Err(os::BROKEN_PIPE),
@@ -367,7 +374,7 @@ impl Channel {
                 continue;
             }
             let h = self.receiving.ok_or(os::INVALID)?;
-            let end = (self.received + budget).min(h.length as usize);
+            let end = (self.received + budget.bytes).min(h.length as usize);
             if self.received != h.length as usize {
                 match os::read(
                     self.output.0,
@@ -376,7 +383,7 @@ impl Channel {
                     Ok(0) => return Err(os::BROKEN_PIPE),
                     Ok(n) => {
                         self.received += n;
-                        budget -= n;
+                        budget.bytes -= n;
                     }
                     Err(os::WOULD_BLOCK) => break,
                     Err(e) => return Err(e),
@@ -499,12 +506,13 @@ impl Channel {
                         self.receiving = None;
                         self.header_len = 0;
                         os::println!(
-                            "gui: frame pid={} sequence={} bytes={} latency-ms={} repaint={}",
+                            "gui: frame pid={} sequence={} bytes={} latency-ms={} repaint={} focused={}",
                             self.pid,
                             self.sequence,
                             len,
                             now.saturating_sub(self.started),
-                            changed
+                            changed,
+                            self.view.focused
                         );
                         return Ok(changed);
                     }
@@ -524,7 +532,7 @@ impl Channel {
                 self.receiving = None;
                 self.header_len = 0;
             }
-            if budget == 0 {
+            if budget.bytes == 0 {
                 break;
             }
         }
@@ -559,61 +567,104 @@ impl Drop for Channel {
     }
 }
 
+const APPS: [App; REGISTRY.len()] = [
+    App::Calculator,
+    App::Preview,
+    App::Welcome,
+    App::Office,
+    App::Messages,
+    App::TextEditor,
+    App::DiskUtility,
+    App::AppMonitor,
+];
+
 pub struct Host {
-    channel: Option<Channel>,
-    rect: Rect,
-    focused: bool,
-    light: bool,
-    hidden: bool,
-    dragging: bool,
-    resizing: bool,
-    index: usize,
-    probe_command: &'static str,
+    channels: [Option<NativeModel<Channel>>; REGISTRY.len()],
+    configured: [Option<View>; REGISTRY.len()],
+    baselines: [Option<(os::MemoryInfo, usize)>; REGISTRY.len()],
     generation: u32,
+    cursor: usize,
+    resizing: Option<usize>,
+    probe_command: &'static str,
     pub panel: bool,
     status: os::buffer::Buffer<96>,
-    baseline: Option<(os::MemoryInfo, usize)>,
-    quit_pending: bool,
+    quitting: bool,
+    closing: Option<usize>,
 }
 impl Host {
     pub fn new() -> Self {
         Self {
-            channel: None,
-            rect: Rect {
-                x: 440,
-                y: 96,
-                w: 362,
-                h: 521,
-            },
-            focused: false,
-            light: false,
-            hidden: false,
-            dragging: false,
-            resizing: false,
-            index: 0,
-            probe_command: "/data/gui-probe",
+            channels: core::array::from_fn(|_| None),
+            configured: [None; REGISTRY.len()],
+            baselines: core::array::from_fn(|_| None),
             generation: 0,
+            cursor: 0,
+            resizing: None,
+            probe_command: "/data/gui-probe",
             panel: false,
             status: os::buffer::Buffer::default(),
-            baseline: None,
-            quit_pending: false,
+            quitting: false,
+            closing: None,
         }
     }
-    fn view(&self, scale: i32, light: bool) -> View {
+    pub fn slot(&self, id: usize) -> Option<usize> {
+        APPS.iter()
+            .position(|app| app.window_id() == id)
+            .filter(|index| self.channels[*index].is_some())
+    }
+    pub fn trace(&self, desktop: &Desktop) {
+        os::println!(
+            "windows: desktop-bytes={} host-bytes={} channel-bytes={} channel-pages={} slots={} clients={} read-calls=4 payload-bytes=4096",
+            core::mem::size_of::<Desktop>(), core::mem::size_of::<Self>(),
+            core::mem::size_of::<Channel>(), core::mem::size_of::<Channel>().div_ceil(os::PAGE_SIZE),
+            desktop.apps.len(), self.channels.iter().flatten().count()
+        );
+        for (z, id) in desktop.order.iter().copied().enumerate() {
+            if !desktop.opened[id] {
+                continue;
+            }
+            let r = desktop.windows[id];
+            let identity = self
+                .slot(id)
+                .and_then(|index| self.channels[index].as_ref());
+            os::println!(
+                "window: z={} id={} app={} space={} hidden={} focused={} rect={},{},{},{} pid={} generation={}",
+                z, id, desktop.apps[id].title(), desktop.spaces[id] + 1,
+                desktop.hidden[id], desktop.active() == Some(id), r.x, r.y, r.w, r.h,
+                identity.map_or(0, |channel| channel.pid),
+                identity.map_or(0, |channel| channel.generation)
+            );
+        }
+    }
+    fn view(desktop: &Desktop, index: usize, scale: i32, light: bool) -> View {
+        let id = APPS[index].window_id();
+        let rect = desktop.windows[id];
         View {
-            width: (self.rect.w - 2) as u16,
-            height: (self.rect.h - 41) as u16,
+            width: (rect.w - 2) as u16,
+            height: (rect.h - 41) as u16,
             scale: scale as u8,
             light,
-            focused: self.focused,
+            focused: desktop.active() == Some(id),
         }
     }
-    pub fn launch(&mut self, index: usize, scale: i32, light: bool) -> os::Result<()> {
-        self.launch_command(index, None, scale, light)
+    pub fn launch(
+        &mut self,
+        index: usize,
+        scale: i32,
+        light: bool,
+        desktop: &mut Desktop,
+    ) -> os::Result<()> {
+        self.launch_command(index, None, scale, light, desktop)
     }
-    pub fn open_pdf(&mut self, path: &str, scale: i32, light: bool) -> os::Result<()> {
+    pub fn open_pdf(
+        &mut self,
+        path: &str,
+        scale: i32,
+        light: bool,
+        desktop: &mut Desktop,
+    ) -> os::Result<()> {
         let command = minik_apps::desktop::preview_command(path).map_err(|_| os::INVALID)?;
-        self.launch_command(1, Some(command.as_str()), scale, light)
+        self.launch_command(1, Some(command.as_str()), scale, light, desktop)
     }
     fn launch_command(
         &mut self,
@@ -621,56 +672,76 @@ impl Host {
         command: Option<&str>,
         scale: i32,
         light: bool,
+        desktop: &mut Desktop,
     ) -> os::Result<()> {
-        if index >= REGISTRY.len() {
-            return Err(os::INVALID);
-        }
-        if self.channel.is_some() {
-            if self.channel.as_ref().is_some_and(|c| c.closing) {
+        let app = *APPS.get(index).ok_or(os::INVALID)?;
+        let id = app.window_id();
+        if let Some(channel) = &self.channels[index] {
+            if channel.closing || command.is_some() {
                 return Err(os::BUSY);
             }
-            if self.index != index || command.is_some() {
-                return Err(os::BUSY);
-            }
-            self.hidden = false;
-            self.focused = true;
-            return self.configure(scale, light);
+            desktop.focus(id);
+            self.panel = false;
+            return Ok(());
         }
-        self.index = index;
-        self.rect.w = if index == 1 { 482 } else { 362 };
-        self.rect.h = if index == 1 { 481 } else { 521 };
-        if index >= 3 {
-            self.rect = Rect {
+        let rect = if index == 3 {
+            Rect {
+                x: 160,
+                y: 60,
+                w: 982,
+                h: 681,
+            }
+        } else if index >= 3 {
+            Rect {
                 x: 160,
                 y: 60,
                 w: 802,
                 h: 641,
-            };
-        }
-        if index == 3 {
-            self.rect.w = 982;
-            self.rect.h = 681;
-        }
-        self.focused = true;
-        self.hidden = false;
-        self.generation = self.generation.checked_add(1).ok_or(os::TOO_LARGE)?;
-        self.baseline = Some((os::memory_info()?, os::pty::count()?));
-        self.channel = Some(Channel::launch(
-            if let Some(command) = command {
-                command
-            } else if index == 2 {
+            }
+        } else if index == 1 {
+            Rect {
+                x: 440,
+                y: 96,
+                w: 482,
+                h: 481,
+            }
+        } else {
+            Rect {
+                x: 440,
+                y: 96,
+                w: 362,
+                h: 521,
+            }
+        };
+        let generation = self.generation.checked_add(1).ok_or(os::TOO_LARGE)?;
+        let baseline = (os::memory_info()?, os::pty::count()?);
+        let view = View {
+            width: (rect.w - 2) as u16,
+            height: (rect.h - 41) as u16,
+            scale: scale as u8,
+            light,
+            focused: true,
+        };
+        let channel = NativeModel::new(Channel::launch(
+            command.unwrap_or(if index == 2 {
                 self.probe_command
             } else {
                 REGISTRY[index].1
-            },
-            self.generation,
-            self.view(scale, light),
+            }),
+            generation,
+            view,
             os::monotonic_ms()?,
-        )?);
+        )?)?;
+        self.channels[index] = Some(channel);
+        self.configured[index] = Some(view);
+        self.baselines[index] = Some(baseline);
+        self.generation = generation;
+        desktop.windows[id] = rect;
+        desktop.open_app(id, app);
         self.panel = false;
         Ok(())
     }
-    pub fn startup(&mut self, args: &str, scale: i32, light: bool) {
+    pub fn startup(&mut self, args: &str, scale: i32, light: bool, desktop: &mut Desktop) {
         if let Some(mode) = args
             .split_whitespace()
             .skip_while(|s| *s != "--probe-mode")
@@ -693,7 +764,7 @@ impl Host {
                 "guard-bad" => "/data/gui-probe --close-guard --close-bad",
                 "guard-ping-hang" => "/data/gui-probe --close-guard --ping-hang",
                 _ => {
-                    self.failure(os::INVALID);
+                    self.launch_error(2, os::INVALID);
                     return;
                 }
             };
@@ -709,191 +780,276 @@ impl Host {
                 "disk-utility" => 6,
                 "app-monitor" => 7,
                 _ => {
-                    self.failure(os::INVALID);
+                    self.launch_error(2, os::INVALID);
                     return;
                 }
             };
-            if let Err(e) = self.launch(index, scale, light) {
-                self.failure(e);
+            if let Err(error) = self.launch(index, scale, light, desktop) {
+                self.launch_error(index, error);
             }
         }
     }
-    fn failure(&mut self, error: i64) {
-        self.quit_pending = self.quit_pending
-            && self
-                .channel
-                .as_ref()
-                .is_some_and(|c| c.closing && c.guard == gui::CloseGuard::Accepted);
-        os::eprintln!("gui: {} ({})", os::error_message(error), error);
-        self.channel = None;
-        self.reclaim();
+    fn launch_error(&mut self, index: usize, error: i64) {
+        os::eprintln!(
+            "gui: {}: {} ({})",
+            REGISTRY[index].0,
+            os::error_message(error),
+            error
+        );
         self.status.clear();
         let _ = write!(
             self.status,
             "{}: {} ({})",
-            REGISTRY[self.index].0,
+            REGISTRY[index].0,
             os::error_message(error),
             error
         );
         self.panel = true;
-        self.focused = false;
     }
-    fn reclaim(&mut self) {
-        if let Some((before, fds)) = self.baseline.take() {
+    fn retire(&mut self, index: usize, desktop: &mut Desktop) {
+        self.channels[index] = None;
+        self.configured[index] = None;
+        desktop.close(APPS[index].window_id());
+        if self.resizing == Some(index) {
+            self.resizing = None;
+        }
+        if let Some((before, fds)) = self.baselines[index].take() {
             match (os::memory_info(), os::pty::count()) {
                 (Ok(after), Ok(current_fds)) => os::println!(
                     "gui: reclaim baseline-free={} actual-free={} baseline-processes={} actual-processes={} baseline-fds={} actual-fds={}",
                     before.free_pages, after.free_pages, before.processes, after.processes, fds, current_fds),
-                (Err(e), _) | (_, Err(e)) => os::eprintln!("gui: reclaim measurement failed ({})", e),
+                (Err(error), _) | (_, Err(error)) => os::eprintln!("gui: reclaim measurement failed ({})", error),
             }
         }
     }
-    pub fn configure(&mut self, scale: i32, light: bool) -> os::Result<()> {
-        self.light = light;
-        let view = self.view(scale, light);
-        if let Some(c) = &mut self.channel {
-            c.enqueue(Event::Configure(view))?;
+    fn failure(&mut self, index: usize, error: i64, desktop: &mut Desktop) {
+        if self.closing == Some(index) {
+            self.quitting &= self.channels[index]
+                .as_ref()
+                .is_some_and(|c| c.guard == gui::CloseGuard::Accepted);
+            self.closing = None;
         }
-        Ok(())
+        self.retire(index, desktop);
+        self.launch_error(index, error);
     }
-    pub fn theme(&mut self, scale: i32, light: bool) {
-        if self.light != light {
-            if let Err(e) = self.configure(scale, light) {
-                self.failure(e);
+    pub fn sync(&mut self, desktop: &mut Desktop, scale: i32, light: bool) -> bool {
+        let mut ready = true;
+        for index in 0..REGISTRY.len() {
+            if self.channels[index].is_none() {
+                continue;
+            }
+            let view = Self::view(desktop, index, scale, light);
+            if self.configured[index] == Some(view) {
+                continue;
+            }
+            let channel = self.channels[index].as_mut().expect("live GUI");
+            if channel.closing {
+                continue;
+            }
+            if channel.count == QUEUE {
+                ready = false;
+                continue;
+            }
+            let previous = self.configured[index].expect("configured GUI");
+            let event = if previous.width == view.width
+                && previous.height == view.height
+                && previous.scale == view.scale
+                && previous.light == view.light
+            {
+                Event::Focus(view.focused)
+            } else {
+                Event::Configure(view)
+            };
+            match channel.enqueue(event) {
+                Ok(()) => self.configured[index] = Some(view),
+                Err(error) => self.failure(index, error, desktop),
             }
         }
+        ready
     }
-    pub fn damage(&self, width: i32) -> Rect {
-        let window = if self.channel.is_some() && !self.hidden {
-            self.rect
-        } else {
-            Rect {
-                x: 0,
-                y: 0,
-                w: 1,
-                h: 1,
-            }
+    pub fn theme(&mut self, scale: i32, light: bool, desktop: &mut Desktop) {
+        self.sync(desktop, scale, light);
+    }
+    pub fn damage(&self, width: i32, desktop: &Desktop) -> Rect {
+        let mut area = Rect {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
         };
-        if self.panel {
-            window.union(panel_rect(width))
-        } else {
-            window
+        for (index, app) in APPS.iter().enumerate() {
+            if self.channels[index].is_some() && desktop.visible(app.window_id()) {
+                area = area.union(desktop.windows[app.window_id()]);
+            }
         }
+        if self.panel {
+            area = area.union(panel_rect(width));
+        }
+        area
     }
-    pub fn visual_state(&self) -> (Rect, bool, bool, bool, bool) {
+    pub fn visual_state(
+        &self,
+        desktop: &Desktop,
+    ) -> (bool, [(Rect, bool, bool, bool); REGISTRY.len()]) {
         (
-            self.rect,
-            self.focused,
-            self.hidden,
             self.panel,
-            self.channel.is_some(),
+            core::array::from_fn(|index| {
+                let id = APPS[index].window_id();
+                (
+                    desktop.windows[id],
+                    desktop.active() == Some(id),
+                    desktop.visible(id),
+                    self.channels[index].is_some(),
+                )
+            }),
         )
     }
-    pub fn frame_damage(&self) -> impl Iterator<Item = Rect> + '_ {
-        self.channel
+    pub fn frame_damage<'a>(&'a self, desktop: &'a Desktop) -> impl Iterator<Item = Rect> + 'a {
+        self.channels
             .iter()
-            .filter(|_| !self.hidden)
-            .flat_map(|channel| {
-                channel.frame_damage.regions().iter().map(|area| Rect {
-                    x: self.rect.x + 1 + i32::from(area.x),
-                    y: self.rect.y + 40 + i32::from(area.y),
-                    w: i32::from(area.w),
-                    h: i32::from(area.h),
+            .enumerate()
+            .filter(move |(index, _)| desktop.visible(APPS[*index].window_id()))
+            .flat_map(move |(index, channel)| {
+                channel.iter().flat_map(move |channel| {
+                    let origin = desktop.windows[APPS[index].window_id()];
+                    channel.frame_damage.regions().iter().map(move |area| Rect {
+                        x: origin.x + 1 + i32::from(area.x),
+                        y: origin.y + 40 + i32::from(area.y),
+                        w: i32::from(area.w),
+                        h: i32::from(area.h),
+                    })
                 })
             })
     }
-    pub fn owns_input(&self) -> bool {
-        self.panel || (self.channel.is_some() && self.focused && !self.hidden)
+    pub fn owns_input(&self, desktop: &Desktop) -> bool {
+        self.panel || desktop.active().and_then(|id| self.slot(id)).is_some()
     }
     pub fn modal(&self) -> bool {
-        self.channel.as_ref().is_some_and(|channel| {
-            !matches!(
-                channel.guard,
-                gui::CloseGuard::Legacy | gui::CloseGuard::Ready
-            )
-        })
+        self.channels
+            .iter()
+            .flatten()
+            .any(|c| !matches!(c.guard, gui::CloseGuard::Legacy | gui::CloseGuard::Ready))
     }
-    pub fn request_quit(&mut self) -> bool {
-        let Some(c) = &mut self.channel else {
+    pub fn request_quit(&mut self, desktop: &mut Desktop) -> bool {
+        self.quitting = true;
+        if self.closing.is_some() {
+            return false;
+        }
+        let Some(index) = self.channels.iter().position(|c| {
+            c.as_ref()
+                .is_some_and(|c| c.guard != gui::CloseGuard::Legacy)
+        }) else {
             return true;
         };
-        if c.guard == gui::CloseGuard::Legacy {
-            return true;
-        }
-        self.quit_pending = true;
-        let focus = !self.focused || self.hidden;
-        self.hidden = false;
-        self.focused = true;
-        if let Err(e) = (if focus {
-            c.enqueue(Event::Focus(true))
+        self.closing = Some(index);
+        desktop.focus(APPS[index].window_id());
+        let channel = self.channels[index].as_mut().expect("live GUI");
+        let focus = self.configured[index].is_some_and(|view| !view.focused);
+        let result = if focus {
+            channel.enqueue(Event::Focus(true))
         } else {
             Ok(())
-        })
-        .and_then(|_| c.close())
-        {
-            self.failure(e);
+        };
+        if result.is_ok() {
+            if let Some(view) = &mut self.configured[index] {
+                view.focused = true;
+            }
+        }
+        if let Err(error) = result.and_then(|_| channel.close()) {
+            self.failure(index, error, desktop);
         }
         false
     }
     pub fn quit_ready(&self) -> bool {
-        self.quit_pending && self.channel.is_none()
+        self.quitting
+            && self.closing.is_none()
+            && self
+                .channels
+                .iter()
+                .flatten()
+                .all(|c| c.guard == gui::CloseGuard::Legacy)
     }
-    pub fn begin_credit(&mut self, now: u64) -> bool {
-        if let Some(c) = &mut self.channel {
-            if let Err(error) = c.begin_credit(now) {
-                self.failure(error);
-                return true;
-            }
-        }
-        false
-    }
-    pub fn pump(&mut self, now: u64) -> bool {
-        let Some(c) = &mut self.channel else {
-            return false;
-        };
-        match c.pump(now) {
-            Ok(changed) => {
-                if c.guard == gui::CloseGuard::Ready {
-                    self.quit_pending = false;
+    pub fn begin_credit(&mut self, now: u64, desktop: &mut Desktop) -> bool {
+        let mut changed = false;
+        for index in 0..REGISTRY.len() {
+            if let Some(channel) = &mut self.channels[index] {
+                if let Err(error) = channel.begin_credit(now) {
+                    self.failure(index, error, desktop);
+                    changed = true;
                 }
-                changed
-            }
-            Err(os::BROKEN_PIPE) if c.closing => {
-                self.channel = None;
-                self.reclaim();
-                self.focused = false;
-                true
-            }
-            Err(e) => {
-                self.failure(e);
-                true
             }
         }
+        changed
     }
-    pub fn key(&mut self, scan: u64, bytes: &[u8], scale: i32, light: bool) -> bool {
+    pub fn pump(&mut self, now: u64, desktop: &mut Desktop) -> bool {
+        let mut changed = false;
+        let mut budget = ReadBudget {
+            calls: 4,
+            bytes: 4096,
+        };
+        for offset in 0..REGISTRY.len() {
+            let index = (self.cursor + offset) % REGISTRY.len();
+            let Some(channel) = &mut self.channels[index] else {
+                continue;
+            };
+            channel.frame_damage = gui::Damage::new();
+            let requested = matches!(
+                channel.guard,
+                gui::CloseGuard::Requested | gui::CloseGuard::Waiting
+            );
+            match channel.pump(now, &mut budget) {
+                Ok(repaint) => {
+                    changed |= repaint;
+                    if requested
+                        && self.closing == Some(index)
+                        && channel.guard == gui::CloseGuard::Ready
+                    {
+                        self.quitting = false;
+                        self.closing = None;
+                    }
+                }
+                Err(os::BROKEN_PIPE) if channel.closing => {
+                    self.retire(index, desktop);
+                    if self.closing == Some(index) {
+                        self.closing = None;
+                    }
+                    changed = true;
+                }
+                Err(error) => {
+                    self.failure(index, error, desktop);
+                    changed = true;
+                }
+            }
+        }
+        self.cursor = (self.cursor + 1) % REGISTRY.len();
+        if self.quitting && self.closing.is_none() && !self.quit_ready() {
+            self.request_quit(desktop);
+            changed = true;
+        }
+        changed
+    }
+    pub fn key(
+        &mut self,
+        scan: u64,
+        bytes: &[u8],
+        scale: i32,
+        light: bool,
+        desktop: &mut Desktop,
+    ) -> bool {
         if scan == 65 {
             self.panel = !self.panel;
-            return true;
-        }
-        if scan == 64 && self.channel.is_some() {
-            self.focused = !self.focused || self.hidden;
-            self.hidden = false;
-            let value = self.focused;
-            if let Some(c) = &mut self.channel {
-                if let Err(e) = c.enqueue(Event::Focus(value)) {
-                    self.failure(e);
-                }
-            }
             return true;
         }
         if self.panel {
             if scan & 128 == 0 {
                 match bytes {
-                    [digit] if (b'1'..=b'9').contains(digit)
-                        && usize::from(*digit - b'1') < APPLICATIONS.len() => {
-                        let index = APPLICATIONS[(bytes[0] - b'1') as usize];
-                        if let Err(e) = self.launch(index, scale, light) {
-                            self.failure(e);
+                    [digit]
+                        if (b'1'..=b'9').contains(digit)
+                            && usize::from(*digit - b'1') < APPLICATIONS.len() =>
+                    {
+                        let index = APPLICATIONS[usize::from(*digit - b'1')];
+                        if let Err(error) = self.launch(index, scale, light, desktop) {
+                            self.launch_error(index, error);
                         }
                     }
                     [27] => self.panel = false,
@@ -902,46 +1058,38 @@ impl Host {
             }
             return true;
         }
-        if self.focused && !self.hidden {
-            if let Some(c) = &mut self.channel {
-                let mut key = [0; 8];
-                key[..bytes.len()].copy_from_slice(bytes);
-                if let Err(e) = c.enqueue(Event::Key {
-                    scan: scan as u32,
-                    bytes: key,
-                    length: bytes.len() as u8,
-                }) {
-                    self.failure(e);
-                }
-                return true;
-            }
+        if matches!(scan & 127, 59 | 60 | 64) {
+            return false;
         }
-        false
+        let Some(index) = desktop.active().and_then(|id| self.slot(id)) else {
+            return false;
+        };
+        let mut key = [0; 8];
+        key[..bytes.len()].copy_from_slice(bytes);
+        if let Err(error) = self.channels[index]
+            .as_mut()
+            .expect("live GUI")
+            .enqueue(Event::Key {
+                scan: scan as u32,
+                bytes: key,
+                length: bytes.len() as u8,
+            })
+        {
+            self.failure(index, error, desktop);
+        }
+        true
     }
-    pub fn captures(&self, x: i32, y: i32) -> bool {
+    pub fn captures(&self, x: i32, y: i32, desktop: &Desktop) -> bool {
         self.panel
-            || self.dragging
-            || self.resizing
-            || (self.channel.is_some() && !self.hidden && self.rect.contains(x, y))
+            || self.resizing.is_some()
+            || desktop.drag.and_then(|id| self.slot(id)).is_some()
+            || desktop.hit(x, y).and_then(|id| self.slot(id)).is_some()
     }
     pub fn input_ready(&self) -> bool {
-        !self.focused
-            || self.hidden
-            || self.panel
-            || self
-                .channel
-                .as_ref()
-                .is_none_or(|c| c.closing || c.count < QUEUE)
-    }
-    pub fn unfocus(&mut self) {
-        if self.focused {
-            self.focused = false;
-            if let Some(c) = &mut self.channel {
-                if let Err(e) = c.enqueue(Event::Focus(false)) {
-                    self.failure(e);
-                }
-            }
-        }
+        self.channels
+            .iter()
+            .flatten()
+            .all(|c| c.closing || c.count < QUEUE - 1)
     }
     pub fn pointer(
         &mut self,
@@ -955,6 +1103,7 @@ impl Host {
         height: i32,
         scale: i32,
         light: bool,
+        desktop: &mut Desktop,
     ) {
         let press = buttons & 1 != 0 && previous & 1 == 0;
         if self.panel {
@@ -969,8 +1118,8 @@ impl Host {
                     })
                     .contains(x, y)
                     {
-                        if let Err(e) = self.launch(index, scale, light) {
-                            self.failure(e);
+                        if let Err(error) = self.launch(index, scale, light, desktop) {
+                            self.launch_error(index, error);
                         }
                         break;
                     }
@@ -978,80 +1127,80 @@ impl Host {
             }
             return;
         }
+        let Some(index) = desktop.active().and_then(|id| self.slot(id)) else {
+            return;
+        };
+        self.sync(desktop, scale, light);
+        let id = APPS[index].window_id();
+        let r = desktop.windows[id];
         if press {
-            if !self.focused {
-                if let Some(c) = &mut self.channel {
-                    if let Err(e) = c.enqueue(Event::Focus(true)) {
-                        self.failure(e);
-                        return;
-                    }
-                }
-            }
-            self.focused = true;
-            if y < self.rect.y + 40 {
-                if x < self.rect.x + 32 {
-                    if let Some(c) = &mut self.channel {
-                        if let Err(e) = c.close() {
-                            self.failure(e);
-                        }
+            if y < r.y + 40 {
+                if x < r.x + 32 {
+                    if let Err(error) = self.channels[index].as_mut().expect("live GUI").close() {
+                        self.failure(index, error, desktop);
                     }
                     return;
-                } else if x < self.rect.x + 54 {
-                    self.hidden = true;
-                    self.unfocus();
+                } else if x < r.x + 54 {
+                    desktop.minimize(id);
                     return;
                 }
-                self.dragging = true;
-            } else if x >= self.rect.x + self.rect.w - 16 && y >= self.rect.y + self.rect.h - 16 {
-                self.resizing = true;
+            } else if x >= r.x + r.w - 16 && y >= r.y + r.h - 16 {
+                self.resizing = Some(index);
             }
         }
         if buttons & 1 == 0 {
-            self.dragging = false;
-            self.resizing = false;
+            self.resizing = None;
         }
-        if self.dragging {
-            self.rect.x = (self.rect.x + dx).clamp(0, width - self.rect.w);
-            self.rect.y = (self.rect.y + dy).clamp(40, height - self.rect.h - 40);
-        } else if self.resizing {
-            self.rect.w = (self.rect.w + dx).clamp(322, (width - self.rect.x).min(1282));
-            self.rect.h = (self.rect.h + dy).clamp(281, (height - self.rect.y - 40).min(841));
-            if let Err(e) = self.configure(scale, light) {
-                self.failure(e);
-            }
-        } else {
-            let r = self.rect;
-            if x > r.x && x < r.x + r.w - 1 && y >= r.y + 40 && y < r.y + r.h - 1 {
-                if let Some(c) = &mut self.channel {
-                    if let Err(e) = c.enqueue(Event::Pointer {
+        if self.resizing == Some(index) {
+            desktop.windows[id].w = (r.w + dx).clamp(322, (width - r.x).min(1282));
+            desktop.windows[id].h = (r.h + dy).clamp(281, (height - r.y - 40).min(841));
+        } else if desktop.drag.is_none()
+            && x > r.x
+            && x < r.x + r.w - 1
+            && y >= r.y + 40
+            && y < r.y + r.h - 1
+        {
+            if let Err(error) =
+                self.channels[index]
+                    .as_mut()
+                    .expect("live GUI")
+                    .enqueue(Event::Pointer {
                         x: (x - r.x - 1) as u16,
                         y: (y - r.y - 40) as u16,
                         buttons: buttons as u8,
-                    }) {
-                        self.failure(e);
-                    }
-                }
+                    })
+            {
+                self.failure(index, error, desktop);
             }
         }
+        self.sync(desktop, scale, light);
     }
-    pub fn frame(&self) -> Option<Frame<'_>> {
-        self.channel
-            .as_ref()
-            .filter(|c| !self.hidden && c.frame_len != 0)
-            .map(|c| {
-                Frame::validate(
-                    &c.lists.bytes()[gui::MAX_FRAME..gui::MAX_FRAME + c.frame_len],
-                    c.committed_view,
-                )
-                .expect("validated retained GUI frame")
-            })
+    pub fn frames(&self) -> [Option<Frame<'_>>; REGISTRY.len()] {
+        core::array::from_fn(|index| {
+            self.channels[index]
+                .as_ref()
+                .filter(|c| c.frame_len != 0)
+                .map(|c| {
+                    Frame::validate(
+                        &c.lists.bytes()[gui::MAX_FRAME..gui::MAX_FRAME + c.frame_len],
+                        c.committed_view,
+                    )
+                    .expect("validated retained GUI frame")
+                })
+        })
     }
-    pub fn draw(&self, row: &mut Row<'_>, width: i32, frame: Option<&Frame<'_>>) {
-        if let Some(c) = &self.channel {
-            if !self.hidden {
-                let r = self.rect;
+    pub fn draw(
+        &self,
+        index: usize,
+        row: &mut Row<'_>,
+        desktop: &Desktop,
+        frame: Option<&Frame<'_>>,
+    ) {
+        if let Some(c) = &self.channels[index] {
+            if desktop.visible(APPS[index].window_id()) {
+                let r = desktop.windows[APPS[index].window_id()];
                 row.rounded(r, 10, 0x363740, 255);
-                row.text(r.x + 88, r.y + 9, REGISTRY[self.index].0, 0xffffff);
+                row.text(r.x + 88, r.y + 9, REGISTRY[index].0, 0xffffff);
                 row.circle(r.x + 20, r.y + 20, 6, 0xff665d);
                 row.circle(r.x + 42, r.y + 20, 6, 0xeeb94b);
                 row.client(r, |row| {
@@ -1146,12 +1295,20 @@ impl Host {
                 );
             }
         }
+    }
+    pub fn draw_panel(&self, row: &mut Row<'_>, width: i32) {
         if self.panel {
             let p = panel_rect(width);
             row.rounded(p, 12, 0x292a32, 255);
             row.text(p.x + 16, p.y + 12, "Modular applications / F7", 0xffffff);
             for (position, &index) in APPLICATIONS.iter().enumerate() {
-                row.sized_text(p.x + 20, p.y + 56 + position as i32 * 38, REGISTRY[index].0, 0xffffff, 16);
+                row.sized_text(
+                    p.x + 20,
+                    p.y + 56 + position as i32 * 38,
+                    REGISTRY[index].0,
+                    0xffffff,
+                    16,
+                );
             }
             row.sized_text(p.x + 16, p.y + p.h - 28, self.status.text(), 0xffa891, 8);
         }

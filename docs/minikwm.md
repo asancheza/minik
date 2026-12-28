@@ -168,14 +168,34 @@ Its centered width adapts to smaller displays; narrow slots use compact labels
 without allocating a framebuffer cache.
 These open the actual frontend, not a store, installer or mock application.
 
-Models are created lazily, retained on close/reopen, and remember their window
-rectangles. Settings and Files have their own slots; the other clients share
-the third slot. Invisible games/video pause. In launcher mode red close hides
-the client; F10 quits the desktop and releases its single Display lease.
+Models are created lazily and use 23 fixed window descriptors, one per App
+including Welcome. Each has its own rectangle, hidden state and Space.
+One common order drives native and independent-client painting, body/title
+hit-testing, focus and keyboard delivery. Switching Spaces preserves this order,
+geometry and live client identities; it neither recreates clients nor exposes
+another Space's document. Opening an already running app restores its existing
+window in that window's Space. F6 and Meta+Tab cycle the common visible window
+order instead of toggling one external overlay. Invisible games/video pause.
+Built-in close/reopen retains each frontend's existing lifecycle policy;
+independent clients negotiate close and keep unsaved-content confirmation.
+F10 quits the desktop and releases its single Display lease.
 An exited Terminal can be reopened as a new genuine shell. Without activating
-the launcher, legacy third-window close still exits the desktop.
+the launcher, legacy standalone-client close still exits the desktop.
 Mail requires a registered provider client ID and real consent; it never
 pretends to have an account. Initialization/resource failures remain visible.
+
+The eight-entry GUI protocol registry has one lazily allocated channel per
+entry, including the diagnostic probe; there are no arbitrary extra instances
+or stack-resident channel arrays. Failure or BUSY when opening another entry
+does not discard a running app. Read credit remains global: at most four reads
+and 4096 payload bytes per desktop iteration, shared round-robin rather than
+multiplied by the number of clients. Focus/configuration events precede input;
+bounded queue backpressure reserves room for a focus change and its input.
+Only frames accepted in the current iteration contribute client damage; idle
+clients do not repeatedly repaint old regions while another app is typing.
+`--trace` reports descriptor/channel sizes, actual live PID/generation,
+geometry, Space and common order. The 512/2048-page profiles and 64KiB stacks
+are unchanged.
 
 The advanced profile explicitly requests 2048 pages through the existing
 per-process API; normal launches retain 512 pages and 64KiB stacks. Large mail
@@ -276,11 +296,11 @@ menu actions remain reachable through F2, arrows and Enter.
 | --- | --- |
 | Meta+1..0 | Files, Settings, Browser, Video, Minesweeper, Tetris, Mail, Terminal, Music, Arcade |
 | Meta+A / Meta+F2 / Meta+F3 | Applications / menus / Control Center |
-| Meta+Tab | Unfocus an external client and select the next built-in window |
+| Meta+Tab | Select the next visible native or independent-client window |
 | Meta+H / Meta+Z / Meta+F | Minimize / zoom-restore / fullscreen-restore the visible built-in window |
 | Meta+D / Meta+W / Meta+T | Show desktop / toggle widgets / change appearance |
 | Meta+Left/Right | Switch between the four existing Spaces |
-| Meta+Shift+Left/Right | Move the built-in window to the adjacent Space |
+| Meta+Shift+Left/Right | Move the focused window to the adjacent Space |
 | Files: Meta+O / Backspace / R | Open selected / parent folder / refresh |
 | Files: Meta+C / X / V | Copy / move / enter paste destination |
 | Files: Meta+Delete / G / U / E / P | Confirm move to Trash / open Trash / restore / confirm empty / repair safe metadata |
@@ -297,8 +317,8 @@ Search, launcher, menus, the external registry and Files path-entry/confirmation
 retain modal ownership: desktop command chords cannot type into them, launch a
 different app or approve destructive work. Space chords also cannot bypass
 Files or quit confirmations. External client focus suppresses built-in
-application/window commands; F6/F7 retain their existing external focus/registry
-semantics. Ordinary typing, Ctrl chords and right-Alt/AltGr are not new desktop
+application/window commands; F6 cycles the common visible window order and F7
+retains the independent-client registry. Ordinary typing, Ctrl chords and right-Alt/AltGr are not new desktop
 bindings. Each Meta command owns its repeats and release until key-up; releases
 of keys previously delivered to a client still reach that client.
 Hidden built-in windows do not retain keyboard-modal ownership.
@@ -491,15 +511,16 @@ window instead of drawing an unplayable clipped board.
 MinikWM is an opt-in, disk-only static Rust ELF using the native Minik ABI,
 not Linux, X11, a browser or an embedded RAMFS program. The kernel obtains the
 actual framebuffer from Limine. User space paints CPU-rendered RGB scanline
-spans, three distinct windows, title bars, shadows and a software pointer.
+spans, bounded independent windows, title bars, shadows and a software pointer.
 Click focuses/raises a window; hold the left mouse button on its title bar
 to drag it. Tab cycles focus, physical arrow keys move the focused window
 by 12 pixels outside fullscreen, and physical Escape exits to the **serial** shell.
 
-The bounded shared window pool contains real Settings and Files clients plus
-one Welcome/Terminal/Browser/Mail/game client. App identities, focus, dragging,
-minimize, restore and fullscreen share `wm::Desktop`; these are not screenshot
-windows. Files and Settings work in browser/terminal/game sessions too.
+The bounded window pool retains Settings, Files, Welcome and each opened
+frontend independently, alongside the live GUI protocol clients. App identities,
+focus, dragging, minimize, restore, Spaces and fullscreen share `wm::Desktop`;
+these are not screenshot windows. Files and Settings work in
+browser/terminal/game sessions too.
 F6 cycles focus and F10 closes the desktop in every mode.
 
 The optional `term` mode below adds a genuine graphical shell and native nano.

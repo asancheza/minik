@@ -57,7 +57,11 @@ pub const APPS: [App; 22] = [
     App::AppMonitor,
     App::Preview,
 ];
+pub const WINDOWS: usize = APPS.len() + 1;
 impl App {
+    pub const fn window_id(self) -> usize {
+        self as usize
+    }
     pub fn title(self) -> &'static str {
         match self {
             Self::Settings => "Settings",
@@ -104,65 +108,103 @@ impl Rect {
 }
 
 pub struct Desktop {
-    pub apps: [App; 3],
-    pub windows: [Rect; 3],
-    pub order: [usize; 3],
+    pub apps: [App; WINDOWS],
+    pub windows: [Rect; WINDOWS],
+    pub order: [usize; WINDOWS],
     pub x: i32,
     pub y: i32,
     pub buttons: u64,
     pub drag: Option<usize>,
-    pub hidden: [bool; 3],
+    pub hidden: [bool; WINDOWS],
+    pub opened: [bool; WINDOWS],
     pub fullscreen: Option<usize>,
     pub workspace: u8,
-    pub spaces: [u8; 3],
-    space_orders: [[usize; 3]; 4],
+    pub spaces: [u8; WINDOWS],
+    space_orders: [[usize; WINDOWS]; 4],
     fullscreen_restore: Option<Rect>,
-    restored: [Option<Rect>; 3],
+    restored: [Option<Rect>; WINDOWS],
     width: i32,
     height: i32,
 }
 
 impl Desktop {
     pub fn new(width: i32, height: i32) -> Self {
+        let mut apps = [App::Welcome; WINDOWS];
+        for app in APPS {
+            apps[app.window_id()] = app;
+        }
+        let mut windows = [Rect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        }; WINDOWS];
+        windows[..3].copy_from_slice(&[
+            Rect {
+                x: 30,
+                y: 64,
+                w: 360,
+                h: 216,
+            },
+            Rect {
+                x: width - 380,
+                y: 128,
+                w: 350,
+                h: 240,
+            },
+            Rect {
+                x: 80,
+                y: height - 340,
+                w: 480,
+                h: 240,
+            },
+        ]);
+        let order = core::array::from_fn(|index| (index + 3) % WINDOWS);
+        let hidden = core::array::from_fn(|index| index >= 3);
         Self {
-            apps: [App::Settings, App::Files, App::Welcome],
-            windows: [
-                Rect {
-                    x: 30,
-                    y: 64,
-                    w: 360,
-                    h: 216,
-                },
-                Rect {
-                    x: width - 380,
-                    y: 128,
-                    w: 350,
-                    h: 240,
-                },
-                Rect {
-                    x: 80,
-                    y: height - 340,
-                    w: 480,
-                    h: 240,
-                },
-            ],
-            order: [0, 1, 2],
+            apps,
+            windows,
+            order,
             x: width / 2,
             y: height / 2,
             buttons: 0,
             drag: None,
-            hidden: [false; 3],
+            hidden,
+            opened: core::array::from_fn(|index| index < 3),
             fullscreen: None,
             workspace: 0,
-            spaces: [0; 3],
-            space_orders: [[0, 1, 2]; 4],
+            spaces: [0; WINDOWS],
+            space_orders: [order; 4],
             fullscreen_restore: None,
-            restored: [None; 3],
+            restored: [None; WINDOWS],
             width,
             height,
         }
     }
+    pub fn focused(&self) -> usize {
+        self.order[WINDOWS - 1]
+    }
+    pub fn active(&self) -> Option<usize> {
+        self.order
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.visible(*id))
+    }
+    pub fn visible_app(&self, app: App) -> bool {
+        self.visible(app.window_id())
+    }
+    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        self.order
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.visible(*id) && self.windows[*id].contains(x, y))
+    }
     pub fn focus(&mut self, id: usize) {
+        if !self.opened[id] {
+            return;
+        }
         if self.spaces[id] != self.workspace {
             self.switch_workspace(self.spaces[id]);
         }
@@ -174,8 +216,17 @@ impl Desktop {
         self.order[position..].rotate_left(1);
     }
     pub fn open_app(&mut self, id: usize, app: App) {
+        assert_eq!(id, app.window_id());
+        if !self.opened[id] {
+            self.spaces[id] = self.workspace;
+        }
         self.apps[id] = app;
+        self.opened[id] = true;
         self.focus(id);
+    }
+    pub fn close(&mut self, id: usize) {
+        self.minimize(id);
+        self.opened[id] = false;
     }
     pub fn move_window(&mut self, id: usize, dx: i32, dy: i32) {
         if self.fullscreen == Some(id) {
@@ -186,9 +237,13 @@ impl Desktop {
         r.y = (r.y + dy).clamp(40, (self.height - r.h - 88).max(40));
     }
     pub fn minimize(&mut self, id: usize) {
-        self.leave_fullscreen();
+        if self.fullscreen == Some(id) {
+            self.leave_fullscreen();
+        }
         self.hidden[id] = true;
-        self.drag = None;
+        if self.drag == Some(id) {
+            self.drag = None;
+        }
         if let Some(next) = self.order.iter().rev().copied().find(|i| self.visible(*i)) {
             self.focus(next);
         }
@@ -214,13 +269,13 @@ impl Desktop {
         }
     }
     pub fn toggle_fullscreen(&mut self) {
-        if !self.visible(self.order[2]) {
+        if self.active().is_none() {
             return;
         }
         if self.fullscreen.is_some() {
             self.leave_fullscreen();
         } else {
-            let id = self.order[2];
+            let id = self.focused();
             self.hidden[id] = false;
             self.fullscreen_restore = Some(self.windows[id]);
             self.windows[id] = Rect {
@@ -242,13 +297,7 @@ impl Desktop {
             (i64::from(self.y) + dy.clamp(-256, 256)).clamp(0, i64::from(self.height - 1)) as i32;
         if buttons & 1 != 0 && self.buttons & 1 == 0 {
             self.drag = None;
-            if let Some(id) = self
-                .order
-                .iter()
-                .rev()
-                .copied()
-                .find(|id| self.visible(*id) && self.windows[*id].contains(self.x, self.y))
-            {
+            if let Some(id) = self.hit(self.x, self.y) {
                 self.focus(id);
                 if self.fullscreen.is_none()
                     && self.y < self.windows[id].y + 40
@@ -276,7 +325,7 @@ impl Desktop {
         }
     }
     pub fn visible(&self, id: usize) -> bool {
-        !self.hidden[id] && self.spaces[id] == self.workspace
+        self.opened[id] && !self.hidden[id] && self.spaces[id] == self.workspace
     }
     pub fn switch_workspace(&mut self, target: u8) {
         assert!(target < 4);
@@ -429,6 +478,102 @@ pub fn glyph(c: u8) -> [u8; 7] {
 mod tests {
     use super::*;
     #[test]
+    fn independent_apps_share_the_same_body_hit_test_and_stack() {
+        let mut d = Desktop::new(1280, 800);
+        d.windows[0] = Rect {
+            x: 30,
+            y: 64,
+            w: 720,
+            h: 490,
+        };
+        for app in [App::Browser, App::Terminal, App::Office, App::TextEditor] {
+            let id = app.window_id();
+            d.windows[id] = Rect {
+                x: 160,
+                y: 60,
+                w: 802,
+                h: 641,
+            };
+            d.open_app(id, app);
+        }
+        let editor = App::TextEditor.window_id();
+        let office = App::Office.window_id();
+        assert_eq!(d.hit(350, 300), Some(editor));
+        d.x = 100;
+        d.y = 200;
+        d.pointer(0, 0, 1);
+        assert_eq!(d.active(), Some(0));
+        assert_eq!(d.hit(350, 300), Some(0));
+        assert_eq!(d.drag, None);
+        d.focus(office);
+        assert_eq!(d.hit(350, 300), Some(office));
+        d.windows[office].x = 220;
+        assert_eq!(d.windows[editor].x, 160);
+        assert!(d.visible_app(App::Browser) && d.visible_app(App::Terminal));
+    }
+
+    #[test]
+    fn workspace_roundtrip_retains_each_app_geometry_order_focus_and_visibility() {
+        let mut d = Desktop::new(1280, 800);
+        let office = App::Office.window_id();
+        let terminal = App::Terminal.window_id();
+        d.windows[office] = Rect {
+            x: 160,
+            y: 60,
+            w: 982,
+            h: 681,
+        };
+        d.open_app(office, App::Office);
+        d.windows[terminal] = Rect {
+            x: 144,
+            y: 124,
+            w: 832,
+            h: 548,
+        };
+        d.open_app(terminal, App::Terminal);
+        let windows = d.windows;
+        let order = d.order;
+        d.switch_workspace(1);
+        assert_eq!(d.active(), None);
+        assert_eq!(d.hit(350, 300), None);
+        d.open_app(App::Calculator.window_id(), App::Calculator);
+        d.switch_workspace(0);
+        assert_eq!(d.order, order);
+        assert_eq!(d.active(), Some(terminal));
+        assert_eq!(d.windows, windows);
+        assert!(d.visible(office) && !d.visible_app(App::Calculator));
+        d.minimize(office);
+        d.switch_workspace(1);
+        d.switch_workspace(0);
+        assert!(!d.visible(office));
+        d.focus(office);
+        assert_eq!(d.active(), Some(office));
+        assert_eq!(d.windows[terminal], windows[terminal]);
+    }
+
+    #[test]
+    fn retiring_a_background_client_preserves_another_windows_fullscreen_and_drag() {
+        let mut d = Desktop::new(1280, 800);
+        let office = App::Office.window_id();
+        let video = App::Video.window_id();
+        d.open_app(office, App::Office);
+        d.open_app(video, App::Video);
+        d.toggle_fullscreen();
+        let window = d.windows[video];
+        d.close(office);
+        assert_eq!(d.fullscreen, Some(video));
+        assert_eq!(d.active(), Some(video));
+        assert_eq!(d.windows[video], window);
+        d.toggle_fullscreen();
+        d.open_app(office, App::Office);
+        d.focus(video);
+        d.drag = Some(video);
+        d.close(office);
+        assert_eq!(d.drag, Some(video));
+        assert!(!d.opened[office]);
+    }
+
+    #[test]
     fn workspace_visibility_focus_and_preserved_geometry() {
         let mut d = Desktop::new(1280, 800);
         let windows = d.windows;
@@ -436,10 +581,10 @@ mod tests {
         assert!(!d.visible(2));
         d.focus(0);
         d.switch_workspace(1);
-        assert_eq!(d.order[2], 2);
+        assert_eq!(d.focused(), 2);
         assert!(d.visible(2));
         d.switch_workspace(0);
-        assert_eq!(d.order[2], 0);
+        assert_eq!(d.focused(), 0);
         assert_eq!(d.windows, windows);
         d.switch_workspace(3);
         assert!((0..3).all(|id| !d.visible(id)));
@@ -476,7 +621,7 @@ mod tests {
         d.x = 130;
         d.y = 75;
         d.pointer(0, 0, 1);
-        assert_eq!(d.order, [1, 2, 0]);
+        assert_eq!(&d.order[WINDOWS - 3..], &[1, 2, 0]);
         assert_eq!(d.drag, Some(0));
         d.pointer(90, 50, 1);
         assert_eq!((d.windows[0].x, d.windows[0].y), (120, 114));
@@ -491,7 +636,7 @@ mod tests {
         d.x = 40;
         d.y = 110;
         d.pointer(0, 0, 1);
-        assert_eq!(d.order[2], 0);
+        assert_eq!(d.focused(), 0);
         assert_eq!(d.drag, None);
         d.move_window(0, -10000, 10000);
         assert_eq!((d.windows[0].x, d.windows[0].y), (0, 176));
