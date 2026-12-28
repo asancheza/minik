@@ -1777,6 +1777,16 @@ fn create_browser(profile: bool, scale: i32) -> Result<NativeModel<browser::Brow
 }
 
 #[inline(never)]
+fn dispatch_pdf(c: &mut Content) -> bool {
+    let Some(path) = c.files_app.take_pdf() else {
+        return false;
+    };
+    let result = c.external.open_pdf(path.as_str(), c.scale, c.settings.prefs.light);
+    c.files_app.pdf_result(result);
+    true
+}
+
+#[inline(never)]
 fn open_application(
     app: App,
     c: &mut Content,
@@ -1787,6 +1797,7 @@ fn open_application(
 ) -> os::Result<()> {
     let client = match app {
         App::Calculator => Some(0),
+        App::Preview => Some(1),
         App::Office => Some(3),
         App::Messages => Some(4),
         App::TextEditor => Some(5),
@@ -2086,6 +2097,7 @@ fn menu_action(
                 c.settings.key(key, bytes);
             } else if id == 1 {
                 c.files_app.key(key, bytes);
+                dispatch_pdf(c);
             } else {
                 match d.apps[id] {
                     App::Calendar => c.calendar.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
@@ -2916,9 +2928,12 @@ fn run() -> os::Result<()> {
                     let editing = c.files_app.path_entry();
                     let status = c.files_app.status.clone();
                     c.files_app.key(event.key as u16, &bytes[..count]);
+                    let pdf = dispatch_pdf(&mut c);
                     let r = d.windows[1];
                     dirty = Some(
-                        if (editing || c.files_app.path_entry())
+                        if pdf {
+                            r.union(c.external.damage(width))
+                        } else if (editing || c.files_app.path_entry())
                             && !matches!(&bytes[..count], b"\r" | b"\n")
                             && status.as_str() == c.files_app.status.as_str()
                         {
@@ -3478,6 +3493,9 @@ fn run() -> os::Result<()> {
                         }
                         if id == 1 {
                             c.files_app.click(d.x, d.y, r);
+                            if dispatch_pdf(&mut c) {
+                                dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
+                            }
                         }
                         if id == 2 {
                             let now = os::monotonic_ms()?;

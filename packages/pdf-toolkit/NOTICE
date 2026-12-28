@@ -1,0 +1,24 @@
+Vendored from pathscale/pdf-toolkit commit
+2571f0420fc33535408fcb827c54345975aac699, version 0.4.0.
+Upstream: https://github.com/pathscale/pdf-toolkit
+MIT license: LICENSE. Upstream data notices: licenses/.
+
+Minik adaptations:
+- Rust 1.85-compatible chunks_exact/chunks_exact_mut and remainder arithmetic;
+  unchanged integer and UTF-16 decoding algorithms.
+- Fallible owned Flate/LZW states, separate decoder stack boundaries, and
+  explicit zlib checksum validation instead of ignoring mismatches.
+- Fallible owned simple-font encoding/width tables; the same exact CMap range
+  lookup replaces the large inline one-byte Unicode cache. Retained font
+  allocation accounting includes the owned table capacities.
+- Optional bitmap-codecs gate: CCITT/JBIG2 are explicitly unsupported in Preview.
+- Optional reject-encryption: refuse any non-null Encrypt trailer before crypto.
+- Replace skrifa/hinting/Type1 outline backend with bounded static TrueType
+  outlines using ttf-parser; CFF/Type1 programs and variable fonts are errors.
+- Propagate glyph/font failures; the Preview wrapper refuses every recovery
+  warning or missing-font result before committing any page pixels.
+
+The page/object/content interpreter is upstream real PDF code, not an extractor,
+mock, or host conversion. The new bounded rasterizer and native MGUI client live
+in packages/preview. No upstream PDF compatibility or security certification
+is claimed by this fork.

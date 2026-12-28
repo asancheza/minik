@@ -1,0 +1,16 @@
+[package]
+name = "pdf-toolkit-text"
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+std = ["pdf-core/std"]
+jpx = []
+jxl = []
+
+[dependencies]
+pdf-core = { package = "pdf-toolkit-core", path = "../pdf-core", default-features = false }
+read-fonts = { version = "=0.39.2", default-features = false, features = ["libm"] }

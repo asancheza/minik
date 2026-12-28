@@ -31,8 +31,9 @@ pub enum App {
     TextEditor,
     DiskUtility,
     AppMonitor,
+    Preview,
 }
-pub const APPS: [App; 21] = [
+pub const APPS: [App; 22] = [
     App::Files,
     App::Settings,
     App::Browser,
@@ -54,6 +55,7 @@ pub const APPS: [App; 21] = [
     App::TextEditor,
     App::DiskUtility,
     App::AppMonitor,
+    App::Preview,
 ];
 impl App {
     pub fn title(self) -> &'static str {
@@ -80,6 +82,7 @@ impl App {
             Self::TextEditor => "Text Editor",
             Self::DiskUtility => "Disk Utility",
             Self::AppMonitor => "App Monitor",
+            Self::Preview => "Preview",
         }
     }
 }

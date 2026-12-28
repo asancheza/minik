@@ -1,0 +1,7 @@
+latin.ttf is a Latin U+0020..U+007E subset of DejaVu Sans 2.37.
+Source: /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf in minik-storage-dev.
+Original SHA-256: abdc775b21b1bc470d50c97e790d276f2054b7504e56e5bd3e64f48d68582322.
+Generated with fontTools.subset, no hinting and no layout features.
+The font is loaded as scalable TrueType outlines, not as host-rendered PDF pages.
+The Bitstream Vera/DejaVu license is reproduced in DEJAVU-LICENSE.
+PDF fixture page content and JPEG quadrant image are original MIT-licensed work.

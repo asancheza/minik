@@ -14,7 +14,7 @@ const REGISTRY: [(&str, &str); 8] = [
     ("Disk Utility", "/data/disk-utility"),
     ("App Monitor", "/data/app-monitor"),
 ];
-const APPLICATIONS: [usize; 6] = [0, 3, 4, 5, 6, 7];
+const APPLICATIONS: [usize; 7] = [0, 3, 4, 5, 6, 7, 1];
 
 struct Pages {
     address: u64,
@@ -591,6 +591,19 @@ impl Host {
         }
     }
     pub fn launch(&mut self, index: usize, scale: i32, light: bool) -> os::Result<()> {
+        self.launch_command(index, None, scale, light)
+    }
+    pub fn open_pdf(&mut self, path: &str, scale: i32, light: bool) -> os::Result<()> {
+        let command = minik_apps::desktop::preview_command(path).map_err(|_| os::INVALID)?;
+        self.launch_command(1, Some(command.as_str()), scale, light)
+    }
+    fn launch_command(
+        &mut self,
+        index: usize,
+        command: Option<&str>,
+        scale: i32,
+        light: bool,
+    ) -> os::Result<()> {
         if index >= REGISTRY.len() {
             return Err(os::INVALID);
         }
@@ -598,7 +611,7 @@ impl Host {
             if self.channel.as_ref().is_some_and(|c| c.closing) {
                 return Err(os::BUSY);
             }
-            if self.index != index {
+            if self.index != index || command.is_some() {
                 return Err(os::BUSY);
             }
             self.hidden = false;
@@ -625,7 +638,9 @@ impl Host {
         self.generation = self.generation.checked_add(1).ok_or(os::TOO_LARGE)?;
         self.baseline = Some((os::memory_info()?, os::pty::count()?));
         self.channel = Some(Channel::launch(
-            if index == 2 {
+            if let Some(command) = command {
+                command
+            } else if index == 2 {
                 self.probe_command
             } else {
                 REGISTRY[index].1
@@ -843,7 +858,8 @@ impl Host {
         if self.panel {
             if scan & 128 == 0 {
                 match bytes {
-                    b"1" | b"2" | b"3" | b"4" | b"5" | b"6" => {
+                    [digit] if (b'1'..=b'9').contains(digit)
+                        && usize::from(*digit - b'1') < APPLICATIONS.len() => {
                         let index = APPLICATIONS[(bytes[0] - b'1') as usize];
                         if let Err(e) = self.launch(index, scale, light) {
                             self.failure(e);

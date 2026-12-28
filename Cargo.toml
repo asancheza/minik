@@ -1,5 +1,5 @@
 [workspace]
-members = ["abi", "kernel", "user", "apps", "packages/json", "packages/pkg", "packages/mail"]
+members = ["abi", "kernel", "user", "apps", "packages/json", "packages/pkg", "packages/mail", "packages/pdf-toolkit/pdf-core", "packages/pdf-toolkit/pdf-text", "packages/pdf-toolkit/pdf-render", "packages/preview"]
 resolver = "2"
 
 [profile.dev]

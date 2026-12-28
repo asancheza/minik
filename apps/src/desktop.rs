@@ -68,6 +68,20 @@ pub fn child_path(parent: &str, name: &str) -> Result<Text<127>, fmt::Error> {
     )?;
     Ok(path)
 }
+pub fn pdf_path(path: &str) -> bool {
+    valid_path(path)
+        && path.as_bytes()[path.len().saturating_sub(4)..].eq_ignore_ascii_case(b".pdf")
+}
+
+pub fn preview_command(path: &str) -> Result<Text<144>, fmt::Error> {
+    if !pdf_path(path) {
+        return Err(fmt::Error);
+    }
+    let mut command = Text::default();
+    write!(command, "/data/preview {}", path)?;
+    Ok(command)
+}
+
 pub fn valid_path(path: &str) -> bool {
     path == "/"
         || (path.starts_with('/')
@@ -244,6 +258,19 @@ impl Preferences {
 mod tests {
     extern crate std;
     use super::*;
+    #[test]
+    fn preview_dispatch_is_one_bounded_absolute_pdf_argument() {
+        assert_eq!(preview_command("/data/work/Report.PDF").unwrap().as_str(),
+                   "/data/preview /data/work/Report.PDF");
+        for path in ["report.pdf", "/data/a.pdf --proof", "/data/a.pdf\n",
+                     "/data/../a.pdf", "/data//a.pdf", "/data/a.txt"] {
+            assert!(preview_command(path).is_err(), "{path}");
+        }
+        let longest = std::format!("/{}.pdf", "x".repeat(122));
+        assert_eq!(longest.len(), 127);
+        assert!(preview_command(&longest).is_ok());
+        assert!(preview_command(&std::format!("/{longest}")).is_err());
+    }
     #[test]
     fn trash_record_roundtrip_preserves_identity_and_rejects_ambiguous_paths() {
         let record = TrashRecord::parse("MTR1 42 /data/work/note.txt").unwrap();

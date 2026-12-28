@@ -27,6 +27,7 @@ pub struct Files {
     selected: usize,
     more: bool,
     preview: Text<1024>,
+    pdf: Option<Text<127>>,
     pub status: Text<160>,
     prompt: Text<127>,
     editing: bool,
@@ -48,6 +49,7 @@ impl Files {
             selected: 0,
             more: false,
             preview: Text::default(),
+            pdf: None,
             status: Text::default(),
             prompt: Text::default(),
             editing: false,
@@ -123,6 +125,10 @@ impl Files {
         if self.entries[self.selected].kind == 1 {
             return self.navigate(path);
         }
+        if minik_apps::desktop::pdf_path(path.as_str()) {
+            self.pdf = Some(path);
+            return Ok(());
+        }
         let input = os::text::Input::open(Some(path.as_str()))?;
         let mut data = [0u8; 1024];
         let mut count = 0;
@@ -146,6 +152,15 @@ impl Files {
             .set("Read-only ASCII preview, first 1024 bytes; binary/control bytes replaced")
             .map_err(|_| os::TOO_LARGE)?;
         Ok(())
+    }
+    pub fn take_pdf(&mut self) -> Option<Text<127>> {
+        self.pdf.take()
+    }
+    pub fn pdf_result(&mut self, result: os::Result<()>) {
+        match result {
+            Ok(()) => self.status.set("Opened read-only PDF in Preview").expect("bounded"),
+            Err(e) => error(&mut self.status, "Open PDF in Preview (close active modular app first)", e),
+        }
     }
     fn copy(source: &str, destination: &str) -> os::Result<()> {
         if os::control::stat(source)?.kind == 1 {

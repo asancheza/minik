@@ -1,5 +1,7 @@
 //! Bounded image decoding and source selection; no URL can access a local file.
 use core::sync::atomic::{AtomicBool, Ordering};
+#[path = "image/svg.rs"]
+#[cfg(not(feature = "image-core-only"))]
 pub mod svg;
 
 pub const PIXELS: usize = 128 * 1024;

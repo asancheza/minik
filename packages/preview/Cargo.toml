@@ -1,0 +1,24 @@
+[package]
+name = "minik-preview"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["image-core-only"]
+image-core-only = []
+
+[[bin]]
+name = "preview"
+path = "src/main.rs"
+
+[dependencies]
+pdf-core = { package = "pdf-toolkit-core", path = "../pdf-toolkit/pdf-core", features = ["reject-encryption"] }
+pdf-render = { package = "pdf-toolkit-render", path = "../pdf-toolkit/pdf-render" }
+pdf-text = { package = "pdf-toolkit-text", path = "../pdf-toolkit/pdf-text" }
+tiny-skia = { version = "=0.11.4", default-features = false, features = ["no-std-float"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+minik-user = { path = "../../user" }
+dlmalloc = "=0.2.12"
+minik-gui = { path = "../gui", features = ["native"] }
