@@ -220,7 +220,7 @@ python3 tools/desktop-visual-recovery.py --iso build/visual-recovery-hidpi.iso \
 Both native runs passed: real 1280x800/2 CPUs and 2560x1600/4 CPUs.
 The restored black fill covers 94 versus 38 pixels at scale one, and 375 versus
 147 pixels at scale two, on each tested background. The stripped frontend is
-1,626,416 bytes, within the unchanged 2MiB admission limit. These are CPU
+1,626,416 bytes, below this proof's 2MiB fixture bound. These are CPU
 framebuffer proofs, not a UTM/SPICE or retained-GPU validation; no running user
 VM, kernel ABI or process budget was changed.
 
