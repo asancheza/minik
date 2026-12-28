@@ -13,6 +13,11 @@ pub struct Control {
     cancelled: AtomicBool,
     deadline: AtomicU64,
     stage: AtomicU8,
+    started: AtomicU64,
+    bytes: AtomicU64,
+    expected: AtomicU64,
+    status: AtomicU64,
+    resources: AtomicU64,
 }
 
 impl Control {
@@ -21,6 +26,11 @@ impl Control {
             cancelled: AtomicBool::new(false),
             deadline: AtomicU64::new(0),
             stage: AtomicU8::new(0),
+            started: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            expected: AtomicU64::new(0),
+            status: AtomicU64::new(0),
+            resources: AtomicU64::new(0),
         }
     }
 
@@ -40,13 +50,35 @@ impl Control {
             4 => "HTTP SEND",
             5 => "HTTP HEADERS",
             6 => "HTTP BODY",
+            7 => "HTML PARSE",
+            8 => "CSS RESOURCES",
+            9 => "SCRIPT RESOURCES / VM",
+            10 => "CSS CASCADE / LAYOUT",
+            11 => "VISIBLE FONTS",
+            12 => "VISIBLE IMAGES",
             _ => "DOCUMENT / RESOURCES",
+        }
+    }
+
+    pub fn progress(&self, now: u64) -> Progress {
+        let started = self.started.load(Ordering::Acquire);
+        Progress {
+            elapsed_ms: if self.deadline.load(Ordering::Acquire) == 0 {
+                0
+            } else {
+                now.saturating_sub(started)
+            },
+            bytes: self.bytes.load(Ordering::Acquire),
+            expected: self.expected.load(Ordering::Acquire),
+            status: self.status.load(Ordering::Acquire),
+            resources: self.resources.load(Ordering::Acquire),
         }
     }
 
     /// The caller retains this control until the returned scope is dropped.
     pub fn enter(&self, budget_ms: u64) -> Result<Scope<'_>> {
-        let deadline = monotonic_ms()?.saturating_add(budget_ms);
+        let started = monotonic_ms()?;
+        let deadline = started.saturating_add(budget_ms);
         ACTIVE
             .compare_exchange(
                 core::ptr::null_mut(),
@@ -56,9 +88,25 @@ impl Control {
             )
             .map_err(|_| crate::WOULD_BLOCK)?;
         self.deadline.store(deadline, Ordering::Release);
+        self.started.store(started, Ordering::Release);
+        self.bytes.store(0, Ordering::Relaxed);
+        self.expected.store(0, Ordering::Relaxed);
+        self.status.store(0, Ordering::Relaxed);
+        self.resources.store(0, Ordering::Relaxed);
+        self.stage.store(0, Ordering::Release);
         OWNER.store(crate::thread::id(), Ordering::Release);
         Ok(Scope { _control: self, _owner: PhantomData })
     }
+}
+
+pub struct Progress {
+    pub elapsed_ms: u64,
+    /// Decoded HTTP body bytes accepted by the sink across all resources.
+    pub bytes: u64,
+    /// Latest response Content-Length, or zero when absent/unknown.
+    pub expected: u64,
+    pub status: u64,
+    pub resources: u64,
 }
 
 pub struct Scope<'a> {
@@ -99,6 +147,11 @@ pub fn stage(value: u8, host: &str) -> Result<()> {
     check()?;
     if let Some(control) = current() {
         control.stage.store(value, Ordering::Release);
+        if value == 1 {
+            control.resources.fetch_add(1, Ordering::Relaxed);
+            control.expected.store(0, Ordering::Relaxed);
+            control.status.store(0, Ordering::Relaxed);
+        }
         crate::println!(
             "request: stage={} host={} ms={}",
             control.stage(),
@@ -107,6 +160,29 @@ pub fn stage(value: u8, host: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub fn phase(value: u8) {
+    if let Some(control) = current() {
+        control.stage.store(value, Ordering::Release);
+        match monotonic_ms() {
+            Ok(now) => crate::println!("request: phase={} ms={}", control.stage(), now),
+            Err(error) => crate::eprintln!("request: phase clock error {}", error),
+        }
+    }
+}
+
+pub(crate) fn response(status: u16, expected: Option<usize>) {
+    if let Some(control) = current() {
+        control.status.store(u64::from(status), Ordering::Release);
+        control.expected.store(expected.unwrap_or(0) as u64, Ordering::Release);
+    }
+}
+
+pub(crate) fn received(bytes: usize) {
+    if let Some(control) = current() {
+        control.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
 }
 
 pub fn timeout(original: u64) -> Result<u64> {

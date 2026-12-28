@@ -322,6 +322,8 @@ impl Cache {
             // Finish TLS before borrowing its idle workspace for raster decoding.
             let response = if n.image.vector.len == 0 {
                 let response = client.get(url.text())?;
+                os::request::phase(12);
+                os::request::check().map_err(os::http::Error::System)?;
                 if !(200..300).contains(&response.status) {
                     return Err(os::http::Error::Status(response.status).into());
                 }

@@ -452,6 +452,7 @@ fn transfer_body(
                     *byte = reader.required()?;
                 }
                 sink(&buffer[..count])?;
+                crate::request::received(count);
                 remaining -= count;
             }
             length = end;
@@ -470,6 +471,7 @@ fn transfer_body(
                 *byte = reader.required()?;
             }
             sink(&buffer[..count])?;
+            crate::request::received(count);
             remaining -= count;
         }
         Ok(count)
@@ -484,11 +486,13 @@ fn transfer_body(
             length += 1;
             if used == buffer.len() {
                 sink(&buffer)?;
+                crate::request::received(used);
                 used = 0;
             }
         }
         if used != 0 {
             sink(&buffer[..used])?;
+            crate::request::received(used);
         }
         Ok(length)
     }
@@ -911,6 +915,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
             header_len = read_head(&mut reader, headers)?;
             head = parse_head(&headers[..header_len])?;
         }
+        crate::request::response(head.status, head.length);
         if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
             if api.is_some() {
                 return Err(Error::Status(head.status));

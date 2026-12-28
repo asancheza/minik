@@ -12,7 +12,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="request-control-", dir=ROOT / "build") as directory:
         source = Path(directory) / "checks.rs"
         source.write_text(
-            "#![allow(dead_code)]\npub use std::println;\n"
+            "#![allow(dead_code)]\npub use std::{println,eprintln};\n"
             f'#[path = "{ROOT / "user/src/request.rs"}"] mod request;\n' +
             r"""
 use std::sync::atomic::{AtomicU64, AtomicI64, Ordering};
@@ -56,6 +56,33 @@ fn reset(){NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);}
  assert_eq!(request::timeout(3000),Ok(100));
  NOW.store(150,Ordering::Relaxed);assert_eq!(request::timeout(3000),Ok(50));
  NOW.store(200,Ordering::Relaxed);assert_eq!(request::check(),Err(TIMED_OUT));
+}
+#[test] fn body_progress_and_cpu_phases_are_owner_scoped_without_extending_budget() {
+ reset();let c=request::Control::new();let _scope=c.enter(1000).unwrap();
+ request::stage(1,"example.test").unwrap();
+ request::response(200,Some(9000));request::received(4096);
+ NOW.store(125,Ordering::Relaxed);request::phase(10);
+ let p=c.progress(125);
+ assert_eq!((p.elapsed_ms,p.bytes,p.resources,p.status,p.expected),(25,4096,1,200,9000));
+ assert_eq!(c.stage(),"CSS CASCADE / LAYOUT");
+ std::thread::spawn(||{request::received(900);request::response(500,Some(1));}).join().unwrap();
+ assert_eq!(c.progress(125).bytes,4096);
+ assert_eq!(c.progress(125).status,200);
+ request::stage(1,"second.test").unwrap();
+ let p=c.progress(125);
+ assert_eq!((p.bytes,p.resources,p.status,p.expected),(4096,2,0,0));
+ request::received(22);assert_eq!(c.progress(125).bytes,4118);
+ NOW.store(1100,Ordering::Relaxed);assert_eq!(request::check(),Err(TIMED_OUT));
+}
+#[test] fn progress_can_start_at_boot_zero_and_reenter_without_stale_counts() {
+ reset();NOW.store(0,Ordering::Relaxed);let c=request::Control::new();
+ assert_eq!(c.progress(50).elapsed_ms,0);
+ let scope=c.enter(1000).unwrap();
+ request::stage(1,"example.test").unwrap();request::received(20);
+ assert_eq!(c.progress(50).elapsed_ms,50);
+ drop(scope);NOW.store(100,Ordering::Relaxed);
+ let _scope=c.enter(1000).unwrap();
+ let p=c.progress(150);assert_eq!((p.elapsed_ms,p.bytes,p.resources),(50,0,0));
 }
 #[test] fn nonblocking_receives_keep_the_original_operation_deadline() {
  reset();RESULT.store(TIMED_OUT,Ordering::Relaxed);

@@ -2056,6 +2056,7 @@ impl Engine<'_> {
     }
     pub fn compute(&mut self) {
         self.compute_order = 0;
+        self.work_interrupted.set(false);
         self.selector_exhausted.set(false);
         // DOM is arena-ordered on parse; mutations can reparent later nodes, so traverse the tree.
         self.compute_node(0, Node::EMPTY.style, 0);
@@ -2078,6 +2079,9 @@ impl Engine<'_> {
         let mut inherited = inherited;
         let mut depth = depth;
         loop {
+            if self.compute_order % 16 == 0 && self.check_work().is_err() {
+                return;
+            }
             let style = self.compute_style(node, inherited);
             self.nodes[node as usize].style = style;
             let child = self.nodes[node as usize].first;

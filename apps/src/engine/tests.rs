@@ -1,5 +1,27 @@
 extern crate std;
 #[test]
+fn cooperative_work_check_interrupts_cascade_and_layout_without_poisoning_retry() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static POLLS: AtomicUsize = AtomicUsize::new(0);
+    fn stop() -> bool { POLLS.fetch_add(1, Ordering::Relaxed) < 2 }
+    with_engine(|e, _| {
+        let mut html = std::string::String::from("<style>p{color:red}</style>");
+        for _ in 0..64 { html.push_str("<p>Real bounded document text</p>"); }
+        e.parse(html.as_bytes(), false, entity).unwrap();
+        POLLS.store(0, Ordering::Relaxed);
+        e.set_work_check(Some(stop));
+        assert_eq!(e.layout(300, Metrics::fixed(advance, height)), Err(Error::Interrupted));
+        assert_eq!(POLLS.load(Ordering::Relaxed), 3);
+        e.set_work_check(None);
+        e.layout(300, Metrics::fixed(advance, height)).unwrap();
+        assert!(e.paint_count > 0);
+        e.set_work_check(Some(|| false));
+        assert_eq!(e.layout(300, Metrics::fixed(advance, height)), Err(Error::Interrupted));
+        assert_eq!(e.paint_count, 0);
+    });
+}
+
+#[test]
 fn omitted_table_cells_and_rows_close_before_appending_the_next_sibling() {
     with_engine(|e, _| {
         e.parse(b"<table><tr><td id='a' width='320'><a href='logo'><img id='logo' width='100%'></a><td id='b'>Menu<tr><td id='c'>C<td>D</table>",false,entity).unwrap();

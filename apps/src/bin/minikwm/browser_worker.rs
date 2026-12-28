@@ -8,6 +8,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use minik_user::{self as os, buffer::Buffer};
+use minik_apps::browser::{Preview, WIDTH};
 
 const LOAD_BUDGET_MS: u64 = 30_000;
 
@@ -25,6 +26,38 @@ struct Job {
     control: os::request::Control,
     page: UnsafeCell<Option<NativeModel<Page>>>,
     command: UnsafeCell<Option<Command>>,
+    preview_ready: AtomicBool,
+    preview: UnsafeCell<Option<NativeModel<Preview>>>,
+}
+
+pub(super) struct PreviewSink(NonNull<Job>);
+impl PreviewSink {
+    pub fn publish(&self, body: &[u8], plain: bool, code: u16, url: &os::http::Url)
+        -> Result<(), os::http::Error>
+    {
+        let job = unsafe { self.0.as_ref() };
+        if job.preview_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut preview = NativeModel::new(Preview::new(code)).map_err(os::http::Error::System)?;
+        struct Output<'a>(&'a mut Preview);
+        impl os::html::Output for Output<'_> {
+            fn line(&mut self, line: &str) { self.0.push(line); }
+        }
+        let mut output = Output(&mut preview);
+        if plain {
+            os::html::render_text_to(body, &mut output);
+        } else {
+            os::html::render_to(body, url, &mut output);
+        }
+        os::request::check().map_err(os::http::Error::System)?;
+        os::println!("browser: HTML preview HTTP={} lines={} truncated={} ms={}",
+            code, preview.count, preview.truncated, os::monotonic_ms().map_err(os::http::Error::System)?);
+        // Published only once. Neither task mutates this snapshot thereafter.
+        unsafe { *job.preview.get() = Some(preview) };
+        job.preview_ready.store(true, Ordering::Release);
+        Ok(())
+    }
 }
 
 struct Shared(NonNull<Job>);
@@ -42,6 +75,8 @@ impl Shared {
             control: os::request::Control::new(),
             page: UnsafeCell::new(Some(page)),
             command: UnsafeCell::new(Some(command)),
+            preview_ready: AtomicBool::new(false),
+            preview: UnsafeCell::new(None),
         }) };
         Ok(Self(pointer))
     }
@@ -56,6 +91,14 @@ impl Shared {
         assert!(self.job().done.load(Ordering::Acquire));
         // Release/acquire publishes the exclusively worker-owned page.
         unsafe { (*self.job().page.get()).take() }
+    }
+    fn preview(&self) -> Option<&Preview> {
+        if !self.job().preview_ready.load(Ordering::Acquire) { return None; }
+        unsafe { (*self.job().preview.get()).as_deref() }
+    }
+    fn take_preview(&mut self) -> Option<NativeModel<Preview>> {
+        assert!(self.job().done.load(Ordering::Acquire));
+        unsafe { (*self.job().preview.get()).take() }
     }
 }
 impl Drop for Shared {
@@ -77,6 +120,8 @@ extern "C" fn run(argument: usize) -> i64 {
     let previous_depth = page.depth;
     match job.control.enter(LOAD_BUDGET_MS) {
         Ok(scope) => {
+            page.preview_sink = Some(PreviewSink(shared.0));
+            page.engine.set_work_check(Some(|| os::request::check().is_ok()));
             match command {
                 Command::Url(url) => {
                     let result = page.navigate(url.text());
@@ -93,6 +138,8 @@ extern "C" fn run(argument: usize) -> i64 {
                     page.tick(now);
                 }
             }
+            page.preview_sink = None;
+            page.engine.set_work_check(None);
             drop(scope);
             if job.control.cancelled() {
                 // Single-arena storage cannot retain the old paint tree.
@@ -102,6 +149,7 @@ extern "C" fn run(argument: usize) -> i64 {
                 page.fonts.get_mut().reset();
                 let _ = page.engine.parse_markup(b"", true, os::html::entity);
                 page.code = 0;
+                page.page_error = None;
                 page.links = 0;
                 page.selected = 0;
                 page.scroll = 0;
@@ -145,6 +193,10 @@ pub struct Browser {
     pub editing: bool,
     edit_override: bool,
     stage: &'static str,
+    preview: Option<NativeModel<Preview>>,
+    preview_scroll: usize,
+    progress_tick: u64,
+    now: u64,
 }
 
 impl Browser {
@@ -160,6 +212,10 @@ impl Browser {
             editing: true,
             edit_override: false,
             stage: "",
+            preview: None,
+            preview_scroll: 0,
+            progress_tick: 0,
+            now: 0,
         })
     }
 
@@ -252,15 +308,27 @@ impl Browser {
     }
 
     pub fn tick(&mut self, now: u64) -> bool {
+        self.now = now;
         let mut changed = false;
-        if let Some(job) = &self.job {
+        if let Some(job) = &mut self.job {
             let stage = job.job().control.stage();
             if stage != self.stage {
                 self.stage = stage;
                 changed = true;
             }
             if !job.job().done.load(Ordering::Acquire) {
+                if now.saturating_sub(self.progress_tick) >= 250 {
+                    self.progress_tick = now;
+                    changed = true;
+                }
                 return changed;
+            }
+            if job.job().control.cancelled() {
+                self.preview = None;
+                self.preview_scroll = 0;
+            } else if let Some(preview) = job.take_preview() {
+                self.preview = Some(preview);
+                self.preview_scroll = 0;
             }
             self.page = job.take_page();
             self.job = None;
@@ -281,7 +349,7 @@ impl Browser {
             } else {
                 self.sync_editing();
                 if let Some(rect) = self.viewport.take() {
-                    self.submit(Command::Viewport(rect));
+                    self.viewport(rect);
                 }
             }
             return true;
@@ -289,7 +357,9 @@ impl Browser {
         if self
             .page
             .as_ref()
-            .is_some_and(|page| page.code != 0 && page.vm.ready_turn())
+            .is_some_and(|page| page.code != 0
+                && page.page_error != Some(minik_apps::engine::Error::Interrupted)
+                && page.vm.ready_turn())
         {
             self.submit(Command::Tick(now));
             changed = true;
@@ -300,6 +370,9 @@ impl Browser {
     pub fn viewport(&mut self, rect: Rect) {
         if self.job.is_some() {
             self.viewport = Some(rect);
+        } else if self.page.as_ref().is_some_and(|page|
+            page.page_error == Some(minik_apps::engine::Error::Interrupted)) {
+            self.page.as_mut().expect("page").viewport(rect);
         } else if self
             .page
             .as_ref()
@@ -319,6 +392,27 @@ impl Browser {
             && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151 | 0x14b | 0x14d))
         {
             return false;
+        }
+        if !self.editing && self.text_preview().is_some() {
+            let movement = match (code, bytes) {
+                (0x148, _) | (_, [b'k']) => Some((false, 1)),
+                (0x150, _) | (_, [b'j']) => Some((true, 1)),
+                (0x149, _) => Some((false, 16)),
+                (0x151, _) => Some((true, 16)),
+                _ => None,
+            };
+            if let Some((down, amount)) = movement {
+                let count = self.text_preview().expect("preview").count;
+                self.preview_scroll = if down {
+                    self.preview_scroll.saturating_add(amount)
+                } else {
+                    self.preview_scroll.saturating_sub(amount)
+                }.min(count.saturating_sub(1));
+                return true;
+            }
+            if self.job.is_none() && !matches!(bytes, [12] | [b'b'] | [b'r'] | [8] | [127]) {
+                return false;
+            }
         }
         if self.job.is_some() {
             if bytes == [12] {
@@ -397,6 +491,9 @@ impl Browser {
     }
 
     pub fn click(&mut self, x: i32, y: i32, rect: Rect) -> bool {
+        if self.text_preview().is_some() && y >= Page::page_rect(rect).y {
+            return false;
+        }
         if self.job.is_some() {
             if y >= rect.y + 48 && y < rect.y + 72 {
                 if x >= rect.x + 12 && x < rect.x + 44 {
@@ -435,6 +532,9 @@ impl Browser {
     pub fn draw(&self, row: &mut Row<'_>, rect: Rect, active: bool) {
         if let Some(page) = &self.page {
             page.draw(row, rect, active);
+            if let Some(preview) = self.text_preview() {
+                self.draw_preview(row, Page::page_rect(rect), preview);
+            }
             if !self.status.bytes().is_empty() {
                 row.small_text(
                     rect.x + 12,
@@ -467,13 +567,61 @@ impl Browser {
                 0xb00000,
             );
         }
-        row.small_text(x + 4, y + 90, self.stage, 0x153448);
+        row.small_text(x + 4, y + 78, self.stage, 0x153448);
+        let mut progress = Buffer::<192>::default();
+        if let Some(job) = &self.job {
+            let p = job.job().control.progress(self.now);
+            write!(progress, "{}.{}S / 30S; {} BODY BYTES TOTAL; {} REQUESTS; LATEST HTTP ",
+                p.elapsed_ms / 1000, p.elapsed_ms % 1000 / 100,
+                p.bytes, p.resources).expect("bounded progress");
+            if p.status == 0 {
+                progress.write_str("PENDING").expect("bounded progress");
+            } else {
+                write!(progress, "{}", p.status).expect("bounded progress");
+            }
+        }
         row.small_text(
             x + 4,
-            y + 110,
-            "OWNED WORKER / 30S TOTAL NETWORK BUDGET",
+            y + 94,
+            progress.text(),
             0x153448,
         );
+        if let Some(preview) = self.text_preview() {
+            self.draw_preview(row, Rect {
+                x, y: y + 112, w: rect.w - 24, h: rect.h - 212,
+            }, preview);
+        }
+    }
+
+    fn text_preview(&self) -> Option<&Preview> {
+        if let Some(job) = &self.job {
+            job.preview()
+        } else if self.page.as_ref().is_some_and(|page|
+            page.page_error == Some(minik_apps::engine::Error::Interrupted)) {
+            self.preview.as_deref()
+        } else {
+            None
+        }
+    }
+
+    fn draw_preview(&self, row: &mut Row<'_>, rect: Rect, preview: &Preview) {
+        row.rect(rect, 0xffffff);
+        let mut label = Buffer::<192>::default();
+        write!(label, "HTTP {}: HTML SOURCE TEXT / READ ONLY; CSS/JS/IMAGES INCOMPLETE",
+            preview.code).expect("bounded label");
+        row.small_text(rect.x + 4, rect.y + 4, label.text(), 0x153448);
+        label.clear();
+        write!(label, "UP/DOWN/PgUp/PgDn SCROLL; {} LINES{}; R RETRY / CTRL-L URL / B BACK",
+            preview.count, if preview.truncated { " (TRUNCATED)" } else { "" })
+            .expect("bounded label");
+        row.small_text(rect.x + 4, rect.y + 16, label.text(), 0x153448);
+        let columns = ((rect.w - 12) / 8).max(0) as usize;
+        let rows = ((rect.h - 36) / 16).max(0) as usize;
+        for index in 0..rows {
+            let line = preview.line(self.preview_scroll + index);
+            row.sized_text(rect.x + 4, rect.y + 32 + index as i32 * 16,
+                &line[..line.len().min(columns.min(WIDTH))], 0x153448, 12);
+        }
     }
 }
 impl Drop for Browser {

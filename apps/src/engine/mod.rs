@@ -42,6 +42,7 @@ pub enum Error {
     Stylesheet,
     StylesheetDepth,
     LayoutOperations,
+    Interrupted,
     LayoutSize,
     LayoutMeasurements,
     FlexSizing,
@@ -69,6 +70,7 @@ impl core::fmt::Display for Error {
             Self::Stylesheet => f.write_str("malformed stylesheet"),
             Self::StylesheetDepth => f.write_str("CSS nesting budget exceeded"),
             Self::LayoutOperations => f.write_str("layout operation budget exceeded"),
+            Self::Interrupted => f.write_str("document work cancelled or deadline exceeded"),
             Self::LayoutSize => f.write_str("layout extent budget exceeded"),
             Self::LayoutMeasurements => f.write_str("layout measurement budget exceeded"),
             Self::FlexSizing => f.write_str("unsupported intrinsic flex sizing"),
@@ -501,6 +503,8 @@ pub struct Engine<'a> {
     viewport_width: i32,
     viewport_height: i32,
     selector_exhausted: core::cell::Cell<bool>,
+    work_check: Option<fn() -> bool>,
+    work_interrupted: core::cell::Cell<bool>,
     fixed_paint: bool,
     paint_stacking: u128,
     context_stacking: u128,
@@ -549,6 +553,8 @@ impl<'a> Engine<'a> {
             viewport_width: 1024,
             viewport_height: 768,
             selector_exhausted: core::cell::Cell::new(false),
+            work_check: None,
+            work_interrupted: core::cell::Cell::new(false),
             fixed_paint: false,
             paint_stacking: 0,
             context_stacking: 0,
@@ -561,6 +567,19 @@ impl<'a> Engine<'a> {
             layout_stack: 0,
         }
     }
+    /// Optional cooperative admission check for expensive document work.
+    pub fn set_work_check(&mut self, check: Option<fn() -> bool>) {
+        self.work_check = check;
+    }
+    fn check_work(&self) -> Result<(), Error> {
+        if self.work_check.is_some_and(|check| !check()) {
+            self.work_interrupted.set(true);
+            Err(Error::Interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
     /// CSS viewport dimensions, not scroll extent. Layout supplies the current width.
     pub fn set_viewport(&mut self, width: i32, height: i32) {
         self.viewport_width = width.clamp(16, 16384);

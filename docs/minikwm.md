@@ -1283,16 +1283,18 @@ label. There is no fabricated guest response or error-as-success fallback.
 
 Browser operations that can load a document or resource now run on one
 exclusively owned native worker, including link callbacks, timers, scrolling
-and viewport changes. The WM paints a `LOADING ASYNC` placeholder, the actual
-DNS/connect/TLS/HTTP stage, and the URL instead of reading a concurrently
-mutated DOM/image/font cache. Dragging, focus, other windows and closing remain
+and viewport changes. The WM paints `LOADING ASYNC`, the actual
+DNS/connect/TLS/HTTP or document-work stage, elapsed time, total decoded body
+bytes and request count. After the real document arrives it also paints a
+separate immutable HTML-text preview, never a concurrently mutated
+DOM/image/font cache. Dragging, focus, other windows and closing remain
 on the WM task. Ctrl-L can edit a new URL during loading; Enter cancels the
 old request and keeps just the newest queued navigation. Escape cancels;
 back/reload can cancel and queue their operation. Unsupported type-ahead
 commands are not replayed after loading. PS/2 loss reports a retry diagnostic.
 
-Each owned operation has a **30-second aggregate network budget**, covering
-its document, redirects and resources. Existing shorter operation timeouts,
+Each owned operation has a **30-second cooperative work budget**, covering
+its document, redirects, resources and checked CSS/layout/font work. Existing shorter operation timeouts,
 receive/read bounds, verified TLS and default process/frame/64 KiB stack
 limits are unchanged. Receive waits use nonblocking kernel reads followed by
 a 10 ms sleep of the worker task. This matters because the current kernel
@@ -1304,18 +1306,62 @@ partially acknowledged data. Existing connect/send calls can still pause the
 WM for their bounded timeout (normally up to 3 seconds); this is not a fully
 asynchronous kernel networking/TLS state machine. Cancellation is checked
 between operations and receive polls, not during that kernel-held lease.
-This is cooperative I/O cancellation, not forced preemption of
-parsing/layout/JavaScript. Final glyph rasterization and painting still run
-on the WM task and can delay input; the network budget is not a navigation
-or repaint deadline. A single-arena cancellation clears the partial
+This is not forced preemption: CSS traversal polls between groups of 16 nodes,
+layout polls at existing work steps, and font discovery polls between bounded
+units/sources. HTML decoding, the existing bounded JS interpreter, an individual
+font/image decode and final glyph rasterization are not preempted by a timer.
+Final rasterization/painting still run on the WM task and can delay input; 30s
+is therefore not a hard end-to-end or repaint deadline. A single-arena cancellation clears the partial
 page, scripts, fonts and images, retains the previous URL/history depth, and
 visibly says `CANCELLED: VIEW CLEARED; PREVIOUS URL/HISTORY RETAINED`; it does
-not pretend to restore a page snapshot. During loading there is no previous
-page preview. Window close relinquishes its reference and signals cancel;
+not pretend to restore a page snapshot. A preview is text from the current
+actual response, not a restored previous page. Window close relinquishes its reference and signals cancel;
 the detached task retains its page/control mappings until it retires.
 Reopening before retirement can visibly report a busy loader; retry afterward.
 The existing TLS allocator lease and image decoder guard remain exclusive;
 font decoder scratch is caller-owned, not borrowed from another UI task.
+
+The preview reuses `minik_user::html` and contains at most 192 lines of 76
+ASCII columns in its own four-page mapping. Non-ASCII source text follows
+that renderer's escaped-byte representation. `TRUNCATED` is explicit.
+Up/Down/j/k and PageUp/PageDown scroll it during loading. It is **read-only**:
+displayed link URLs are not clickable and scripts/forms/images do not run in
+this text view. Normal completed DOM pages retain their existing interactions.
+If document work reaches its deadline, partial paints are discarded and the
+real response text remains with `HTML TEXT FALLBACK`, its HTTP status and
+explicit incomplete CSS/JS/image diagnostics, not `PAGE LOADED`. R retries,
+Ctrl-L navigates, B goes back; Escape during a load still discards that load.
+The snapshot is published once with release/acquire ordering; it is never
+reused as writable DOM storage, and closes/cancellation retire its mapping
+with the existing worker lifecycle.
+
+The exact public `https://www.apple.com` stock5170 reproduction received HTML
+and nine stylesheets (2506 nodes/3007 CSS rules), but remained blank through
+95s while optional scripts/font/layout work had not published the page. Its
+unchanged `HTTP BODY` label was not evidence that the document was still
+downloading. The isolated first candidate showed actual Apple/iPhone text in
+the framebuffer at 4.03s (snapshot ready at 2.44s), and retired at 30.28s with
+HTTP 200 and a text fallback. Apple reported unsupported JavaScript syntax/API;
+this is not full Apple CSS/JS compatibility or a modern-browser claim.
+
+`tools/apple-browser-native.py` copies the stopped frozen companion, optionally
+adds a separately named candidate ELF only to that new private copy, and
+records real stage/phase times, framebuffer PPM/PNG, pcap and exact reclamation:
+
+```sh
+python3 tools/apple-browser-native.py --iso build/apple-baseline/stock.iso \
+  --disk build/apple-baseline/stock.img --binary build/apple-candidate/minikwm.full \
+  --label candidate --cpus 2 --require-content --exercise \
+  --evidence build/apple-proof --source-sha "$MINIK_SOURCE_SHA"
+```
+
+Set `MINIK_SOURCE_SHA` from the host checkout's `git rev-parse HEAD` and pass
+`--source-dirty` when applicable; a container need not mount the host gitdir.
+Repeat with `--cpus 4`. This public-URL check needs authorized network access;
+offline fixtures below do not. `--require-content` checks actual native Apple
+text glyph pixels, early first paint and bounded retirement, not a serial
+success string alone. `--exercise` physically scrolls/restores the source text,
+reloads, cancels, retries the actual URL and exits during its resource load.
 
 `apps/examples/browser-request.rs` is a document-only native diagnostic:
 it records actual stage/host/monotonic time, final HTTP status/body size or

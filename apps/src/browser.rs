@@ -5,6 +5,43 @@ pub const LINES: usize = 1024;
 pub const LINKS: usize = 64;
 pub const URL: usize = 1100;
 pub const HISTORY: usize = 16;
+pub const PREVIEW_LINES: usize = 192;
+
+/// Immutable, bounded source text, separate from the worker-owned DOM.
+pub struct Preview {
+    pub code: u16,
+    pub count: usize,
+    pub truncated: bool,
+    lines: [[u8; WIDTH]; PREVIEW_LINES],
+    lengths: [u8; PREVIEW_LINES],
+}
+impl Preview {
+    pub const fn new(code: u16) -> Self {
+        Self {
+            code, count: 0, truncated: false,
+            lines: [[0; WIDTH]; PREVIEW_LINES],
+            lengths: [0; PREVIEW_LINES],
+        }
+    }
+    pub fn push(&mut self, line: &str) {
+        if self.count == PREVIEW_LINES {
+            self.truncated = true;
+            return;
+        }
+        let length = line.len().min(WIDTH);
+        for (target, byte) in self.lines[self.count][..length].iter_mut().zip(line.bytes()) {
+            *target = if byte.is_ascii_graphic() || byte == b' ' { byte } else { b'?' };
+        }
+        self.lengths[self.count] = length as u8;
+        self.truncated |= line.len() > WIDTH;
+        self.count += 1;
+    }
+    pub fn line(&self, index: usize) -> &str {
+        if index >= self.count { return ""; }
+        core::str::from_utf8(&self.lines[index][..self.lengths[index] as usize])
+            .expect("ASCII preview")
+    }
+}
 
 #[derive(Default)]
 pub struct View {
@@ -46,6 +83,23 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_preview_is_ascii_bounded_and_reports_truncation() {
+        let mut preview = Preview::new(200);
+        preview.push("real page text");
+        preview.push("bad\u{00a0}\tinput");
+        assert_eq!(preview.line(0), "real page text");
+        assert_eq!(preview.line(1), "bad???input");
+        for _ in 2..PREVIEW_LINES {
+            preview.push("last accepted text");
+        }
+        assert!(!preview.truncated);
+        preview.push("must not overwrite");
+        assert!(preview.truncated);
+        assert_eq!(preview.line(PREVIEW_LINES - 1), "last accepted text");
+        assert_eq!(preview.line(PREVIEW_LINES), "");
+    }
 
     #[test]
     fn selected_links_reveal_their_actual_lines() {

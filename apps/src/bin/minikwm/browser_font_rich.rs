@@ -510,6 +510,8 @@ impl Cache {
         let mut address = Buffer::<URL>::default();
         Self::source_address(&mut address, current, base, source.url)?;
         let response = client.get_resource(address.text(), referrer.map(|_| base))?;
+        os::request::phase(11);
+        os::request::check()?;
         if !(200..300).contains(&response.status) {
             return Err(os::http::Error::Status(response.status).into());
         }
@@ -574,6 +576,11 @@ impl Cache {
                 .iter()
                 .enumerate()
             {
+                if let Err(error) = os::request::check() {
+                    self.error.get_or_insert(Error::from(error));
+                    os::eprintln!("browser: stop font work: {} ({})", os::error_message(error), error);
+                    return;
+                }
                 if self.attempted[index] {
                     continue;
                 }
@@ -641,6 +648,11 @@ impl Cache {
                 let mut loaded = false;
                 let sources = engine.text(descriptor.sources);
                 for (attempt, value) in web::List::new(sources).enumerate() {
+                    if let Err(error) = os::request::check() {
+                        self.error.get_or_insert(Error::from(error));
+                        os::eprintln!("browser: stop font sources: {} ({})", os::error_message(error), error);
+                        return;
+                    }
                     if attempt == 8 {
                         failure = Error::Budget;
                         break;
@@ -678,6 +690,13 @@ impl Cache {
     #[inline(never)]
     fn load_builtins(&mut self, engine: &engine::Engine<'_>, width: i32, height: i32, scroll: i32) {
         for (index, node) in engine.nodes[..engine.count].iter().enumerate() {
+            if index % 16 == 0 {
+                if let Err(error) = os::request::check() {
+                    self.error.get_or_insert(Error::from(error));
+                    os::eprintln!("browser: stop bundled font work: {} ({})", os::error_message(error), error);
+                    return;
+                }
+            }
             let text_node = index as u16;
             let visible = super::visible_preformatted_space(engine, text_node, width, height, scroll)
                 || engine.paints[..engine.paint_count].iter().any(|paint| {

@@ -149,6 +149,7 @@ impl Engine<'_> {
         (self.layout_operations, self.measured_bytes)
     }
     pub(super) fn layout_step(&mut self) -> Result<(), Error> {
+        self.check_work()?;
         self.layout_operations += 1;
         if self.layout_operations > 20_000 {
             return Err(Error::LayoutOperations);
@@ -254,6 +255,9 @@ impl Engine<'_> {
         }
         self.viewport_width = width.clamp(16, 16384);
         self.compute();
+        if self.work_interrupted.get() {
+            return Err(Error::Interrupted);
+        }
         if self.selector_exhausted.get() {
             return Err(Error::SelectorOperations);
         }

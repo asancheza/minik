@@ -295,6 +295,7 @@ pub(super) struct Page {
     pub status: Buffer<512>,
     code: u16,
     page_error: Option<engine::Error>,
+    preview_sink: Option<worker::PreviewSink>,
     peak_owned: u64,
     stylesheet_loaded: usize,
     stylesheet_failures: usize,
@@ -407,6 +408,7 @@ impl Page {
             status: Buffer::default(),
             code: 0,
             page_error: None,
+            preview_sink: None,
             peak_owned: 0,
             stylesheet_loaded: 0,
             stylesheet_failures: 0,
@@ -469,6 +471,9 @@ impl Page {
         let page = Self::page_rect(r);
         self.width = page.w;
         self.viewport_height = page.h;
+        if self.page_error == Some(engine::Error::Interrupted) {
+            return;
+        }
         if self.engine.count > 0 {
             self.relayout();
             self.refresh_images();
@@ -537,14 +542,25 @@ impl Page {
         self.fonts.borrow().revision() != before
     }
     fn relayout(&mut self) {
+        os::request::phase(10);
         self.fonts.get_mut().invalidate_paints();
         self.page_error = None;
         self.engine.set_viewport(self.width, self.viewport_height);
         let mut result = self.layout_content();
-        if result.is_ok() && self.load_visible_fonts() {
-            result = self.layout_content();
+        if result.is_ok() {
+            os::request::phase(11);
+            let changed = self.load_visible_fonts();
+            if os::request::check().is_err() {
+                result = Err(engine::Error::Interrupted);
+            } else if changed {
+                os::request::phase(10);
+                result = self.layout_content();
+            }
         }
         if let Err(e) = result {
+            if e == engine::Error::Interrupted {
+                self.engine.paint_count = 0;
+            }
             self.page_error = Some(e);
             self.status.clear();
             write!(self.status, "PAGE ERROR: {}", e).expect("bounded engine diagnostic");
@@ -597,7 +613,10 @@ impl Page {
     }
     fn compatibility(&mut self) {
         self.status.clear();
-        if let Some(e) = self.page_error {
+        if self.page_error == Some(engine::Error::Interrupted) {
+            self.status.write_str("HTML TEXT FALLBACK: 30S WORK DEADLINE; CSS/JS/IMAGES INCOMPLETE; ")
+                .expect("bounded status");
+        } else if let Some(e) = self.page_error {
             write!(self.status, "PAGE ERROR: {}; ", e).expect("bounded status");
         } else if self.code >= 400 {
             write!(
@@ -720,6 +739,7 @@ impl Page {
     }
     fn load(&mut self, url: &str) -> Result<(), Error> {
         let mut response = self.client.get(url)?;
+        os::request::phase(7);
         let allowed = !no_referrer(response.headers());
         let mut plain = false;
         for h in response.headers().split(|&b| b == b'\n') {
@@ -747,6 +767,9 @@ impl Page {
         let encoding = minik_apps::web::document_encoding(response.headers(), response.body(), plain)?;
         response.rewrite_body::<Error>(|storage, length|
             minik_apps::web::decode_document(storage, length, encoding).map_err(Error::from))?;
+        if let Some(sink) = &self.preview_sink {
+            sink.publish(response.body(), plain, response.status, &response.url)?;
+        }
         if encoding == minik_apps::web::TextEncoding::Windows1252 {
             os::println!("browser: document decoded=windows-1252 bytes={}", response.body().len());
         }
@@ -762,6 +785,7 @@ impl Page {
         self.selected = 0;
         self.scroll = 0;
         self.code = response.status;
+        self.page_error = None;
         self.engine.set_scripting(true);
         let parsed = self
             .engine
@@ -772,6 +796,7 @@ impl Page {
         self.address.clear();
         self.address.write_str(self.current.text())?;
         self.editing = false;
+        os::request::phase(8);
         self.load_stylesheets();
         if let Err(e) = parsed {
             self.relayout();
@@ -798,6 +823,7 @@ impl Page {
             os::eprintln!("browser: {}", e);
             return Ok(());
         }
+        os::request::phase(9);
         self.load_scripts();
         let base = os::http::Url::parse(self.current.text())?;
         self.relayout();
@@ -824,6 +850,7 @@ impl Page {
                 {
                     continue;
                 }
+                os::request::phase(9);
                 if node.script.kind == engine::js::ScriptKind::Module {
                     match self.load_module(index, &node) {
                         Ok(()) => {
@@ -875,6 +902,7 @@ impl Page {
                         .client
                         .get(address.text())
                         .map_err(ScriptLoadError::Http)?;
+                    os::request::phase(9);
                     if !(200..300).contains(&response.status) {
                         return Err(ScriptLoadError::Http(os::http::Error::Status(
                             response.status,
@@ -984,6 +1012,7 @@ impl Page {
         self.module_requests += 1;
         Self::module_origin(self.current.text(), address)?;
         let response = self.client.get(address).map_err(ScriptLoadError::Http)?;
+        os::request::phase(9);
         if !(200..300).contains(&response.status) {
             return Err(ScriptLoadError::Http(os::http::Error::Status(
                 response.status,
@@ -1118,6 +1147,10 @@ impl Page {
         (left < right && top < bottom).then(|| i64::from(right - left) * i64::from(bottom - top))
     }
     fn refresh_images(&mut self) {
+        if self.page_error == Some(engine::Error::Interrupted) {
+            return;
+        }
+        os::request::phase(12);
         if self.page_error.is_none() && self.load_visible_fonts() {
             self.relayout();
         }
@@ -1284,6 +1317,7 @@ impl Page {
                     self.engine.css_ignored += 1;
                     continue;
                 }
+                os::request::phase(8);
                 if let Err(error) = self.engine.stylesheet(node.text) {
                     self.stylesheet_error.get_or_insert(error);
                     self.stylesheet_failures += 1;
@@ -1329,6 +1363,7 @@ impl Page {
                         allowed.then(|| self.current.text()),
                     )?,
                 };
+                os::request::phase(8);
                 if !(200..300).contains(&response.status) {
                     return Err(os::http::Error::Status(response.status));
                 }
@@ -1473,6 +1508,7 @@ impl Page {
             self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.engine.height,self.viewport_height,self.selected,self.depth,self.editing,self.status.text());
     }
     fn activate(&mut self, id: u16) -> Result<(), Error> {
+        os::request::phase(9);
         Self::sync_clock(&mut self.vm).map_err(Error::Clock)?;
         let n = self.engine.nodes[id as usize];
         let result = if n.handler.len > 0 && (n.callback == NONE || n.callback == NONE - 1) {
