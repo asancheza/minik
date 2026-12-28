@@ -2404,8 +2404,9 @@ pane text, cursor navigation and detach/reattach do not imply those capabilities
 or general xterm/POSIX compatibility.
 
 The complete gate passed without exclusions on runtime
-`a811f6e402af266f2f348ca4de7d27d622be4625`, including its isolated foreground-job
-PTY proxy and the 307/308 ABI correction. Both 2- and 4-CPU runs used genuine
+`a08be9a7fd8a156c150ac5aface8c7dbbfb5abb9`, including its isolated foreground-job
+PTY proxy, final pending-input drain correction, explicit child status reporting
+and the 307/308 ABI correction. Both 2- and 4-CPU runs used genuine
 1280x800 pixels, 128 MiB RAM, tmux 3.5a and the modern rich host. They verified
 physical UID/GID 1000 nested-shell input/output and root restoration, hidden
 keyboard isolation, cooked child input/output and EOF, Ctrl-C status 130 with
@@ -2418,13 +2419,13 @@ resource restoration.
 | 2 | 27798 | 3 |
 | 4 | 27766 | 3 |
 
-Artifacts are `build/terminal-modern-full-2/desktop-tmux-2-1-l7qonl_j` and
-`build/terminal-modern-full-4/desktop-tmux-4-1-98w39s2a`: `results.json`,
+Artifacts are `build/terminal-modern-drain-2/desktop-tmux-2-1-c2fooeem` and
+`build/terminal-modern-drain-4/desktop-tmux-4-1-rjwhcrsv`: `results.json`,
 `serial.log`, `format.log` and unmodified QEMU PPM/lossless PNG screenshots.
 Each run measured actual tmux client geometry 80x24, pane text at columns 0
 and 41, and 563 unsupported ANSI/byte events (the limitations above remain).
 The ISO SHA256 is
-`a1518b87537f234ed1202c5175afdd80eebc7f6fc3c5563582a34f27c116100e`;
+`ee338b4d0506fbaf4157f952c822b56ab3e560d98f3d71442fc69330d0ac82b9`;
 the genuine tmux ELF SHA256 is
 `a5d0ea0e02dd5d6000f74342c59890382e9e0c0c29542c35a8ae8d6f6231ce92`.
 These are isolated composed-gate results, not a claim that ROOT has been
