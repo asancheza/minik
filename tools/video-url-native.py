@@ -139,6 +139,14 @@ def main():
         parser.error("--canonical-binary and --public-url must be supplied together")
     if (args.canonical_binary or args.retained_clients) and not args.seed:
         parser.error("canonical/retained coverage requires a preverified full seed")
+    retained_apps = {}
+    if args.retained_clients:
+        source = (ROOT / "apps/src/wm.rs").read_text()
+        menu = re.search(r"pub const APPS[^=]+=\s*\[(.*?)\];", source, re.S)
+        assert menu, "native application order missing"
+        names = re.findall(r"App::(\w+)", menu[1])
+        assert len(names) == len(set(names)) == 22, names
+        retained_apps = {name: names.index(name) for name in ("Browser", "Music", "Video")}
     root = args.evidence.resolve()
     root.mkdir(parents=True, exist_ok=False)
     assert digest(args.iso) == args.iso_sha256, "authorized read-only ISO identity mismatch"
@@ -178,6 +186,8 @@ def main():
                "observer_sha256": digest(args.probe),
                "fixture_sha256": digest(args.clip), "fixture_ca_sha256": digest(FIXTURES / "ca.pem"),
                "youtube_playback": False, "cases": []}
+    if retained_apps:
+        results["retained_launcher_indices"] = retained_apps
     if args.seed:
         results["seed_sha256"] = args.seed_sha256
     if args.canonical_binary:
@@ -427,24 +437,25 @@ def main():
             guest.until("applications: ready F1/menu; 22 actual native frontends; state retained", timeout=120)
             pointer[:] = [640, 400]
 
-            def launch(index, title, initial=False):
+            def launch(title, initial=False):
                 if not initial:
                     key(qmp, "f1")
                     guest.until("menu=true", timeout=30)
+                index = retained_apps[title]
                 click_at(334 + index % 5 * 122 + 48, 105 + index // 5 * 118 + 40)
                 guest.until(f"applications: opened {title}", timeout=60)
 
-            launch(2, "Browser", initial=True)
+            launch("Browser", initial=True)
             open_url("https://www.apple.com/")
             browser = line("browser: state HTTP=200", timeout=120)
             assert re.search(r"nodes=[1-9]\d*", browser), browser
             key(qmp, "meta_l", "right")
-            launch(8, "Music")
+            launch("Music")
             key(qmp, "spc")
             music = line("music-ui: index=0 state=Some(Playing)", timeout=90)
             key(qmp, "meta_l", "left")
             held_baseline = manager_pages()
-            launch(9, "Video")
+            launch("Video")
             deadline = time.monotonic() + 90
             while True:
                 outcome = line("video: ", timeout=max(1, deadline-time.monotonic()))
