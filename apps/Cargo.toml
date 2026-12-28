@@ -7,6 +7,12 @@ edition = "2021"
 image-core-only = []
 web-fonts = []
 messages-async = []
+modern-media = []
+
+[[bin]]
+name = "modernprobe"
+path = "src/bin/modernprobe.rs"
+required-features = ["modern-media"]
 
 [dependencies]
 minik-json = { path = "../packages/json" }

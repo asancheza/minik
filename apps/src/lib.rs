@@ -24,6 +24,8 @@ pub mod mail_view;
 pub mod markdown;
 pub mod match3;
 pub mod media;
+#[cfg(feature = "modern-media")]
+pub mod media_modern;
 pub mod messages;
 #[cfg(target_os = "none")]
 pub mod messages_native;

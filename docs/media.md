@@ -213,6 +213,15 @@ pointing to a matching `.pcm` for each catalog entry. Decoding remains
 approximate, not bit-exact/high-fidelity. These guest WAV proofs do not
 establish deployment or physical UTM/Mac speaker audibility.
 
+## Opt-in modern backend
+
+The separate opt-in `modern-media` dependency cut adds a bounded complete-file
+WebM VP9-profile-0 / stereo Opus backend and private `modernprobe`; see
+`apps/media-modern/README.md` for exact profile, ownership API, licenses and
+native/reference reproduction. It does not replace this MPEG/HLS path, add
+Browser integration, support incremental modern streaming or establish
+YouTube playback.
+
 ## Adaptive streaming subset
 
 `media::hls` parses HLS master/media playlists and `Adaptive::next_segment`

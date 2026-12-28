@@ -118,7 +118,10 @@ scrolling. It is not Chromium, X11 or a POSIX PTY. Original serial boots remain 
 local/HTTPS clip loading, and a clear MPEG-TS HLS VOD subset with measured
 adaptive downloads. The optional `mediaprobe` provides genuine native display
 and PS/2 proofs. Native MP2 audio uses bounded, PID-owned AC97 output;
-DRM, modern codecs and TS/HLS audio remain unsupported. The reusable Music
+DRM and TS/HLS audio remain unsupported. A separate opt-in
+[`modern-media` backend](apps/media-modern/README.md) decodes a bounded
+WebM VP9/Opus profile; it does not add YouTube or modern network streaming.
+The reusable Music
 player and optional terminal interface play twelve complete CC0 recordings.
 Desktop Library supports bounded search, paging and official source/license
 metadata; online streaming is not implemented.

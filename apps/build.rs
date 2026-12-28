@@ -1,8 +1,14 @@
 use std::{env, path::PathBuf, process::Command};
 
+#[path = "media-modern/build.rs"]
+mod modern;
+
 fn main() {
     let native = env::var("CARGO_CFG_TARGET_OS").unwrap() == "none";
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if env::var_os("CARGO_FEATURE_MODERN_MEDIA").is_some() {
+        modern::build(&out, native);
+    }
     let cc = env::var("MINIK_CC")
         .unwrap_or_else(|_| if native { "x86_64-linux-gnu-gcc" } else { "cc" }.into());
     let mut command = Command::new(cc);
