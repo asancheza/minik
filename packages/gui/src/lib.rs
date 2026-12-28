@@ -596,6 +596,7 @@ impl Op<'_> {
     fn bounds(self) -> Box2 {
         match self {
             Self::Rect(r, _) | Self::Rounded(r, _, _) | Self::Tile(r, _) | Self::Surface(r) => r,
+            Self::ScaledSurface { destination, .. } => destination,
             Self::Text {
                 x, y, size, text, ..
             } => text_box(x, y, size, text),
@@ -665,6 +666,24 @@ impl<'a> Frame<'a> {
             bytes: self.bytes,
             at: 0,
         }
+    }
+    pub fn validate_surface(&self, capabilities: u8, surface: Option<(u16, u16)>) -> Result<bool, Fault> {
+        let mut reference = None;
+        for op in self.ops() {
+            let dimensions = match op? {
+                Op::Surface(r) => Some((r.w, r.h)),
+                Op::ScaledSurface { width, height, .. } => {
+                    if capabilities & CAP_SCALED_SURFACE == 0 { return Err(Fault::Record); }
+                    Some((width, height))
+                }
+                _ => None,
+            };
+            if let Some(dimensions) = dimensions {
+                if reference.replace(dimensions).is_some() { return Err(Fault::Length); }
+            }
+        }
+        if reference.is_some() && reference != surface { return Err(Fault::Geometry); }
+        Ok(reference.is_some())
     }
     /// Conservative damage between validated retained lists, including erased pixels.
     pub fn damage(&self, previous: Option<&Frame<'_>>) -> Damage {
@@ -739,7 +758,7 @@ impl<'a> Frame<'a> {
                 for op in a.into_iter().chain(b) {
                     damage.add(op.bounds());
                 }
-            } else if let Some(Op::Surface(area)) = b {
+            } else if let Some(Op::Surface(area) | Op::ScaledSurface { destination: area, .. }) = b {
                 // Surface pixels are committed separately from the retained list.
                 damage.add(area);
             }

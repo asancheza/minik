@@ -28,9 +28,10 @@ allow another Open. The default fixture is optional, not silently installed
 into an existing user's filesystem.
 
 Open (`o`) edits the filename; Backspace edits and Enter opens it. Prev/Next
-(`p`/`n`, PageUp/PageDown) navigate, Minus/Plus zoom, Fit (`f`) resets fit, and
-arrows scroll. The minimum window is 272x160; the normal Preview window has
-room for the complete 256x256 viewport and controls. Local red Close exits the
+(`p`/`n`, PageUp/PageDown) navigate, Minus/Plus zoom, Width (`f`) resets
+fit-to-width, and arrows scroll. The PDF fills the available width inside the
+eight-pixel content margins; taller pages scroll vertically. The minimum window
+is 272x160. Local red Close exits the
 client, unmapping its owned document/raster/heap and releasing its descriptors.
 
 ## Actual renderer and limits
@@ -50,8 +51,11 @@ image samples and RGB/grayscale JPEG. The open-licensed DejaVu Latin subset
 is a width-matched substitute for nonembedded fonts, not exact Standard 14
 typography or Adobe compatibility. No PDF is rasterized or preconverted on
 the host. Only one real page is rasterized, into a clipped/scaled maximum
-256x256 viewport, with no whole-document bitmap cache. Scale 2 presents that
-same logical viewport; it is not a higher-resolution PDF-font claim.
+256x256 source raster, with no whole-document bitmap cache. The host presents
+that raster over the proportional full-width destination using nearest-neighbor
+sampling, with at most rounding to a destination pixel at the lower edge.
+The status explicitly labels the source width and nearest sampling. Neither
+fit-to-width nor scale 2 is a higher-resolution PDF-font claim.
 
 Encrypted documents are refused before authentication/decryption. Unsupported
 font programs/glyphs, CFF/Type1, variable fonts, CCITT/JBIG2, image masks,
@@ -89,6 +93,30 @@ quota. This is not evidence that arbitrary dense papers fit that quota: a longer
 original article exhausted the process budget, and a second exceeded a checked
 allocation limit. Those failed attempts are retained separately. The viewport
 correction does not remove either limit or silently replace document content.
+
+### Optional scaled-surface protocol
+
+Drawing opcode 7 carries a destination rectangle and exact source dimensions.
+Capability bit 4 enables it; legacy Surface retains its 256x256 destination
+restriction. Source transfer/storage is still at most 256x256 RGB565, with
+64 pages for the host's two buffers, contiguous row validation, one combined
+legacy/scaled reference and atomic front-buffer commit after full frame
+validation. No destination-sized framebuffer is allocated.
+
+Preview explicitly requests bits 4 and 2 (scaled presentation and async paint)
+on its first Configure. It sends a legacy text-only negotiation frame, waits
+for the host's Ping acknowledgment, then requests Paint before sending scaled
+content. A host without those capabilities rejects the request; Preview logs
+the required support rather than claiming fallback compatibility. Bit 4 by
+itself does not imply async paint or CloseGuard.
+
+Validated scaled destination bounds participate in retained-list damage,
+including surface-pixel changes with an unchanged drawing operation. Sampling
+is relative to the original destination before row clipping. Existing
+generation/sequence/view checks, receive budgets, eight-channel host and app
+registry are unchanged. Focused tests cover source bounds, truncated records,
+missing capability, mixed references, edge sampling, proportional layout,
+scroll transforms, retained damage and the legacy geometry guard.
 
 ## Build and staging
 

@@ -367,6 +367,12 @@ fn scaled_surface_preserves_source_cap_and_validates_destination() {
     canvas.push(op).unwrap();
     let frame=Frame::validate(canvas.finish(),VIEW).unwrap();
     assert_eq!(frame.ops().next().unwrap().unwrap(),op);
+    assert_eq!(frame.validate_surface(0,Some((256,179))),Err(Fault::Record));
+    assert_eq!(frame.validate_surface(CAP_SCALED_SURFACE,Some((256,179))),Ok(true));
+    assert_eq!(frame.validate_surface(CAP_SCALED_SURFACE,Some((255,179))),Err(Fault::Geometry));
+    assert_eq!(frame.validate_surface(CAP_SCALED_SURFACE,None),Err(Fault::Geometry));
+    assert_eq!(frame.damage(Some(&frame)).regions(),&[destination]);
+    assert!(Frame::validate(&b[..18],VIEW).is_err());
     let mut bad=b;
     bad[15..17].copy_from_slice(&257u16.to_le_bytes());
     assert!(matches!(Frame::validate(&bad[..19],VIEW),Err(Fault::Geometry)));
@@ -377,6 +383,18 @@ fn scaled_surface_preserves_source_cap_and_validates_destination() {
     assert_eq!(canvas.push(Op::ScaledSurface{
         destination:Box2{x:VIEW.width-1,y:0,w:2,h:1},width:1,height:1,
     }),Err(Fault::Geometry));
+}
+
+#[test]
+fn mixed_surface_references_are_rejected_before_commit() {
+    let mut b=[0;64];
+    let mut canvas=Canvas::new(&mut b,VIEW,0).unwrap();
+    canvas.push(Op::Surface(Box2{x:0,y:0,w:2,h:2})).unwrap();
+    canvas.push(Op::ScaledSurface{
+        destination:Box2{x:4,y:0,w:340,h:280},width:2,height:2,
+    }).unwrap();
+    let frame=Frame::validate(canvas.finish(),VIEW).unwrap();
+    assert_eq!(frame.validate_surface(CAP_SCALED_SURFACE,Some((2,2))),Err(Fault::Length));
 }
 
 #[test]

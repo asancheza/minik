@@ -464,30 +464,11 @@ impl Channel {
                             os::eprintln!("gui: rejected frame pid={} {:?}", self.pid, fault);
                             os::INVALID
                         })?;
-                        let mut references = 0;
-                        for op in frame.ops() {
-                            let dimensions = match op.map_err(|_| os::INVALID)? {
-                                Op::Surface(r) => Some((r.w, r.h)),
-                                Op::ScaledSurface { width, height, .. } => {
-                                    if self.capabilities & gui::CAP_SCALED_SURFACE == 0 {
-                                        return Err(os::INVALID);
-                                    }
-                                    Some((width, height))
-                                }
-                                _ => None,
-                            };
-                            if let Some(dimensions) = dimensions {
-                                references += 1;
-                                if references > 1
-                                    || self.surface.as_ref().ok_or(os::INVALID)?.dimensions()?
-                                        != dimensions
-                                {
-                                    return Err(os::INVALID);
-                                }
-                            }
-                        }
+                        let dimensions = self.surface.as_ref().map(Surface::dimensions).transpose()?;
+                        let reference = frame.validate_surface(self.capabilities, dimensions)
+                            .map_err(|_| os::INVALID)?;
                         if self.surface.as_ref().is_some_and(|s| s.staging.is_some())
-                            && references != 1
+                            && !reference
                         {
                             return Err(os::INVALID);
                         }
@@ -1344,24 +1325,24 @@ fn tile(row: &mut Row<'_>, r: Rect, bytes: &[u8]) {
     if row.y < r.y || row.y >= r.y + r.h {
         return;
     }
-    fn tile_scaled(row: &mut Row<'_>, r: Rect, width: u16, height: u16, bytes: &[u8]) {
-        if row.y < r.y || row.y >= r.y + r.h {
-            return;
-        }
-        for x in r.x.max(row.x / row.scale)
-            ..(r.x + r.w).min((row.x + row.pixels.len() as i32 + row.scale - 1) / row.scale)
-        {
-            let at = gui::surface_sample_offset(
-                (width, height), (r.w as u16, r.h as u16), ((x-r.x) as u16, (row.y-r.y) as u16),
-            ).expect("validated scaled GUI surface pixel");
-            row.alpha(x, ui::rgb565(get16(bytes, at)), 255);
-        }
-    }
     let y = (row.y - r.y) as usize;
     for x in r.x.max(row.x / row.scale)
         ..(r.x + r.w).min((row.x + row.pixels.len() as i32 + row.scale - 1) / row.scale)
     {
         let at = (y * r.w as usize + (x - r.x) as usize) * 2;
+        row.alpha(x, ui::rgb565(get16(bytes, at)), 255);
+    }
+}
+fn tile_scaled(row: &mut Row<'_>, r: Rect, width: u16, height: u16, bytes: &[u8]) {
+    if row.y < r.y || row.y >= r.y + r.h {
+        return;
+    }
+    for x in r.x.max(row.x / row.scale)
+        ..(r.x + r.w).min((row.x + row.pixels.len() as i32 + row.scale - 1) / row.scale)
+    {
+        let at = gui::surface_sample_offset(
+            (width, height), (r.w as u16, r.h as u16), ((x-r.x) as u16, (row.y-r.y) as u16),
+        ).expect("validated scaled GUI surface pixel");
         row.alpha(x, ui::rgb565(get16(bytes, at)), 255);
     }
 }
