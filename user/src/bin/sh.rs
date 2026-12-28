@@ -304,6 +304,12 @@ impl Shell {
             os::runtime::console_owner(0)?;
             self.console = true;
         }
+        if self.interactive && !background
+            && (self.console || os::pty::session(0)?.tty != 0)
+        {
+            os::terminal::mode(os::TERMINAL_RAW)?;
+            return os::shell::foreground_terminal(expanded.text(), self.cooked);
+        }
         // Restore the editor only after its foreground job releases Console input.
         if self.interactive {
             os::terminal::mode(if self.cooked {
@@ -453,7 +459,15 @@ fn main() -> i32 {
         }
     }
     shell.console = match os::pty::get(0).and_then(|_| {
-        let physical = os::pty::session(0)?.tty == 0;
+        let physical = if os::pty::session(0)?.tty == 0 {
+            match os::pty::control(0, 1, 0) {
+                Ok(_) => false,
+                Err(os::UNAVAILABLE) => true,
+                Err(error) => return Err(error),
+            }
+        } else {
+            false
+        };
         if physical {
             os::runtime::console_owner(0)?;
         }

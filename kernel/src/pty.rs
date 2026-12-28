@@ -211,12 +211,39 @@ pub fn reopen(token: u64, owner: u64) -> Result<usize, i64> {
         if p.owner != owner {
             return Err(PERMISSION);
         }
+        retain_slave(index)?;
+        Ok(index)
+    }
+}
+pub fn retain_slave(index: usize) -> Result<(), i64> {
+    unsafe {
+        let p = &mut PTYS[index];
         if p.hangup {
             return Err(TTY_HANGUP);
         }
-        p.slaves += 1;
-        Ok(index)
+        p.slaves = p.slaves.checked_add(1).ok_or(NO_FDS)?;
     }
+    Ok(())
+}
+
+pub fn jail_session(index: usize, session: u64, group: u64, next: u64) -> Result<(), i64> {
+    unsafe {
+        let p = &mut PTYS[index];
+        if p.hangup {
+            return Err(TTY_HANGUP);
+        }
+        if session == 0 || p.session != session || p.foreground != group || next == 0 {
+            return Err(PERMISSION);
+        }
+        p.session = next;
+        p.foreground = next;
+        p.input = Ring::EMPTY;
+        p.line_len = 0;
+        p.record_start = 0;
+        p.record_len = 0;
+        p.signals = 0;
+    }
+    Ok(())
 }
 pub fn token(index: usize) -> u64 {
     unsafe { PTYS[index].token }
@@ -530,5 +557,30 @@ mod tests {
         assert_eq!(next_index, index);
         assert_ne!(next_token, old_token);
         release(next_index);
+    }
+
+    #[test]
+    fn jail_session_requires_foreground_and_discards_old_input_not_output() {
+        let _guard = SERIAL.lock().unwrap();
+        let (index, token) = allocate(7).unwrap();
+        set(index, Termios::RAW).unwrap();
+        attach(index, 41, 42).unwrap();
+        assert_eq!(write(index, true, b"old"), Ok(3));
+        assert_eq!(write(index, false, b"out"), Ok(3));
+        assert_eq!(jail_session(index, 41, 43, 99), Err(PERMISSION));
+        assert_eq!(events(index, false) & POLL_READ, POLL_READ);
+        retain_slave(index).unwrap();
+        jail_session(index, 41, 42, 99).unwrap();
+        close(index, false);
+        assert_eq!(self::token(index), token);
+        assert_eq!(notifications(index), (99, 99, 0, false));
+        let mut bytes = [0; 3];
+        assert_eq!(read(index, false, &mut bytes), Err(WOULD_BLOCK));
+        assert_eq!(read(index, true, &mut bytes), Ok(3));
+        assert_eq!(&bytes, b"out");
+        assert_eq!(write(index, true, b"new"), Ok(3));
+        assert_eq!(read(index, false, &mut bytes), Ok(3));
+        assert_eq!(&bytes, b"new");
+        release(index);
     }
 }

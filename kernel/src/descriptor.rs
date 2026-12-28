@@ -389,19 +389,25 @@ pub fn initial() -> Result<Table, i64> {
 }
 
 pub fn graphical_initial(owner: u64, token: u64) -> Result<Table, i64> {
-    let id = allocate(Kind::Console, OPEN_READ | OPEN_WRITE)?;
-    let index = match crate::pty::reopen(token, owner) {
-        Ok(index) => index,
+    let index = crate::pty::reopen(token, owner)?;
+    slave_initial(index)
+}
+
+pub fn pty_initial(index: usize) -> Result<Table, i64> {
+    crate::pty::retain_slave(index)?;
+    slave_initial(index)
+}
+
+fn slave_initial(index: usize) -> Result<Table, i64> {
+    let id = match allocate(Kind::Pty(index, false), OPEN_READ | OPEN_WRITE) {
+        Ok(id) => id,
         Err(error) => {
-            unsafe {
-                DESCRIPTIONS[id].refs = 0;
-            }
+            crate::pty::close(index, false);
             return Err(error);
         }
     };
     let mut table = EMPTY;
     unsafe {
-        DESCRIPTIONS[id].kind = Kind::Pty(index, false);
         DESCRIPTIONS[id].refs = 3;
     }
     table[..3].fill(id);

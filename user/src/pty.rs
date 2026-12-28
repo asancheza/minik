@@ -104,16 +104,30 @@ pub fn spawn_extended(
     cwd: &str,
     slave: u64,
 ) -> Result<u64> {
+    spawn_command_extended(program, program, argv, env, cwd, slave)
+}
+pub fn spawn_command_extended(
+    program: &str,
+    command: &str,
+    argv: &ArgVector,
+    env: &EnvVectorExt,
+    cwd: &str,
+    slave: u64,
+) -> Result<u64> {
     argv.validate(MAX_ARGC)?;
     env.validate(MAX_ENV_EXT)?;
-    spawn_environment(
-        SPAWN_PTY_EXT,
-        program,
-        argv,
-        env as *const _ as u64,
-        cwd,
+    let request = PtySpawn {
+        program: program.as_ptr() as u64,
+        program_len: program.len() as u64,
+        command: command.as_ptr() as u64,
+        command_len: command.len() as u64,
+        argv: argv as *const _ as u64,
+        environment: env as *const _ as u64,
+        cwd: cwd.as_ptr() as u64,
+        cwd_len: cwd.len() as u64,
         slave,
-    )
+    };
+    call(SPAWN_PTY_EXT, &request as *const _ as u64, 0, 0).map(|n| n as u64)
 }
 fn spawn_environment(
     number: u64,

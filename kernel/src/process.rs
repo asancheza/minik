@@ -2800,7 +2800,27 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     return Err(BUSY);
                 }
                 // Allocate before changing anything: failure leaves the caller intact.
-                let fds = descriptor::initial()?;
+                let terminal = match descriptor::pty_index(&PROCESSES[index].fds, 0) {
+                    Ok((pty, false))
+                        if crate::pty::token(pty) == PROCESSES[index].controlling_tty =>
+                    {
+                        Some(pty)
+                    }
+                    Ok(_) | Err(NOT_TTY | BAD_FD) => None,
+                    Err(error) => return Err(error),
+                };
+                let mut fds = match terminal {
+                    Some(pty) => descriptor::pty_initial(pty)?,
+                    None => descriptor::initial()?,
+                };
+                if let Some(pty) = terminal {
+                    if let Err(error) = crate::pty::jail_session(
+                        pty, PROCESSES[index].session, PROCESSES[index].process_group, pid,
+                    ) {
+                        descriptor::release(&mut fds);
+                        return Err(error);
+                    }
+                }
                 let node = stat.node as usize;
                 fs::retain(node);
                 fs::retain(node);
@@ -2825,7 +2845,8 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 PROCESSES[index].jail = pid;
                 PROCESSES[index].session = pid;
                 PROCESSES[index].process_group = pid;
-                PROCESSES[index].controlling_tty = 0;
+                PROCESSES[index].controlling_tty =
+                    terminal.map_or(0, crate::pty::token);
                 PROCESSES[index].signals = 0;
                 PROCESSES[index].signal_queue = 0;
                 PROCESSES[index].signal_ignore = 0;
