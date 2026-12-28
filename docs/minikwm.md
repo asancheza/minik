@@ -2375,7 +2375,9 @@ for an ISO which actually waits for a boot choice.
 The gate provisions new private disks, checks physical nested-shell identity,
 input/output and exit before launching the desktop, then starts the real
 Terminal through PS/2 Meta+8. All tmux commands and Ctrl-B/detach interactions
-use actual PS/2 input. It requires pixel-exact output in both genuine panes,
+use actual PS/2 input. It checks hidden-terminal keyboard isolation with Meta+D
+and actual command output after Meta+8 reopening, and requires pixel-exact output
+in both genuine panes,
 the guest tmux client's measured 80x24 PTY geometry, two detach cycles,
 reattachment to the surviving server, explicit server shutdown and shell exit,
 and exact original free-page/process recovery. Input hashes, private disk

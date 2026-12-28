@@ -133,6 +133,16 @@ def main():
         keys(monitor, "meta_l", "8")
         guest.until("terminal: ready", timeout=120)
         guest.until("minik> ", timeout=120)
+        keys(monitor, "meta_l", "d")
+        read_for(guest, 1)
+        hidden_start = len(guest.transcript)
+        text(monitor, "echo hidden-terminal-key\r")
+        read_for(guest, 1)
+        assert b"hidden-terminal-key" not in guest.transcript[hidden_start:], "hidden Terminal accepted input"
+        screenshot(monitor, root / "00-hidden-terminal.ppm")
+        keys(monitor, "meta_l", "8")
+        read_for(guest, 1)
+        contains(command(guest, monitor, "echo visible-focus-ok"), "\nvisible-focus-ok")
         command(guest, monitor, "source /data/tmux-env")
         contains(command(guest, monitor, "/data/tmux -V"), "\ntmux 3.5a")
         base = "/data/tmux -S /data/tmux.sock"
@@ -194,6 +204,7 @@ def main():
             "input_sha256": hashes, "staged_disk_sha256": installed,
             "final_private_disk_sha256": digest(disk),
             "native_ps2_ctrl_b_d_statuses": statuses, "server_survives_detach": True,
+            "hidden_keyboard_isolation": "Meta+D blocks command; Meta+8 restores actual shell input",
             "physical_nested_identity_shell": "uid/gid1000 actual input/output/exit and root recovery",
             "client_geometry": "80x24 from actual tmux native PTY",
             "shell_exit_status": 0, "observed_unsupported_ansi_count": unsupported,
