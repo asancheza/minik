@@ -1,0 +1,1322 @@
+--- a/crates/herdr-core/src/api.rs
++++ b/crates/herdr-core/src/api.rs
+@@ -25,7 +25,9 @@
+     "size_control",
+     "restart_environment",
+     "put_chunks",
++    #[cfg(feature = "remote")]
+     crate::network::FEATURE,
++    #[cfg(feature = "remote")]
+     crate::stream::FEATURE,
+ ];
+ 
+@@ -58,6 +60,7 @@
+     /// The framed connection, if any.
+     pub conn: Option<&'a Arc<crate::wire::Conn>>,
+     /// The authenticated network peer for this connection, if it came over a network line.
++    #[cfg(feature = "remote")]
+     pub(crate) peer: Option<&'a crate::network::Peer>,
+     /// Where a plain connection receives its subscription.
+     pub plain: Option<&'a std::sync::Mutex<Option<PlainSub>>>,
+@@ -716,6 +719,7 @@
+     Ok(())
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machines::Machine, RpcError> {
+     let (target, via) = match (p.target, p.via) {
+         (Some(target), None) => (crate::machines::ssh_target(target), false),
+@@ -781,12 +785,14 @@
+     crate::machines::save(&core.paths.state, &st.machines);
+     drop(st);
+     crate::remote::keep_up(core.core, machine.id.clone());
++    #[cfg(feature = "remote")]
+     if let Some(net) = core.network() {
+         net.sync_machines(core.core);
+     }
+     Ok(machine)
+ }
+ 
++#[cfg(feature = "remote")]
+ fn require_local_network(core: Ctx<'_>, action: &str) -> Result<Arc<crate::network::Network>, RpcError> {
+     if from_afar(core) {
+         return Err(RpcError::new("denied", format!("{action} from this core's console"), ""));
+@@ -796,6 +802,7 @@
+     })
+ }
+ 
++#[cfg(feature = "remote")]
+ fn require_invite_network(
+     core: Ctx<'_>,
+     action: &str,
+@@ -811,6 +818,7 @@
+     Ok((net, peer.map(crate::network::Peer::remote_id)))
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_status(core: Ctx<'_>, _: Empty) -> Result<NetworkStatusResult, RpcError> {
+     if from_afar(core) {
+         return Err(RpcError::new("denied", "inspect network status from this core's console", ""));
+@@ -818,6 +826,7 @@
+     crate::network::status(core.core)
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_leave(core: Ctx<'_>, _: Empty) -> Result<NetworkLeaveResult, RpcError> {
+     if from_afar(core) {
+         return Err(RpcError::new("denied", "leave a network from this core's console", ""));
+@@ -826,6 +835,7 @@
+     crate::network::leave(core.core).await
+ }
+ 
++#[cfg(feature = "remote")]
+ fn require_local_login(core: Ctx<'_>) -> Result<(), RpcError> {
+     if from_afar(core) {
+         return Err(RpcError::new("denied", "manage login from this core's console", ""));
+@@ -833,6 +843,7 @@
+     Ok(())
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_login_start(
+     core: Ctx<'_>,
+     params: NetworkLoginStartParams,
+@@ -841,26 +852,31 @@
+     core.network_login.start(core, params).await
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_login_wait(core: Ctx<'_>, _: Empty) -> Result<NetworkLoginWaitResult, RpcError> {
+     require_local_login(core)?;
+     core.network_login.wait(core).await
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_login_cancel(core: Ctx<'_>, _: Empty) -> Result<NetworkLoginCancelResult, RpcError> {
+     require_local_login(core)?;
+     Ok(core.network_login.cancel())
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_invite_create(core: Ctx<'_>, p: NetworkInviteCreateParams) -> Result<NetworkInviteResult, RpcError> {
+     let (net, requester) = require_invite_network(core, "create invites")?;
+     net.create_invite_rpc(p, requester).await
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_invite_list(core: Ctx<'_>, _: Empty) -> Result<NetworkInviteListResult, RpcError> {
+     let (net, requester) = require_invite_network(core, "list invites")?;
+     Ok(NetworkInviteListResult { invites: net.list_invites(requester) })
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_invite_cancel(
+     core: Ctx<'_>,
+     p: NetworkInviteCancelParams,
+@@ -869,16 +885,19 @@
+     Ok(net.cancel_invite_rpc(p.id.as_deref(), requester))
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn network_relays(core: Ctx<'_>, p: NetworkRelaysParams) -> Result<NetworkRelaysResult, RpcError> {
+     let net = require_local_network(core, "update relays")?;
+     net.set_relays_rpc(core.core, p.relays, p.claim_token).await
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn machine_access(core: Ctx<'_>, p: MachineAccessParams) -> Result<NetworkAccessResult, RpcError> {
+     let net = require_local_network(core, "change member access")?;
+     net.set_access_rpc(core.core, p).await
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn machine_block(core: Ctx<'_>, p: MachineBlockParams) -> Result<NetworkBlockResult, RpcError> {
+     let net = require_local_network(core, "change blocks")?;
+     net.block(core.core, &p.machine, p.off)
+@@ -889,12 +908,14 @@
+         let st = core.lock();
+         st.machines.iter().map(|m| crate::remote::view(&st, m)).collect()
+     };
++    #[cfg(feature = "remote")]
+     if let Some(net) = core.network() {
+         net.merge_machine_views(&mut machines);
+     }
+     Ok(MachineListResult { machines })
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<crate::remote::MachineView, RpcError> {
+     let m = {
+         let st = core.lock();
+@@ -936,7 +957,9 @@
+ }
+ 
+ async fn machine_rm(core: Ctx<'_>, p: MachineRmParams) -> Result<RemoveResult, RpcError> {
++    #[cfg(feature = "remote")]
+     let net = core.network();
++    #[cfg(feature = "remote")]
+     let net_member = match net.as_ref().filter(|_| !p.ssh_only) {
+         Some(net) => match net.match_member(&p.machine) {
+             Ok(found) => found,
+@@ -956,7 +979,10 @@
+         (ssh_match, net_machine_key)
+     };
+ 
++    #[cfg(feature = "remote")]
+     let network_target = net_machine_key.or_else(|| net_member.map(|k| k.to_string()));
++    #[cfg(not(feature = "remote"))]
++    let network_target = net_machine_key;
+     if ssh_match && network_target.is_some() {
+         return Err(RpcError::invalid_params(format!(
+             "{:?} matches both an SSH machine and a network device",
+@@ -982,12 +1008,14 @@
+         if last_on_target {
+             crate::machines::logout(&core.paths, gone.reach());
+         }
++        #[cfg(feature = "remote")]
+         if let Some(net) = net {
+             net.sync_machines(core.core);
+         }
+         return Ok(RemoveResult { removed: gone.name });
+     }
+ 
++    #[cfg(feature = "remote")]
+     if let (Some(net), Some(target)) = (net, network_target) {
+         if from_afar(core) {
+             return Err(RpcError::new("denied", "revoke network devices from this core's console", ""));
+@@ -1002,3 +1030,71 @@
+ async fn rpc_discover(_: Ctx<'_>, _: Empty) -> Result<serde_json::Value, RpcError> {
+     Ok(openrpc())
+ }
++
++#[cfg(not(feature = "remote"))]
++async fn network_status(_: Ctx<'_>, _: Empty) -> Result<NetworkStatusResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_leave(_: Ctx<'_>, _: Empty) -> Result<NetworkLeaveResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_login_start(_: Ctx<'_>, _: NetworkLoginStartParams) -> Result<NetworkLoginStartResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_login_wait(_: Ctx<'_>, _: Empty) -> Result<NetworkLoginWaitResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_login_cancel(_: Ctx<'_>, _: Empty) -> Result<NetworkLoginCancelResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_invite_create(_: Ctx<'_>, _: NetworkInviteCreateParams) -> Result<NetworkInviteResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_invite_list(_: Ctx<'_>, _: Empty) -> Result<NetworkInviteListResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_invite_cancel(
++    _: Ctx<'_>,
++    _: NetworkInviteCancelParams,
++) -> Result<NetworkInviteCancelResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn network_relays(_: Ctx<'_>, _: NetworkRelaysParams) -> Result<NetworkRelaysResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn machine_access(_: Ctx<'_>, _: MachineAccessParams) -> Result<NetworkAccessResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn machine_block(_: Ctx<'_>, _: MachineBlockParams) -> Result<NetworkBlockResult, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn machine_add(_: Ctx<'_>, _: MachineAddParams) -> Result<crate::machines::Machine, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++async fn machine_connect(_: Ctx<'_>, _: MachineParams) -> Result<crate::remote::MachineView, RpcError> {
++    Err(crate::network::unsupported())
++}
+--- a/crates/herdr-core/src/api/waiting.rs
++++ b/crates/herdr-core/src/api/waiting.rs
+@@ -142,7 +142,10 @@
+ ) -> Result<WaitResult, RpcError> {
+     let (parent, address) = children_of(core, p)?;
+     let afar: Vec<crate::machines::Machine> = {
++        #[cfg(feature = "remote")]
+         let network_id = core.network().map(|n| n.id());
++        #[cfg(not(feature = "remote"))]
++        let network_id = None;
+         let st = core.lock();
+         let ids = parent.and_then(|id| st.reg.terminals.get(&id)).map(|t| t.afar.clone()).unwrap_or_default();
+         st.machines
+--- a/crates/herdr-core/src/cli/network.rs
++++ b/crates/herdr-core/src/cli/network.rs
+@@ -128,6 +128,7 @@
+         .map(|rt| rt.block_on(fut))
+ }
+ 
++#[cfg(feature = "remote")]
+ fn io_err(err: std::io::Error) -> RpcError {
+     let kind = if crate::network::was_removed(&err) {
+         "denied"
+@@ -178,6 +179,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn login(paths: &Paths, args: LoginArgs) -> Result<Out, RpcError> {
+     let cloud_url = match args.cloud {
+         Some(url) => url,
+@@ -324,6 +326,7 @@
+     Ok(trimmed)
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn join(paths: &Paths, args: JoinArgs) -> Result<Out, RpcError> {
+     let code = read_invite_code(args.code)?;
+     let core_info = client::connect_existing(paths)
+@@ -341,6 +344,7 @@
+     Ok(Out { json: to(&res), human })
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn network(
+     paths: &Paths,
+     action: NetworkCmd,
+@@ -491,3 +495,22 @@
+     }
+     lines.join("\n")
+ }
++
++#[cfg(not(feature = "remote"))]
++pub(super) fn login(_: &Paths, args_: LoginArgs) -> Result<Out, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++pub(super) fn join(_: &Paths, args_: JoinArgs) -> Result<Out, RpcError> {
++    Err(crate::network::unsupported())
++}
++
++#[cfg(not(feature = "remote"))]
++pub(super) fn network(
++    _: &Paths,
++    cmd_: NetworkCmd,
++    _: impl Fn(&str, Value) -> Result<Value, RpcError>,
++) -> Result<Out, RpcError> {
++    Err(crate::network::unsupported())
++}
+--- a/crates/herdr-core/src/cli/streams.rs
++++ b/crates/herdr-core/src/cli/streams.rs
+@@ -12,6 +12,7 @@
+     time::Duration,
+ };
+ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
++#[cfg(feature = "remote")]
+ use tokio::net::TcpListener;
+ 
+ pub(super) fn ports(value: &str) -> Result<(u16, u16), String> {
+@@ -29,7 +30,12 @@
+     let result = tokio::runtime::Builder::new_current_thread().enable_all().build().and_then(|rt| {
+         let result = rt.block_on(async {
+             tokio::select! {
+-                _ = tokio::signal::ctrl_c() => Ok(130),
++                _ = async {
++                    #[cfg(feature = "remote")]
++                    { let _ = tokio::signal::ctrl_c().await; }
++                    #[cfg(not(feature = "remote"))]
++                    platform::termination().await;
++                } => Ok(130),
+                 result = work => result,
+             }
+         });
+@@ -50,12 +56,14 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn start(paths: Paths) -> io::Result<platform::Stream> {
+     tokio::task::spawn_blocking(move || client::connect_or_start(&paths).map_err(rpc_error))
+         .await
+         .map_err(io::Error::other)?
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn upgrade(
+     socket: platform::Stream,
+     method: &str,
+@@ -80,6 +88,7 @@
+     Err(io::Error::other("stream not ready"))
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) async fn forward(paths: Paths, on: String, (local, remote): (u16, u16)) -> io::Result<i32> {
+     use tokio::io::AsyncReadExt;
+     let endpoint = paths.socket.clone();
+@@ -126,6 +135,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) async fn command(paths: Paths, on: String, cwd: Option<String>, argv: Vec<String>) -> io::Result<i32> {
+     let mut params = json!({"on":on,"cwd":cwd,"kind":"exec"});
+     if let Some(line) = super::shell_line(&argv) {
+@@ -204,3 +214,13 @@
+         assert!(ports(bad).is_err())
+     }
+ }
++
++#[cfg(not(feature = "remote"))]
++pub(super) async fn forward(_: Paths, _: String, _: (u16, u16)) -> io::Result<i32> {
++    Err(io::Error::new(io::ErrorKind::Unsupported, "remote backend is not compiled"))
++}
++
++#[cfg(not(feature = "remote"))]
++pub(super) async fn command(_: Paths, _: String, _: Option<String>, _: Vec<String>) -> io::Result<i32> {
++    Err(io::Error::new(io::ErrorKind::Unsupported, "remote backend is not compiled"))
++}
+--- a/crates/herdr-core/src/machines.rs
++++ b/crates/herdr-core/src/machines.rs
+@@ -255,6 +255,7 @@
+ /// ~/.local/bin. On Windows, whose shell may be cmd or PowerShell, one line
+ /// both read alike; the installer put hc on PATH. Never prompts: a login a
+ /// person must type fails fast.
++#[cfg(feature = "remote")]
+ fn pipe(
+     paths: &crate::paths::Paths,
+     to: Reach,
+@@ -300,24 +301,30 @@
+ }
+ 
+ /// An open pipe to the core there, past its hello.
++#[cfg(feature = "remote")]
+ pub struct Dialed {
++    #[cfg(feature = "remote")]
+     pub child: Option<tokio::process::Child>,
+     pub stdin: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
+     /// Framed from here on (when dialed framed); may hold bytes already read.
+     pub stdout: BufReader<Reader>,
++    #[cfg(feature = "remote")]
+     pub stderr: Option<tokio::process::ChildStderr>,
+     pub hello: Value,
++    #[cfg(feature = "remote")]
+     pub(crate) network: Option<crate::network::Peer>,
+ }
+ 
+ pub(crate) type Reader = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+ 
+ /// Dials, says hello and hangs up: the other core's hello, or why not.
++#[cfg(feature = "remote")]
+ pub async fn hello(paths: &crate::paths::Paths, to: Reach<'_>, session: Option<&str>) -> Result<Value, RpcError> {
+     Ok(dial(paths, to, session, json!({})).await?.hello)
+ }
+ 
+ /// Dials and says hello, with `hello` added to its params (`framed`, who we are).
++#[cfg(feature = "remote")]
+ pub async fn dial(
+     paths: &crate::paths::Paths,
+     to: Reach<'_>,
+@@ -334,6 +341,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn dial_once(
+     paths: &crate::paths::Paths,
+     to: Reach<'_>,
+--- a/crates/herdr-core/src/network.rs
++++ b/crates/herdr-core/src/network.rs
+@@ -2,43 +2,76 @@
+ //! hosted/self-hosted relay coordination.
+ 
+ pub mod chain;
++#[cfg(feature = "remote")]
+ pub(crate) mod client;
++#[cfg(feature = "remote")]
+ mod dispatch;
+ mod invites;
++#[cfg(feature = "remote")]
+ mod join;
++#[cfg(feature = "remote")]
+ mod links;
++#[cfg(feature = "remote")]
+ mod login;
+ mod login_rpc;
++#[cfg(feature = "remote")]
+ pub(crate) mod net;
++#[cfg(feature = "remote")]
+ mod proxy;
++#[cfg(feature = "remote")]
+ mod rpc;
++#[cfg(feature = "remote")]
+ pub(crate) mod store;
++#[cfg(feature = "remote")]
+ mod supervisor;
++#[cfg(feature = "remote")]
+ pub(crate) mod sync;
+ 
++#[cfg(not(feature = "remote"))]
++pub use invites::PendingInviteSummary;
++#[cfg(feature = "remote")]
+ pub(crate) use join::join_network;
++#[cfg(feature = "remote")]
+ pub(crate) use links::Peer;
++#[cfg(feature = "remote")]
+ pub(crate) use login::{create_self_hosted_network, login_hosted};
++#[cfg(feature = "remote")]
+ pub(crate) use login_rpc::LoginFlow;
+ pub use login_rpc::{
+     NetworkLoginCancelResult, NetworkLoginStartParams, NetworkLoginStartResult, NetworkLoginWaitResult,
+ };
++#[cfg(feature = "remote")]
+ pub(crate) use rpc::{leave, leave_offline, status, status_offline};
++#[cfg(feature = "remote")]
+ pub(crate) use supervisor::reload;
++#[cfg(feature = "remote")]
+ pub use sync::PendingInviteSummary;
+ 
+-use crate::machines::{Dialed, Machine};
+-use crate::rpc::RpcError;
+-use crate::runtime::Core;
+-use iroh::{Endpoint, EndpointId, SecretKey, Watcher};
+ use schemars::JsonSchema;
+ use serde::{Deserialize, Serialize};
++
++#[cfg(feature = "remote")]
++use crate::machines::{Dialed, Machine};
++#[cfg(feature = "remote")]
++use crate::rpc::RpcError;
++#[cfg(feature = "remote")]
++use crate::runtime::Core;
++#[cfg(feature = "remote")]
++use iroh::{Endpoint, SecretKey, Watcher};
++use iroh_base::EndpointId;
++#[cfg(feature = "remote")]
+ use serde_json::{Value, json};
++#[cfg(feature = "remote")]
+ use std::collections::{BTreeMap, BTreeSet};
++#[cfg(feature = "remote")]
+ use std::io;
++#[cfg(feature = "remote")]
+ use std::net::SocketAddr;
++#[cfg(feature = "remote")]
+ use std::sync::{Arc, Mutex};
++#[cfg(feature = "remote")]
+ use std::time::Duration;
++#[cfg(feature = "remote")]
+ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+ 
+ pub(crate) const TARGET: &str = "net:";
+@@ -46,12 +79,17 @@
+ pub(crate) const DEFAULT_CLOUD_URL: &str = "https://cloud.herdr.dev";
+ pub(crate) const DEFAULT_PUBLIC_RELAYS: &[&str] = &["https://relay-eu1.herdr.dev", "https://relay-us1.herdr.dev"];
+ 
++#[cfg(feature = "remote")]
+ const REMOVED_MSG: &str = "network membership removed";
+ 
++#[cfg(feature = "remote")]
+ #[derive(Default)]
++#[cfg(feature = "remote")]
+ pub(crate) struct Enrollment(Mutex<EnrollmentState>);
+ 
++#[cfg(feature = "remote")]
+ #[derive(Default)]
++#[cfg(feature = "remote")]
+ struct EnrollmentState {
+     sender: Option<tokio::sync::watch::Sender<()>>,
+     removed_network: Option<[u8; 32]>,
+@@ -59,6 +97,7 @@
+     invites: Arc<Mutex<BTreeMap<String, sync::PendingInvite>>>,
+ }
+ 
++#[cfg(feature = "remote")]
+ impl Enrollment {
+     pub(super) fn invites_for(
+         &self,
+@@ -80,7 +119,9 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++#[cfg(feature = "remote")]
+ enum SyncState {
+     #[default]
+     Offline,
+@@ -90,6 +131,7 @@
+     Equivocated,
+ }
+ 
++#[cfg(feature = "remote")]
+ impl SyncState {
+     fn as_str(self) -> &'static str {
+         match self {
+@@ -102,6 +144,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ struct View {
+     local: store::LocalNetwork,
+     state: chain::NetworkState,
+@@ -115,6 +158,7 @@
+     next_shared_id: u64,
+ }
+ 
++#[cfg(feature = "remote")]
+ impl View {
+     fn trusts(&self, me: EndpointId, peer: EndpointId, outgoing: bool) -> bool {
+         links::allowed(&self.state, &self.local.blocked, &self.local.seen_removed, me, peer, outgoing)
+@@ -137,6 +181,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(crate) struct Network {
+     network_id: [u8; 32],
+     secret_key: SecretKey,
+@@ -309,10 +354,12 @@
+     peer_key(target).is_some()
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn is_network_machine(m: &Machine) -> bool {
+     !m.via && is_target(&m.target)
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(crate) async fn peer_closed(peer: Option<&Peer>) {
+     match peer {
+         Some(peer) => peer.closed().await,
+@@ -320,10 +367,12 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(crate) fn colliding_ssh_machine(core: &Core, id: &str) -> Option<String> {
+     core.lock().machines.iter().find(|m| !is_network_machine(m) && m.id == id).map(|m| m.name.clone())
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(crate) fn identity_available(core: &Core, identity: &crate::api::CoreInfo) -> bool {
+     let st = core.lock();
+     identity.id != core.info.id
+@@ -331,20 +380,24 @@
+         && !crate::remote::ssh_peer_claims(&st, &identity.id)
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(crate) fn removed_error() -> io::Error {
+     io::Error::new(io::ErrorKind::PermissionDenied, REMOVED_MSG)
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(crate) fn was_removed(err: &io::Error) -> bool {
+     err.kind() == io::ErrorKind::PermissionDenied && err.to_string() == REMOVED_MSG
+ }
+ 
++#[cfg(feature = "remote")]
+ fn random_bytes<const N: usize>() -> [u8; N] {
+     let mut out = [0u8; N];
+     aws_lc_rs::rand::fill(&mut out).expect("system CSPRNG");
+     out
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn parse_scope(
+     raw: &str,
+     local: &store::LocalNetwork,
+@@ -374,6 +427,7 @@
+     Ok(if keys.is_empty() { chain::Scope::Nobody } else { chain::Scope::Selected(keys) })
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn format_scope(scope: &chain::Scope, local: &store::LocalNetwork, state: &chain::NetworkState) -> String {
+     match scope {
+         chain::Scope::Everyone => "everyone".into(),
+@@ -385,6 +439,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ fn disambiguate_machine_name(base: String, key: EndpointId, collides: impl Fn(&str) -> bool) -> String {
+     if !collides(&base) {
+         return base;
+@@ -404,6 +459,7 @@
+     hex
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn migrate_machine_id(st: &mut crate::runtime::State, old_id: &str, new_id: &str) {
+     if let Some(line_state) = st.lines.remove(old_id) {
+         st.lines.insert(new_id.to_string(), line_state);
+@@ -413,6 +469,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn member_views(
+     local: &store::LocalNetwork,
+     state: &chain::NetworkState,
+@@ -439,6 +496,7 @@
+ 
+ // --- Network implementation --------------------------------------------------
+ 
++#[cfg(feature = "remote")]
+ impl Network {
+     /// Global lock order: `network.view` MUST always be acquired before `core.state`.
+     fn lock_view(&self) -> std::sync::MutexGuard<'_, View> {
+@@ -751,6 +809,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn hosted_qad_port(url: &str) -> Option<u16> {
+     let rest = url.strip_prefix("https://")?;
+     let authority = rest.split('/').next()?;
+@@ -760,6 +819,7 @@
+     (port != 0).then_some(port)
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn relay_endpoints_for(mode: &store::NetworkMode, state: &chain::NetworkState) -> Vec<chain::RelayEndpoint> {
+     match mode {
+         // Hosted mode strictly uses cloud-supplied relay inventory, never chain SetRelays.
+@@ -780,6 +840,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(super) fn mirror_client_for(mode: &store::NetworkMode) -> io::Result<client::HttpClient> {
+     match mode {
+         store::NetworkMode::Hosted { cloud_url, .. } => client::HttpClient::cloud(cloud_url).map_err(io::Error::from),
+@@ -790,6 +851,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ fn stream_session(hello: &Value) -> Option<String> {
+     if !crate::stream::supports(hello) {
+         return None;
+@@ -800,6 +862,7 @@
+         .map(str::to_owned)
+ }
+ 
++#[cfg(feature = "remote")]
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -897,3 +960,12 @@
+         );
+     }
+ }
++
++#[cfg(not(feature = "remote"))]
++pub(crate) fn unsupported() -> crate::rpc::RpcError {
++    crate::rpc::RpcError::new(
++        "unavailable",
++        "remote backend is not compiled",
++        "use a core built with the remote feature",
++    )
++}
+--- a/crates/herdr-core/src/network/chain.rs
++++ b/crates/herdr-core/src/network/chain.rs
+@@ -1,5 +1,5 @@
+ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+-use iroh::{EndpointId, SecretKey, Signature};
++use iroh_base::{EndpointId, SecretKey, Signature};
+ use serde::{Deserialize, Serialize};
+ use sha2::{Digest, Sha256};
+ use std::collections::{BTreeMap, BTreeSet};
+--- a/crates/herdr-core/src/network/invites.rs
++++ b/crates/herdr-core/src/network/invites.rs
+@@ -1,14 +1,22 @@
++#[cfg(feature = "remote")]
+ use super::Network;
++#[cfg(feature = "remote")]
+ use super::chain::{self, Scope};
++#[cfg(feature = "remote")]
+ use super::sync::{INVITE_TTL_SECS, denied, hash_token};
++#[cfg(feature = "remote")]
+ use iroh::EndpointId;
+ use schemars::JsonSchema;
+ use serde::{Deserialize, Serialize};
++#[cfg(feature = "remote")]
+ use std::fmt;
++#[cfg(feature = "remote")]
+ use std::io;
+ 
++#[cfg(feature = "remote")]
+ const MAX_PENDING_INVITES: usize = 64;
+ 
++#[cfg(feature = "remote")]
+ fn format_scope_short(scope: &Scope) -> String {
+     match scope {
+         Scope::Everyone => "everyone".into(),
+@@ -18,7 +26,9 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ #[derive(Clone, Debug)]
++#[cfg(feature = "remote")]
+ pub(crate) struct InviteRequest {
+     pub admin: bool,
+     pub inbound: Scope,
+@@ -29,7 +39,9 @@
+     pub requested_by: Option<EndpointId>,
+ }
+ 
++#[cfg(feature = "remote")]
+ #[derive(Clone)]
++#[cfg(feature = "remote")]
+ pub(crate) struct PendingInvite {
+     pub id: String,
+     pub token_hash: [u8; 32],
+@@ -46,6 +58,7 @@
+     pub requested_by: Option<EndpointId>,
+ }
+ 
++#[cfg(feature = "remote")]
+ impl fmt::Debug for PendingInvite {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("PendingInvite")
+@@ -70,6 +83,7 @@
+     pub joined: Option<String>,
+ }
+ 
++#[cfg(feature = "remote")]
+ impl PendingInvite {
+     fn summary(&self) -> PendingInviteSummary {
+         PendingInviteSummary {
+@@ -84,6 +98,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ impl Network {
+     pub(super) fn create_invite(&self, req: InviteRequest) -> io::Result<PendingInvite> {
+         let now = chain::clock();
+--- a/crates/herdr-core/src/network/login_rpc.rs
++++ b/crates/herdr-core/src/network/login_rpc.rs
+@@ -1,11 +1,18 @@
++#[cfg(feature = "remote")]
+ use super::client::ClientError;
++#[cfg(feature = "remote")]
+ use super::login::{HostedLogin, finish_hosted, start_hosted};
++#[cfg(feature = "remote")]
+ use crate::rpc::RpcError;
++#[cfg(feature = "remote")]
+ use crate::runtime::Core;
+ use schemars::JsonSchema;
+ use serde::{Deserialize, Serialize};
++#[cfg(feature = "remote")]
+ use std::io;
++#[cfg(feature = "remote")]
+ use std::sync::{Arc, Mutex, MutexGuard};
++#[cfg(feature = "remote")]
+ use tokio::sync::watch;
+ 
+ #[derive(Deserialize, Serialize, JsonSchema)]
+@@ -35,21 +42,25 @@
+     pub cancelled: bool,
+ }
+ 
++#[cfg(feature = "remote")]
+ #[derive(Default)]
+ pub(crate) struct LoginFlow(Mutex<Option<Attempt>>);
+ 
++#[cfg(feature = "remote")]
+ struct Attempt {
+     cancel: watch::Sender<bool>,
+     login: Option<HostedLogin>,
+ }
+ 
+ // An RPC dropped during cloud IO owns only its unfinished attempt.
++#[cfg(feature = "remote")]
+ struct ClearAbandonedAttempt<'a> {
+     flow: &'a LoginFlow,
+     cancel: &'a watch::Sender<bool>,
+     armed: bool,
+ }
+ 
++#[cfg(feature = "remote")]
+ impl Drop for ClearAbandonedAttempt<'_> {
+     fn drop(&mut self) {
+         if self.armed {
+@@ -58,6 +69,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ impl LoginFlow {
+     fn lock(&self) -> MutexGuard<'_, Option<Attempt>> {
+         self.0.lock().unwrap_or_else(|p| p.into_inner())
+@@ -135,10 +147,12 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ fn cancelled_error() -> RpcError {
+     RpcError::new("cancelled", "login cancelled", "")
+ }
+ 
++#[cfg(feature = "remote")]
+ fn login_error(err: io::Error) -> RpcError {
+     if matches!(err.get_ref().and_then(|e| e.downcast_ref::<ClientError>()), Some(ClientError::Conflict(_))) {
+         return RpcError::new(
+--- a/crates/herdr-core/src/notes.rs
++++ b/crates/herdr-core/src/notes.rs
+@@ -66,6 +66,7 @@
+     pub seq: u64,
+     pub text: String,
+     pub grant: String,
++    #[cfg(feature = "remote")]
+     pub(crate) peer: Option<crate::network::Peer>,
+ }
+ 
+@@ -337,9 +338,16 @@
+                 let mut stale_seqs = Vec::new();
+                 if let Some(notes) = st.afar_notes.get(&parent) {
+                     for note in notes {
+-                        if !t.afar.contains(&note.grant)
+-                            || note.peer.as_ref().is_some_and(crate::network::Peer::is_ended)
+-                        {
++                        if !t.afar.contains(&note.grant) || {
++                            #[cfg(feature = "remote")]
++                            {
++                                note.peer.as_ref().is_some_and(crate::network::Peer::is_ended)
++                            }
++                            #[cfg(not(feature = "remote"))]
++                            {
++                                false
++                            }
++                        } {
+                             stale_seqs.push(note.seq);
+                             continue;
+                         }
+@@ -369,7 +377,16 @@
+                     if let Some(queue) = st.afar_notes.get_mut(&parent) {
+                         match afar {
+                             Some(afar) => queue.retain(|n| {
+-                                afar.contains(&n.grant) && !n.peer.as_ref().is_some_and(crate::network::Peer::is_ended)
++                                afar.contains(&n.grant) && {
++                                    #[cfg(feature = "remote")]
++                                    {
++                                        !n.peer.as_ref().is_some_and(crate::network::Peer::is_ended)
++                                    }
++                                    #[cfg(not(feature = "remote"))]
++                                    {
++                                        true
++                                    }
++                                }
+                             }),
+                             None => queue.clear(),
+                         }
+--- a/crates/herdr-core/src/remote.rs
++++ b/crates/herdr-core/src/remote.rs
+@@ -69,6 +69,7 @@
+     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
+     /// What the core there said it can do (its `hello`).
+     features: Vec<String>,
++    #[cfg(feature = "remote")]
+     network_peer: Option<crate::network::Peer>,
+     closed: AtomicBool,
+     /// Puts in pieces take turns on it.
+@@ -81,10 +82,11 @@
+     fn new(
+         frames: mpsc::UnboundedSender<Vec<u8>>,
+         hello: &Value,
+-        network_peer: Option<crate::network::Peer>,
++        #[cfg(feature = "remote")] network_peer: Option<crate::network::Peer>,
+     ) -> Arc<Line> {
+         let features = hello["features"].as_array().into_iter().flatten();
+         Arc::new(Line {
++            #[cfg(feature = "remote")]
+             network_peer,
+             features: features.filter_map(|f| f.as_str().map(String::from)).collect(),
+             frames,
+@@ -99,6 +101,7 @@
+     }
+ 
+     fn close(&self) {
++        #[cfg(feature = "remote")]
+         if let Some(peer) = &self.network_peer {
+             peer.finish();
+         }
+@@ -304,6 +307,7 @@
+     reconnect_max_override().unwrap_or(Duration::from_secs(30))
+ }
+ 
++#[cfg(feature = "remote")]
+ fn next_network_backoff(current: Duration) -> Duration {
+     if let Some(cap) = reconnect_max_override() {
+         return (current * 2).min(cap);
+@@ -319,6 +323,7 @@
+ }
+ 
+ /// Keeps the line to every added machine up.
++#[cfg(feature = "remote")]
+ pub fn start_all(core: &Arc<Core>) {
+     let ids: Vec<String> = core.lock().machines.iter().map(|m| m.id.clone()).collect();
+     for id in ids {
+@@ -328,6 +333,7 @@
+ 
+ /// Dials the machine, holds the line, and dials again after a drop (backing
+ /// off to 30 s, or more slowly when a login is needed) until it is removed.
++#[cfg(feature = "remote")]
+ pub fn keep_up(core: &Arc<Core>, id: String) {
+     let mut st = core.lock();
+     if let Some(LineState::Connected(old)) = st.lines.insert(id.clone(), LineState::Connecting) {
+@@ -359,6 +365,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn supervise(core: Arc<Core>, mut id: String) {
+     let mut backoff = Duration::from_millis(250);
+     let mut login_backoff = Duration::ZERO;
+@@ -490,6 +497,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>, interval: Duration) {
+     loop {
+         if let Ok(status) = line.call(&m.name, "server.status", json!({}), Duration::from_secs(2)).await {
+@@ -503,6 +511,7 @@
+ }
+ 
+ /// Serves one open line until it closes.
++#[cfg(feature = "remote")]
+ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
+     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
+     let line = Line::new(frames, &d.hello, d.network.clone());
+@@ -936,6 +945,7 @@
+ /// When `restricted` (reverse direction not allowed on a network member), only
+ /// `terminal.send` to its parent terminal (without `--force`) and automatic
+ /// child `notes` are allowed; everything else is refused.
++#[cfg(feature = "remote")]
+ async fn from_machine(
+     core: Arc<Core>,
+     m: Machine,
+@@ -1013,6 +1023,7 @@
+     }
+ }
+ 
++#[cfg(feature = "remote")]
+ pub(crate) async fn stream_peer(core: &Core, on: &str) -> Result<crate::network::Peer, RpcError> {
+     let m = core
+         .lock()
+@@ -1037,3 +1048,11 @@
+     }
+     Ok(peer.clone())
+ }
++
++#[cfg(not(feature = "remote"))]
++pub fn keep_up(core: &Arc<Core>, id: String) {
++    let error = crate::network::unsupported();
++    eprintln!("core: {id}: {}", error.message);
++    core.lock().lines.insert(id, LineState::Unreachable { since_ms: now_ms(), why: error.message });
++    core.changed.notify_waiters();
++}
+--- a/crates/herdr-core/src/remote/route.rs
++++ b/crates/herdr-core/src/remote/route.rs
+@@ -105,7 +105,12 @@
+         return false;
+     }
+     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
+-    let line = Line::new(frames, hello, None);
++    let line = Line::new(
++        frames,
++        hello,
++        #[cfg(feature = "remote")]
++        None,
++    );
+     let c = conn.clone();
+     tokio::spawn(async move {
+         while let Some(frame) = out.recv().await {
+--- a/crates/herdr-core/src/remote/run.rs
++++ b/crates/herdr-core/src/remote/run.rs
+@@ -32,7 +32,10 @@
+         }
+         let caller = crate::addr::local(params["caller"].as_str()?, &core.info.id, &core.info.name).ok()?;
+         let parent = crate::terminals::parse_id(caller)?;
++        #[cfg(feature = "remote")]
+         let network_id = core.network().map(|n| n.id());
++        #[cfg(not(feature = "remote"))]
++        let network_id = None;
+         let grant = grant_key(network_id, m)?;
+         let key = (parent, grant.clone());
+         let mut st = core.lock();
+--- a/crates/herdr-core/src/runtime.rs
++++ b/crates/herdr-core/src/runtime.rs
+@@ -24,8 +24,11 @@
+ 
+ pub struct Core {
+     pub info: CoreInfo,
++    #[cfg(feature = "remote")]
+     pub(crate) network: Mutex<Option<Arc<crate::network::Network>>>,
++    #[cfg(feature = "remote")]
+     pub(crate) network_enrollment: crate::network::Enrollment,
++    #[cfg(feature = "remote")]
+     pub(crate) network_login: crate::network::LoginFlow,
+     pub login_session: Option<platform::LoginSession>,
+     pub started: Instant,
+@@ -242,8 +245,11 @@
+         let (jobs, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
+         let core = Arc::new(Core {
+             info,
++            #[cfg(feature = "remote")]
+             network: Default::default(),
++            #[cfg(feature = "remote")]
+             network_enrollment: Default::default(),
++            #[cfg(feature = "remote")]
+             network_login: Default::default(),
+             login_session: platform::login_session(),
+             started: Instant::now(),
+@@ -349,6 +355,7 @@
+     }
+ 
+     /// Snapshot the active Network handle without retaining the mutex across calls.
++    #[cfg(feature = "remote")]
+     pub(crate) fn network(&self) -> Option<Arc<crate::network::Network>> {
+         self.network.lock().unwrap().clone()
+     }
+--- a/crates/herdr-core/src/server.rs
++++ b/crates/herdr-core/src/server.rs
+@@ -100,7 +100,9 @@
+         if let Some(jobs) = core.jobs_rx.lock().unwrap_or_else(|p| p.into_inner()).take() {
+             tokio::spawn(core.clone().run_jobs(jobs));
+         }
++        #[cfg(feature = "remote")]
+         crate::remote::start_all(&core);
++        #[cfg(feature = "remote")]
+         if let Err(err) = crate::network::reload(&core) {
+             eprintln!("core: network unavailable: {err}");
+         }
+@@ -222,9 +224,17 @@
+         if line.trim().is_empty() {
+             continue;
+         }
+-        let handling = handle(&core, None, None, Some(&plain), line.as_bytes());
++        let handling = handle(
++            &core,
++            None,
++            #[cfg(feature = "remote")]
++            None,
++            Some(&plain),
++            line.as_bytes(),
++        );
+         // An exec ends when its caller goes away.
+         let request = serde_json::from_str::<Value>(&line).unwrap_or_default();
++        #[cfg(feature = "remote")]
+         if stream_ready && matches!(request["method"].as_str(), Some("stream.open" | "stream.check")) {
+             return crate::stream::local(&core, request, read, write).await;
+         }
+@@ -277,9 +287,18 @@
+     }
+     // Another core dialing in says who it is in its hello.
+     let hello: Value = serde_json::from_str(&line).unwrap_or_default();
+-    framed_connection(core, None, hello["params"].clone(), read, write).await
+-}
+-
++    framed_connection(
++        core,
++        #[cfg(feature = "remote")]
++        None,
++        hello["params"].clone(),
++        read,
++        write,
++    )
++    .await
++}
++
++#[cfg(feature = "remote")]
+ pub(crate) async fn network_hello(
+     core: &Arc<Core>,
+     peer: &crate::network::Peer,
+@@ -335,22 +354,36 @@
+ 
+ pub(crate) async fn framed_connection(
+     core: Arc<Core>,
+-    network: Option<&crate::network::Peer>,
++    #[cfg(feature = "remote")] network: Option<&crate::network::Peer>,
+     hello: Value,
+     mut read: impl tokio::io::AsyncRead + Unpin,
+     write: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
+ ) -> io::Result<()> {
++    #[cfg(feature = "remote")]
+     let conn = Arc::new(if network.is_some() { Conn::for_network() } else { Conn::default() });
++    #[cfg(not(feature = "remote"))]
++    let conn = Arc::new(Conn::default());
+     let register = || crate::remote::peer_joined(&core, &conn, &hello);
++    #[cfg(feature = "remote")]
+     if !network.map_or_else(register, |peer| peer.while_trusted(register).unwrap_or(false)) {
++        return Ok(());
++    }
++    #[cfg(not(feature = "remote"))]
++    if !register() {
+         return Ok(());
+     }
+     let mut writer = tokio::spawn(write_frames(core.clone(), conn.clone(), write));
+     // It ends when it closes, can't be written to, or stopped reading so long
+     // that its replies passed `MAX_CONTROL`.
++    let peer_closed = async {
++        #[cfg(feature = "remote")]
++        crate::network::peer_closed(network).await;
++        #[cfg(not(feature = "remote"))]
++        std::future::pending::<()>().await;
++    };
+     let result = tokio::select! {
+-        result = read_frames(&core, &conn, &mut read, network) => result,
+-        () = crate::network::peer_closed(network) => Ok(()),
++        result = read_frames(&core, &conn, &mut read, #[cfg(feature = "remote")] network) => result,
++        () = peer_closed => Ok(()),
+         _ = &mut writer => Ok(()),
+         () = conn.end.notified() => Ok(()),
+         () = conn.overflowed.notified() => {
+@@ -474,11 +507,12 @@
+     core: &Arc<Core>,
+     conn: &Arc<Conn>,
+     read: &mut (impl tokio::io::AsyncRead + Unpin),
+-    network: Option<&crate::network::Peer>,
++    #[cfg(feature = "remote")] network: Option<&crate::network::Peer>,
+ ) -> io::Result<()> {
+     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
+     let mut inflight = Inflight::default();
+     while let Some((channel, kind, payload)) = wire::read_frame(read).await? {
++        #[cfg(feature = "remote")]
+         if network.is_some_and(|peer| !peer.trusted()) {
+             break;
+         }
+@@ -503,19 +537,32 @@
+                 }
+                 let pending = crate::api::begin_read(conn, &request);
+                 let (core, conn) = (core.clone(), conn.clone());
++                #[cfg(feature = "remote")]
+                 let call_peer = network.cloned();
+                 let lifecycle = matches!(request["method"].as_str(), Some("server.stop" | "server.restart"));
+                 let call = async move {
++                    #[cfg(feature = "remote")]
+                     if lifecycle && call_peer.as_ref().is_some_and(|peer| !peer.trusted()) {
+                         return;
+                     }
+-                    let handled = handle(&core, Some(&conn), call_peer.as_ref(), None, &payload).await;
++                    let handled = handle(
++                        &core,
++                        Some(&conn),
++                        #[cfg(feature = "remote")]
++                        call_peer.as_ref(),
++                        None,
++                        &payload,
++                    )
++                    .await;
+                     drop(pending);
+                     finish_handled(
+                         &core,
+                         &conn,
+                         handled,
++                        #[cfg(feature = "remote")]
+                         call_peer.as_ref().is_some_and(crate::network::Peer::is_ended),
++                        #[cfg(not(feature = "remote"))]
++                        false,
+                     )
+                     .await;
+                 };
+@@ -526,13 +573,17 @@
+                     continue;
+                 }
+                 // Once an authorized stop/restart starts, finish it locally even if the network peer leaves.
++                #[cfg(feature = "remote")]
+                 let peer_closed = (!lifecycle).then_some(network).flatten().map(crate::network::Peer::closed);
+                 inflight.spawn(request, |_| async move {
++                    #[cfg(feature = "remote")]
+                     if let Some(peer_closed) = peer_closed {
+                         tokio::select! { biased; () = peer_closed => {}, () = call => {} }
+                     } else {
+                         call.await;
+                     }
++                    #[cfg(not(feature = "remote"))]
++                    call.await;
+                 });
+             }
+             (0, _) => {}
+@@ -652,7 +703,7 @@
+ async fn handle(
+     core: &Arc<Core>,
+     conn: Option<&Arc<Conn>>,
+-    peer: Option<&crate::network::Peer>,
++    #[cfg(feature = "remote")] peer: Option<&crate::network::Peer>,
+     plain: Option<&std::sync::Mutex<Option<api::PlainSub>>>,
+     message: &[u8],
+ ) -> Handled {
+@@ -665,15 +716,27 @@
+         let err = RpcError::invalid_request("missing method");
+         return reply(rpc::response(request["id"].clone(), Err(err)));
+     };
+-    let call = api::Call { core, conn, peer, plain, can_wait: true };
++    let call = api::Call {
++        core,
++        conn,
++        #[cfg(feature = "remote")]
++        peer,
++        plain,
++        can_wait: true,
++    };
+     let params = crate::remote::from_peer(core, conn, request["params"].clone());
+     let network = conn.is_some_and(|conn| conn.network);
+     let admin_invite = matches!(method, "network.invite.create" | "network.invite.list" | "network.invite.cancel");
+     let route = crate::remote::route(core, method, &params);
+     let result = match route {
++        #[cfg(not(feature = "remote"))]
++        _ if method == "network.reload" || matches!(method, "stream.open" | "stream.check") => {
++            Err(crate::network::unsupported())
++        }
+         _ if matches!(method, "stream.open" | "stream.check") => {
+             Err(RpcError::new("denied", "streams require a fresh local hello", ""))
+         }
++        #[cfg(feature = "remote")]
+         _ if method == "network.reload" => match plain {
+             Some(_) => {
+                 crate::network::reload(core).map(|()| Value::Null).map_err(|e| RpcError::internal(e.to_string()))
+--- a/crates/herdr-core/src/stream.rs
++++ b/crates/herdr-core/src/stream.rs
+@@ -5,7 +5,9 @@
+ use std::time::Duration;
+ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+ 
++#[cfg(feature = "remote")]
+ mod bridge;
++#[cfg(feature = "remote")]
+ pub(crate) use bridge::{local, serve};
+ #[cfg(test)]
+ mod tests;
+@@ -112,6 +114,7 @@
+ }
+ 
+ /// The first EOF only closes one direction. Keep the other pump alive.
++#[cfg(feature = "remote")]
+ pub async fn tcp(
+     socket: tokio::net::TcpStream,
+     read: &mut (impl AsyncRead + Unpin),

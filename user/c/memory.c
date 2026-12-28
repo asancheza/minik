@@ -20,6 +20,8 @@ static block *hint;
 static size_t pages;
 static size_t live_bytes, peak_bytes;
 extern void *minik_c_pages(size_t);
+extern void *minik_alloc_extend_tail(void *, size_t) __attribute__((weak));
+extern size_t minik_alloc_page_limit(void) __attribute__((weak));
 size_t minik_heap_pages(void) { return pages; }
 size_t minik_heap_live_bytes(void) { return live_bytes; }
 size_t minik_heap_peak_bytes(void) { return peak_bytes; }
@@ -63,8 +65,10 @@ void *malloc(size_t size) {
         if (hint->size >= size) return take(hint, size);
     }
     block **link = &blocks;
+    block *last = NULL;
     for (; *link; link = &(*link)->next) {
         block *b = *link;
+        last = b;
         if (b->available) {
             merge(b);
             if (b->size >= size) {
@@ -72,11 +76,21 @@ void *malloc(size_t size) {
             }
         }
     }
-    if (size > HEAP_PAGES * PAGE_SIZE - sizeof(block)) {
+    size_t max_pages = minik_alloc_page_limit ? minik_alloc_page_limit() : HEAP_PAGES;
+    if (!max_pages || size > max_pages * PAGE_SIZE - sizeof(block) || pages >= max_pages) {
         errno = ENOMEM; return NULL;
     }
+    if (last && last->available && minik_alloc_extend_tail) {
+        size_t extra = (size - last->size + PAGE_SIZE - 1) / PAGE_SIZE;
+        if (extra <= max_pages - pages &&
+            minik_alloc_extend_tail((char *)(last + 1) + last->size, extra)) {
+            pages += extra;
+            last->size += extra * PAGE_SIZE;
+            return take(last, size);
+        }
+    }
     size_t count = (size + sizeof(block) + PAGE_SIZE - 1) / PAGE_SIZE;
-    if (count > HEAP_PAGES - pages) { errno = ENOMEM; return NULL; }
+    if (count > max_pages - pages) { errno = ENOMEM; return NULL; }
     block *b = minik_c_pages(count);
     if (!b) return NULL;
     pages += count;

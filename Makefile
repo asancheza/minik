@@ -1,4 +1,5 @@
 .DEFAULT_GOAL := help
+include ports/rust-std/allocator.mk
 IMAGE ?= minik-dev
 DISK := build/minik-data.img
 DOCKER_NETWORK ?= bridge

@@ -1,0 +1,15 @@
+[package]
+name = "minik-std-probe"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+minik-abi = { path = "../../../abi" }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "time", "sync", "io-util"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+codegen-units = 1

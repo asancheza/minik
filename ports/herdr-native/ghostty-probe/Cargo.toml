@@ -1,0 +1,20 @@
+[package]
+name = "minik-ghostty-probe"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[features]
+default = ["allocator-probe"]
+allocator-probe = []
+
+[dependencies]
+ghostty-vt = { path = "../../../build/herdr-ghostty-source/crates/ghostty-vt" }
+minik-abi = { path = "../../../abi" }
+libm = { version = "=0.2.16", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+codegen-units = 1
