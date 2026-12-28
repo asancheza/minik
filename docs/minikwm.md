@@ -2387,3 +2387,18 @@ are recorded; `results.json` is written only after every check succeeds.
 Native titlebar dragging must preserve actual shell output at its translated
 framebuffer origin.
 No existing disk, user VM, publisher key or authentication setting is modified.
+
+The status checks use native `source` scripts, which stop on a nonzero child
+exit before a continuation marker. Minik's shell does not implement POSIX `$?`;
+the oracle does not pretend otherwise. Pane pixels are awaited with a bounded
+deadline instead of assuming tmux has completed terminal discovery after a
+fixed sleep. Raw serial logs are preserved; only known host repaint/widget
+diagnostics are removed from mirrored-output comparisons.
+
+The current renderer remains ASCII-only: tmux's UTF-8 box-drawing borders are
+not decoded. It reports, rather than fabricating support for, keypad mode
+`ESC =/>`, cursor blinking mode 12, mouse modes 1000/1002/1003/1005/1006,
+focus mode 1004, bracketed paste 2004, extended key mode 7727, DA/version
+queries, OSC 10/11 palette queries and window save/restore requests. Genuine
+pane text, cursor navigation and detach/reattach do not imply those capabilities
+or general xterm/POSIX compatibility.
