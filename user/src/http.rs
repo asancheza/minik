@@ -863,10 +863,13 @@ fn fetch_with<const REQUEST_BYTES: usize>(
     let mut referrer = referrer.map(Url::parse).transpose()?;
     request_head(&url, api, referrer.as_ref(), &mut request)?;
     for redirects in 0..=5 {
+        crate::request::stage(1, url.host.text())?;
         let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
         let socket = Socket::new(TCP)?;
+        crate::request::stage(2, url.host.text())?;
         socket.connect(peer, TIMEOUT)?;
         let mut tls = if url.secure {
+            crate::request::stage(3, url.host.text())?;
             Some(crate::tls::Tls::open(
                 socket.handle(),
                 url.host.text(),
@@ -875,6 +878,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
         } else {
             None
         };
+        crate::request::stage(4, url.host.text())?;
         match &mut tls {
             Some(tls) => tls.send_all(request.bytes())?,
             None => socket.send_all(request.bytes(), TIMEOUT)?,
@@ -895,6 +899,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
             reads: 0,
             receive_limit,
         };
+        crate::request::stage(5, url.host.text())?;
         let mut header_len = read_head(&mut reader, headers)?;
         let mut head = parse_head(&headers[..header_len])?;
         let mut informational = 0;
@@ -932,6 +937,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
         if expected_status.is_some_and(|expected| status != expected) {
             return Err(Error::Status(status));
         }
+        crate::request::stage(6, url.host.text())?;
         let body_len = transfer_body(&mut reader, &head, limit, &mut sink)?;
         if let Some(tls) = &mut tls {
             tls.close()?;

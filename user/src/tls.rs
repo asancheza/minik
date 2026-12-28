@@ -338,15 +338,7 @@ fn socket_io(handle: u64, pointer: u64, length: usize, operation: u64) -> i64 {
         timeout_ms: 3000,
         ..SocketIo::default()
     };
-    let result = unsafe {
-        raw_syscall(
-            operation,
-            handle,
-            &mut request as *mut SocketIo as u64,
-            0,
-            0,
-        )
-    };
+    let result = crate::request::socket_io(operation, handle, &mut request);
     if result < 0 {
         IO_ERROR.store(result, Ordering::Relaxed);
     }

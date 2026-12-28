@@ -34,7 +34,12 @@ impl Socket {
 mod dns {
  pub fn resolve(_:&str)->Result<([u8;4],u32),i64>{panic!("guest-only DNS")}
 }
+mod request {
+ pub fn stage(_:u8,_:&str)->Result<(),i64>{panic!("guest-only request stage")}
+}
 mod tls {
+ pub fn preallocate_workspace()->Result<(),crate::http::Error>{panic!("guest-only TLS")}
+ pub fn with_idle_workspace<R>(_:usize,_:impl FnOnce(&mut[u8])->R)->Result<Option<R>,crate::http::Error>{panic!("guest-only TLS")}
  pub struct Tls;
  impl Tls {
   pub fn open(_:u64,_:&str,_:usize)->Result<Self,crate::http::Error>{panic!("guest-only TLS")}

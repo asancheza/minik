@@ -1180,9 +1180,10 @@ An empty initial view accepts typing immediately. Escape cancels URL entry,
 not the browser; use F10 to close. URL entry is append/backspace only, not a
 general text editor. It displays the tail of long addresses, but navigation
 retains the full bounded URL.
-Enter without a selected link and reload without a page do nothing; neither
-leaves a false loading indicator. History-full navigation is rejected before
-showing loading or issuing a request.
+Enter without a selected link and reload without a page issue no navigation
+request. These owned operations can briefly show the loading placeholder,
+but never leave it permanently active. History-full navigation is rejected
+before issuing a request, without silently discarding an entry.
 
 The browser reuses `minik_user::http::Client`, `Url::resolve` and the existing
 HTML entity decoder, including real DNS/TCP, verified TLS,
@@ -1218,13 +1219,47 @@ invalid URL failures visibly retain the previous page with `ERROR (PAGE
 UNCHANGED)`. HTTP 4xx/5xx pages display their actual body and an `HTTP ERROR`
 label. There is no fabricated guest response or error-as-success fallback.
 
-This first browser is intentionally **synchronous**. Before fetching, it
-renders `LOADING: SYNCHRONOUS HTTP/TLS; INPUT/WM PAUSED UNTIL RETURN`.
-During DNS/connect/TLS/body processing the whole WM cannot process input,
-dragging or close requests; there is no cancellable background loader.
-Existing network per-operation timeouts and receive/read budgets apply, not
-a new total wall-clock deadline. Queued input may arrive afterward; PS/2 loss
-resets modifiers and shows a retry diagnostic. Do not type ahead during loading.
+Browser operations that can load a document or resource now run on one
+exclusively owned native worker, including link callbacks, timers, scrolling
+and viewport changes. The WM paints a `LOADING ASYNC` placeholder, the actual
+DNS/connect/TLS/HTTP stage, and the URL instead of reading a concurrently
+mutated DOM/image/font cache. Dragging, focus, other windows and closing remain
+on the WM task. Ctrl-L can edit a new URL during loading; Enter cancels the
+old request and keeps just the newest queued navigation. Escape cancels;
+back/reload can cancel and queue their operation. Unsupported type-ahead
+commands are not replayed after loading. PS/2 loss reports a retry diagnostic.
+
+Each owned operation has a **30-second aggregate network budget**, covering
+its document, redirects and resources. Existing shorter operation timeouts,
+receive/read bounds, verified TLS and default process/frame/64 KiB stack
+limits are unchanged. Receive waits use nonblocking kernel reads followed by
+a 10 ms sleep of the worker task. This matters because the current kernel
+retains a per-process I/O lease across a suspended syscall: merely moving a
+blocking read to another thread still stalls each WM syscall/repaint row.
+Nonblocking receives release that lease between polls. TCP send/ACK operations
+are **not retried** on a short polling timeout, which could duplicate or lose
+partially acknowledged data. Existing connect/send calls can still pause the
+WM for their bounded timeout (normally up to 3 seconds); this is not a fully
+asynchronous kernel networking/TLS state machine. Cancellation is checked
+between operations and receive polls, not during that kernel-held lease.
+This is cooperative I/O cancellation, not forced preemption of
+parsing/layout/JavaScript. Final glyph rasterization and painting still run
+on the WM task and can delay input; the network budget is not a navigation
+or repaint deadline. A single-arena cancellation clears the partial
+page, scripts, fonts and images, retains the previous URL/history depth, and
+visibly says `CANCELLED: VIEW CLEARED; PREVIOUS URL/HISTORY RETAINED`; it does
+not pretend to restore a page snapshot. During loading there is no previous
+page preview. Window close relinquishes its reference and signals cancel;
+the detached task retains its page/control mappings until it retires.
+Reopening before retirement can visibly report a busy loader; retry afterward.
+The existing TLS allocator lease and image decoder guard remain exclusive;
+font decoder scratch is caller-owned, not borrowed from another UI task.
+
+`apps/examples/browser-request.rs` is a document-only native diagnostic:
+it records actual stage/host/monotonic time, final HTTP status/body size or
+the actual error and elapsed time. Host curl success is not guest TLS/HTTP
+evidence. The own bounded engine remains unchanged: an HTTP 200 response
+does not imply support for arbitrary React/modules, CSS, JS APIs or media.
 Explicit non-text MIME types are rejected. Missing MIME is interpreted as an
 HTML fragment; `text/plain` becomes a preformatted DOM node without interpreting
 tags or entities. A DOM parse/budget failure shows the partial page with an
@@ -1252,8 +1287,9 @@ agree; PNG chunks/CRCs and JPEG termination are checked before decoding.
 JPEG retains viewport-selected IDCT samples rather than full-resolution
 color planes; PNG and progressive JPEG must fit the bounded working arena.
 At most 32 images and 512 KiB of mapped RGBA pixels are cached in total.
-Eviction, navigation and reload unmap retired pixels; there is no stale
-generation handoff because all loads are synchronous. Scratch mappings are
+Eviction, navigation and reload unmap retired pixels. The loader owns the
+entire page/cache until completion; the WM never paints stale worker-owned
+pixels, and cancelled navigation clears its partial cache. Scratch mappings are
 released after each decode, capped by current owned-frame headroom (16 pages
 reserved) and at most 256 KiB normally or 4 MiB in the existing desktop profile.
 Insufficient headroom is an explicit logged image failure, not a quota increase.
@@ -2221,6 +2257,44 @@ mutation pixels, malformed-source nonexecution and infinite-loop diagnostics.
 real PS/2 array mutation, the unchanged 32-depth error on a 64 KiB native stack,
 malformed object syntax before any effects, and exact process page reclamation,
 on isolated 2/4-CPU disks. This is a JS proof, not a decoder/playback certificate.
+
+For the owned-worker layer, build `minikwm` and `--example browser-request`
+with the intended feature set, then run:
+
+```sh
+python3 tools/test-request-control.py
+python3 tools/test-http-request.py
+python3 tools/browser-responsiveness.py --iso build/browser-private.iso \
+  --binary target/x86_64-unknown-none/release/minikwm \
+  --probe target/x86_64-unknown-none/release/examples/browser-request \
+  --evidence build/responsiveness-proof --cpus 2
+```
+
+Run inside the same offline cached container and repeat with `--cpus 4`.
+The rich `web-fonts,messages-async` build uses its existing explicit
+`--desktop-profile`; `--default-profile` tests a non-web-fonts ELF at the
+unchanged 512-page cap. `--tls` requires a separately built test-trust ELF
+using `MINIK_TLS_TEST_CA=.../ca.pem` from `tools/tls.py`'s disposable fixtures;
+never distribute that ELF as production trust.
+The proof checks actual malformed/premature-EOF responses, trickling headers,
+drag/focus, Escape, queued replacement, slow CSS, the aggregate deadline,
+reload, PageDown/PageUp, process close, and browser-only close/reopen without
+restarting the WM. A native `browser-request --memory` emits each observation
+in one write, avoiding interleaved shell/job prompts inside numeric fields.
+It compares exact loading/error glyphs, CSS pixels and real server requests,
+and requires identical free-page counts after worker/window/process retirement.
+Its frame and input timings include QMP and screenshot overhead; they are not
+kernel latency guarantees.
+
+The combined base `2ad6e7d1f3621bdb31d9f0f2b0b933f90b6ab2fe`, built with
+`messages-async` but without `web-fonts`, also rejects the tested TLS connection
+at 512 pages with `TLS arena page budget`, before any HTTP request. This was
+reproduced on its unmodified source and is not solved by the receive-polling
+change. A rich-profile HTTPS success must not be presented as a default-profile
+HTTPS success, nor may limits be silently increased to hide that distinction.
+Optional `--live-document --live-browser` performs public network requests;
+use only with explicit authorization for the URL and its referenced resources.
+It diagnoses `https://www.engineergame.com`, not general website compatibility.
 
 At base `2b1947bdfe6b28e91313259744e4532fb074466e`, the completed own-engine
 layer measured **405/512 owned pages, 107 pages headroom**, in both ready and

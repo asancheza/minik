@@ -3447,7 +3447,7 @@ fn run() -> os::Result<()> {
                                 0 if manager && id == 2 && d.apps[2] == App::Browser => {
                                     c.browser = None;
                                     d.minimize(id);
-                                    os::println!("browser-ui: closed; browser resources released");
+                                    os::println!("browser-ui: closed; resources retire with last owner");
                                 }
                                 0 if manager && id == 2 && d.apps[2] == App::Video => {
                                     c.video = None;

@@ -10,6 +10,9 @@ use minik_user::{self as os, buffer::Buffer};
 mod fonts;
 #[path = "browser_images.rs"]
 mod images;
+#[path = "browser_worker.rs"]
+mod worker;
+pub use worker::Browser;
 
 enum Error {
     Http(os::http::Error),
@@ -269,7 +272,7 @@ fn no_referrer(headers: &[u8]) -> bool {
     })
 }
 
-pub struct Browser {
+pub(super) struct Page {
     client: os::http::Client,
     pub engine: Engine<'static>,
     vm: engine::js::Vm<'static>,
@@ -313,7 +316,7 @@ pub struct Browser {
     // Borrowing fields and their caches must drop before their backing arenas.
     _arenas: ArenaAllocation,
 }
-impl Browser {
+impl Page {
     pub fn new(profile: bool, device_scale: i32) -> Result<Self, os::http::Error> {
         if cfg!(feature = "web-fonts") && !profile {
             os::eprintln!("browser: web-fonts build requires --desktop-profile; use the default build for 512-page browsing");

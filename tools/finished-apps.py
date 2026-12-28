@@ -293,7 +293,7 @@ def main():
                 guest.until("gui: reclaim baseline-free=", timeout=180)
             else:
                 marker = {
-                    2: "browser-ui: closed; browser resources released",
+                    2: "browser-ui: closed; resources retire with last owner",
                     3: "video-ui: closed; decoder resources released",
                     8: "music-ui: closed; decoder/audio released",
                     10: "notes-ui: closed; saved",

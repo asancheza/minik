@@ -26,6 +26,7 @@ pub mod http;
 pub mod memory;
 pub mod pty;
 pub mod runtime;
+pub mod request;
 pub mod shell;
 pub mod shellinput;
 pub mod terminal;
@@ -479,6 +480,7 @@ impl Socket {
     }
 
     pub fn connect(&self, peer: SocketAddress, timeout_ms: u64) -> Result<()> {
+        let timeout_ms = request::timeout(timeout_ms)?;
         result(unsafe {
             raw_syscall(
                 SOCKET_CONNECT,
@@ -492,13 +494,13 @@ impl Socket {
     }
 
     pub fn send_to(&self, peer: SocketAddress, bytes: &[u8], timeout_ms: u64) -> Result<usize> {
-        let request = SocketIo {
+        let mut request = SocketIo {
             peer,
             buffer: bytes.as_ptr() as u64,
             length: bytes.len() as u64,
             timeout_ms,
         };
-        result(unsafe { raw_syscall(SOCKET_SEND, self.handle, &request as *const _ as u64, 0, 0) })
+        result(request::socket_io(SOCKET_SEND, self.handle, &mut request))
     }
 
     pub fn send(&self, bytes: &[u8], timeout_ms: u64) -> Result<usize> {
@@ -523,15 +525,7 @@ impl Socket {
             length: buffer.len() as u64,
             timeout_ms,
         };
-        let length = result(unsafe {
-            raw_syscall(
-                SOCKET_RECV,
-                self.handle,
-                &mut request as *mut _ as u64,
-                0,
-                0,
-            )
-        })?;
+        let length = result(request::socket_io(SOCKET_RECV, self.handle, &mut request))?;
         Ok((length, request.peer))
     }
 
