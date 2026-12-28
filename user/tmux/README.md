@@ -185,3 +185,17 @@ Transcripts `build/tmux/session-attach-{2,4}.log` have SHA-256
 `bc921e4d4d074a595d08022a7972298a68fc237c7e099303c6cf1ab459f0209c`
 and `2ff55596ffc538e15711c415fde192adc212d9b56cebfe40ba782fe292be3577`.
 Final ROOT/USB/Linux/physical-Console composition remains a separate gate.
+
+A subsequent clean aggregate build with this extended C environment also passes
+all sixteen command oracles, original C foundation, numeric/FPU isolation and the
+same tmux attachment oracle on that corrected ISO with 2/4 CPUs. The complete
+runtime host suite passes, including the explicitly modeled old-kernel
+environment fallback. Aggregate log
+`build/ports-integration/all-modern-c6-native.log` has SHA-256
+`5d786d1361e1e66f456e681b218bb2f076ab30be6c8b592b29d1423a1475dc3c`.
+This is not full original compatibility acceptance: the unchanged
+`tools/c-compat.py` separately exposes `probe io` failing its read-only standard
+input write-denial assertion on both CPU profiles (the byte is actually written).
+Its preceding original C/file-persistence and filesystem-resource checks pass.
+The shared kernel owner must resolve that descriptor regression; neither the
+probe nor its expected denial is changed by this userspace port.
