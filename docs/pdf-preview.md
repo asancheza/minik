@@ -31,7 +31,10 @@ Open (`o`) edits the filename; Backspace edits and Enter opens it. Prev/Next
 (`p`/`n`, PageUp/PageDown) navigate, Minus/Plus zoom, Width (`f`) resets
 fit-to-width, and arrows scroll. The PDF fills the available width inside the
 eight-pixel content margins; taller pages scroll vertically. The minimum window
-is 272x160. Local red Close exits the
+is 272x160. Width remains subject to the existing zoom range: the displayed
+minimum is 0.05 times the raster-presentation scale, and the maximum is 4.0.
+Extremely wide or narrow pages therefore are not guaranteed to fill the width.
+Local red Close exits the
 client, unmapping its owned document/raster/heap and releasing its descriptors.
 
 ## Actual renderer and limits
