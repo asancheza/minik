@@ -244,6 +244,12 @@ fn io_buffer(size:usize)->os::Result<alloc::vec::Vec<u8>> {
         os::INVALID
     })
 }
+fn negotiation_frame(client:&mut Client,view:View,frame:&mut[u8])->os::Result<()> {
+    let mut canvas=Canvas::new(frame,view,0x20242c).map_err(|_|os::INVALID)?;
+    canvas.push(Op::Text{x:8,y:12,color:0xffffff,size:12,text:"Negotiating width mode"})
+        .map_err(|_|os::INVALID)?;
+    client.frame(canvas.finish(),view)
+}
 fn run()->os::Result<()> {
     let mut args=[0;os::MAX_ARGS];
     let args=os::args(&mut args)?;
@@ -278,6 +284,7 @@ fn run()->os::Result<()> {
                 continue;
             }
             GuardEvent::Paint=>{
+                if !client.capabilities_confirmed() { return Err(os::INVALID); }
                 let Some(view)=view else{return Err(os::INVALID);};
                 render(&mut state,&mut client,view,&mut frame,&mut rows,&mut packet)?;
                 continue;
@@ -290,10 +297,7 @@ fn run()->os::Result<()> {
                 if view.is_none() {
                     os::eprintln!("preview: width mode requires scaled-surface and async-paint host support; raster <=256, nearest scaling");
                     client.enable_capabilities(minik_gui::CAP_SCALED_SURFACE|minik_gui::CAP_ASYNC_PAINT)?;
-                    let mut canvas=Canvas::new(&mut frame,configured,0x20242c).map_err(|_|os::INVALID)?;
-                    canvas.push(Op::Text{x:8,y:12,color:0xffffff,size:12,text:"Negotiating width mode"})
-                        .map_err(|_|os::INVALID)?;
-                    client.frame(canvas.finish(),configured)?;
+                    negotiation_frame(&mut client,configured,&mut frame)?;
                     view=Some(configured);
                     continue;
                 }
@@ -303,6 +307,10 @@ fn run()->os::Result<()> {
             _=>state.event(event),
         }
         let Some(view)=view else{return Err(os::INVALID);};
+        if !client.capabilities_confirmed() {
+            negotiation_frame(&mut client,view,&mut frame)?;
+            continue;
+        }
         render(&mut state,&mut client,view,&mut frame,&mut rows,&mut packet)?;
     }
 }
