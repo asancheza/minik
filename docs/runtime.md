@@ -57,6 +57,16 @@ an intentional authority tightening: a physical-console launcher must explicitly
 delegate input rather than rely on `sh -> launcher -> app` ancestry. Output and
 ordinary file/pipe reads are unaffected.
 
+On a controlling PTY slave, the legacy `CONSOLE_OWNER` call is restricted to
+that terminal's session leader. It selects the caller or a live direct child;
+the selected child and its live descendants can read, while siblings remain
+blocked even if they inherited the same process group. Read readiness and
+blocked-reader wakeups respect this PID selection. It does not change process
+groups or grant physical Console authority. Explicit PTY foreground-group
+changes, terminal attachment and jail-session renewal clear the legacy
+selection. Separately delegated terminal descriptors retain their existing
+access rules.
+
 The existing graphical-console transport retains its separate controller and
 descendant rules. This change does not add a graphical PTY or make the two
 transports interchangeable.

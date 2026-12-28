@@ -51,6 +51,7 @@ struct Pty {
     size: WinSize,
     session: u64,
     foreground: u64,
+    console_selected: u64,
     signals: u64,
     session_hup: bool,
 }
@@ -78,6 +79,7 @@ impl Pty {
         },
         session: 0,
         foreground: 0,
+        console_selected: 0,
         signals: 0,
         session_hup: false,
     };
@@ -237,6 +239,7 @@ pub fn jail_session(index: usize, session: u64, group: u64, next: u64) -> Result
         }
         p.session = next;
         p.foreground = next;
+        p.console_selected = 0;
         p.input = Ring::EMPTY;
         p.line_len = 0;
         p.record_start = 0;
@@ -318,13 +321,24 @@ pub fn attach(index: usize, session: u64, group: u64) -> Result<(), i64> {
         }
         p.session = session;
         p.foreground = group;
+        p.console_selected = 0;
     }
     Ok(())
 }
 pub fn foreground(index: usize, group: u64) {
     unsafe {
         PTYS[index].foreground = group;
+        PTYS[index].console_selected = 0;
     }
+}
+pub fn console_select(index: usize, group: u64, selected: u64) {
+    foreground(index, group);
+    unsafe {
+        PTYS[index].console_selected = selected;
+    }
+}
+pub fn console_selection(index: usize) -> u64 {
+    unsafe { PTYS[index].console_selected }
 }
 pub fn events(index: usize, master: bool) -> u64 {
     unsafe {

@@ -726,6 +726,69 @@ pub fn terminal_access(token: u64, session: u64, group: u64) -> bool {
     }
 }
 
+pub fn terminal_selected(index: usize) -> bool {
+    terminal_selected_for(current(), index)
+}
+
+fn terminal_selected_for(mut owner: usize, index: usize) -> bool {
+    if owner == MAX_PROCESSES {
+        return false;
+    }
+    let selected = crate::pty::console_selection(index);
+    let (session, _) = crate::pty::control(index);
+    unsafe {
+        let process = &PROCESSES[owner];
+        if selected == 0
+            || process.controlling_tty != crate::pty::token(index)
+            || process.session != session
+        {
+            return true;
+        }
+        // Legacy Console selection names a PID subtree, not its inherited PGID.
+        if selected == session {
+            return process.pid == selected
+                && !matches!(process.state, State::Free | State::Zombie)
+                && process.pending_exit.is_none();
+        }
+        for _ in 0..MAX_PROCESSES {
+            let process = &PROCESSES[owner];
+            if matches!(process.state, State::Free | State::Zombie)
+                || process.pending_exit.is_some()
+                || process.session != session
+            {
+                return false;
+            }
+            if process.pid == selected {
+                return true;
+            }
+            let Some(parent) = PROCESSES
+                .iter()
+                .position(|p| p.state != State::Free && p.pid == process.parent)
+            else {
+                return false;
+            };
+            owner = parent;
+        }
+        false
+    }
+}
+
+fn input_selected_for(owner: usize, fd: u64) -> bool {
+    unsafe {
+        match descriptor::pty_index(&PROCESSES[owner].fds, fd) {
+            Ok((index, false)) => {
+                crate::pty::events(index, false) & POLL_HUP != 0
+                    || terminal_selected_for(owner, index)
+            }
+            Ok((_, true)) => true,
+            Err(_) => {
+                console_fd_for(owner, fd)
+                    || !descriptor::console(&PROCESSES[owner].fds, fd).unwrap_or(false)
+            }
+        }
+    }
+}
+
 fn signal_send(target: i64, signal: u64) -> Result<i64, i64> {
     if signal != 0 && (signal >= 64 || SIGNAL_SUPPORTED & (1 << signal) == 0) {
         return Err(UNAVAILABLE);
@@ -3025,7 +3088,10 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let caller = PROCESSES[current()].pid;
             if let Ok((index, false)) = descriptor::pty_index(&PROCESSES[current()].fds, 0) {
                 let session = PROCESSES[current()].session;
-                if caller != session {
+                if caller != session
+                    || PROCESSES[current()].controlling_tty != crate::pty::token(index)
+                    || crate::pty::control(index).0 != session
+                {
                     return Err(PERMISSION);
                 }
                 let pid = if a == 0 { caller } else { a };
@@ -3035,10 +3101,11 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                         p.pid == pid
                             && p.session == session
                             && (p.pid == caller || p.parent == caller)
-                            && p.state != State::Free
+                            && !matches!(p.state, State::Free | State::Zombie)
+                            && p.pending_exit.is_none()
                     })
                     .ok_or(NO_PROCESS)?;
-                crate::pty::foreground(index, target.process_group);
+                crate::pty::console_select(index, target.process_group, pid);
                 return Ok(0);
             }
             let (controller, selected) = console_context();
@@ -3981,11 +4048,7 @@ fn schedule() -> *const Frame {
                 if task.state == State::Blocked
                     && (PROCESSES[task.owner].signals != 0
                         || (task.io_write
-                            || console_fd_for(task.owner, task.io_fd)
-                            || descriptor::pty_index(&PROCESSES[task.owner].fds, task.io_fd)
-                                .is_ok()
-                            || !descriptor::console(&PROCESSES[task.owner].fds, task.io_fd)
-                                .unwrap_or(false))
+                            || input_selected_for(task.owner, task.io_fd))
                             && if let (Some(byte), Ok((index, master))) = (
                                 task.io_byte.filter(|_| task.io_write),
                                 descriptor::pty_index(&PROCESSES[task.owner].fds, task.io_fd),

@@ -322,7 +322,17 @@ pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
                 }) | (if eof { POLL_HUP } else { 0 })
                     | (if broken { POLL_ERROR } else { 0 })
             }
-            Kind::Pty(index, master) => crate::pty::events(index, master),
+            Kind::Pty(index, master) => {
+                let events = crate::pty::events(index, master);
+                if !master
+                    && events & POLL_HUP == 0
+                    && !crate::process::terminal_selected(index)
+                {
+                    events & !POLL_READ
+                } else {
+                    events
+                }
+            }
             Kind::Pipe(index, writing) => {
                 let p = &PIPES[index];
                 if writing {
@@ -741,6 +751,12 @@ pub async fn read(table: Table, fd: u64, output: &mut [u8]) -> Result<usize, i64
                     && !crate::process::terminal_access(crate::pty::token(index), session, group)
                 {
                     return Err(PERMISSION);
+                }
+                if !master
+                    && crate::pty::events(index, master) & POLL_HUP == 0
+                    && !crate::process::terminal_selected(index)
+                {
+                    return Err(WOULD_BLOCK);
                 }
                 crate::pty::read(index, master, output)
             }
