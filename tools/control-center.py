@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 import runpy
+import shutil
+import time
 import wave
 
 from minikwm import Monitor, mouse, move, pixel, provision, screenshot, send, upgrade
@@ -45,39 +47,59 @@ def main():
     parser.add_argument("--scale", type=int, choices=(1, 2), required=True)
     parser.add_argument("--cpus", type=int, choices=(2, 4), required=True)
     parser.add_argument("--absent", action="store_true")
+    parser.add_argument("--seed", type=Path, help="stopped full-payload disk with matching .json seal")
+    parser.add_argument("--music-apple", action="store_true",
+                        help="also qualify all 12 Music tracks with the real Apple worker")
     args = parser.parse_args()
+    if args.music_apple:
+        assert args.seed and args.scale == 1 and args.cpus == 2 and not args.absent
     root = args.evidence.resolve()
     root.mkdir(parents=True, exist_ok=False)
     scale = args.scale
     blank, disk = root / "blank.img", root / "private.img"
     video = ("-vga", "none", "-device", "VGA,vgamem_mb=32")
-    provision(blank)
-    guest = Minik(iso=args.iso.resolve(), disk=blank, cpus=args.cpus,
-                  network=False, qemu_args=video)
-    try:
-        boot = guest.until("minik> ", timeout=120)
-        assert f"display: Limine {1280 * scale}x{800 * scale} " in boot, boot
-        guest.halt()
-    finally:
-        (root / "format.log").write_bytes(guest.transcript)
-        guest.close()
-    upgrade(blank, disk, version=5, additions=[
-        *[f"/data/{name}={args.out.resolve() / name}" for name in ("minikwm", "audioprobe")],
-        *[f"/data/{name}={ROOT / 'apps/assets' / name}" for name in
-          ("mono-large.bin", "inter-gray-32.bin", "earthrise.mwp")],
-        f"/data/music/final-bell.mp2={ROOT / 'apps/music/final-bell.mp2'}",
-        f"/data/music/NOTICE={ROOT / 'apps/music/NOTICE'}",
-    ])
+    seed_seal = None
+    if args.seed:
+        seed = args.seed.resolve()
+        assert seed.is_file() and not args.seed.is_symlink()
+        seed_seal = json.loads(seed.with_suffix(".json").read_text())
+        assert seed_seal["image_sha256"] == digest(seed), "prepared seed changed"
+        for name in ("minikwm", "audioprobe"):
+            assert seed_seal["binaries"][name] == digest(args.out / name), name
+        if args.music_apple:
+            assert seed_seal["music_tracks"] == 12 and seed_seal["accepted_payloads"] == 64
+        shutil.copyfile(seed, disk)
+    else:
+        provision(blank)
+        guest = Minik(iso=args.iso.resolve(), disk=blank, cpus=args.cpus,
+                      network=False, qemu_args=video)
+        try:
+            boot = guest.until("minik> ", timeout=120)
+            assert f"display: Limine {1280 * scale}x{800 * scale} " in boot, boot
+            guest.halt()
+        finally:
+            (root / "format.log").write_bytes(guest.transcript)
+            guest.close()
+        upgrade(blank, disk, version=5, additions=[
+            *[f"/data/{name}={args.out.resolve() / name}" for name in ("minikwm", "audioprobe")],
+            *[f"/data/{name}={ROOT / 'apps/assets' / name}" for name in
+              ("mono-large.bin", "inter-gray-32.bin", "earthrise.mwp")],
+            f"/data/music/final-bell.mp2={ROOT / 'apps/music/final-bell.mp2'}",
+            f"/data/music/NOTICE={ROOT / 'apps/music/NOTICE'}",
+        ])
     wav = root / "capture.wav"
     guest = Minik(iso=args.iso.resolve(), disk=disk, cpus=args.cpus,
                   network=not args.absent, capture=str(root / "network.pcap"),
                   qmp=root / "qmp.sock", qemu_args=video,
                   audio=None if args.absent else wav)
     monitor = None
-    result = {"cpus": args.cpus, "scale": scale, "absent": args.absent,
+    result = {"cpus": args.cpus, "ram_mib": 128, "scale": scale, "absent": args.absent,
+              "runner_sha256": digest(Path(__file__)),
               "iso_sha256": digest(args.iso),
               "binaries": {name: digest(args.out / name) for name in ("minikwm", "audioprobe")},
               "music_sha256": digest(ROOT / "apps/music/final-bell.mp2")}
+    if seed_seal:
+        result["prepared_seed"] = seed_seal
     atlas = (ROOT / "apps/assets/inter-gray.bin").read_bytes()
     glyphs = ((ROOT / "apps/assets/inter-gray-32.bin").read_bytes()
               if scale == 2 else atlas[95:])
@@ -137,6 +159,91 @@ def main():
         guest.until("minikwm: repaint complete", timeout=120)
         return output
 
+    def wait_since(marker, start, timeout=120):
+        deadline = time.monotonic() + timeout
+        while marker.encode() not in guest.transcript[start:]:
+            assert time.monotonic() < deadline, marker
+            read_for(guest, .1)
+
+    def music_apple():
+        # Adapted from the accepted878 concurrent.py lifecycle, within this same guest.
+        guest.pending.clear()
+        keys(monitor, "meta_l", "3")
+        guest.until("applications: opened Browser", timeout=120)
+        guest.until("minikwm: repaint complete", timeout=120)
+
+        def enter_url():
+            keys(monitor, "ctrl", "l")
+            keys(monitor, "ctrl", "a")
+            start = len(guest.transcript)
+            text(monitor, "https://www.apple.com/\r")
+            wait_since("browser: starting owned worker", start)
+            return start
+
+        def switch_space(direction, target):
+            guest.pending.clear()
+            keys(monitor, "meta_l", direction)
+            guest.until(f"workspace: current={target}", timeout=120)
+
+        browser_start = enter_url()
+        panel()
+        shot("11-music-apple-widgets-active", lambda im:
+             label(im, "Playing / native AC97", 906, 419, (169, 181, 201))
+             and label(im, "Focus", 926, 165)
+             and label(im, "Battery: unavailable", 942, 605))
+        keys(monitor, "esc")
+        guest.pending.clear()
+        keys(monitor, "meta_l", "9")
+        guest.until("applications: opened Music existing=true", timeout=120)
+        keys(monitor, "meta_l", "shift", "right")
+        guest.until("moving=true target=2", timeout=120)
+        switch_space("right", 2)
+        tracks = [0]
+        for index in range(1, 12):
+            start = len(guest.transcript)
+            keys(monitor, "n")
+            wait_since(f"music-ui: index={index} state=Some(Playing)", start)
+            read_for(guest, 3 if index == 2 else .3)
+            assert b"resource quota exceeded (-141)" not in guest.transcript[browser_start:]
+            tracks.append(index)
+        for state in ("Paused", "Playing"):
+            start = len(guest.transcript)
+            keys(monitor, "spc")
+            wait_since(f"state=Some({state})", start)
+        wait_since("document work cancelled or deadline exceeded", browser_start)
+        start = len(guest.transcript)
+        keys(monitor, "n")
+        wait_since("music-ui: index=0 state=Some(Playing)", start)
+        switch_space("left", 1)
+        start = enter_url()
+        keys(monitor, "esc")
+        wait_since("browser: cancelled worker retired", start)
+        switch_space("right", 2)
+        start = len(guest.transcript)
+        keys(monitor, "n")
+        wait_since("music-ui: index=1 state=Some(Playing)", start)
+        switch_space("left", 1)
+        start = enter_url()
+        click(120, 116)
+        wait_since("browser-ui: closed; resources retire with last owner", start)
+        wait_since("browser: cancelled worker retired", start)
+        switch_space("right", 2)
+        start = len(guest.transcript)
+        keys(monitor, "n")
+        wait_since("music-ui: index=2 state=Some(Playing)", start)
+        read_for(guest, 3)
+        screenshot(monitor, root / "12-music-after-apple-close.ppm")
+        assert b"resource quota exceeded (-141)" not in guest.transcript[browser_start:]
+        result["music_apple"] = {
+            "url": "https://www.apple.com/",
+            "concurrent_tracks_playing": tracks,
+            "pause_resume": True,
+            "deadline_observed": True,
+            "music_after_deadline_cancel_and_close": True,
+            "quota_error_observed": False,
+            "same_guest_as_control_center": True,
+        }
+
     def processes():
         output = guest.command("ps")
         rows = re.findall(r"^(\d+) (\d+) (?:ready|running|waiting|zombie) ([^\n]+)$",
@@ -159,6 +266,7 @@ def main():
     phase_ranges = []
     try:
         boot = guest.until("minik> ", timeout=120)
+        assert f"display: Limine {1280 * scale}x{800 * scale} " in boot, boot
         initial_processes = processes()
         baseline = free_pages(guest.command("mem"))
         result["baseline_free_pages"] = baseline
@@ -308,6 +416,8 @@ def main():
                 value: terminal["framebuffer_rows"](retained, value, font, scale=scale)
                 for value in ("focus-input-still-live", "focus-workspace-state-retained")
             }
+            if args.music_apple:
+                music_apple()
             result["reclaimed_free_pages"] = stop()
             send(guest, f"/data/minikwm --desktop-profile apps --scale {scale} --trace")
             guest.until("minikwm: ready", timeout=120)

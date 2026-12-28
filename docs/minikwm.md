@@ -55,6 +55,14 @@ The runner provisions only its own disks and records original QEMU framebuffer
 PPMs, native serial diagnostics, private WAV and artifact hashes. It does not
 verify physical host speakers. Coordinate runs: never start multiple guests or
 use a running user's VM/disk.
+An offline-prepared full-payload `--seed DISK` with a matching `.json` seal skips
+the formatter boot and verifies the disk/binary hashes before copying it.
+At scale1/2 CPUs, `--music-apple` additionally exercises all twelve original
+tracks with the real Apple worker, pause/resume, deadline, cancellation, close
+and exact same-boot recovery alongside the controls. That option needs the
+accepted full library and runtime Apple egress; builds remain offline. Neither
+an older kernel lacking operations6/7 nor historical three-slot UI evidence
+qualifies as acceptance of this combined desktop.
 
 ## Bounded browser document profiles
 
