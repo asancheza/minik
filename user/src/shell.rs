@@ -421,7 +421,7 @@ pub fn foreground_terminal(command: &str, cooked: bool, queued: &mut TerminalInp
         }
     }
     outcome.map(|status| {
-        if status != 0 {
+        if status != 0 && direct {
             os::println!("sh: exit status {}", status);
         }
         status

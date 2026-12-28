@@ -18,7 +18,15 @@ def verify(iso, output, cpus):
     try:
         guest.until("minik> ")
         baseline = free_pages(guest.command("mem"))
-        contains(guest.command("sh -c 'exit 7'"), "sh: exit status 7")
+        direct = guest.command("sh -c 'exit 7'")
+        assert direct.count("sh: exit status 7") == 1, direct
+        for command in (
+            "ls /tmp/physical-status-missing 2>/tmp/physical-status-error",
+            "echo status | ls /tmp/physical-status-missing",
+        ):
+            reply = guest.command(command)
+            assert reply.count("sh: exit status 1") == 1, reply
+        guest.command("rm /tmp/physical-status-error")
         for index in range(10):
             marker = f"PTY_TYPEAHEAD_DONE_{index}"
             guest.process.stdin.write(f"mem\recho {marker}\r".encode())
