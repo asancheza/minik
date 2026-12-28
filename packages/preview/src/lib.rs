@@ -107,6 +107,47 @@ impl Viewport {
             -self.scroll_x, -self.scroll_y))
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RasterKey {
+    page: u32,
+    destination: (u32, u32),
+    source: (u32, u32),
+    zoom: u32,
+    scroll: (u32, u32),
+    fit: bool,
+}
+impl RasterKey {
+    pub fn new(page: u32, layout: ViewLayout, viewport: Viewport, fit: bool) -> Self {
+        Self { page, destination: (layout.width, layout.height),
+            source: (viewport.width, viewport.height), zoom: viewport.zoom.to_bits(),
+            scroll: (viewport.scroll_x.to_bits(), viewport.scroll_y.to_bits()), fit }
+    }
+}
+
+/// Tracks only the identity of pixels already committed to the host surface.
+#[derive(Default)]
+pub struct RasterCache {
+    key: Option<RasterKey>,
+    visible: bool,
+}
+impl RasterCache {
+    pub fn begin(&mut self, key: RasterKey) -> bool {
+        if self.key == Some(key) { return false; }
+        self.key = Some(key);
+        self.visible = false;
+        true
+    }
+    pub fn complete(&mut self, key: RasterKey, visible: bool) {
+        self.key = Some(key);
+        self.visible = visible;
+    }
+    pub fn invalidate(&mut self) {
+        *self = Self::default();
+    }
+    pub fn visible(&self) -> bool { self.visible }
+}
+
 fn limits() -> Limits {
     Limits {
         max_file_bytes: FILE_BYTES as u64,
@@ -419,6 +460,80 @@ mod tests {
         }
         assert!(ViewLayout::new(0,320).is_err());
         assert!(ViewLayout::new(1281,320).is_err());
+    }
+    #[test]
+    fn chrome_credits_reuse_one_render_and_surface_upload() {
+        let doc=document();
+        let layout=ViewLayout::new(464,352).unwrap();
+        let mut cache=RasterCache::default();
+        let mut uploaded=0;
+        let mut zoom=1.0;
+        for _ in 0..64 {
+            let view=layout.viewport(zoom,0.0,0.0);
+            let key=RasterKey::new(0,layout,view,true);
+            if cache.begin(key) {
+                zoom=layout.fit_width(256).unwrap();
+                let view=layout.viewport(zoom,0.0,0.0);
+                let raster=doc.render(0,view).unwrap();
+                uploaded+=raster.rgba.width()*raster.rgba.height()*2;
+                cache.complete(RasterKey::new(0,layout,view,true),true);
+            }
+            assert!(cache.visible());
+        }
+        assert_eq!(uploaded,layout.raster_width*layout.raster_height*2);
+        // A newly opened file must refresh even if its geometry is identical.
+        cache.invalidate();
+        let key=RasterKey::new(0,layout,layout.viewport(zoom,0.0,0.0),true);
+        assert!(cache.begin(key));
+        assert!(!cache.visible());
+    }
+    #[test]
+    fn raster_identity_refreshes_page_zoom_scroll_fit_and_geometry() {
+        let layout=ViewLayout::new(464,352).unwrap();
+        let view=layout.viewport(1.0,0.0,0.0);
+        let key=RasterKey::new(0,layout,view,false);
+        let mut zoom=view;zoom.zoom*=1.25;
+        let mut x=view;x.scroll_x=16.0;
+        let mut y=view;y.scroll_y=32.0;
+        for changed in [
+            RasterKey::new(1,layout,view,false),
+            RasterKey::new(0,layout,zoom,false),
+            RasterKey::new(0,layout,x,false),
+            RasterKey::new(0,layout,y,false),
+            RasterKey::new(0,layout,view,true),
+            RasterKey::new(0,ViewLayout::new(465,352).unwrap(),view,false),
+            RasterKey::new(0,ViewLayout::new(464,400).unwrap(),view,false),
+        ] {
+            let mut cache=RasterCache::default();
+            assert!(cache.begin(key));
+            cache.complete(key,true);
+            assert!(cache.begin(changed));
+            assert!(!cache.visible(),"old pixels cannot be presented for a new view");
+            cache.complete(changed,true);
+            assert!(!cache.begin(changed));
+        }
+    }
+    #[test]
+    fn failed_page_clears_surface_without_repeating_work_on_chrome() {
+        let doc=document();
+        let layout=ViewLayout::new(256,256).unwrap();
+        let view=viewport();
+        let good=RasterKey::new(0,layout,view,false);
+        let bad=RasterKey::new(2,layout,view,false);
+        let mut cache=RasterCache::default();
+        assert!(cache.begin(good));
+        doc.render(0,view).unwrap();
+        cache.complete(good,true);
+        assert!(cache.begin(bad));
+        assert!(!cache.visible());
+        assert!(matches!(doc.render(2,view),Err(Error::Page)));
+        cache.complete(bad,false);
+        assert!(!cache.begin(bad));
+        assert!(!cache.visible());
+        assert!(cache.begin(good));
+        doc.render(0,view).unwrap();
+        cache.complete(good,true);
+        assert!(cache.visible());
     }
     #[test]
     fn letter_page_uses_viewport_budget_not_full_page_bitmap() {

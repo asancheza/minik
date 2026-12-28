@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use core::fmt::Write;
 use minik_gui::{client::Client,Box2,Canvas,Event,GuardEvent,Op,View};
-use minik_preview::{Error,Preview,Viewport,ViewLayout};
+use minik_preview::{Error,Preview,RasterCache,RasterKey,Viewport,ViewLayout};
 use minik_user::{self as os,buffer::Buffer};
 os::entry!(main);
 
@@ -25,12 +25,14 @@ struct State {
     view_width: u32,
     view_height: u32,
     message: Buffer<96>,
+    raster: RasterCache,
 }
 impl State {
     fn new(path: &str) -> Self {
         let mut state = Self { path:[0;128],length:0,editing:true,document:None,
             page:0,zoom:1.0,fit:true,x:0.0,y:0.0,buttons:0,
-            page_width:0,page_height:0,view_width:256,view_height:256,message:Buffer::default() };
+            page_width:0,page_height:0,view_width:256,view_height:256,message:Buffer::default(),
+            raster:RasterCache::default() };
         if path.len() < 128 && path.is_ascii() {
             state.path[..path.len()].copy_from_slice(path.as_bytes());
             state.length=path.len();
@@ -39,6 +41,7 @@ impl State {
     }
     fn path(&self)->&str { core::str::from_utf8(&self.path[..self.length]).expect("ASCII path") }
     fn open(&mut self) {
+        self.raster.invalidate();
         self.message.clear();
         let result = load(self.path()).and_then(|bytes| Preview::open(bytes,Arc::from(FONT)).map_err(LoadError::Pdf));
         match result {
@@ -68,7 +71,7 @@ impl State {
             5 => { self.fit=true;self.x=0.0;self.y=0.0; }
             _ => ()
         }
-        if action!=0 { self.message.clear(); }
+        if action!=0 { self.raster.invalidate();self.message.clear(); }
     }
     fn event(&mut self,event:Event) {
         match event {
@@ -163,52 +166,62 @@ fn render(
     let height=layout.raster_height;
     state.view_width=layout.width;state.view_height=layout.height;
     state.zoom=state.zoom.clamp(0.05*layout.scale,4.0);
-    let mut surface=false;
     let mut status=Buffer::<96>::default();
-    if let Some(document)=&state.document {
-        let mut viewport=layout.viewport(state.zoom,state.x,state.y);
-        if state.fit {
-            // Obtain actual page dimensions, never infer them from fixture data.
-            match document.render(state.page,viewport) {
-                Ok(raster)=> {
-                    state.zoom=layout.fit_width(raster.page_width).map_err(|_|os::INVALID)?;
-                    viewport=layout.viewport(state.zoom,state.x,state.y);
+    let key=RasterKey::new(state.page,layout,layout.viewport(state.zoom,state.x,state.y),state.fit);
+    if state.raster.begin(key) {
+        let mut surface=false;
+        if let Some(document)=&state.document {
+            let mut viewport=layout.viewport(state.zoom,state.x,state.y);
+            if state.fit {
+                // Obtain actual page dimensions, never infer them from fixture data.
+                match document.render(state.page,viewport) {
+                    Ok(raster)=> {
+                        state.zoom=layout.fit_width(raster.page_width).map_err(|_|os::INVALID)?;
+                        viewport=layout.viewport(state.zoom,state.x,state.y);
+                    }
+                    Err(error)=>{
+                        os::eprintln!("preview: page {}: {}",state.page+1,error);
+                        state.message.clear();let _=write!(state.message,"{}",error);
+                    }
                 }
-                Err(error)=>{
-                    os::eprintln!("preview: page {}: {}",state.page+1,error);
-                    state.message.clear();let _=write!(state.message,"{}",error);
+            }
+            if state.message.bytes().is_empty() {
+                match document.render(state.page,viewport) {
+                    Ok(raster)=> {
+                        state.page_width=raster.page_width;state.page_height=raster.page_height;
+                        client.surface_begin(width as u16,height as u16)?;
+                        let stride=width as usize*4;
+                        let chunk_rows=2048/width as usize;
+                        let mut y=0usize;
+                        while y<height as usize {
+                            let count=chunk_rows.min(height as usize-y);
+                            let data=&raster.rgba.data()[y*stride..(y+count)*stride];
+                            for (index,pixel) in data.chunks_exact(4).enumerate() {
+                                let rgb=((u16::from(pixel[0])>>3)<<11)
+                                    |((u16::from(pixel[1])>>2)<<5)|(u16::from(pixel[2])>>3);
+                                rows[index*2..index*2+2].copy_from_slice(&rgb.to_le_bytes());
+                            }
+                            client.surface_rows(y as u16,width as u16,count as u16,
+                                &rows[..count*width as usize*2],packet)?;
+                            y+=count;
+                        }
+                        surface=true;
+                    }
+                    Err(error)=>{
+                        os::eprintln!("preview: page {}: {}",state.page+1,error);
+                        state.message.clear();let _=write!(state.message,"{}",error);
+                    }
                 }
             }
         }
-        if state.message.bytes().is_empty() {
-            match document.render(state.page,viewport) {
-                Ok(raster)=> {
-                    state.page_width=raster.page_width;state.page_height=raster.page_height;
-                    client.surface_begin(width as u16,height as u16)?;
-                    let stride=width as usize*4;
-                    let chunk_rows=2048/width as usize;
-                    let mut y=0usize;
-                    while y<height as usize {
-                        let count=chunk_rows.min(height as usize-y);
-                        let data=&raster.rgba.data()[y*stride..(y+count)*stride];
-                        for (index,pixel) in data.chunks_exact(4).enumerate() {
-                            let rgb=((u16::from(pixel[0])>>3)<<11)
-                                |((u16::from(pixel[1])>>2)<<5)|(u16::from(pixel[2])>>3);
-                            rows[index*2..index*2+2].copy_from_slice(&rgb.to_le_bytes());
-                        }
-                        client.surface_rows(y as u16,width as u16,count as u16,
-                            &rows[..count*width as usize*2],packet)?;
-                        y+=count;
-                    }
-                    surface=true;
-                    let _=write!(status,"Page {}/{} {}% | {}px nearest | arrows scroll",
-                        state.page+1,document.pages(),(state.zoom*100.0) as u32,width);
-                }
-                Err(error)=>{
-                    os::eprintln!("preview: page {}: {}",state.page+1,error);
-                    state.message.clear();let _=write!(state.message,"{}",error);
-                }
-            }
+        let key=RasterKey::new(state.page,layout,layout.viewport(state.zoom,state.x,state.y),state.fit);
+        state.raster.complete(key,surface);
+    }
+    let surface=state.raster.visible();
+    if surface {
+        if let Some(document)=&state.document {
+            let _=write!(status,"Page {}/{} {}% | {}px nearest | arrows scroll",
+                state.page+1,document.pages(),(state.zoom*100.0) as u32,width);
         }
     }
     let mut canvas=Canvas::new(frame,view,if view.light{0xe6e8ec}else{0x20242c}).map_err(|_|os::INVALID)?;

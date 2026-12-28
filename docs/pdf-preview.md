@@ -113,6 +113,15 @@ content. A host without those capabilities rejects the request; Preview logs
 the required support rather than claiming fallback compatibility. Bit 4 by
 itself does not imply async paint or CloseGuard.
 
+The separate chrome-reuse candidate remembers only the identity and availability
+of the host's committed surface. Editing the path, focus, pointer motion and key
+release still acknowledge their normal event credit, but do not parse/rasterize
+or resend an unchanged page. Open, page/zoom actions and viewport changes
+invalidate that identity; a failed page removes the surface reference. No extra
+page raster is retained in the client. The host can still repaint the unchanged
+surface area: this is not a new partial-damage protocol or a native latency
+acceptance claim. The frozen fit-width captures predate this optimization.
+
 Validated scaled destination bounds participate in retained-list damage,
 including surface-pixel changes with an unchanged drawing operation. Sampling
 is relative to the original destination before row clipping. Existing
