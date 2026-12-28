@@ -7,6 +7,8 @@
 
 static unsigned long saved_mode;
 static int entered;
+extern long minik_c_syscall(unsigned long, unsigned long, unsigned long,
+                           unsigned long, unsigned long);
 int editor_write_all(int fd, const void *data, size_t size) {
     const unsigned char *bytes = data;
     while (size) {
@@ -50,13 +52,24 @@ int editor_terminal_delay(int milliseconds) {
 static int cursor_position(int *row, int *col) {
     unsigned char byte;
     int numbers[2] = {0, 0}, state = 0, field = 0, digits = 0;
+    long started = minik_c_syscall(66, 0, 0, 0, 0);
+    if (started < 0) return -1;
     if (editor_write_all(1, "\x1b[6n", 4) < 0) return -1;
-    /* Bound the complete response to 24 bytes and 240 ms. The UART cannot
-     * know the host's dimensions. No reply means an explicit failure. */
-    for (int i = 0; i < 24; ++i) {
-        int result = editor_terminal_read(&byte, 10);
+    /* Polls do not consume response bytes. Keep independent input, idle-poll
+     * and monotonic deadline bounds, including time spent receiving bytes. */
+    for (int received = 0, idle = 0; received < 24 && idle < 24;) {
+        long now = minik_c_syscall(66, 0, 0, 0, 0);
+        if (now < 0) return -1;
+        unsigned long elapsed = (unsigned long)now - (unsigned long)started;
+        if (elapsed >= 240) break;
+        int timeout = elapsed > 230 ? (int)(240 - elapsed) : 10;
+        int result = editor_terminal_read(&byte, timeout);
         if (result < 0) return -1;
-        if (result == 0) continue;
+        now = minik_c_syscall(66, 0, 0, 0, 0);
+        if (now < 0) return -1;
+        if ((unsigned long)now - (unsigned long)started >= 240) break;
+        if (result == 0) { ++idle; continue; }
+        ++received;
         if (state == 0 && byte == 27) { state = 1; continue; }
         if (state == 1 && byte == '[') { state = 2; continue; }
         if (state == 2 && byte >= '0' && byte <= '9' && digits < 4) {

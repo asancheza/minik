@@ -61,6 +61,13 @@ external terminal without DSR support fails explicitly instead of pretending
 to be 80x24. Automated guests need a real terminal emulator with a configured
 grid and actual replies. Host PTY tests are not evidence for Minik syscalls.
 
+Each cursor-position reply is bounded independently to 24 received bytes and
+240 milliseconds on the existing native monotonic clock. Empty polling waits
+do not consume the byte budget; byte reception does not extend the deadline.
+`make check-editor-platform` tests delayed and fragmented replies, limits and
+errors against the production C parser with deterministic host-only adapters.
+This does not establish that a graphical terminal replies within the deadline.
+
 Nano uses a real small ASCII window backend rather than ncurses/terminfo:
 window cells, attributes, cursor positioning, staging, redraw and scrolling
 are implemented. Nano's upstream raw CSI/SS3 decoder handles keys. It supports

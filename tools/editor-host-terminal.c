@@ -9,6 +9,13 @@
 #include <time.h>
 #include <unistd.h>
 static struct termios saved;
+long minik_c_syscall(unsigned long number, unsigned long a, unsigned long b,
+                     unsigned long c, unsigned long d) {
+    if (number != 66 || a || b || c || d) { errno = ENOTSUP; return -1; }
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
+    return now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 int minik_terminal_get_mode(unsigned long *mode) {
     if (tcgetattr(0, &saved) < 0) return -1;
     unsigned int state = saved.c_lflag & (ICANON | ECHO);

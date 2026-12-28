@@ -11,7 +11,7 @@ EDITOR_HEADERS := $(wildcard user/c/include/*.h user/c/include/sys/*.h) \
 EDITOR_INPUTS := $(wildcard user/editors/upstream/* user/editors/patches/*) \
 	user/editors/manifest.json user/editors/nano-config.h user/editors/prepare.py
 
-.PHONY: editor-sources c-editors check-editors-host check-editors-guest
+.PHONY: editor-sources c-editors check-editor-platform check-editors-host check-editors-guest
 editor-sources: $(EDITOR_DIR)/.sources-ready
 $(EDITOR_DIR)/.sources-ready: $(EDITOR_INPUTS)
 	python3 user/editors/prepare.py
@@ -47,7 +47,13 @@ c-editors: $(OUT)/kilo $(OUT)/nano
 	x86_64-linux-gnu-strip -o $(EDITOR_DIR)/dist/nano $(OUT)/nano
 	python3 tools/editor-footprint.py $(EDITOR_DIR)/dist/kilo $(EDITOR_DIR)/dist/nano
 
-check-editors-host: editor-sources
+check-editor-platform:
+	mkdir -p $(EDITOR_DIR)/host
+	gcc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -idirafter user/c/include \
+		user/editors/platform.c tools/test-editor-platform.c -o $(EDITOR_DIR)/host/platform-test
+	$(EDITOR_DIR)/host/platform-test
+
+check-editors-host: editor-sources check-editor-platform
 	mkdir -p $(EDITOR_DIR)/host
 	@for program in $(EDITOR_SRCS); do \
 		gcc -std=c11 -D_GNU_SOURCE -U__linux__ -DHAVE_CONFIG_H \
