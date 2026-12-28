@@ -4,7 +4,8 @@ Preview is a separate, read-only ELF client of the existing MGUI v1 desktop
 host. The desktop retains its single Display, window, focus and physical input;
 Preview owns the PDF objects, font outlines and page raster. This integration
 selectively ports the proven client from `1671f1892ecf09748047eb83a983196f3d4902b2`
-onto `b32b424db50e29b42c3baafde66c17703c1efb92`. It does not import the old
+onto `28bb98cf165267d21ac1a30424679eb8decdd5a1`. The canonical receive-before-timeout
+GUI pump and visible-window modal guards are preserved. It does not import the old
 window manager, Console experiment, kernel, ABI or user runtime.
 
 ## Launch and controls
@@ -124,7 +125,7 @@ directory, formats new private disks and uses only isolated QEMU processes.
 It checks real page-one vector/stroke/glyph pixels, page-two JPEG quadrants
 and geometry, zoom/scroll/Fit, four quiet MGUI seconds before local Close,
 new-PID reopen through F7 and Applications, and actual mixed-case Files PDF
-dispatch. It also checks visible errors for genuine encryption, unsupported
+dispatch. With `--errors` it also checks visible errors for genuine encryption, unsupported
 operators and decoded-stream limits, recovery to the original document, exact
 live free-page/PID/FD restoration, and exact global F10 restoration.
 Every capture is a real QEMU PPM with a lossless PNG copy, not a mock.
@@ -134,3 +135,50 @@ specific rejection reasons and exact per-case reclamation through the actual
 native CLI diagnostic. `--proof` renders and exits; it is not the GUI launch.
 The genuine encrypted fixture uses public test credentials and is rejected;
 it is not a recommendation to use its legacy encryption algorithm.
+
+### Frozen canonical-main integration evidence
+
+The tested source is `a6795d9` on canonical `28bb98c`, not the earlier b32
+proof host. Build outputs and evidence are retained under `build/preview-modern/`;
+`manifest-main28.json` records full source, ELF, ISO, disk, serial, result and
+capture identities. These are isolated integration proofs, not a claim that the
+final composed release disk has already been published.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `preview-main28.elf` | 1024224 | `e94aca552a6c454d37f683503320b9793d2908117c59f8c23d0cb14ab612dfca` |
+| `minikwm-main28.elf` | 1490952 | `fb2661d7bd8658e1b341924c84236653b4c9b2137de6e5514c01f7e87d8592f0` |
+
+Preview remains 24352 bytes below its 1 MiB cap. The desktop uses its existing
+2 MiB loader allowance; this port changes neither limit.
+
+| CPUs | Physical display | Evidence directory | Live free pages before/after each local close |
+| ---: | --- | --- | ---: |
+| 2 | 1280x800 | `main28-2/pdf-modern-hpxd7k00` | 27907 / 27907 |
+| 4 | 1280x800 | `main28-4/pdf-modern-ssg5t5cq` | 27891 / 27891 |
+| 2 | 2560x1600 | `main28-hidpi-2/pdf-modern-823gzc2c` | 27829 / 27829 |
+| 4 | 2560x1600 | `main28-hidpi-4/pdf-modern-dcp7163v` | 27813 / 27813 |
+
+All four use 128 MiB, unchanged 64 KiB stacks, explicit host 2048-page and
+default client 512-page profiles. All pass actual two-page vector/TrueType/JPEG
+pixel checks, zoom/scroll/Fit, four quiet MGUI seconds before Close, fresh-PID
+reopen, F7 and Applications launch, and actual mixed-case
+`/data/pdfs/document.PDF` dispatch from Files. Each of three local closes restores
+the exact live page count and three-process/three-descriptor baseline; both
+global F10 exits restore the shell's exact free-page baseline. Every owned QEMU
+exits through the expected halt status.
+
+The 1280x800/two-CPU case additionally types genuine encrypted,
+unsupported-operator and decoded-budget paths, checks visible error pixels,
+then recovers the original PDF in the same live client. The other three cases
+do not repeat that optional error sequence. All 40 captured PNGs were
+independently hash-checked and compared byte-for-byte in RGB to their genuine
+QEMU PPM originals; no page was rendered on the host.
+
+The same byte-identical Preview ELF also passes native CLI golden pages
+`d880d77dddc4264d` / `b6d68a8ddd49ee5e`, six specific rejection cases and
+exact per-case reclamation on two and four CPUs, retained in
+`core-2/pdf-cli-w99f4yq3` and `core-4/pdf-cli-qwu847tp`.
+Selected host libraries pass 356 tests, with eight existing ignored cases.
+Earlier b32 proofs and failed harness-only attempts remain separate and are
+not relabeled as this canonical run.
