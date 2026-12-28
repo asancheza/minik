@@ -225,6 +225,20 @@ def main():
                 click(467, 521)
                 guest.until("music-ui: index=0 state=Some(Playing)", timeout=120)
                 guest.until("minikwm: repaint complete", timeout=120)
+            if args.gallery and index == 9:
+                screenshot(monitor, root / "09-Arcade-Menu.ppm")
+                for code in ("right", "right", "right", "ret"):
+                    key(monitor, code)
+                guest.until("arcade: selected kind=2048", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+                key(monitor, "left")
+                key(monitor, "up")
+                guest.until("minikwm: repaint complete", timeout=120)
+            if args.gallery and index == 15:
+                for code in ("1", "2", "slash", "3", "equal"):
+                    key(monitor, code)
+                guest.until("calculator-client: display=4 error=None", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
             if args.gallery and index == 16:
                 terminal = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))
                 terminal["text"](monitor, "Minik Office")
@@ -232,6 +246,13 @@ def main():
                 guest.until("minikwm: repaint complete", timeout=120)
                 click(306, 140)
                 guest.until("status=Saved native file", timeout=120)
+                guest.until("minikwm: repaint complete", timeout=120)
+            if args.gallery and index == 18:
+                terminal = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))
+                text = "Minik Text Editor\n\nTyped and saved inside Minik.\nLocal files and native editing.\n"
+                terminal["text"](monitor, text)
+                terminal["keys"](monitor, "ctrl", "s")
+                guest.until(f"text-editor: saved /data/document.txt bytes={len(text)} ", timeout=120)
                 guest.until("minikwm: repaint complete", timeout=120)
             image = screenshot(monitor, root / f"{index:02d}-{APPS[index].replace(' ', '-')}.ppm")
             assert image[:2] == (1280, 800)
@@ -260,7 +281,7 @@ def main():
                 close = (154, 142)
             elif index == 10:
                 close = (110, 82)
-            elif index == 15 or APPS[index] == "Preview":
+            elif index == 15:
                 close = (450, 114)
             elif index >= 16:
                 close = (170, 78)
