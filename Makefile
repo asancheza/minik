@@ -4,6 +4,17 @@ IMAGE ?= minik-dev
 DISK := build/minik-data.img
 DOCKER_NETWORK ?= bridge
 CPUS ?= 2
+USB ?= 0
+ifneq ($(words $(USB)),1)
+$(error USB must be 0 or 1)
+endif
+ifneq ($(filter $(USB),0 1),$(USB))
+$(error USB must be 0 or 1)
+endif
+USB_DEVICES :=
+ifeq ($(USB),1)
+USB_DEVICES := -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=1 -device usb-mouse,bus=xhci.0,port=2
+endif
 export CPUS
 ifneq ($(words $(CPUS)),1)
 $(error CPUS must be 1, 2 or 4)
@@ -42,6 +53,7 @@ QEMU = qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 1
 	-display none -chardev stdio,id=console,signal=off,mux=on \
 	-serial chardev:console -monitor none -no-reboot \
 	-netdev user,id=net0 -device rtl8139,netdev=net0 \
+	$(USB_DEVICES) \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04 -cdrom $(ISO)
 
 .PHONY: help docker-image build run test fmt image boot check python check-python disk-image optional-apps check-app-rules
@@ -49,6 +61,7 @@ help:
 	@printf 'make run-macos   Run locally imported macOS commands\nmake check-darwin-originals  Verify original macOS binaries in private disks\n'
 	@printf 'make darwin      Build a separate ISO and prepare the Darwin MVP disk\nmake run-darwin  Boot the Darwin MVP with Mach-O examples installed\n'
 	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\nCPUS=1|2|4  Select CPUs for run/test (default 2; 128 MiB)\n'
+	@printf 'USB=1       Add emulated xHCI/keyboard/mouse for boot-time enumeration\n'
 
 docker-image:
 	docker build -t $(IMAGE) .
@@ -57,7 +70,7 @@ build: docker-image
 	$(DOCKER) make image
 
 run: docker-image
-	docker run --rm --network $(DOCKER_NETWORK) -e CPUS=$(CPUS) -it -v "$(CURDIR):/work" $(IMAGE) make boot
+	docker run --rm --network $(DOCKER_NETWORK) -e CPUS=$(CPUS) -e USB=$(USB) -it -v "$(CURDIR):/work" $(IMAGE) make boot
 
 test: docker-image
 	$(DOCKER) make check
@@ -193,6 +206,12 @@ check-filesystem-crash: image
 check-device-irqs: image
 	$(MAKE) image KERNEL_FEATURES=irq-test ISO_ROOT=build/irq-test-iso ISO=build/irq-test.iso
 	python3 tools/device-irqs.py --cpus $(CPUS) --spurious-iso build/irq-test.iso --progress
+
+.PHONY: check-usb
+check-usb: image
+	rustc --edition 2021 --test kernel/src/usb_descriptor.rs -o /tmp/minik-usb-descriptors
+	/tmp/minik-usb-descriptors
+	python3 tools/usb.py --iso "$(ISO)" --cpus $(CPUS)
 
 .PHONY: check-irq-read-health
 check-irq-read-health:

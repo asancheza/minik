@@ -143,6 +143,11 @@ are not implemented. `make run-darwin` retains the freestanding demos.
 
 ## Initial architecture
 
+[Native USB foundation](docs/usb.md) adds opt-in QEMU `qemu-xhci` boot
+enumeration and the `usb` command. Actual device/configuration descriptors are
+read in the guest; the controller stops and DMA is released before user startup.
+This is not yet Wi-Fi, Bluetooth, USB HID input or physical USB support.
+
 ```text
 Virtual firmware -> Limine -> Rust kernel (ring 0)
                                   |
@@ -182,7 +187,8 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 - This is not Linux. An explicit experimental Linux x86_64 static ELF/ABI
   subset is available; general Linux binary compatibility is not.
-- No USB, GPU acceleration, login/password database, or supplementary groups.
+- No USB class drivers/runtime hotplug, GPU acceleration, login/password database,
+  or supplementary groups. USB support is bounded boot enumeration only.
   [Bounded native jails](docs/jails.md) are available, not full containers.
   `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.
 - The filesystem has no hardlinks or symlinks. Unlink/rename work on RAMFS and

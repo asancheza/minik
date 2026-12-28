@@ -2251,6 +2251,8 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 | RUNTIME_CPU_INFO
                 | RUNTIME_MEMORY_INFO
                 | DEVICE_IRQ_INFO
+                | USB_CONTROLLER_INFO
+                | USB_DEVICE_INFO
                 | STORAGE_INFO
                 | BLOCK_CACHE_INFO
                 | GROUP_INFO
@@ -3324,6 +3326,27 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             write_value(a, &crate::irq::info())?;
             Ok(0)
+        }
+        USB_CONTROLLER_INFO => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let info = crate::usb::info()?;
+            write_value(a, &info)?;
+            Ok(0)
+        }
+        USB_DEVICE_INFO => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let index = usize::try_from(a).map_err(|_| INVALID)?;
+            match crate::usb::device(index)? {
+                Some(info) => {
+                    write_value(b, &info)?;
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
         }
         RUNTIME_MEMORY_INFO => unsafe {
             let (total, free) = memory::stats();

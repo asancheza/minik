@@ -162,6 +162,45 @@ fn main() -> i32 {
             os::println!("linux-probe: checked request and reserved arguments OK");
             return 0;
         }
+        Some("usb") => {
+            let mut info = os::UsbControllerInfo::default();
+            for (a, b, c, d) in [
+                (&mut info as *mut _ as u64, 1, 0, 0),
+                (&mut info as *mut _ as u64, 0, 1, 0),
+                (&mut info as *mut _ as u64, 0, 0, 1),
+            ] {
+                check(
+                    unsafe { os::raw_syscall(os::USB_CONTROLLER_INFO, a, b, c, d) } == os::INVALID,
+                    "USB controller reserved arguments",
+                );
+            }
+            check(
+                unsafe { os::raw_syscall(os::USB_DEVICE_INFO, os::USB_MAX_DEVICES as u64, 0, 0, 0) } == os::INVALID,
+                "USB inventory bound",
+            );
+            match os::usb::info() {
+                Ok(info) => {
+                    for pointer in [0, 0x400000, 0xffff_ffff_8000_0000] {
+                        check(
+                            unsafe { os::raw_syscall(os::USB_CONTROLLER_INFO, pointer, 0, 0, 0) } == os::INVALID,
+                            "USB controller checked output",
+                        );
+                        if info.devices != 0 {
+                            check(
+                                unsafe { os::raw_syscall(os::USB_DEVICE_INFO, 0, pointer, 0, 0) } == os::INVALID,
+                                "USB device checked output",
+                            );
+                        }
+                    }
+                    check(os::usb::device(info.devices as usize).is_ok_and(|value| value.is_none()), "USB inventory end");
+                    os::println!("usb-probe: checked copies, arguments and inventory bounds OK");
+                }
+                Err(error) => {
+                    os::println!("usb-probe: controller unavailable error={error}; arguments and bounds OK");
+                }
+            }
+            return 0;
+        }
         Some("irq") => {
             let bad = unsafe { os::raw_syscall(os::DEVICE_IRQ_INFO, 0, 0, 0, 0) };
             let readonly = unsafe { os::raw_syscall(os::DEVICE_IRQ_INFO, 0x400000, 0, 0, 0) };

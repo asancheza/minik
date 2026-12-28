@@ -42,6 +42,8 @@ mod smp;
 mod socket;
 mod storage;
 mod storage5;
+mod usb;
+mod usb_descriptor;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -60,6 +62,7 @@ pub extern "C" fn _start() -> ! {
     if let Err(error) = audio::init() {
         log!("audio: AC97 unavailable ({})\n", error);
     }
+    usb::init();
     groups::init();
     match net::init() {
         Ok(()) => log!("network: RTL8139, IPv4 10.0.2.15/24, gateway 10.0.2.2\n"),

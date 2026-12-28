@@ -125,7 +125,7 @@ pub fn allocate_dma_pages(count: usize) -> Result<u64, i64> {
 }
 
 /// # Safety
-/// The caller must own these DMA pages and stop device access before release.
+/// The caller must own this allocation and stop all device access before reuse.
 pub unsafe fn release_dma_pages(address: u64, count: usize) {
     assert!(count > 0 && count <= 16 && address != 0 && address % PAGE_SIZE as u64 == 0);
     assert!(address + (count * PAGE_SIZE) as u64 <= (MAX_FRAMES * PAGE_SIZE) as u64);

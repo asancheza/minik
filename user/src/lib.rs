@@ -31,6 +31,7 @@ pub mod shellinput;
 pub mod terminal;
 pub mod text;
 pub mod thread;
+pub mod usb;
 mod tls;
 pub mod crypto {
     pub use crate::tls::{sha256, verify_p256, Sha256};

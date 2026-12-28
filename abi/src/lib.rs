@@ -10,6 +10,8 @@ mod display;
 pub use display::*;
 pub mod graphics;
 pub use graphics::*;
+mod usb;
+pub use usb::*;
 
 pub const WRITE: u64 = 1;
 pub const READ_KEY: u64 = 2;

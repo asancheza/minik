@@ -17,6 +17,7 @@ fn main() -> i32 {
     os::println!("  ps                  show processes and parents");
     os::println!("  mem                 show pages and test a user allocation");
     os::println!("  ip                  show IPv4, MAC and packet counters");
+    os::println!("  usb                 native xHCI boot descriptors (no Wi-Fi/Bluetooth)");
     os::println!("  linux PATH [ARG...]  experimental static Linux x86_64 ABI (not libc/Claude)");
     os::println!("  ip dhcp|renew [MS]   explicit bounded DHCP (UID 0, no open sockets)");
     os::println!("  ip static           restore static QEMU defaults (UID 0)");
