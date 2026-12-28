@@ -20,8 +20,183 @@ fn require(condition: bool, label: &str) -> Result<(), i64> {
         Err(os::INVALID)
     }
 }
+fn byte(fd: u64) -> Result<u8, i64> {
+    let mut b = [0];
+    require(os::read(fd, &mut b)? == 1, "control pipe byte")?;
+    Ok(b[0])
+}
+fn master_stream() -> Result<(), i64> {
+    loop {
+        let command = byte(0)?;
+        if command == b'q' {
+            return Ok(());
+        }
+        let output = Output::open()?;
+        require(
+            matches!(os::audio::master(), Err(os::PERMISSION)),
+            "stream owner without display cannot read master",
+        )?;
+        require(
+            matches!(os::audio::set_master(0, true), Err(os::PERMISSION)),
+            "stream owner without display cannot change master",
+        )?;
+        output.control(
+            os::AUDIO_VOLUME,
+            match command {
+                b'v' => 500,
+                b'm' => 0x10000 | 1000,
+                _ => 1000,
+            },
+        )?;
+        output.control(os::AUDIO_FLUSH, 0)?;
+        os::write_all(1, b"r")?;
+        let mut written = 0;
+        let mut samples = [0i16; os::AUDIO_MAX_SAMPLES];
+        let start = os::monotonic_ms()?;
+        while written < 48_000 {
+            require(os::monotonic_ms()? - start < 5000, "bounded PCM producer")?;
+            let count = samples.len().min(48_000 - written);
+            for (index, sample) in samples[..count].iter_mut().enumerate() {
+                *sample = if (written + index) / 2 % 48 < 24 {
+                    12000
+                } else {
+                    -12000
+                };
+            }
+            match output.write(&samples[..count]) {
+                Ok(count) => {
+                    if written == 0 {
+                        output.control(os::AUDIO_PLAY, 0)?;
+                    }
+                    written += count;
+                }
+                Err(os::WOULD_BLOCK) => os::thread::sleep_ms(2)?,
+                Err(error) => return Err(error),
+            }
+        }
+        output.control(os::AUDIO_DRAIN, 0)?;
+        loop {
+            require(os::monotonic_ms()? - start < 5000, "bounded PCM drain")?;
+            let status = output.status()?;
+            if status.flags & os::AUDIO_DRAINED != 0 {
+                require(status.played_frames == 24_000, "all PCM frames consumed")?;
+                break;
+            }
+            os::thread::sleep_ms(2)?;
+        }
+        drop(output);
+        os::write_all(1, b"d")?;
+    }
+}
+fn master_probe(absent: bool) -> Result<(), i64> {
+    require(
+        matches!(os::audio::master(), Err(os::PERMISSION)),
+        "administrator without display lease denied",
+    )?;
+    let display = os::display::Display::acquire()?;
+    if absent {
+        require(
+            matches!(os::audio::master(), Err(os::UNAVAILABLE)),
+            "absent master get",
+        )?;
+        require(
+            matches!(os::audio::set_master(1000, false), Err(os::UNAVAILABLE)),
+            "absent master set",
+        )?;
+        os::println!("audio-master: absent explicitly unavailable");
+        return Ok(());
+    }
+    let original = os::audio::master()?;
+    for (operation, value, reserved_c, reserved_d) in [
+        (os::AUDIO_MASTER_SET, 1001, 0, 0),
+        (os::AUDIO_MASTER_SET, 1 << 17, 0, 0),
+        (os::AUDIO_MASTER_GET, 1, 0, 0),
+        (os::AUDIO_MASTER_SET, 1000, 1, 0),
+        (os::AUDIO_MASTER_GET, 0, 1, 0),
+        (os::AUDIO_MASTER_SET, 1000, 0, 1),
+        (os::AUDIO_MASTER_GET, 0, 0, 1),
+    ] {
+        require(
+            unsafe { os::raw_syscall(os::AUDIO_CONTROL, operation, value, reserved_c, reserved_d) }
+                == os::INVALID,
+            "invalid master arguments rejected",
+        )?;
+        require(
+            os::audio::master()? == original,
+            "invalid arguments have no effects",
+        )?;
+    }
+    let [input, send] = os::pipe()?;
+    let [receive, output] = os::pipe()?;
+    let pid = os::spawn_io("/data/audioprobe --master-stream", [input, output, 2])?;
+    os::close(input)?;
+    os::close(output)?;
+    for (index, (volume, muted, command)) in [
+        (1000, false, b'p'),
+        (500, false, b'p'),
+        (1000, true, b'p'),
+        (1000, false, b'm'),
+        (500, false, b'v'),
+        (1000, false, b'p'),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        os::audio::set_master(volume, muted)?;
+        require(
+            os::audio::master()? == (volume, muted),
+            "master exact readback",
+        )?;
+        os::write_all(send, &[command])?;
+        require(byte(receive)? == b'r', "other PID owns PCM")?;
+        require(
+            os::audio::master()? == (volume, muted),
+            "master survives another PID open and flush",
+        )?;
+        require(
+            matches!(Output::open(), Err(os::BUSY)),
+            "master does not acquire stream",
+        )?;
+        require(
+            unsafe { os::raw_syscall(os::AUDIO_CONTROL, os::AUDIO_VOLUME, 0, 0, 0) }
+                == os::PERMISSION,
+            "display owner cannot control foreign stream gain",
+        )?;
+        os::audio::set_master(volume, muted)?;
+        require(
+            os::audio::master()? == (volume, muted),
+            "master while other PID streams",
+        )?;
+        os::println!(
+            "audio-master: phase={} volume={} mute={} stream={} pid={}",
+            index,
+            volume,
+            muted,
+            command,
+            pid
+        );
+        require(byte(receive)? == b'd', "child DMA drained 24000 frames")?;
+        require(
+            os::audio::master()? == (volume, muted),
+            "master survives stream close",
+        )?;
+        os::println!("audio-master: phase={} drained=24000", index);
+    }
+    os::write_all(send, b"q")?;
+    os::close(send)?;
+    os::close(receive)?;
+    require(os::wait(pid)? == 0, "other PID cleanup")?;
+    os::audio::set_master(original.0, original.1)?;
+    drop(display);
+    require(
+        matches!(os::audio::master(), Err(os::PERMISSION)),
+        "released display lease revoked",
+    )?;
+    os::println!("audio-master: real PCM, 2PID, reopen, permissions, invalid and restore passed");
+    Ok(())
+}
 fn av_actions(path: &str) -> Result<(), i64> {
-    use minik_apps::media::{State, native};
+    use minik_apps::media::{native, State};
     let mut player = native::open(native::Source::TrustedFile(path)).map_err(|error| {
         os::eprintln!("audio AV load: {error}");
         os::INVALID
@@ -84,6 +259,19 @@ fn run() -> Result<(), i64> {
     let mut arguments = [0; os::MAX_ARGS];
     let args = os::args(&mut arguments)?;
     os::memory::limit(2048)?;
+    if args.split_whitespace().any(|arg| arg == "--bell") {
+        os::write_all(1, b"\x07Terminal BEL from native audioprobe\r\n")?;
+        return Ok(());
+    }
+    if args.split_whitespace().any(|arg| arg == "--master-stream") {
+        return master_stream();
+    }
+    if args.split_whitespace().any(|arg| arg == "--master") {
+        return master_probe(false);
+    }
+    if args.split_whitespace().any(|arg| arg == "--master-absent") {
+        return master_probe(true);
+    }
     if args.split_whitespace().any(|arg| arg == "--av-actions") {
         return av_actions(args.split_whitespace().nth(1).ok_or(os::INVALID)?);
     }
@@ -103,6 +291,14 @@ fn run() -> Result<(), i64> {
         require(
             matches!(Output::open(), Err(os::PERMISSION)),
             "unprivileged audio denied",
+        )?;
+        require(
+            matches!(os::audio::master(), Err(os::PERMISSION)),
+            "unprivileged master get denied",
+        )?;
+        require(
+            matches!(os::audio::set_master(0, true), Err(os::PERMISSION)),
+            "unprivileged master set denied",
         )?;
         os::println!("audio: unprivileged permission checks passed");
         return Ok(());

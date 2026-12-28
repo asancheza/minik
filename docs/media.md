@@ -65,6 +65,26 @@ values except VOLUME: lower 16 bits are 0..1000 and bit 16 is mute.
 Volume is quantized AC97 attenuation, not linear software gain; FLUSH resets
 the hardware clock.
 
+CONTROL also has additive MASTER_SET=6 and MASTER_GET=7, independent of the
+PID-owned stream. Both require administrator/non-jail credentials **and the
+current root display lease**. SET accepts the same packed level/mute word as
+VOLUME and returns zero; GET requires a zero value and returns that packed
+word. Other argument/reserved bits, levels above 1000 and nonzero unused
+syscall arguments fail explicitly. GET does not poll, acquire, reset or alter
+the stream. Missing/failed hardware returns an error, not a fictional level.
+
+The master starts at 1000/unmuted and survives stream open, flush and close.
+The driver combines the two normalized levels using a bounded 32-bit product
+divided by 1000, then applies the existing quantized AC97 attenuation. Either
+mute flag or a zero effective level mutes the codec. PCM buffers are not
+reformatted or software-scaled; legacy stream controls behave identically
+with the default master. No syscall number, AudioStatus layout, DMA page,
+IRQ route or quota is added. Focus does not invoke master or stream controls.
+`audioprobe --master` exercises actual PCM with a separate stream-owning PID,
+readback, both mutes, combined levels, reopen, invalid arguments and display
+lease revocation. `--denied` checks unprivileged access; `--master-absent`
+checks explicit absence while owning the display.
+
 Close, normal/fault/kill exit, UID drop and jail entry retire the lease.
 The Intel 8086:2415 ICH driver uses 33 kernel-owned boot DMA pages, bounded
 polling, disabled own INTx/engine IRQs and unchanged shared device routes.

@@ -961,6 +961,13 @@ Audio calls 267-271 expose PID-owned, administrator-only ICH AC97 output at
 addresses are accepted. Pause, resume, volume, flush and drain report real
 hardware state. Missing devices fail explicitly. The driver uses 33 kernel
 DMA pages when present and retires ownership on exit or privilege loss.
+CONTROL 270 operations 6/7 additionally set/get the Minik master level and
+mute, restricted to an administrator holding the current root display lease,
+without acquiring another process's stream. The default 1000/unmuted master
+preserves old output; stream and master levels/mutes combine in the existing
+AC97 codec and master state survives stream reopen. Unused arguments and
+invalid packed values fail explicitly. The existing AudioStatus ABI and all
+syscall numbers are unchanged; see `docs/media.md`.
 `tools/app-runtime.py --iso PATH --cpus 2 --evidence NEW_DIRECTORY` verifies
 descriptor semantics, 100 detached tasks, exact process-memory reclamation,
 and nonzero captured PCM in the actual guest; repeat with `--cpus 4`.

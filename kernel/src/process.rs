@@ -2974,6 +2974,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     if c != 0 {
                         return Err(INVALID);
                     }
+                    if matches!(a, AUDIO_MASTER_SET | AUDIO_MASTER_GET) {
+                        return crate::audio::master(pid, a, b);
+                    }
                     crate::audio::control(pid, a, b)?;
                     Ok(0)
                 }

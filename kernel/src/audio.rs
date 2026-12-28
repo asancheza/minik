@@ -27,6 +27,10 @@ struct Device {
     draining: bool,
     starved: bool,
     error: i64,
+    stream_volume: u16,
+    stream_muted: bool,
+    master_volume: u16,
+    master_muted: bool,
 }
 static mut DEVICE: Option<Device> = None;
 
@@ -111,6 +115,10 @@ pub fn init() -> Result<(), i64> {
             draining: false,
             starved: false,
             error: 0,
+            stream_volume: 1000,
+            stream_muted: false,
+            master_volume: 1000,
+            master_muted: false,
         });
         crate::log!(
             "audio: ICH AC97 48000Hz stereo S16, 33 kernel DMA pages, polled INTx disabled\n"
@@ -120,6 +128,17 @@ pub fn init() -> Result<(), i64> {
 }
 
 impl Device {
+    unsafe fn apply_volume(&self) {
+        let level = u32::from(self.stream_volume) * u32::from(self.master_volume) / 1000;
+        let mute = if self.owner == 0 || self.stream_muted || self.master_muted || level == 0 {
+            0x8000
+        } else {
+            0
+        };
+        let attenuation = ((1000 - level) * 31 / 1000) as u16;
+        outw(self.mixer + 2, mute | attenuation << 8 | attenuation);
+    }
+
     unsafe fn stop(&mut self) -> Result<(), i64> {
         outb(self.port + 0x1b, 0);
         let start = clock::millis();
@@ -237,9 +256,11 @@ pub fn open(pid: u64, rate: u64, channels: u64, bits: u64) -> Result<(), i64> {
         }
         device.reset()?;
         device.underruns = 0;
-        outw(device.mixer + 2, 0);
         outw(device.mixer + 0x18, 0);
+        device.stream_volume = 1000;
+        device.stream_muted = false;
         device.owner = pid;
+        device.apply_volume();
     }
     Ok(())
 }
@@ -319,20 +340,39 @@ pub fn control(pid: u64, operation: u64, value: u64) -> Result<(), i64> {
                 device.draining = true;
             }
             AUDIO_VOLUME if value & !0x1ffff == 0 && value & 0xffff <= 1000 => {
-                let volume = value & 0xffff;
-                let mute = if value & 0x10000 != 0 || volume == 0 {
-                    0x8000
-                } else {
-                    0
-                };
-                let attenuation = ((1000 - volume) * 31 / 1000) as u16;
-                outw(device.mixer + 2, mute | attenuation << 8 | attenuation);
+                device.stream_volume = (value & 0xffff) as u16;
+                device.stream_muted = value & 0x10000 != 0;
+                device.apply_volume();
             }
             _ => return Err(INVALID),
         }
     }
     Ok(())
 }
+pub fn master(pid: u64, operation: u64, value: u64) -> Result<i64, i64> {
+    crate::display::check(pid)?;
+    if !matches!(operation, AUDIO_MASTER_SET | AUDIO_MASTER_GET)
+        || (operation == AUDIO_MASTER_GET && value != 0)
+        || (operation == AUDIO_MASTER_SET
+            && (value & !0x1ffff != 0 || value & 0xffff > 1000))
+    {
+        return Err(INVALID);
+    }
+    unsafe {
+        let device = DEVICE.as_mut().ok_or(UNAVAILABLE)?;
+        if device.error != 0 {
+            return Err(device.error);
+        }
+        if operation == AUDIO_MASTER_SET {
+            device.master_volume = (value & 0xffff) as u16;
+            device.master_muted = value & 0x10000 != 0;
+            device.apply_volume();
+            return Ok(0);
+        }
+        Ok(i64::from(device.master_volume) | (i64::from(device.master_muted) << 16))
+    }
+}
+
 pub fn close(pid: u64) -> Result<(), i64> {
     let device = device(pid)?;
     let result = unsafe { device.reset() };
