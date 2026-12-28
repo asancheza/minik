@@ -29,6 +29,9 @@ impl fmt::Display for Failure {
         match self {
             Self::Source(error) => write!(out, "{error}"),
             Self::Load(error) => write!(out, "{error}"),
+            Self::Media(Error::System(error)) => {
+                write!(out, "media {} ({error})", os::error_message(*error))
+            }
             Self::Media(error) => write!(out, "media {error:?}"),
             Self::System(error) => write!(out, "{} ({error})", os::error_message(*error)),
             Self::YouTubeUnavailable => {

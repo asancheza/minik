@@ -513,6 +513,30 @@ mod tests {
         assert!(Decoder::open_bytes(&std::vec![0;INPUT_LIMIT+1]).is_err());
     }
     #[test]
+    #[ignore = "requires the pinned public Chromium Bear fixture"]
+    fn public_profile_fixture_decodes_to_end() {
+        let _serial = SERIAL.lock().unwrap();
+        let input = std::fs::read(std::env::var("MINIK_MODERN_PUBLIC_FIXTURE").unwrap()).unwrap();
+        let mut decoder = Decoder::open_bytes(&input).unwrap();
+        assert_eq!((decoder.info().width, decoder.info().height), (320, 240));
+        let (mut video, mut audio) = (0, 0);
+        for _ in 0..300 {
+            match decoder.next_event().unwrap() {
+                Event::Video { .. } => {
+                    video += 1;
+                    assert_eq!(decoder.frame().unwrap().rgb.len(), 320 * 240 * 3);
+                }
+                Event::Audio { .. } => audio += decoder.pcm().len() / 2,
+                Event::End => {
+                    assert_eq!((video, audio), (82, 130048));
+                    std::println!("public fixture decoded videos={video} audio_frames={audio} info={:?}", decoder.info());
+                    return;
+                }
+            }
+        }
+        panic!("public fixture exceeded bounded event count");
+    }
+    #[test]
     #[ignore = "requires original generated fixture and independent FFmpeg references"]
     fn generated_full_av_reference() {
         use std::{fs, path::PathBuf};

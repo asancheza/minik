@@ -261,6 +261,16 @@ decoded scanout samples, PCM/EOF, malformed/oversize/TLS/deadline errors,
 cancellation, old-frame retirement, and same-WM close/reopen reclamation. Run
 separately with 2 and 4 CPUs; `--no-audio` checks the honest MPEG video-only path.
 
+The optional `--seed/--seed-sha256` inputs use an offline-verified full seed
+instead of booting a formatter. `--canonical-binary/--public-url` additionally
+exercise the production-trust executable in the same guest, independently of
+the additive-CA fixture executable. `--retained-clients` opens actual Apple
+and Music in a separate fresh desktop lifecycle and records the real Browser
+outcome, Video admission and post-close reclamation. An error/partial Browser
+is recorded as such, not relabeled a complete page or simultaneous three-app
+playback. Video load errors report the current VM reservation/limit as well as
+resident pages; none of these samples is a continuous high-water measurement.
+
 The private WindowV2 integration cut passed six sequential 128 MiB gates:
 default, optional modern, and MPEG without an audio device, each on 2/4 CPUs
 (104 cases). Both codec paths compared decoded paused RGB samples with actual

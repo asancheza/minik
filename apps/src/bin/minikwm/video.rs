@@ -72,6 +72,9 @@ impl Video {
         self.status.set("").expect("empty");
         let _ = write!(self.status, "Video: {error}");
         os::eprintln!("video: load failed ({error})");
+        if let Err(error) = super::report_memory("video-load-error") {
+            os::eprintln!("video: memory observation failed {error}");
+        }
     }
     fn report(&mut self, result: Result<(), media::Error>) {
         if let Err(error) = result {
