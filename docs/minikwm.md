@@ -251,7 +251,7 @@ It retains the unchanged-document render assertion and existing memory limits.
 
 `/data/minikwm --desktop-profile apps` opens the native application grid. The
 current 22-entry `wm::APPS` registry uses five columns.
-F1 or the Applications menu opens it; arrows select, Enter opens and Escape
+F1 or Applications in the Minik system menu opens it; arrows select, Enter opens and Escape
 dismisses. The bottom dock provides native application shortcuts, with labels
 and focused/visible indicators. It retains actual game/mail models and restarts
 an exited shell.
@@ -337,16 +337,44 @@ VM, kernel ABI or process budget was changed.
 
 ## Context menus and translucent dock
 
-The original Minik menu bar now includes the focused application and functional
-File, Edit, View and Window menus plus a genuine shortcut-help panel. F2 opens
+The menubar starts with the existing Welcome application's Minik M mark, then
+the focused application; there is no separate Applications header. Dock, F1,
+Meta+A and Applications inside the system menu remain launchers. File, Edit,
+View and Window change with the focused app; Help identifies that app and
+lists its real shortcuts alongside the desktop shortcuts. F2 opens
 menus, Left/Right changes menu, Up/Down selects, Enter executes and Escape
 dismisses. File/Edit use the existing Files copy/move/destination, Browser
 reload/address, Mail compose and game/video handlers; unsupported editing
 actions are not invented. View/Window control actual geometry, focus and
 hide/restore. Show Desktop hides windows without destroying their models.
+Office File commands send its existing New/Open/Save control bytes through the
+live GUI channel; Edit uses its actual undo/redo and internal clipboard in
+both Docs and Sheets. Text Editor exposes its implemented Open/Save/Delete
+and page navigation, not a fictional clipboard or undo. Notes exposes its
+real create/save/search/list handlers. Terminal Edit sends actual Ctrl+C/D
+to the existing graphical console, not shell text or simulated output.
+Client-owned path inputs and unsaved-work prompts retain the same handling
+as the client's own keyboard shortcuts; there is no new capability-reporting
+protocol or bypass of those prompts. Read-only/input-mode restrictions remain
+the client's responsibility and can produce its existing explicit notices.
+Unsupported items are grey and cannot activate by click, Enter or shortcut;
+Files/Notes/GUI close-guard modals also block app commands. Browser reload and
+page navigation are disabled while editing its address. Minimize works for
+registered independent clients as with their existing title-bar button;
+zoom/fullscreen remain built-in-only. No application/window registry, GUI
+channel count, kernel ABI or resource ceiling changes.
 The system menu opens Applications/Settings and requires a second explicit
 confirmation to quit; cancelling preserves the desktop and unsent work.
 F10 remains the legacy direct exit.
+
+`cargo test --offline --locked -p minik-apps --lib wm_menu_tests` exercises the
+actual menu against all 23 registered identities, keyboard/pointer disabled
+items, contextual labels/help, and real Office New/Open/Save, clipboard and
+undo/redo models including the unsaved-work guard. Drawing/Control Center
+are explicit host stubs; these checks do not prove GUI transport, disk saves
+or framebuffer output. The new contextual layout has an offline native
+build, but its coordinated native UI gate remains pending; historical dock/
+menu screenshots below are not evidence for the changed contextual layout.
 
 ### Menubar clock and Control Center
 
@@ -388,7 +416,7 @@ menu actions remain reachable through F2, arrows and Enter.
 | Meta+1..0 | Files, Settings, Browser, Video, Minesweeper, Tetris, Mail, Terminal, Music, Arcade |
 | Meta+A / Meta+F2 / Meta+F3 | Applications / menus / Control Center |
 | Meta+Tab | Select the next visible native or independent-client window |
-| Meta+H / Meta+Z / Meta+F | Minimize / zoom-restore / fullscreen-restore the visible built-in window |
+| Meta+H / Meta+Z / Meta+F | Minimize the visible window / built-in zoom-restore / built-in fullscreen-restore |
 | Meta+D / Meta+W / Meta+T | Show desktop / toggle widgets / change appearance |
 | Meta+Left/Right | Switch between the four existing Spaces |
 | Meta+Shift+Left/Right | Move the focused window to the adjacent Space |
@@ -399,6 +427,8 @@ menu actions remain reachable through F2, arrows and Enter.
 | Settings: Meta+L; Mail: Meta+N | Search settings; compose message |
 | Music: Meta+P / B / N / R / S | Play-pause / previous / next / repeat / stop |
 | Video and Arcade: Meta+P / R; Minesweeper and Tetris: Meta+R | Pause / restart; restart game |
+| Office: Meta+N / O / S / Z / Y / X / C / V | New / open / save / undo / redo / cut / copy / paste through its GUI channel |
+| Text Editor: Meta+O / S; Notes: Meta+N / S / L | Open / save; new / save / focus list |
 
 Number chords launch the first ten applications; F4 searches the complete
 current application registry, including Notes and independent native clients.

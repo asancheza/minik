@@ -655,6 +655,7 @@ fn menu_context(desktop: &Desktop, content: &Content, width: i32) -> menu::Conte
             .browser
             .as_ref()
             .is_some_and(|browser| browser.editing),
+        blocked: shortcut_modal(desktop, content) || content.external.panel,
     }
 }
 fn shortcut_modal(desktop: &Desktop, content: &Content) -> bool {
@@ -1991,17 +1992,7 @@ fn menu_action(
     use menu::Action;
     let id = d.focused();
     let before = d.windows[App::Browser.window_id()];
-    if !d.visible(id)
-        && matches!(
-            action,
-            Action::Hide
-                | Action::Zoom
-                | Action::Fullscreen
-                | Action::Compose
-                | Action::Key(_, _)
-                | Action::MoveWorkspace(_)
-        )
-    {
+    if !menu::available(action, menu_context(d, c, display.info.width as i32 / c.scale)) {
         return Err(os::UNAVAILABLE);
     }
     match action {
@@ -2078,6 +2069,19 @@ fn menu_action(
             d.focus(id);
             c.mail.as_mut().ok_or(os::UNAVAILABLE)?.compose_message();
         }
+        Action::ClientKey(key, bytes) => {
+            if !c.external.key(u64::from(key), bytes, c.scale, c.settings.prefs.light, d) {
+                return Err(os::UNAVAILABLE);
+            }
+            os::println!("menu: GUI {} key={} bytes={:?}", d.apps[id].title(), key, bytes);
+        }
+        Action::TerminalInput(bytes) => {
+            if console.as_ref().ok_or(os::UNAVAILABLE)?.input(bytes)? != bytes.len() {
+                return Err(os::BUSY);
+            }
+            os::println!("menu: Terminal input bytes={:?}", bytes);
+        }
+        Action::Unavailable => return Err(os::UNAVAILABLE),
         Action::Key(key, bytes) => {
             d.focus(id);
             if id == 0 {
@@ -3305,7 +3309,7 @@ fn run() -> os::Result<()> {
                         }
                         continue;
                     }
-                    if c.launcher.open || launcher::Launcher::menu(d.x, d.y) {
+                    if c.launcher.open {
                         manager = true;
                         d.drag = None;
                         if let Some(app) = c.launcher.click(d.x, d.y) {

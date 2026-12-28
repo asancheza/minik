@@ -50,5 +50,8 @@ pub mod utilities;
 pub mod web;
 pub mod wm;
 
+#[cfg(test)]
+mod wm_menu_tests;
+
 #[cfg(target_os = "none")]
 pub mod runtime;

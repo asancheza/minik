@@ -92,20 +92,7 @@ impl Launcher {
         }
         None
     }
-    pub fn menu(x: i32, y: i32) -> bool {
-        Rect {
-            x: 80,
-            y: 0,
-            w: 116,
-            h: 32,
-        }
-        .contains(x, y)
-    }
     pub fn click(&mut self, x: i32, y: i32) -> Option<App> {
-        if Self::menu(x, y) {
-            self.open = !self.open;
-            return None;
-        }
         if self.open {
             for (index, app) in APPS.iter().enumerate() {
                 if self.item(index).contains(x, y) {

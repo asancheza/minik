@@ -10,6 +10,7 @@ pub struct Context {
     pub external: bool,
     pub local: bool,
     pub address: bool,
+    pub blocked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -30,6 +31,9 @@ pub enum Action {
     MasterStep(bool),
     Focus(u8),
     Key(u16, &'static [u8]),
+    ClientKey(u16, &'static [u8]),
+    TerminalInput(&'static [u8]),
+    Unavailable,
     Compose,
     ConfirmQuit,
     Cancel,
@@ -45,8 +49,8 @@ const SHORTCUTS: &[(u16, &str, Action)] = &[
     (60, "Meta+F2  Menus", Action::Menu(0)),
     (61, "Meta+F3  Control Center", Action::Menu(7)),
     (30, "Meta+A   Applications", Action::Applications),
-    (15, "Meta+Tab Next built-in window", Action::Next),
-    (35, "Meta+H   Minimize built-in window", Action::Hide),
+    (15, "Meta+Tab Next window", Action::Next),
+    (35, "Meta+H   Minimize window", Action::Hide),
     (44, "Meta+Z   Zoom / restore", Action::Zoom),
     (33, "Meta+F   Fullscreen / restore", Action::Fullscreen),
     (32, "Meta+D   Show desktop", Action::Desktop),
@@ -92,25 +96,65 @@ fn local_shortcuts(app: App) -> &'static [(u16, &'static str, Action)] {
             (19, "Meta+R   Restart", Action::Key(0, b"r")),
         ],
         App::Mines | App::Tetris => &[(19, "Meta+R   Restart game", Action::Key(0, b"r"))],
+        App::Office => &[
+            (49, "Meta+N   New document / sheet", Action::ClientKey(0, b"\x0e")),
+            (24, "Meta+O   Open document / sheet", Action::ClientKey(0, b"\x0f")),
+            (31, "Meta+S   Save document / sheet", Action::ClientKey(0, b"\x13")),
+            (44, "Meta+Z   Undo", Action::ClientKey(0, b"\x1a")),
+            (21, "Meta+Y   Redo", Action::ClientKey(0, b"\x19")),
+            (45, "Meta+X   Cut", Action::ClientKey(0, b"\x18")),
+            (46, "Meta+C   Copy", Action::ClientKey(0, b"\x03")),
+            (47, "Meta+V   Paste", Action::ClientKey(0, b"\x16")),
+        ],
+        App::TextEditor => &[
+            (24, "Meta+O   Open path", Action::ClientKey(0, b"\x0f")),
+            (31, "Meta+S   Save", Action::ClientKey(0, b"\x13")),
+        ],
+        App::Notes => &[
+            (49, "Meta+N   New note", Action::Key(0, b"\x0e")),
+            (31, "Meta+S   Save note", Action::Key(0, b"\x13")),
+            (38, "Meta+L   Focus note list", Action::Key(0, b"\x0c")),
+        ],
         _ => &[],
     }
 }
 
-fn available(action: Action, context: Context) -> bool {
-    (!matches!(action, Action::Hide | Action::Zoom | Action::Fullscreen)
-        || (context.visible && !context.external))
-        && !(context.app == App::Browser
-            && context.address
-            && matches!(action, Action::Key(_, b"r")))
+pub fn available(action: Action, context: Context) -> bool {
+    if context.blocked
+        && matches!(
+            action,
+            Action::Hide | Action::Zoom | Action::Fullscreen | Action::Next | Action::Desktop
+                | Action::Workspace(_) | Action::MoveWorkspace(_) | Action::Open(_)
+                | Action::Key(_, _) | Action::ClientKey(_, _) | Action::TerminalInput(_)
+                | Action::Compose
+        )
+    {
+        return false;
+    }
+    match action {
+        Action::Unavailable => false,
+        Action::Hide | Action::MoveWorkspace(_) => context.visible,
+        Action::Zoom | Action::Fullscreen => context.visible && !context.external,
+        Action::Key(key, bytes) => context.visible && context.local
+            && !(context.app == App::Browser && context.address
+                && (bytes == b"r" || matches!(key, 0x149 | 0x151))),
+        Action::ClientKey(_, _) => context.visible && context.external,
+        Action::TerminalInput(_) => context.visible && context.local && context.app == App::Terminal,
+        Action::Compose => context.visible && context.local && context.app == App::Mail,
+        Action::Music(_) => context.music,
+        Action::Volume(_) | Action::MasterMute | Action::MasterStep(_) => context.audio,
+        _ => true,
+    }
 }
 
 pub fn shortcut(code: u16, context: Context) -> Option<Action> {
     if (2..=11).contains(&code) {
-        return Some(Action::Open(super::launcher::APPS[(code - 2) as usize]));
+        let action = Action::Open(super::launcher::APPS[(code - 2) as usize]);
+        return available(action, context).then_some(action);
     }
     SHORTCUTS
         .iter()
-        .chain(if context.local {
+        .chain(if context.local || context.external {
             local_shortcuts(context.app)
         } else {
             &[]
@@ -120,13 +164,13 @@ pub fn shortcut(code: u16, context: Context) -> Option<Action> {
 }
 
 const HEADERS: [(&str, i32, i32); 7] = [
-    ("Minik", 12, 64),
-    ("", 196, 112),
-    ("File", 314, 44),
-    ("Edit", 364, 44),
-    ("View", 414, 48),
-    ("Window", 468, 70),
-    ("Help", 544, 48),
+    ("", 12, 32),
+    ("", 50, 112),
+    ("File", 168, 44),
+    ("Edit", 218, 44),
+    ("View", 268, 48),
+    ("Window", 322, 70),
+    ("Help", 398, 48),
 ];
 
 #[derive(Default)]
@@ -193,6 +237,22 @@ impl Menu {
                 ("Applications", Action::Applications),
             ],
             Some(2) => match app {
+                App::Office => &[
+                    ("New document / sheet", Action::ClientKey(0, b"\x0e")),
+                    ("Open document / sheet...", Action::ClientKey(0, b"\x0f")),
+                    ("Save document / sheet", Action::ClientKey(0, b"\x13")),
+                    ("Minimize window (keep draft)", Action::Hide),
+                ],
+                App::TextEditor => &[
+                    ("Open path...", Action::ClientKey(0, b"\x0f")),
+                    ("Save", Action::ClientKey(0, b"\x13")),
+                    ("Minimize window (keep draft)", Action::Hide),
+                ],
+                App::Notes => &[
+                    ("New note", Action::Key(0, b"\x0e")),
+                    ("Save note", Action::Key(0, b"\x13")),
+                    ("Minimize window (keep draft)", Action::Hide),
+                ],
                 App::Files => &[
                     ("Open selected", Action::Key(0, b"\r")),
                     ("Parent folder", Action::Key(0, b"\x08")),
@@ -223,6 +283,32 @@ impl Menu {
                 _ => &[("Close window (keep state)", Action::Hide)],
             },
             Some(3) => match app {
+                App::Office => &[
+                    ("Undo", Action::ClientKey(0, b"\x1a")),
+                    ("Redo", Action::ClientKey(0, b"\x19")),
+                    ("Cut (Office clipboard)", Action::ClientKey(0, b"\x18")),
+                    ("Copy (Office clipboard)", Action::ClientKey(0, b"\x03")),
+                    ("Paste (Office clipboard)", Action::ClientKey(0, b"\x16")),
+                ],
+                App::TextEditor => &[
+                    ("Delete at cursor", Action::ClientKey(0x153, b"")),
+                    ("Cut (not supported)", Action::Unavailable),
+                    ("Copy (not supported)", Action::Unavailable),
+                    ("Paste (not supported)", Action::Unavailable),
+                    ("Undo (not supported)", Action::Unavailable),
+                ],
+                App::Terminal => &[
+                    ("Interrupt foreground (Ctrl+C)", Action::TerminalInput(b"\x03")),
+                    ("End of input (Ctrl+D)", Action::TerminalInput(b"\x04")),
+                    ("Copy (not supported)", Action::Unavailable),
+                    ("Paste (not supported)", Action::Unavailable),
+                ],
+                App::Notes => &[
+                    ("Search notes", Action::Key(0, b"\x06")),
+                    ("Focus note list", Action::Key(0, b"\x0c")),
+                    ("Copy (not supported)", Action::Unavailable),
+                    ("Paste (not supported)", Action::Unavailable),
+                ],
                 App::Files => &[
                     ("Copy selected", Action::Key(0, b"c")),
                     ("Move selected", Action::Key(0, b"x")),
@@ -248,8 +334,22 @@ impl Menu {
                     ("Next track", Action::Key(0, b"n")),
                     ("Repeat on / off", Action::Key(0, b"r")),
                 ],
-                _ => &[],
+                _ => &[("No edit commands for this app", Action::Unavailable)],
             },
+            Some(4) if app == App::Browser => &[
+                ("Page up", Action::Key(0x149, b"")),
+                ("Page down", Action::Key(0x151, b"")),
+                ("Zoom / restore window", Action::Zoom),
+                ("Fullscreen / restore", Action::Fullscreen),
+                ("Show desktop", Action::Desktop),
+                ("Show / hide widgets", Action::Widgets),
+            ],
+            Some(4) if app == App::TextEditor => &[
+                ("Page up", Action::ClientKey(0x149, b"")),
+                ("Page down", Action::ClientKey(0x151, b"")),
+                ("Zoom (not supported)", Action::Unavailable),
+                ("Fullscreen (not supported)", Action::Unavailable),
+            ],
             Some(4) => &[
                 ("Zoom / restore window", Action::Zoom),
                 ("Fullscreen / restore", Action::Fullscreen),
@@ -314,14 +414,10 @@ impl Menu {
     }
 
     fn choose(&mut self, context: Context) -> Option<Action> {
-        if self.open == Some(7) {
-            if self.selected == 4 && !context.music
-                || (5..=7).contains(&self.selected) && !context.audio
-            {
-                return None;
-            }
-        }
         let action = self.items(context).get(self.selected)?.1;
+        if !available(action, context) {
+            return None;
+        }
         self.finish(action)
     }
 
@@ -361,10 +457,6 @@ impl Menu {
     }
 
     pub fn click(&mut self, x: i32, y: i32, context: Context) -> Option<Action> {
-        if super::launcher::Launcher::menu(x, y) {
-            self.close();
-            return Some(Action::Applications);
-        }
         if (0..32).contains(&y) {
             for index in 0..8 {
                 if !Self::shown_header(context, index) {
@@ -482,7 +574,6 @@ impl Menu {
             0xd4e3ff,
             35,
         );
-        row.text(84, 7, "Applications", 0xe5e6ef);
         for (index, (label, _, _)) in HEADERS.iter().enumerate() {
             let header = Self::header(context, index);
             if !Self::shown_header(context, index) {
@@ -500,6 +591,11 @@ impl Menu {
                     accent,
                     255,
                 );
+            }
+            if index == 0 {
+                row.icon_round(Rect { x: header.x + 4, y: 4, w: 24, h: 24 }, 6, 0xe1e8f2, 255);
+                super::launcher::icon_draw(row, App::Welcome, Rect { y: 1, h: 30, ..header });
+                continue;
             }
             let text = if index == 1 {
                 if context.visible {
@@ -582,6 +678,7 @@ impl Menu {
                 row.text(x, y, text, 0xe5e6ef);
                 y += 24;
             };
+            line(if context.visible { context.app.title() } else { "Desktop" });
             line("Shortcut help: Tab changes page; Esc closes");
             if self.selected == 0 {
                 line("Meta = guest Super / Windows key (no AltGr)");
@@ -592,7 +689,7 @@ impl Menu {
                 }
                 line("F4 / Meta+Space  Search applications");
                 line("Meta+Left/Right  Switch Space");
-                line("Meta+Shift+Left/Right  Move built-in window");
+                line("Meta+Shift+Left/Right  Move focused window");
                 line("F1 Applications; F2 Menus; F7 GUI registry");
                 line("F6 GUI focus / next; F11 built-in fullscreen");
                 line("F10 exits desktop (unsent work can be lost)");
@@ -614,7 +711,7 @@ impl Menu {
                 }
                 row.text(x, y, "F4: search all applications by name", 0xe5e6ef);
                 y += 24;
-                if context.local {
+                if context.local || context.external {
                     for (_, title, action) in local_shortcuts(context.app) {
                         if available(*action, context) {
                             row.text(x, y, title, 0xe5e6ef);
@@ -642,7 +739,7 @@ impl Menu {
                 0xb5b7c5,
             );
         } else {
-            for (index, (label, _)) in items.iter().enumerate() {
+            for (index, (label, action)) in items.iter().enumerate() {
                 let y = 48 + index as i32 * 30;
                 if self.selected == index {
                     row.rounded(
@@ -657,7 +754,8 @@ impl Menu {
                         255,
                     );
                 }
-                row.text(bounds.x + 14, y + 3, label, 0xf2f2f5);
+                row.text(bounds.x + 14, y + 3, label,
+                    if available(*action, context) { 0xf2f2f5 } else { 0x7d8996 });
             }
         }
     }
