@@ -24,9 +24,6 @@ def digest(path):
 
 def boot(guest, socket):
     monitor = Monitor(socket)
-    read_for(guest, 6)
-    keys(monitor, "down")
-    keys(monitor, "ret")
     guest.until("minik> ", timeout=120)
     return monitor
 
@@ -97,7 +94,8 @@ def main():
                "harness_sha256": digest(Path(__file__)),
                "source_revision": args.source_revision,
                "host_dependency_revision": "1bd195afdfe71103cceae06c9419e59f5c680c1b",
-               "host_launch_patch_sha256": digest(ROOT / "tools/office-host.patch"),
+               "host_launcher_sha256": digest(ROOT / "apps/src/bin/minikwm/external.rs"),
+               "host_launch": "production --gui office registry entry",
                "source_sha256": {str(path.relative_to(ROOT)): digest(path) for path in
                                 [*sorted((ROOT / "apps/src").glob("office_*.rs")), ROOT / "apps/src/bin/office.rs",
                                  ROOT / "apps/src/calculator_ui.rs", ROOT / "packages/gui/src/lib.rs",

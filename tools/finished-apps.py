@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import shutil
 import tempfile
 
@@ -23,16 +24,23 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def payloads(dist, clip):
+def payloads(dist, clip, dictionary, output):
     files = [(f"/data/{name}", dist / name) for name in
              ("minikwm", "calculator", "office", "messages", "text-editor",
               "disk-utility", "app-monitor")]
     files += [(f"/data/{name}", ROOT / "apps/assets" / name) for name in
-              ("mono-large.bin", "inter-gray-32.bin", "INTER-LICENSE", "DEJAVU-LICENSE")]
-    files += [("/data/UI-ASSETS-NOTICE", ROOT / "apps/assets/NOTICE.md"),
+              ("mono-large.bin", "inter-gray-32.bin", "browser-sans.ttf",
+               "browser-sans-bold.ttf", "browser-serif.ttf", "browser-serif-bold.ttf")]
+    notices = output / "THIRD-PARTY-NOTICES"
+    licenses = ("apps/assets/NOTICE.md", "apps/assets/INTER-LICENSE",
+                "apps/assets/DEJAVU-LICENSE", "apps/music/NOTICE")
+    notices.write_bytes(b"".join(
+        f"\n===== {name} (complete original) =====\n".encode() + (ROOT / name).read_bytes()
+        for name in licenses))
+    files += [("/data/THIRD-PARTY-NOTICES", notices),
               ("/data/PL-MPEG-NOTICE", ROOT / "apps/media/NOTICE"),
               ("/data/earth.mpg", clip),
-              ("/data/music/NOTICE", ROOT / "apps/music/NOTICE")]
+              ("/data/brotli-dictionary.bin", dictionary)]
     files += [(f"/data/music/{name}", ROOT / "apps/music" / name) for name in
               ("final-bell.mp2", "night.mp2", "inspiration.mp2")]
     return files
@@ -40,7 +48,7 @@ def payloads(dist, clip):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("iso", "dist", "clip", "evidence"):
+    for name in ("iso", "dist", "clip", "dictionary", "evidence"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--disk", type=Path,
                         help="Copy an already frozen composed disk instead of preparing a new one")
@@ -53,7 +61,7 @@ def main():
                                 dir=args.evidence)).resolve()
     disk = root / "composed.img"
     qemu = ("-vga", "std", "-global", "VGA.vgamem_mb=32", "-device", "AC97")
-    files = payloads(args.dist.resolve(), args.clip.resolve())
+    files = payloads(args.dist.resolve(), args.clip.resolve(), args.dictionary.resolve(), root)
     manifest = [dict(destination=name, source=str(path), bytes=path.stat().st_size,
                      sha256=digest(path)) for name, path in files]
     assert all(item["bytes"] <= 2 * 1024 * 1024 for item in manifest)
@@ -72,9 +80,14 @@ def main():
             formatter.close()
         upgrade(blank, disk, version=4,
                 additions=[f"{name}={path}" for name, path in files])
+    storage = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))
+    nodes = storage["validate_image"](disk.read_bytes())
+    available = sum(node is None for node in nodes)
+    assert available >= 9, f"need eight data nodes plus persistent startup: {available}"
     prepared = dict(iso_sha256=digest(args.iso), disk_sha256=digest(disk),
                     source_disk_sha256=digest(args.disk) if args.disk else None,
-                    payloads=manifest, cpus=args.cpus, ram_mib=128, private=True)
+                    payloads=manifest, free_nodes_before_startup=available,
+                    cpus=args.cpus, ram_mib=128, private=True)
     (root / "prepared.json").write_text(json.dumps(prepared, indent=2) + "\n")
     guest = Minik(iso=args.iso.resolve(), disk=disk, network=False, cpus=args.cpus,
                   qmp=root / "qmp.sock", qemu_args=qemu)

@@ -26,9 +26,6 @@ def digest(path):
 
 def boot(guest, qmp):
     monitor = Monitor(qmp)
-    read_for(guest, 6)
-    keys(monitor, "down")
-    keys(monitor, "ret")
     guest.until("minik> ", timeout=120)
     return monitor
 
@@ -77,7 +74,8 @@ def main():
     args = p.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=f"native-{args.scale}-{args.cpus}-", dir=args.evidence)).resolve()
-    assert args.host.stat().st_size <= 1048576 and args.client.stat().st_size <= 1048576
+    assert args.host.stat().st_size <= 2 * 1024 * 1024
+    assert args.client.stat().st_size <= 1048576
     qemu_args = ["-vga", "std", "-global", "VGA.vgamem_mb=32",
                  "-global", "VGA.xres=2560", "-global", "VGA.yres=1600"] if args.scale == 2 else []
     guests, monitors, baselines, positions = [], [], [], [[640,400], [640,400]]
