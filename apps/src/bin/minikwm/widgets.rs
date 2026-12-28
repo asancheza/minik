@@ -1,6 +1,6 @@
 use super::{os, ui, Rect, Row};
 use core::fmt::Write;
-use minik_apps::desktop::{CalendarDate, Text};
+use minik_apps::desktop::{Attention, CalendarDate, Focus, Text};
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -24,9 +24,17 @@ pub struct Widgets {
     caption: Text<64>,
     header: Text<48>,
     cpu: Text<64>,
+    cpu_time: Text<64>,
     memory: Text<64>,
+    network: Text<64>,
+    network_detail: Text<64>,
+    network_error: Option<i64>,
+    pub attention: Attention,
+    pub audio: Option<(u16, bool)>,
+    audio_status: Text<80>,
+    audio_error: Option<i64>,
+    now: u64,
     last_sample: u64,
-    cpu_sampled: bool,
     clock_error: Option<i64>,
 }
 impl Default for Widgets {
@@ -38,9 +46,17 @@ impl Default for Widgets {
             caption: Text::default(),
             header: Text::default(),
             cpu: Text::default(),
+            cpu_time: Text::default(),
             memory: Text::default(),
+            network: Text::default(),
+            network_detail: Text::default(),
+            network_error: None,
+            attention: Attention::default(),
+            audio: None,
+            audio_status: Text::default(),
+            audio_error: None,
+            now: 0,
             last_sample: u64::MAX,
-            cpu_sampled: false,
             clock_error: None,
         }
     }
@@ -71,8 +87,10 @@ impl Widgets {
     }
 
     pub fn sample(&mut self, now: u64, trace: bool) -> os::Result<bool> {
+        self.now = now;
+        let attention_changed = self.attention.tick(now);
         if self.last_sample == now / 1000 {
-            return Ok(false);
+            return Ok(attention_changed);
         }
         self.last_sample = now / 1000;
         self.time.set("").expect("empty");
@@ -125,26 +143,98 @@ impl Widgets {
                 self.clock_error = Some(error);
             }
         }
-        if !self.cpu_sampled {
-            self.cpu_sampled = true;
+        {
+            self.cpu.set("").expect("empty");
+            self.cpu_time.set("").expect("empty");
             let result = (|| {
                 let mut count = 0;
+                let mut user = 0u64;
+                let mut kernel = 0u64;
                 for index in 0..64 {
-                    if os::runtime::cpu_info(index)?.is_none() {
-                        break;
+                    match os::runtime::cpu_info(index)? {
+                        Some(info) => {
+                            user = user.saturating_add(info.user_us);
+                            kernel = kernel.saturating_add(info.kernel_us);
+                            count += 1;
+                        }
+                        None => break,
                     }
-                    count += 1;
                 }
                 if count == 0 {
                     return Err(os::UNAVAILABLE);
                 }
-                write!(self.cpu, "CPUs: {}", count).map_err(|_| os::TOO_LARGE)
+                write!(self.cpu, "CPUs: {}", count).map_err(|_| os::TOO_LARGE)?;
+                write!(
+                    self.cpu_time,
+                    "{} CPUs | U {} K {} ms",
+                    count,
+                    user / 1000,
+                    kernel / 1000
+                )
+                .map_err(|_| os::TOO_LARGE)
             })();
             if let Err(error) = result {
                 self.cpu
                     .set("CPU information unavailable")
                     .expect("bounded");
+                self.cpu_time
+                    .set("CPU counters unavailable")
+                    .expect("bounded");
                 os::eprintln!("widgets: CPUs {} ({})", os::error_message(error), error);
+            }
+            self.network.set("").expect("empty");
+            self.network_detail.set("").expect("empty");
+            match os::network_info() {
+                Ok(info) => {
+                    self.network_error = None;
+                    write!(
+                        self.network,
+                        "Ethernet / {}.{}.{}.{}",
+                        info.address[0], info.address[1], info.address[2], info.address[3]
+                    )
+                    .map_err(|_| os::TOO_LARGE)?;
+                    self.network_detail
+                        .set("RTL8139; link unknown / Internet untested")
+                        .expect("bounded");
+                }
+                Err(error) => {
+                    self.network.set("Ethernet unavailable").expect("bounded");
+                    self.network_detail
+                        .set("No interface info; Internet untested")
+                        .expect("bounded");
+                    if self.network_error != Some(error) {
+                        os::eprintln!("widgets: network {} ({})", os::error_message(error), error);
+                    }
+                    self.network_error = Some(error);
+                }
+            }
+        }
+        self.audio_status.set("").expect("empty");
+        match os::audio::master() {
+            Ok((volume, muted)) => {
+                self.audio = Some((volume, muted));
+                self.audio_error = None;
+                write!(
+                    self.audio_status,
+                    "System volume {}%{}",
+                    volume / 10,
+                    if muted { " / muted" } else { "" }
+                )
+                .map_err(|_| os::TOO_LARGE)?;
+            }
+            Err(error) => {
+                self.audio = None;
+                write!(
+                    self.audio_status,
+                    "AC97: {} ({})",
+                    os::error_message(error),
+                    error
+                )
+                .map_err(|_| os::TOO_LARGE)?;
+                if self.audio_error != Some(error) {
+                    os::eprintln!("widgets: {}", self.audio_status.as_str());
+                }
+                self.audio_error = Some(error);
             }
         }
         self.memory.set("").expect("empty");
@@ -278,5 +368,79 @@ impl Widgets {
     }
     pub fn summary(&self) -> (&str, &str) {
         (self.cpu.as_str(), self.memory.as_str())
+    }
+
+    pub fn network(&self) -> (&str, &str) {
+        (self.network.as_str(), self.network_detail.as_str())
+    }
+
+    pub fn cpu_time(&self) -> &str {
+        self.cpu_time.as_str()
+    }
+
+    pub fn audio_status(&self) -> &str {
+        self.audio_status.as_str()
+    }
+
+    pub fn set_audio(&mut self, volume: u16, muted: bool) -> os::Result<()> {
+        let result = os::audio::set_master(volume, muted);
+        match result {
+            Ok(()) => {
+                self.audio = Some((volume, muted));
+                os::println!("controls: master volume={} muted={}", volume, muted);
+                self.last_sample = u64::MAX;
+            }
+            Err(error) => {
+                self.audio_status.set("").expect("empty");
+                write!(
+                    self.audio_status,
+                    "Audio failed: {} ({})",
+                    os::error_message(error),
+                    error
+                )
+                .map_err(|_| os::TOO_LARGE)?;
+                os::eprintln!("controls: {}", self.audio_status.as_str());
+            }
+        }
+        result
+    }
+
+    pub fn select_focus(&mut self, mode: u8, now: u64) -> os::Result<()> {
+        let focus = match mode {
+            0 => Focus::Off,
+            1 => Focus::Manual,
+            2 => Focus::hour(now).ok_or(os::INVALID)?,
+            _ => return Err(os::INVALID),
+        };
+        self.attention.select(focus, now);
+        os::println!("controls: focus={:?} quiet={}", focus, self.attention.quiet);
+        Ok(())
+    }
+
+    pub fn attention_bounds(width: i32) -> Rect {
+        Rect {
+            x: width - 368,
+            y: 44,
+            w: 348,
+            h: 58,
+        }
+    }
+
+    pub fn draw_attention(&self, row: &mut Row<'_>, width: i32) {
+        if !self.attention.visible(self.now) {
+            return;
+        }
+        let r = Self::attention_bounds(width);
+        row.icon_round(r, 12, 0x25364b, 245);
+        row.ui_text(r.x + 14, r.y + 7, "Terminal requested attention", 0xf2f2f5);
+        let mut detail = Text::<64>::default();
+        if self.attention.summary {
+            write!(detail, "Quieted alerts: {}", self.attention.quiet).expect("bounded");
+        } else {
+            detail
+                .set("Output and focus are unchanged")
+                .expect("bounded");
+        }
+        row.sized_text(r.x + 14, r.y + 33, detail.as_str(), 0xc3cce1, 12);
     }
 }

@@ -645,6 +645,7 @@ fn menu_context(desktop: &Desktop, content: &Content, width: i32) -> menu::Conte
         app: desktop.apps[id],
         visible: desktop.visible(id),
         music: content.music.is_some(),
+        audio: content.widgets.audio.is_some(),
         width,
         external: desktop.fullscreen.is_none() && content.external.owns_input(desktop),
         local: desktop.visible(id)
@@ -1358,7 +1359,9 @@ fn render(
                 .launcher
                 .draw(&mut row, content.settings.prefs.accent_color());
             if desktop.fullscreen.is_none() {
-                let (cpu, memory) = content.widgets.summary();
+                content.widgets.draw_attention(&mut row, width);
+                let (_, memory) = content.widgets.summary();
+                let (network, network_detail) = content.widgets.network();
                 content.menu.draw(
                     &mut row,
                     menu_context(desktop, content, width),
@@ -1366,8 +1369,14 @@ fn render(
                         light: content.settings.prefs.light,
                         accent: content.settings.prefs.accent_color(),
                         widgets: content.widgets.visible,
-                        cpu,
+                        cpu: content.widgets.cpu_time(),
                         memory,
+                        network,
+                        network_detail,
+                        audio: content.widgets.audio,
+                        audio_status: content.widgets.audio_status(),
+                        focus: content.widgets.attention.focus,
+                        quiet: content.widgets.attention.quiet,
                         music: content.music.as_ref().map(music_view::Music::playback),
                     },
                     content.settings.prefs.accent_color(),
@@ -1640,6 +1649,7 @@ fn prepare_terminal(c: &mut Content, d: &mut Desktop) -> os::Result<()> {
     };
     grid.attach_history(history);
     c.terminal = Some(grid);
+    c.widgets.attention.source(0);
     c.terminal_history = address;
     c.terminal_status = Buffer::default();
     write!(
@@ -2040,7 +2050,24 @@ fn menu_action(
         Action::Theme => c.settings.toggle_appearance(),
         Action::OpenMusic => open_application(App::Music, c, d, console, options, display)?,
         Action::Music(bytes) => c.music.as_ref().ok_or(os::UNAVAILABLE)?.key(0, bytes),
-        Action::Volume(value) => c.music.as_ref().ok_or(os::UNAVAILABLE)?.set_volume(value),
+        Action::Volume(value) => {
+            let (_, muted) = c.widgets.audio.ok_or(os::UNAVAILABLE)?;
+            c.widgets.set_audio(value, muted)?;
+        }
+        Action::MasterMute => {
+            let (volume, muted) = c.widgets.audio.ok_or(os::UNAVAILABLE)?;
+            c.widgets.set_audio(volume, !muted)?;
+        }
+        Action::MasterStep(up) => {
+            let (volume, muted) = c.widgets.audio.ok_or(os::UNAVAILABLE)?;
+            let value = if up {
+                volume.saturating_add(100).min(1000)
+            } else {
+                volume.saturating_sub(100)
+            };
+            c.widgets.set_audio(value, muted)?;
+        }
+        Action::Focus(mode) => c.widgets.select_focus(mode, os::monotonic_ms()?)?,
         Action::Compose => {
             d.focus(id);
             c.mail.as_mut().ok_or(os::UNAVAILABLE)?.compose_message();
@@ -3229,6 +3256,7 @@ fn run() -> os::Result<()> {
                                 && matches!(
                                     action,
                                     menu::Action::Music(_) | menu::Action::Volume(_)
+                                    | menu::Action::MasterMute | menu::Action::MasterStep(_)
                                 )
                             {
                                 area = c.menu.damage(context);
@@ -3678,6 +3706,7 @@ fn run() -> os::Result<()> {
                 let c = &mut *c;
                 let grid = c.terminal.as_mut().expect("terminal grid");
                 let unsupported = grid.unsupported;
+                let bells = grid.bells;
                 let plain = grid.plain_echo(&bytes[..count]);
                 let window = d.windows[App::Terminal.window_id()];
                 let echo = Rect {
@@ -3696,6 +3725,20 @@ fn run() -> os::Result<()> {
                             overflow = true;
                         }
                     });
+                }
+                if grid.bells != bells
+                    && c.widgets.attention.observe(grid.bells, os::monotonic_ms()?)
+                {
+                    if d.fullscreen.is_none() {
+                        let area = widgets::Widgets::attention_bounds(width);
+                        dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                        only_cursor = false;
+                    }
+                    os::println!(
+                        "controls: terminal BEL total={} quiet={}",
+                        grid.bells,
+                        c.widgets.attention.quiet
+                    );
                 }
                 if overflow {
                     return Err(os::TOO_LARGE);
@@ -3765,6 +3808,11 @@ fn run() -> os::Result<()> {
         }
         let now = os::monotonic_ms()?;
         let widget_changed = c.widgets.sample(now, trace)?;
+        if widget_changed && d.fullscreen.is_none() {
+            let area = widgets::Widgets::attention_bounds(width);
+            dirty = Some(dirty.map_or(area, |r| r.union(area)));
+            only_cursor = false;
+        }
         if let Some(browser) = &mut c.browser {
             if browser.tick(now) && d.visible_app(App::Browser) && d.visible_app(App::Browser) {
                 only_cursor = false;

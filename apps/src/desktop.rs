@@ -140,6 +140,86 @@ impl TrashRecord {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Focus {
+    #[default]
+    Off,
+    Manual,
+    Until(u64),
+}
+impl Focus {
+    pub fn hour(now_ms: u64) -> Option<Self> {
+        now_ms.checked_add(3_600_000).map(Self::Until)
+    }
+
+    pub fn expired(self, now_ms: u64) -> bool {
+        matches!(self, Self::Until(deadline) if now_ms >= deadline)
+    }
+
+    pub fn allows_alerts(self) -> bool {
+        self == Self::Off
+    }
+}
+
+#[derive(Default)]
+pub struct Attention {
+    pub focus: Focus,
+    pub quiet: u64,
+    watermark: u64,
+    visible_until: u64,
+    pub summary: bool,
+}
+impl Attention {
+    pub fn source(&mut self, total: u64) {
+        self.watermark = total;
+    }
+
+    pub fn select(&mut self, focus: Focus, now: u64) {
+        let previous = self.focus;
+        if self.focus == Focus::Off && focus != Focus::Off {
+            self.quiet = 0;
+            self.visible_until = 0;
+        }
+        self.focus = focus;
+        if focus == Focus::Off && previous != Focus::Off && self.quiet != 0 {
+            self.summary = true;
+            self.visible_until = now.saturating_add(3000);
+        }
+    }
+
+    pub fn observe(&mut self, total: u64, now: u64) -> bool {
+        let changed = self.tick(now);
+        let count = total.saturating_sub(self.watermark);
+        self.watermark = total;
+        if count == 0 {
+            return changed;
+        }
+        if self.focus.allows_alerts() {
+            self.summary = false;
+            self.visible_until = now.saturating_add(3000);
+        } else {
+            self.quiet = self.quiet.saturating_add(count);
+        }
+        true
+    }
+
+    pub fn tick(&mut self, now: u64) -> bool {
+        if self.focus.expired(now) {
+            self.select(Focus::Off, now);
+            return true;
+        }
+        if self.visible_until != 0 && now >= self.visible_until {
+            self.visible_until = 0;
+            return true;
+        }
+        false
+    }
+
+    pub fn visible(&self, now: u64) -> bool {
+        self.focus == Focus::Off && now < self.visible_until
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalendarDate {
     pub year: u16,
@@ -258,6 +338,52 @@ impl Preferences {
 mod tests {
     extern crate std;
     use super::*;
+    #[test]
+    fn focus_expiry_is_monotonic_bounded_and_independent_of_media() {
+        let start = 80_123;
+        let hour = Focus::hour(start).unwrap();
+        assert!(!hour.expired(start - 1));
+        assert!(!hour.expired(start + 3_599_999));
+        assert!(hour.expired(start + 3_600_000));
+        assert!(hour.expired(start + 3_600_001));
+        assert!(!hour.allows_alerts());
+        assert!(Focus::Off.allows_alerts());
+        assert!(!Focus::Manual.allows_alerts());
+        assert!(!Focus::Manual.expired(u64::MAX));
+        assert_eq!(Focus::hour(u64::MAX), None);
+    }
+
+    #[test]
+    fn terminal_attention_coalesces_without_replaying_or_losing_quiet_counts() {
+        let mut a = Attention::default();
+        a.source(8);
+        assert!(!a.observe(8, 100));
+        assert!(a.observe(10, 100));
+        assert!(a.visible(3099));
+        assert!(!a.visible(3100));
+        a.select(Focus::hour(200).unwrap(), 200);
+        assert!(!a.visible(201));
+        assert!(a.observe(12, 201));
+        assert_eq!(a.quiet, 2);
+        assert!(!a.tick(3_600_199));
+        assert!(a.tick(3_600_200));
+        assert_eq!(a.focus, Focus::Off);
+        assert!(a.summary && a.visible(3_600_201));
+        assert!(a.observe(13, 3_600_201));
+        assert!(!a.summary);
+        a.source(0);
+        assert!(!a.observe(0, 3_600_202));
+        assert!(a.observe(1, 3_600_203));
+        a.select(Focus::hour(4_000_000).unwrap(), 4_000_000);
+        assert!(a.observe(2, 4_000_001));
+        assert_eq!(a.quiet, 1);
+        assert!(a.observe(3, 7_600_000));
+        assert_eq!(a.focus, Focus::Off);
+        assert_eq!(a.quiet, 1, "an event at expiry must not be quieted");
+        a.select(Focus::Off, 7_600_500);
+        assert!(!a.visible(7_603_000), "Off must not restart an old summary");
+    }
+
     #[test]
     fn preview_dispatch_is_one_bounded_absolute_pdf_argument() {
         assert_eq!(preview_command("/data/work/Report.PDF").unwrap().as_str(),

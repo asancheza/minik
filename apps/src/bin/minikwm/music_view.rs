@@ -53,9 +53,6 @@ impl Music {
             muted: self.muted.get(),
         }
     }
-    pub fn set_volume(&self, value: u16) {
-        self.volume(value.min(1000), self.muted.get());
-    }
     pub fn new(profile: bool) -> Self {
         let mut status = Text::default();
         status

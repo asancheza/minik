@@ -1,5 +1,57 @@
 # MinikWM native desktop v1
 
+## Native Control Center
+
+Meta+F3 or the top-right two-toggle button opens the same keyboard/mouse panel.
+Arrow keys and Enter activate controls; Escape closes it. The panel fits within
+the 1280x800 logical desktop at both native scale1 and 2560x1600 scale2.
+The existing UTC clock, Settings, Appearance, desktop widgets and Music actions
+remain available.
+Controls use the shared 23-window desktop and its stable per-application IDs.
+Opening the panel or receiving Terminal attention does not switch the focused
+client, replace another application's window, or move it to a different Space.
+
+Focus is Off initially, with Manual and one-hour monotonic-clock options.
+It filters **only visual Terminal attention notices produced by actual BEL
+output**. It does not mute Music/Video, stop applications, remove terminal output,
+or claim to filter Mail/Messages. Fresh BEL output coalesces into one three-second
+notice without changing keyboard focus. Focus counts quieted events in fixed
+memory; disabling/expiry resumes future notices with one discreet count summary.
+OSC title terminators are not alerts, and repainting/scrolling existing terminal
+cells does not replay them. An external program explicitly emitting historical
+BEL bytes cannot be distinguished from fresh BEL by this byte-stream interface.
+Focus state is local to the current desktop instance. The existing fullscreen
+mode hides these desktop notices together with the menubar; they are not queued
+for replay when leaving fullscreen.
+
+System volume/mute programs the real guest AC97 master, independently of the
+stream's Music/Video controls. Buttons and a clickable slider change the normalized
+0..1000 level; hardware uses the existing quantized codec attenuation, not linear
+software PCM scaling. Master state survives stream close/reopen and remains
+kernel-session state when the desktop closes. Setting it requires both
+administrator authority and the current root-display lease; an unavailable
+device shows its error and disables audio controls rather than claiming success.
+The additive AUDIO_CONTROL270 operations6/7 are documented in [media.md](media.md).
+
+Telemetry refreshes once per second using existing native APIs: CPU count and
+cumulative user/kernel milliseconds (`U`/`K`, **not utilization percentages**),
+free/usable RAM, and RTL8139 IPv4 configuration. The API does not expose link or
+Internet reachability, so the panel explicitly says those are unknown/not tested.
+There is no guest battery telemetry API: Battery therefore says unavailable,
+without fabricated percentages or access to the host Mac's battery.
+
+`tools/control-center.py --iso PRIVATE_ISO --out STRIPPED_BINARIES
+--evidence FRESH_DIRECTORY --scale 1 --cpus 2` exercises actual native PCM master
+gain/mute, another PID's stream, permissions, invalid arguments, persistence,
+PS/2 UI input, real Terminal BEL, continuing original CC0 Music PCM during Focus,
+retained Terminal output/input after a Space round trip, and exact page recovery.
+Use the private native 2560x1600 ISO with `--scale 2
+--cpus 4`; `--absent` omits AC97 and the network device to check explicit absence.
+The runner provisions only its own disks and records original QEMU framebuffer
+PPMs, native serial diagnostics, private WAV and artifact hashes. It does not
+verify physical host speakers. Coordinate runs: never start multiple guests or
+use a running user's VM/disk.
+
 ## Bounded browser document profiles
 
 The explicit `--desktop-profile` still requests 2048 process-owned pages after

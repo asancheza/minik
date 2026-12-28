@@ -5,6 +5,7 @@ pub struct Context {
     pub app: App,
     pub visible: bool,
     pub music: bool,
+    pub audio: bool,
     pub width: i32,
     pub external: bool,
     pub local: bool,
@@ -25,6 +26,9 @@ pub enum Action {
     OpenMusic,
     Music(&'static [u8]),
     Volume(u16),
+    MasterMute,
+    MasterStep(bool),
+    Focus(u8),
     Key(u16, &'static [u8]),
     Compose,
     ConfirmQuit,
@@ -261,9 +265,12 @@ impl Menu {
                 ("System settings", Action::Settings),
                 ("Open Music", Action::OpenMusic),
                 ("Play / pause", Action::Music(b" ")),
-                ("Mute / unmute", Action::Music(b"m")),
-                ("Volume down", Action::Music(b"-")),
-                ("Volume up", Action::Music(b"+")),
+                ("Mute / unmute system", Action::MasterMute),
+                ("System volume down", Action::MasterStep(false)),
+                ("System volume up", Action::MasterStep(true)),
+                ("Focus manually", Action::Focus(1)),
+                ("Focus for one hour", Action::Focus(2)),
+                ("Focus off", Action::Focus(0)),
             ],
             _ => &[],
         }
@@ -297,8 +304,12 @@ impl Menu {
     }
 
     fn choose(&mut self, context: Context) -> Option<Action> {
-        if self.open == Some(7) && self.selected >= 4 && !context.music {
-            return None;
+        if self.open == Some(7) {
+            if self.selected == 4 && !context.music
+                || (5..=7).contains(&self.selected) && !context.audio
+            {
+                return None;
+            }
         }
         let action = self.items(context).get(self.selected)?.1;
         self.finish(action)
@@ -360,7 +371,7 @@ impl Menu {
         }
         if let Some(group) = self.open {
             if group == 7 && controls::bounds(context.width).contains(x, y) {
-                if let Some(action) = controls::click(context.width, x, y, context.music) {
+                if let Some(action) = controls::click(context.width, x, y, context.music, context.audio) {
                     return self.finish(action);
                 }
                 return None;
@@ -521,6 +532,9 @@ impl Menu {
                 255,
             );
             row.circle(button.x + knob, y + 3, 2, 0xf2f5fb);
+        }
+        if !state.focus.allows_alerts() {
+            row.circle(button.x + 29, 5, 3, 0x9dbeff);
         }
         let Some(group) = self.open else { return };
         if group == 7 {

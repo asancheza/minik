@@ -1,6 +1,6 @@
-use super::{menu::Action, music_view::Playback, widgets::Widgets, Rect, Row};
+use super::{menu::Action, music_view::Playback, ui, widgets::Widgets, Rect, Row};
 use core::fmt::Write;
-use minik_apps::desktop::Text;
+use minik_apps::desktop::{Focus, Text};
 
 pub struct State<'a> {
     pub light: bool,
@@ -8,21 +8,27 @@ pub struct State<'a> {
     pub widgets: bool,
     pub cpu: &'a str,
     pub memory: &'a str,
+    pub network: &'a str,
+    pub network_detail: &'a str,
+    pub audio: Option<(u16, bool)>,
+    pub audio_status: &'a str,
+    pub focus: Focus,
+    pub quiet: u64,
     pub music: Option<Playback>,
 }
 
 pub fn bounds(width: i32) -> Rect {
     Rect {
-        x: (width - 364).max(0),
+        x: (width - 404).max(0),
         y: 44,
-        w: 344,
-        h: 420,
+        w: 384,
+        h: 672,
     }
 }
 
 pub fn toggle_rect(width: i32) -> Rect {
     Rect {
-        x: Widgets::header_bounds(width).x - 12 - 32,
+        x: Widgets::header_bounds(width).x - 44,
         y: 0,
         w: 32,
         h: 32,
@@ -33,33 +39,45 @@ fn item(width: i32, index: usize) -> Rect {
     let x = bounds(width).x;
     match index {
         0 | 1 => Rect {
-            x: x + 16 + index as i32 * 162,
+            x: x + 16 + index as i32 * 184,
             y: 88,
-            w: 150,
-            h: 76,
+            w: 168,
+            h: 56,
         },
         2 => Rect {
             x: x + 16,
-            y: 176,
-            w: 312,
-            h: 72,
+            y: 668,
+            w: 352,
+            h: 32,
         },
-        3 => Rect {
+        3 | 4 => Rect {
+            x: x + 16 + (index - 3) as i32 * 184,
+            y: 386,
+            w: 168,
+            h: 30,
+        },
+        5 => Rect {
             x: x + 16,
-            y: 260,
-            w: 312,
-            h: 52,
+            y: 340,
+            w: 72,
+            h: 32,
         },
-        4 | 5 => Rect {
-            x: x + 28 + (index - 4) as i32 * 150,
-            y: 324,
-            w: 138,
-            h: 34,
+        6 => Rect {
+            x: x + 100,
+            y: 340,
+            w: 32,
+            h: 32,
         },
-        6 | 7 => Rect {
-            x: x + 20 + (index - 6) as i32 * 272,
-            y: 374,
-            w: 28,
+        7 => Rect {
+            x: x + 320,
+            y: 340,
+            w: 32,
+            h: 32,
+        },
+        8..=10 => Rect {
+            x: x + 24 + (index - 8) as i32 * 108,
+            y: 214,
+            w: 100,
             h: 32,
         },
         _ => unreachable!("bounded control index"),
@@ -67,17 +85,17 @@ fn item(width: i32, index: usize) -> Rect {
 }
 
 pub fn item_at(width: i32, x: i32, y: i32) -> Option<usize> {
-    (0..8).find(|index| item(width, *index).contains(x, y))
+    (0..11).find(|index| item(width, *index).contains(x, y))
 }
 
-pub fn click(width: i32, x: i32, y: i32, music: bool) -> Option<Action> {
+pub fn click(width: i32, x: i32, y: i32, music: bool, audio: bool) -> Option<Action> {
     let slider = Rect {
-        x: bounds(width).x + 56,
-        y: 374,
-        w: 232,
+        x: bounds(width).x + 144,
+        y: 340,
+        w: 164,
         h: 32,
     };
-    if music && slider.contains(x, y) {
+    if audio && slider.contains(x, y) {
         return Some(Action::Volume(
             ((x - slider.x) * 1000 / (slider.w - 1)) as u16,
         ));
@@ -88,15 +106,36 @@ pub fn click(width: i32, x: i32, y: i32, music: bool) -> Option<Action> {
         2 => Some(Action::Settings),
         3 => Some(Action::OpenMusic),
         4 if music => Some(Action::Music(b" ")),
-        5 if music => Some(Action::Music(b"m")),
-        6 if music => Some(Action::Music(b"-")),
-        7 if music => Some(Action::Music(b"+")),
+        5 if audio => Some(Action::MasterMute),
+        6 if audio => Some(Action::MasterStep(false)),
+        7 if audio => Some(Action::MasterStep(true)),
+        8 => Some(Action::Focus(1)),
+        9 => Some(Action::Focus(2)),
+        10 => Some(Action::Focus(0)),
         _ => None,
     }
 }
 
+fn text(row: &mut Row<'_>, x: i32, y: i32, value: &str, color: u32, width: i32) {
+    let mut advance = 0;
+    let mut len = value
+        .bytes()
+        .take_while(|&b| {
+            advance += ui::ui_advance(b);
+            advance <= width
+        })
+        .count();
+    while !value.is_char_boundary(len) {
+        len -= 1;
+    }
+    row.ui_text(x, y, &value[..len], color);
+}
+
 pub fn draw(row: &mut Row<'_>, width: i32, state: State<'_>, selected: usize) {
     let panel = bounds(width);
+    if row.y < panel.y || row.y >= panel.y + panel.h + 8 {
+        return;
+    }
     let ink = if state.light { 0x263044 } else { 0xf0f4fc };
     let muted = if state.light { 0x637087 } else { 0xa9b5c9 };
     let surface = if state.light { 0xf1f4f9 } else { 0x222c3b };
@@ -121,166 +160,135 @@ pub fn draw(row: &mut Row<'_>, width: i32, state: State<'_>, selected: usize) {
         },
         19,
         surface,
-        240,
+        245,
     );
     row.text(panel.x + 18, 57, "Control Center", ink);
-    row.text(panel.x + 19, 57, "Control Center", ink);
-    for index in 0..3 {
-        let rect = item(width, index);
+    for (y, h) in [(156, 106), (274, 166), (452, 64), (526, 64), (602, 54)] {
         row.icon_round(
-            rect,
-            13,
-            if selected == index {
-                state.accent
-            } else {
-                card
-            },
-            235,
-        );
-        if index < 2 {
-            row.circle(
-                rect.x + 22,
-                rect.y + 24,
-                11,
-                if index == 0 { 0x8f86ee } else { 0x519fde },
-            );
-            let (x, y) = (rect.x + 22, rect.y + 24);
-            if index == 0 && state.light {
-                row.circle(x, y, 4, 0xffffff);
-                for (dx, dy) in [(0, 1), (1, 0), (1, 1), (1, -1)] {
-                    for sign in [-1, 1] {
-                        row.line(
-                            (x + dx * 7 * sign, y + dy * 7 * sign),
-                            (x + dx * 9 * sign, y + dy * 9 * sign),
-                            0xffffff,
-                        );
-                    }
-                }
-            } else if index == 0 {
-                row.circle(x, y, 7, 0xffffff);
-                row.circle(x + 4, y - 3, 7, 0x8f86ee);
-            } else {
-                row.rounded(
-                    Rect {
-                        x: x - 8,
-                        y: y - 7,
-                        w: 16,
-                        h: 14,
-                    },
-                    3,
-                    0xffffff,
-                    255,
-                );
-                row.rect(
-                    Rect {
-                        x: x - 6,
-                        y: y - 2,
-                        w: 12,
-                        h: 7,
-                    },
-                    0x519fde,
-                );
-                row.rect(
-                    Rect {
-                        x: x - 6,
-                        y: y - 5,
-                        w: 3,
-                        h: 1,
-                    },
-                    0x519fde,
-                );
-            }
-            row.text(
-                rect.x + 14,
-                rect.y + 43,
-                if index == 0 {
-                    if state.light {
-                        "Light appearance"
-                    } else {
-                        "Dark appearance"
-                    }
-                } else if state.widgets {
-                    "Widgets shown"
-                } else {
-                    "Widgets hidden"
-                },
-                if selected == index { 0xffffff } else { ink },
-            );
-        } else {
-            row.text(rect.x + 14, rect.y + 8, "System settings", ink);
-            row.sized_text(rect.x + 14, rect.y + 33, state.cpu, muted, 12);
-            row.sized_text(rect.x + 14, rect.y + 50, state.memory, muted, 12);
-        }
-    }
-    let music_card = Rect {
-        x: panel.x + 16,
-        y: 260,
-        w: 312,
-        h: 186,
-    };
-    row.icon_round(music_card, 13, card, 235);
-    let music = state.music;
-    let title = music.map_or("Open Music", |music| music.title);
-    let status = music.map_or("No Music window open", |music| music.status);
-    row.text(panel.x + 30, 269, title, ink);
-    row.sized_text(panel.x + 30, 296, status, muted, 12);
-    if selected == 3 {
-        row.rounded(
             Rect {
-                x: panel.x + 28,
-                y: 310,
-                w: 288,
-                h: 2,
+                x: panel.x + 16,
+                y,
+                w: 352,
+                h,
             },
-            1,
-            0x729bff,
+            13,
+            card,
             255,
         );
     }
-    for index in 4..8 {
-        let rect = item(width, index);
+    for index in 0..11 {
+        let r = item(width, index);
+        let enabled = (index != 4 || state.music.is_some())
+            && (!(5..=7).contains(&index) || state.audio.is_some());
+        let active = match index {
+            8 => state.focus == Focus::Manual,
+            9 => matches!(state.focus, Focus::Until(_)),
+            10 => state.focus == Focus::Off,
+            _ => false,
+        };
         row.icon_round(
-            rect,
+            r,
             8,
-            if selected == index && music.is_some() {
+            if enabled && selected == index {
                 state.accent
+            } else if active {
+                0x506c99
             } else {
                 surface
             },
             255,
         );
         let label = match index {
-            4 if music.is_some_and(|music| music.playing) => "Pause",
-            4 => "Play",
-            5 if music.is_some_and(|music| music.muted) => "Unmute",
+            0 if state.light => "Light appearance",
+            0 => "Dark appearance",
+            1 if state.widgets => "Widgets shown",
+            1 => "Widgets hidden",
+            2 => "System settings",
+            3 => "Open Music",
+            4 if state.music.is_some_and(|m| m.playing) => "Pause Music",
+            4 => "Play Music",
+            5 if state.audio.is_some_and(|a| a.1) => "Unmute",
             5 => "Mute",
             6 => "-",
-            _ => "+",
+            7 => "+",
+            8 => "Manual",
+            9 => "1 hour",
+            _ => "Off",
         };
-        row.text(
-            rect.x + if index < 6 { 14 } else { 9 },
-            rect.y + 7,
+        row.ui_text(
+            r.x + 12,
+            r.y + if index < 2 { 18 } else { 6 },
             label,
-            if music.is_none() {
+            if !enabled {
                 muted
-            } else if selected == index {
+            } else if selected == index || active {
                 0xffffff
             } else {
                 ink
             },
         );
     }
+    row.ui_text(panel.x + 50, 165, "Focus", ink);
+    let cy = row.y - 175;
+    for dx in -7..=7 {
+        if dx * dx + cy * cy <= 49 && (dx - 3) * (dx - 3) + (cy + 2) * (cy + 2) > 36 {
+            row.rect(
+                Rect {
+                    x: panel.x + 32 + dx,
+                    y: row.y,
+                    w: 1,
+                    h: 1,
+                },
+                ink,
+            );
+        }
+    }
+    let mut focus = Text::<64>::default();
+    let mode = match state.focus {
+        Focus::Off => "Off",
+        Focus::Manual => "Manual",
+        Focus::Until(_) => "1 hour",
+    };
+    if state.quiet > 999_999 {
+        write!(focus, "{} / >999999 quiet", mode)
+    } else {
+        write!(focus, "{} / {} quiet", mode, state.quiet)
+    }
+    .expect("bounded");
+    text(row, panel.x + 150, 165, focus.as_str(), muted, 202);
+    row.sized_text(
+        panel.x + 30,
+        190,
+        "Terminal alerts only; media continues",
+        muted,
+        12,
+    );
+    row.ui_text(panel.x + 30, 283, "Sound", ink);
+    if let Some(music) = state.music {
+        text(row, panel.x + 110, 283, music.title, ink, 242);
+        let mut status = Text::<96>::default();
+        write!(
+            status,
+            "{} / track {}%{}",
+            music.status,
+            music.volume / 10,
+            if music.muted { " muted" } else { "" }
+        )
+        .expect("bounded");
+        text(row, panel.x + 30, 419, status.as_str(), muted, 320);
+    }
+    text(row, panel.x + 30, 310, state.audio_status, muted, 320);
     let slider = Rect {
-        x: panel.x + 56,
-        y: 387,
-        w: 232,
+        x: panel.x + 144,
+        y: 353,
+        w: 164,
         h: 6,
     };
     row.icon_round(slider, 3, 0x68758c, 255);
-    if let Some(music) = music {
+    if let Some((volume, _)) = state.audio {
         row.icon_round(
             Rect {
-                w: slider.w * i32::from(music.volume) / 1000,
+                w: slider.w * i32::from(volume) / 1000,
                 ..slider
             },
             3,
@@ -288,27 +296,39 @@ pub fn draw(row: &mut Row<'_>, width: i32, state: State<'_>, selected: usize) {
             255,
         );
         row.circle(
-            slider.x + (slider.w - 1) * i32::from(music.volume) / 1000,
+            slider.x + (slider.w - 1) * i32::from(volume) / 1000,
             slider.y + 3,
             5,
             ink,
         );
-        let mut label = Text::<48>::default();
-        write!(
-            label,
-            "Volume {}%{}",
-            music.volume / 10,
-            if music.muted { " / muted" } else { "" }
-        )
-        .expect("bounded volume");
-        row.sized_text(panel.x + 30, 419, label.as_str(), muted, 12);
-    } else {
-        row.sized_text(
-            panel.x + 30,
-            419,
-            "Open Music for playback controls",
-            muted,
-            12,
-        );
     }
+    text(row, panel.x + 30, 458, state.network, ink, 320);
+    text(row, panel.x + 30, 487, state.network_detail, muted, 320);
+    text(row, panel.x + 30, 531, state.cpu, ink, 320);
+    text(row, panel.x + 30, 560, state.memory, muted, 320);
+    row.rounded_border(
+        Rect {
+            x: panel.x + 30,
+            y: 609,
+            w: 23,
+            h: 12,
+        },
+        3,
+        1,
+        muted,
+        255,
+    );
+    row.rect(
+        Rect {
+            x: panel.x + 54,
+            y: 613,
+            w: 2,
+            h: 4,
+        },
+        muted,
+    );
+    row.line((panel.x + 36, 612), (panel.x + 46, 618), muted);
+    row.line((panel.x + 36, 618), (panel.x + 46, 612), muted);
+    row.ui_text(panel.x + 66, 605, "Battery: unavailable", ink);
+    row.sized_text(panel.x + 66, 629, "No guest battery telemetry", muted, 12);
 }

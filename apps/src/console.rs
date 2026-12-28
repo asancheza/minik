@@ -102,6 +102,7 @@ pub struct Terminal<C: Color + 'static> {
     primary_cursor: (usize, usize),
     pub visible: bool,
     pub unsupported: u64,
+    pub bells: u64,
     fg: u32,
     bg: u32,
     bold: bool,
@@ -133,6 +134,7 @@ impl<C: Color> Default for Terminal<C> {
             primary_cursor: (0, 0),
             visible: true,
             unsupported: 0,
+            bells: 0,
             fg: 7,
             bg: 0,
             bold: false,
@@ -399,7 +401,7 @@ impl<C: Color> Terminal<C> {
                     self.x = ((self.x / 8 + 1) * 8).min(COLS - 1);
                     self.pending_wrap = false;
                 }
-                7 => {}
+                7 => self.bells = self.bells.saturating_add(1),
                 0x20..=0x7e => self.put(byte),
                 0xc2..=0xf4 if C::RGB => {
                     let (mask, remaining, minimum) = match byte {
@@ -701,6 +703,22 @@ mod tests {
             grid.feed(b, |_| {});
         }
     }
+    #[test]
+    fn bell_attention_excludes_osc_terminators_and_history_repaints() {
+        let mut grid = Grid::default();
+        feed(&mut grid, b"\x1b]title\x07\x1b]other\x1b\\");
+        assert_eq!(grid.bells, 0);
+        feed(&mut grid, b"\x07output\x07");
+        assert_eq!(grid.bells, 2);
+        let before = grid.bells;
+        let _ = grid.display_cell(0);
+        grid.scroll_view(1);
+        assert_eq!(grid.bells, before);
+        grid.bells = u64::MAX;
+        feed(&mut grid, b"\x07");
+        assert_eq!(grid.bells, u64::MAX);
+    }
+
     #[test]
     fn bounded_history_eviction_and_live_return() {
         let history = std::boxed::Box::leak(std::boxed::Box::new(Scrollback::default()));
