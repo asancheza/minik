@@ -1,0 +1,102 @@
+minik> control linux-profile runtime /data/ld.so --library-path /data/lib /data/node --version
+loader: large-linux file=210968 image-owned=91 with-heap=91 quota=65536
+minik: Linux file mmap live=1 owned=29641 staging=29554
+minik: Linux VMA live=1 limit=48
+minik: Linux file mmap live=3 owned=29641 staging=11765
+minik: Linux VMA live=3 limit=48
+minik: Linux file mmap live=3 owned=29641 staging=15563
+minik: Linux VMA live=3 limit=48
+minik: Linux file mmap live=5 owned=29641 staging=404
+minik: Linux VMA live=5 limit=48
+minik: Linux VMA live=5 limit=48
+minik: Linux VMA live=6 limit=48
+minik: Linux file mmap live=7 owned=29567 staging=14
+minik: Linux VMA live=7 limit=48
+minik: Linux file mmap live=9 owned=29567 staging=9
+minik: Linux VMA live=9 limit=48
+minik: Linux file mmap live=9 owned=29567 staging=8
+minik: Linux VMA live=9 limit=48
+minik: Linux file mmap live=11 owned=29568 staging=8
+minik: Linux VMA live=11 limit=48
+minik: Linux VMA live=11 limit=48
+minik: Linux file mmap live=12 owned=29572 staging=10
+minik: Linux VMA live=12 limit=48
+minik: Linux file mmap live=14 owned=29572 staging=7
+minik: Linux VMA live=14 limit=48
+minik: Linux file mmap live=14 owned=29572 staging=7
+minik: Linux VMA live=14 limit=48
+minik: Linux file mmap live=15 owned=29573 staging=8
+minik: Linux VMA live=15 limit=48
+minik: Linux file mmap live=16 owned=29796 staging=228
+minik: Linux VMA live=16 limit=48
+minik: Linux file mmap live=18 owned=29796 staging=121
+minik: Linux VMA live=18 limit=48
+minik: Linux file mmap live=18 owned=29796 staging=96
+minik: Linux VMA live=18 limit=48
+minik: Linux file mmap live=19 owned=29797 staging=8
+minik: Linux VMA live=19 limit=48
+minik: Linux file mmap live=20 owned=30335 staging=543
+minik: Linux VMA live=20 limit=48
+minik: Linux file mmap live=22 owned=30335 staging=263
+minik: Linux VMA live=22 limit=48
+minik: Linux file mmap live=22 owned=30335 staging=117
+minik: Linux VMA live=22 limit=48
+minik: Linux file mmap live=24 owned=30335 staging=20
+minik: Linux VMA live=24 limit=48
+minik: Linux VMA live=24 limit=48
+minik: Linux file mmap live=25 owned=30367 staging=37
+minik: Linux VMA live=25 limit=48
+minik: Linux file mmap live=27 owned=30367 staging=29
+minik: Linux VMA live=27 limit=48
+minik: Linux file mmap live=27 owned=30367 staging=10
+minik: Linux VMA live=27 limit=48
+minik: Linux file mmap live=28 owned=30368 staging=8
+minik: Linux VMA live=28 limit=48
+minik: Linux file mmap live=29 owned=30372 staging=10
+minik: Linux VMA live=29 limit=48
+minik: Linux file mmap live=31 owned=30372 staging=7
+minik: Linux VMA live=31 limit=48
+minik: Linux file mmap live=31 owned=30372 staging=7
+minik: Linux VMA live=31 limit=48
+minik: Linux file mmap live=32 owned=30373 staging=8
+minik: Linux VMA live=32 limit=48
+minik: Linux file mmap live=33 owned=30844 staging=476
+minik: Linux VMA live=33 limit=48
+minik: Linux file mmap live=35 owned=30844 staging=347
+minik: Linux VMA live=35 limit=48
+minik: Linux file mmap live=35 owned=30844 staging=89
+minik: Linux VMA live=35 limit=48
+minik: Linux file mmap live=37 owned=30844 staging=12
+minik: Linux VMA live=37 limit=48
+minik: Linux VMA live=37 limit=48
+minik: Linux VMA live=38 limit=48
+minik: Linux VMA live=39 limit=48
+minik: Linux syscall 273 unsupported
+minik: Linux syscall 334 unsupported
+minik: Linux VMA live=40 limit=48
+minik: Linux VMA live=40 limit=48
+minik: Linux VMA live=41 limit=48
+minik: Linux VMA live=42 limit=48
+minik: Linux VMA live=43 limit=48
+minik: Linux VMA live=43 limit=48
+minik: Linux VMA live=44 limit=48
+minik: Linux VMA live=45 limit=48
+minik: Linux syscall 318 unsupported
+minik: Linux VMA live=46 limit=48
+minik: Linux private futex wake address=0x4760173c count=0
+minik: Linux VMA live=46 limit=48
+minik: Linux VMA live=46 limit=48
+minik: Linux private futex wake address=0x472c0280 count=0
+minik: Linux VMA live=46 limit=48
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux syscall 125 unsupported
+minik: Linux private futex wake address=0x472e5660 count=0
+v26.15.1
+profile: wait kind=0 status=0 detail=0

@@ -1,0 +1,14 @@
+minik> /data/mac-cat input | /data/mac-head -n 1
+alpha
+minik> /data/mac-paste -d : records other | /data/mac-cut -d : -f 2
+10
+20
+30
+minik> export POSIXLY_CORRECT=1
+minik> /data/mac-echo 'alice:10\nbob:20' | /data/mac-cut -d : -f 1 | /data/mac-paste -s -d , -
+alice,bob
+minik> unset POSIXLY_CORRECT
+minik> /data/mac-comm -12 records other | /data/mac-cut -d : -f 1 > /data/columns
+minik> /data/mac-cat /data/columns
+alpha
+gamma
