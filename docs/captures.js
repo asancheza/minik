@@ -34,14 +34,14 @@
   }
 
   for (const grid of document.querySelectorAll(".capture-grid")) {
-    const gallery = [...grid.querySelectorAll(".app-capture > a")];
-    gallery.forEach((link, selected) => {
+    const gallery = [...(grid.closest(".capture-gallery") || grid).querySelectorAll(".app-capture > a")];
+    grid.querySelectorAll(".app-capture > a").forEach(link => {
       link.addEventListener("click", event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         links = gallery;
         opener = link;
-        show(selected);
+        show(gallery.indexOf(link));
         document.body.classList.add("capture-viewer-open");
         dialog.showModal();
       });
