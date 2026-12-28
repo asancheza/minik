@@ -95,11 +95,35 @@
     {"name": "connect4", "file": "terminal-connect4.png", "command": "connect4", "sha256": "95c3d6af1f3dd610ac9452c8d8a38ed006ace66a295d74a8cdc273fab2bb9cde"},
     {"name": "sudoku", "file": "terminal-sudoku.png", "command": "/data/sudoku", "sha256": "df41440ee5824842e6ede1d2b51db5dbdb699dee69a8a049b29f2e48a10680e2"},
     {"name": "notes", "file": "terminal-notes.png", "command": "/data/notes", "sha256": "f94cf90903cb86ba6d8180d04d2d8a03b3a950b0000b4d3aa22f6fdc71351bad"},
-    {"name": "nano", "file": "terminal-nano.png", "command": "/data/nano /data/prueba.txt", "sha256": "34d22071b959f3f41ea735e7bfed5fc3caa41c5fdcc96754cc52c4fa66584888"},
-    {"name": "kilo", "file": "terminal-kilo.png", "command": "/data/kilo /data/prueba.txt", "sha256": "d0fde79f8ee25d9a32113909446e370980b3f6d3577bc903e36390a0c14fe7d1"},
+    {
+      "name": "nano", "file": "terminal-nano.png", "upstream_project": "GNU nano",
+      "command": "/data/nano /data/prueba.txt",
+      "sha256": "34d22071b959f3f41ea735e7bfed5fc3caa41c5fdcc96754cc52c4fa66584888",
+      "upstream_version": "9.4", "minik_package_version": "9.4.1",
+      "elf_sha256": "8019079e82066fb1edac2e2112789aefb6254d0a7486d29a82501b99fddd9b12",
+      "upstream_archive_sha256": "f3b688f50d7458cd6cfcea1200a8dad7405fe92da7036200eb7ecf42480c99be",
+      "corresponding_source": "../pkg/NATIVE-SOURCES.txt"
+    },
+    {
+      "name": "kilo", "file": "terminal-kilo.png",
+      "command": "/data/kilo /data/prueba.txt",
+      "sha256": "d0fde79f8ee25d9a32113909446e370980b3f6d3577bc903e36390a0c14fe7d1",
+      "minik_package_version": "0.0.2",
+      "elf_sha256": "68d63dbd190faf30efe7f5781d95590320c70320af8d77d59902c273434af01d",
+      "upstream_commit": "323d93b29bd89a2cb446de90c4ed4fea1764176e",
+      "corresponding_source": "../pkg/NATIVE-SOURCES.txt"
+    },
     {"name": "edit", "file": "terminal-edit.png", "command": "/data/edit /data/prueba.txt", "sha256": "fbae886d9cd87c3aea29480f1db88ab5f06b638a13f022d06fbbed816b5cfb8c"},
     {"name": "less", "file": "terminal-less.png", "command": "/data/less /data/gallery-lines.txt", "sha256": "e29ba5f2f16121e3f0ba756b2e042fee93e2603d83ad0687e257d7da8cdb23f4"},
-    {"name": "jq", "file": "terminal-jq.png", "command": "/data/jq -M -n '{\"os\":\"Minik\",\"ports\":[\"nano\",\"kilo\",\"jq\"]}'", "sha256": "811a30c28ae1990b4fc1e0f2df6080f66d5a1facbe389f36c8dd13672928928a"},
+    {
+      "name": "jq", "file": "terminal-jq.png",
+      "command": "/data/jq -M -n '{\"os\":\"Minik\",\"ports\":[\"nano\",\"kilo\",\"jq\"]}'",
+      "sha256": "811a30c28ae1990b4fc1e0f2df6080f66d5a1facbe389f36c8dd13672928928a",
+      "upstream_version": "1.8.2", "minik_package_version": "1.8.2",
+      "elf_sha256": "8f24c28f8087a8eb5541d26070d68fa95dd057fb70572047e3a2cc8e68c72b88",
+      "upstream_archive_sha256": "71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af",
+      "corresponding_source": "../pkg/NATIVE-SOURCES.txt"
+    },
     {"name": "json", "file": "terminal-json.png", "command": "/data/json /data/gallery.json", "sha256": "f279093fb2916c07c154ac1b39329d1c2e7af20ffcd91b1516b2d7ff9f1b41da"},
     {"name": "mdview", "file": "terminal-mdview.png", "command": "/data/mdview /data/gallery.md", "sha256": "4db0690c6d9f951b122fe35ece2b0173561f14fa5f6aa7567b1519c99f8b02e4"},
     {"name": "calc", "file": "terminal-calc.png", "command": "/data/calc 6*7+100/4", "sha256": "abb04a2b0e2e9f2fd1008eff53478ed72e8010008e40ba63a020849880651fcf"}
