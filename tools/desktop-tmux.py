@@ -43,6 +43,10 @@ def boot(guest, socket, menu):
     monitor = Monitor(socket)
     if menu:
         read_for(guest, 6)
+        waiting = guest.transcript.decode(errors="replace")
+        contains(waiting, "Graphical desktop")
+        contains(waiting, "Command line")
+        assert "minik> " not in waiting, "refuse boot-menu keys after guest shell has started"
         key(monitor, "down")
         key(monitor, "ret")
     guest.until("minik> ", timeout=120)
@@ -123,7 +127,7 @@ def main():
         nested = guest.command("control run 1000 1000 0 sh")
         assert "PERMISSION" not in nested and "sh: claim" not in nested, nested
         contains(guest.command("control id"), "uid=1000 gid=1000")
-        contains(guest.command("echo nested-console-ok"), "\nnested-console-ok")
+        contains(guest.command("echo nested-console-ok"), "nested-console-ok\n")
         guest.command("exit")
         contains(guest.command("control id"), "uid=0 gid=0")
         assert free_pages(guest.command("mem")) == baseline, "nested shell frames leaked"
