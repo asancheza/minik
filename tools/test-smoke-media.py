@@ -21,8 +21,10 @@ class AudioCaptureTests(unittest.TestCase):
 
     def test_audio_is_additive_and_keeps_caller_arguments(self):
         extra = ("-device", "qemu-xhci,id=proof-usb")
-        original = self.command(qemu_args=extra)
-        command = self.command(audio=Path("/private/proof.wav"), qemu_args=extra)
+        devices = ("usb-kbd,bus=proof-usb.0", "usb-mouse,bus=proof-usb.0")
+        original = self.command(qemu_args=extra, devices=devices)
+        command = self.command(audio=Path("/private/proof.wav"), qemu_args=extra,
+                               devices=devices)
         index = command.index("-audiodev")
         self.assertEqual(command[index:index + 4], [
             "-audiodev",
@@ -31,6 +33,8 @@ class AudioCaptureTests(unittest.TestCase):
         ])
         self.assertEqual(command[:index] + command[index + 4:], original)
         self.assertEqual(command[command.index(extra[1]) - 1], "-device")
+        for device in devices:
+            self.assertEqual(command[command.index(device) - 1], "-device")
 
 
 if __name__ == "__main__":
