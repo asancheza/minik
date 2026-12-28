@@ -16,7 +16,8 @@ application model below. Its native proof fixture is the `display-probe`
 example; neither executable is embedded in RAMFS.
 The independent [Minik Office client](../docs/office.md) builds as `office`,
 with actual Docs/Sheets models, native files and TXT/CSV interchange. It is
-outside the signed catalog and uses a private launch hook for development.
+outside the signed catalog and opens from Applications or the independent-client
+launcher (F7).
 Its staged-save policy differs from the legacy console editors described below.
 `/data/minikwm browser` adds an own native HTTP(S) graphical text browser with
 PS/2 URL/link navigation, back/reload and scrolling, reusing the original
@@ -32,6 +33,14 @@ is claimed. See the desktop guide for bounded disk resources and opt-in quota.
 bottom dock, including Video, Mail and a genuine shell. Models survive
 hide/reopen; F1 opens Applications and F10 closes the desktop. This is a
 launcher for existing native frontends, not an app store.
+The retained Browser model uses the same bounded mapped-model ownership as
+Calendar and Activity Monitor. Its constructor is isolated from the application
+dispatcher so opening Browser from Applications does not place large return
+values on the existing 64KiB event-loop stack. The mapping is charged to the
+unchanged explicit profile and released with the desktop.
+`tools/js-engine-native.py --desktop-depth-only` checks ordinary/arrow depth-32
+errors and exact reclamation against the rich build without applying the
+default profile's smaller script-source limits to it.
 
 ### Typography boundaries
 

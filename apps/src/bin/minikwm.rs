@@ -612,7 +612,7 @@ struct Content {
     terminal_status: Buffer<64>,
     terminal_exited: bool,
     terminal_history: u64,
-    browser: Option<browser::Browser>,
+    browser: Option<NativeModel<browser::Browser>>,
     wallpaper: &'static [u8],
     scale: i32,
     files_app: desktop_apps::Files,
@@ -1749,6 +1749,12 @@ fn create_activity() -> os::Result<NativeModel<activity_view::Activity>> {
 }
 
 #[inline(never)]
+fn create_browser(profile: bool, scale: i32) -> Result<NativeModel<browser::Browser>, os::http::Error> {
+    let browser = browser::Browser::new(profile, scale)?;
+    NativeModel::new(browser).map_err(os::http::Error::System)
+}
+
+#[inline(never)]
 fn open_application(
     app: App,
     c: &mut Content,
@@ -1804,7 +1810,7 @@ fn open_application(
     if !existing {
         match app {
             App::Browser => {
-                c.browser = Some(browser::Browser::new(options.profile, c.scale).map_err(
+                c.browser = Some(create_browser(options.profile, c.scale).map_err(
                     |error| {
                         os::eprintln!("applications: Browser initialization: {}", error);
                         if let os::http::Error::System(errno) = error {
@@ -2412,7 +2418,7 @@ fn run() -> os::Result<()> {
     if browser_mode {
         d.open_app(2, App::Browser);
         c.browser = Some(
-            browser::Browser::new(desktop_profile, c.scale).map_err(|error| {
+            create_browser(desktop_profile, c.scale).map_err(|error| {
                 os::eprintln!("browser: initialization: {}", error);
                 os::UNAVAILABLE
             })?,

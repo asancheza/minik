@@ -193,6 +193,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--desktop-depth-only", action="store_true",
+                        help="Check ordinary/arrow depth limits and reclamation with the explicit web-font desktop profile")
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=f"js-{args.cpus}-", dir=args.evidence)).resolve()
@@ -218,7 +220,7 @@ def main():
         guest.until("minik> ", timeout=90)
         baseline = free_pages(guest.command("mem"))
         monitor = Monitor(root / "qmp.sock")
-        send(guest, "/data/minikwm browser")
+        send(guest, "/data/minikwm browser" + (" --desktop-profile" if args.desktop_depth_only else ""))
         guest.until("browser: ready", timeout=90)
         time.sleep(0.4)
 
@@ -240,6 +242,26 @@ def main():
             words(image, label)
             loaded += 1
             return image
+
+        if args.desktop_depth_only:
+            page("/rich", "status=PAGE LOADED", "Objects 6 1.25", "objects")
+            page("/depth", "JS ERROR: recursion budget exceeded", "Depth preserved", "depth32")
+            page("/arrows", "status=PAGE LOADED", "Arrow timer 7", "arrows")
+            page("/arrow-depth", "JS ERROR: recursion budget exceeded", "Arrow depth safe", "arrow-depth32")
+            drain(guest)
+            key(monitor, "f10")
+            guest.until("minikwm: stopped", timeout=90)
+            guest.until("minik> ", timeout=90)
+            assert free_pages(guest.command("mem")) == baseline
+            guest.halt()
+            (root / "evidence.json").write_text(json.dumps(dict(
+                cpus=args.cpus, native_stack_bytes=65536, explicit_desktop_profile=True,
+                baseline_free_pages=baseline, final_free_pages=baseline,
+                checks=["ordinary and arrow 32-depth errors preserve native pixels",
+                        "object/array/decimal pixels and arrow timer pixels",
+                        "exact process page reclamation"]), indent=2) + "\n")
+            print(f"PASS native desktop JS depth {args.cpus}CPU: {root}", flush=True)
+            return
 
         page("/rich", "status=PAGE LOADED", "Objects 6 1.25", "01-objects-decimals")
         drain(guest)

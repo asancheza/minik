@@ -89,7 +89,7 @@ def main():
                     payloads=manifest, free_nodes_before_startup=available,
                     cpus=args.cpus, ram_mib=128, private=True)
     (root / "prepared.json").write_text(json.dumps(prepared, indent=2) + "\n")
-    guest = Minik(iso=args.iso.resolve(), disk=disk, network=False, cpus=args.cpus,
+    guest = Minik(iso=args.iso.resolve(), disk=disk, network=True, cpus=args.cpus,
                   qmp=root / "qmp.sock", qemu_args=qemu)
     monitor = None
     results = []
@@ -98,7 +98,7 @@ def main():
         guest.until("minik> ", timeout=120)
         baseline = free_pages(guest.command("mem"))
         send(guest, "/data/minikwm --desktop-profile apps --trace")
-        painted = guest.until("minikwm: repaint complete", timeout=180)
+        painted = guest.until("applications: ready", timeout=180)
         position = [640, 400]
 
         def click(x, y):
