@@ -5,3 +5,15 @@ edition = "2021"
 
 [dependencies]
 minik-abi = { path = "../abi" }
+
+[[bin]]
+name = "du"
+path = "basic-tools/du.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "df"
+path = "basic-tools/df.rs"
+test = false
+bench = false

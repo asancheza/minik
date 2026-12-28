@@ -290,3 +290,4 @@ check-python: image
 
 include user/editors/editor.mk
 include user/editors/vim.mk
+include user/basic-tools/basic.mk
