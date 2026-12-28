@@ -8,7 +8,7 @@ use core::{
 pub use minik_abi::*;
 pub mod arguments;
 pub mod audio;
-pub use arguments::{argv, env_set, env_unset, environment, spawn_vector};
+pub use arguments::{argv, env_set, env_unset, environment, spawn_linux, spawn_vector};
 pub mod buffer;
 pub mod control;
 pub mod display;

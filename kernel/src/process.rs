@@ -19,6 +19,12 @@ const HEAP_START: u64 = 0x1000_0000;
 const HEAP_END: u64 = 0x1100_0000;
 
 #[derive(Clone, Copy, PartialEq)]
+enum Abi {
+    Minik,
+    Linux,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum State {
     Free,
     Reserved,
@@ -59,6 +65,7 @@ struct Process {
     identity: Identity,
     job: u64,
     pending_exit: Option<i64>,
+    abi: Abi,
     metrics: RuntimeProcessInfo,
 }
 
@@ -87,6 +94,7 @@ impl Process {
         identity: crate::access::ROOT,
         job: 0,
         pending_exit: None,
+        abi: Abi::Minik,
         metrics: RuntimeProcessInfo {
             pid: 0,
             parent: 0,
@@ -437,7 +445,11 @@ fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
         .map_err(|_| INVALID)
 }
 
-async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Result<u64, i64> {
+async fn elf_load(
+    space: &mut AddressSpace,
+    executable: &fs::Executable,
+    linux: bool,
+) -> Result<crate::linux::Image, i64> {
     let mut data = [0; 64];
     executable.read(0, &mut data).await?;
     let data = &data[..];
@@ -447,6 +459,10 @@ async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Resu
         || u32::from_le_bytes(field(data, 20)?) != 1
         || u16::from_le_bytes(field(data, 52)?) != 64
         || u16::from_le_bytes(field(data, 54)?) != 56
+        || linux
+            && (!matches!(data[7], 0 | 3)
+                || data[8] != 0
+                || u32::from_le_bytes(field(data, 48)?) != 0)
     {
         return Err(INVALID);
     }
@@ -460,6 +476,7 @@ async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Resu
         return Err(INVALID);
     }
     let mut valid_entry = false;
+    let mut phdr = 0;
     for index in 0..count {
         let header = offset.checked_add(index * 56).ok_or(INVALID)?;
         let mut bytes = [0; 56];
@@ -468,6 +485,13 @@ async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Resu
         let kind = u32::from_le_bytes(field(header, 0)?);
         if kind == 2 || kind == 3 {
             return Err(INVALID);
+        }
+        if linux {
+            match kind {
+                0 | 1 | 4 | 6 | 0x6474_e550 | 0x6474_e552 => {}
+                0x6474_e551 if u32::from_le_bytes(field(header, 4)?) & 1 == 0 => {}
+                _ => return Err(INVALID),
+            }
         }
         if kind != 1 {
             continue;
@@ -481,6 +505,7 @@ async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Resu
         if file_size > mem_size
             || flags & !7 != 0
             || flags & 3 == 3
+            || linux && flags & 4 == 0
             || alignment > 1
                 && (!alignment.is_power_of_two() || address % alignment != file_offset % alignment)
             || address < 0x400000
@@ -493,6 +518,11 @@ async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Resu
         }
         if mem_size == 0 {
             continue;
+        }
+        if file_offset <= offset as u64
+            && offset as u64 + (count * 56) as u64 <= file_offset + file_size
+        {
+            phdr = address + (offset as u64 - file_offset);
         }
         let first = address & !0xfff;
         let last = (address + mem_size).div_ceil(PAGE_SIZE as u64) * PAGE_SIZE as u64;
@@ -517,15 +547,52 @@ async fn elf_load(space: &mut AddressSpace, executable: &fs::Executable) -> Resu
             }
             copied += chunk;
         }
-        valid_entry |= flags & 1 != 0 && (address..address + mem_size).contains(&entry);
+        let entry_size = if linux { file_size } else { mem_size };
+        valid_entry |= flags & 1 != 0 && (address..address + entry_size).contains(&entry);
     }
-    if !valid_entry {
+    if !valid_entry || linux && phdr == 0 {
         return Err(INVALID);
     }
+    Ok(crate::linux::Image {
+        entry,
+        phdr,
+        phnum: count as u64,
+    })
+}
+
+async fn executable_load(
+    process: &mut Process,
+    executable: &fs::Executable,
+    path: &str,
+    linux: bool,
+) -> Result<(u64, u64), i64> {
+    process.abi = if linux {
+        Abi::Linux
+    } else {
+        Abi::Minik
+    };
+    let image = elf_load(&mut process.space, executable, linux).await?;
     for page in ((STACK_TOP - STACK_PAGES * PAGE_SIZE as u64)..STACK_TOP).step_by(PAGE_SIZE) {
-        space.map(page, true, false)?;
+        process.space.map(page, true, false)?;
     }
-    Ok(entry)
+    let stack = match process.abi {
+        Abi::Linux => {
+            let mut bytes = [0; crate::linux::STACK_BYTES];
+            let stack = crate::linux::stack(
+                &image,
+                &process.argv,
+                &process.environment,
+                process.identity,
+                path,
+                STACK_TOP,
+                &mut bytes,
+            )?;
+            process.space.write(STACK_TOP - bytes.len() as u64, &bytes)?;
+            stack
+        }
+        Abi::Minik => STACK_TOP - 8,
+    };
+    Ok((image.entry, stack))
 }
 
 pub async fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
@@ -538,7 +605,7 @@ async fn spawn_io(command: &str, parent: u64, stdio: Option<[u64; 3]>) -> Result
         argv.push(arg, MAX_ARGC)?;
     }
     let program = command.split_whitespace().next().ok_or(INVALID)?;
-    spawn_with(program, command, &argv, parent, stdio, false).await
+    spawn_with(program, command, &argv, parent, stdio, false, false).await
 }
 
 async fn spawn_with(
@@ -548,6 +615,7 @@ async fn spawn_with(
     parent: u64,
     stdio: Option<[u64; 3]>,
     new_console: bool,
+    linux: bool,
 ) -> Result<u64, i64> {
     if command.is_empty() || command.len() > MAX_ARGS || command.as_bytes().contains(&0) {
         return Err(INVALID);
@@ -635,12 +703,16 @@ async fn spawn_with(
         let mut process = Process::EMPTY;
         process.identity = identity;
         process.space.group = group;
+        process.argv = *argv;
+        if parent != 0 {
+            process.environment = PROCESSES[current()].environment;
+        }
         let loaded = match process.space.create() {
-            Ok(()) => elf_load(&mut process.space, &executable).await,
+            Ok(()) => executable_load(&mut process, &executable, path, linux).await,
             Err(error) => Err(error),
         };
-        let entry = match loaded {
-            Ok(entry) => entry,
+        let (entry, stack) = match loaded {
+            Ok(loaded) => loaded,
             Err(error) => {
                 process.space.destroy();
                 groups::transfer(group, 0, 0, 1, 1).expect("rollback spawn quota");
@@ -656,10 +728,8 @@ async fn spawn_with(
         process.name[..name.len()].copy_from_slice(name.as_bytes());
         process.args[..command.len()].copy_from_slice(command.as_bytes());
         process.args_len = command.len();
-        process.argv = *argv;
         if parent != 0 {
             let source = &PROCESSES[current()];
-            process.environment = source.environment;
             process.terminal_mode = source.terminal_mode;
             process.graphical_console = source.graphical_console;
             if new_console {
@@ -686,7 +756,7 @@ async fn spawn_with(
             leader: true,
             frame: Frame {
                 rip: entry,
-                rsp: STACK_TOP - 8,
+                rsp: stack,
                 ..Frame::EMPTY
             },
             ..Task::EMPTY
@@ -1182,7 +1252,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let mut argv = ArgVector::EMPTY;
             argv.push("sh", MAX_ARGC)?;
             crate::graphical_console::open(pid)?;
-            match spawn_with("sh", "sh", &argv, pid, None, true).await {
+            match spawn_with("sh", "sh", &argv, pid, None, true, false).await {
                 Ok(child) => Ok(child as i64),
                 Err(error) => {
                     crate::graphical_console::release();
@@ -1881,7 +1951,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             };
             Ok(spawn_io(command, parent, stdio).await? as i64)
         }
-        SPAWN_VECTOR => {
+        SPAWN_VECTOR | LINUX_SPAWN => {
             if b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
             }
@@ -1898,7 +1968,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 Some(read_value::<[u64; 3]>(request.stdio)?)
             };
             let parent = unsafe { PROCESSES[current()].pid };
-            Ok(spawn_with(program, command, &argv, parent, stdio, false).await? as i64)
+            Ok(spawn_with(
+                program, command, &argv, parent, stdio, false, frame.rax == LINUX_SPAWN,
+            ).await? as i64)
         }
         GET_ARGV | GET_ENV => unsafe {
             if b != 0 || c != 0 || d != 0 {
@@ -2506,13 +2578,22 @@ unsafe fn poll_job(index: usize) {
         assert_eq!(PROCESSES[current()].job, 0);
         PROCESSES[current()].job = TASKS[index].tid;
         TASKS[index].job_started = true;
-        crate::jobs::install(index, syscall(TASKS[index].frame));
+        let frame = if PROCESSES[current()].abi == Abi::Linux {
+            crate::linux::native_frame(TASKS[index].frame)
+        } else {
+            TASKS[index].frame
+        };
+        crate::jobs::install(index, syscall(frame));
     }
     if let core::task::Poll::Ready(result) = crate::jobs::poll(index) {
         PROCESSES[current()].job = 0;
         TASKS[index].job_started = false;
         let result = result.unwrap_or_else(|error| error);
-        let frame = TASKS[index].frame;
+        let frame = if PROCESSES[current()].abi == Abi::Linux {
+            crate::linux::native_frame(TASKS[index].frame)
+        } else {
+            TASKS[index].frame
+        };
         if result != WOULD_BLOCK || !matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
             if let Some(start) = TASKS[index].io_start.take() {
                 let elapsed = crate::clock::micros().saturating_sub(start);
@@ -2535,9 +2616,16 @@ unsafe fn poll_job(index: usize) {
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
             TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE);
             TASKS[index].frame.rip -= 2;
+            if frame.vector == 129 {
+                TASKS[index].frame.rax = crate::linux::number(frame.rax);
+            }
             TASKS[index].io_pending = Some(crate::clock::micros());
         } else {
-            TASKS[index].frame.rax = result as u64;
+            if frame.vector == 129 {
+                TASKS[index].frame.rax = crate::linux::result(result) as u64;
+            } else {
+                TASKS[index].frame.rax = result as u64;
+            }
             if TASKS[index].state == State::Kernel {
                 TASKS[index].state = State::Ready;
             }
@@ -2626,6 +2714,57 @@ unsafe fn account_all() {
     }
 }
 
+fn linux_trap(frame: &Frame) {
+    if matches!(frame.rax, 60 | 231) {
+        begin_exit(frame.rdi as u8 as i64);
+        return;
+    }
+    if let Some(number) = crate::linux::native(frame.rax) {
+        unsafe {
+            let required = match frame.rax {
+                0 => OPEN_READ,
+                1 => OPEN_WRITE,
+                _ => 0,
+            };
+            if let Err(error) = descriptor::check_access(
+                &PROCESSES[current()].fds,
+                frame.rdi & u32::MAX as u64,
+                required,
+            ) {
+                TASKS[current_task()].frame.rax = crate::linux::result(error) as u64;
+                return;
+            }
+            if frame.rax != 3
+                && frame.rsi.checked_add(frame.rdx)
+                    .is_none_or(|end| end > memory::USER_LIMIT)
+            {
+                TASKS[current_task()].frame.rax = (-14i64) as u64;
+                return;
+            }
+            TASKS[current_task()].frame.rax = number;
+            TASKS[current_task()].state = State::Kernel;
+            TASKS[current_task()].poll_at = 0;
+        }
+        return;
+    }
+    let result = unsafe {
+        let process = &PROCESSES[current()];
+        match frame.rax {
+            // Linux's initial thread has TID == PID; clone is not implemented.
+            39 | 186 => process.pid as i64,
+            102 | 107 => i64::from(process.identity.uid),
+            104 | 108 => i64::from(process.identity.gid),
+            110 => visible_parent(process) as i64,
+            63 => match write_value(frame.rdi, &crate::linux::uname()) {
+                Ok(()) => 0,
+                Err(error) => crate::linux::result(error),
+            },
+            _ => crate::linux::ENOSYS,
+        }
+    };
+    unsafe { TASKS[current_task()].frame.rax = result as u64 };
+}
+
 #[no_mangle]
 extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     crate::smp::ack(frame.vector);
@@ -2685,7 +2824,12 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     } else {
         false
     };
-    if frame.vector == 129 {
+    let abi = unsafe { PROCESSES[current()].abi };
+    if frame.vector == 129 && abi == Abi::Linux {
+        linux_trap(frame);
+    } else if frame.vector == 128 && abi == Abi::Linux {
+        unsafe { TASKS[current_task()].frame.rax = crate::linux::ENOSYS as u64 };
+    } else if frame.vector == 129 {
         unsafe { TASKS[current_task()].frame.rax = INVALID as u64 };
     } else if frame.vector == 128 && frame.rax == EXIT {
         begin_exit(frame.rdi as u8 as i64);

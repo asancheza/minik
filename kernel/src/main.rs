@@ -24,6 +24,7 @@ mod groups;
 mod io;
 mod irq;
 mod jobs;
+mod linux;
 mod memory;
 mod net;
 mod process;

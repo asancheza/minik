@@ -131,6 +131,37 @@ fn main() -> i32 {
         return io_tests::run(args);
     }
     match args.split_whitespace().nth(1) {
+        Some("linux") => {
+            for number in [1u64, 60, 0x0200_0001] {
+                let result: i64;
+                unsafe {
+                    core::arch::asm!(
+                        "syscall",
+                        inlateout("rax") number => result,
+                        lateout("rcx") _, lateout("r11") _,
+                        options(nostack),
+                    );
+                }
+                check(result == os::INVALID, "native process rejects foreign SYSCALL");
+            }
+            for pointer in [0, u64::MAX, 0xffff_ffff_8000_0000] {
+                check(
+                    unsafe { os::raw_syscall(os::LINUX_SPAWN, pointer, 0, 0, 0) } == os::INVALID,
+                    "Linux spawn checked request",
+                );
+            }
+            let request = os::SpawnVector::default();
+            for (b, c, d) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+                check(
+                    unsafe { os::raw_syscall(
+                        os::LINUX_SPAWN, &request as *const _ as u64, b, c, d,
+                    ) } == os::INVALID,
+                    "Linux spawn reserved arguments",
+                );
+            }
+            os::println!("linux-probe: checked request and reserved arguments OK");
+            return 0;
+        }
         Some("irq") => {
             let bad = unsafe { os::raw_syscall(os::DEVICE_IRQ_INFO, 0, 0, 0, 0) };
             let readonly = unsafe { os::raw_syscall(os::DEVICE_IRQ_INFO, 0x400000, 0, 0, 0) };

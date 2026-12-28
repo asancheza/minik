@@ -148,6 +148,14 @@ fn id(table: &Table, fd: u64) -> Result<usize, i64> {
         .ok_or(BAD_FD)
 }
 
+pub fn check_access(table: &Table, fd: u64, required: u64) -> Result<(), i64> {
+    let id = id(table, fd)?;
+    if unsafe { DESCRIPTIONS[id].flags } & required != required {
+        return Err(BAD_FD);
+    }
+    Ok(())
+}
+
 pub fn flags(table: &Table, fd: u64, flags: Option<u64>) -> Result<i64, i64> {
     let id = id(table, fd)?;
     unsafe {

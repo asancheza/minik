@@ -171,6 +171,7 @@ check: image optional-apps
 	python3 tools/groups.py
 	python3 tools/jails.py --cpus $(CPUS)
 	python3 tools/disk-exec.py
+	$(MAKE) check-linux
 	$(MAKE) check-c
 	cargo test --offline -p minik-json -p minik-pkg
 	cargo test --offline -p minik-apps --lib
@@ -208,6 +209,13 @@ disk-examples:
 	x86_64-linux-gnu-gcc -nostdlib -static -ffreestanding -fno-stack-protector \
 		-fno-pie -no-pie -mno-red-zone -mgeneral-regs-only -O2 -DTEST_TEXT -Wl,--build-id=none,-T,user/linker.ld \
 		user/examples/disk-hello.c -o build/disk-examples/text
+
+.PHONY: linux-examples check-linux
+linux-examples:
+	python3 tools/linux-build.py
+
+check-linux: linux-examples
+	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/linux.py --iso "$(ISO)" --cpus $(CPUS)
 
 # Static C programs remain disk-only, outside the embedded RAMFS manifest.
 .PHONY: c-library c-program c-examples check-c

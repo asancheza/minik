@@ -50,6 +50,20 @@ pub fn spawn_vector(
     argv: &ArgVector,
     stdio: Option<[u64; 3]>,
 ) -> Result<u64> {
+    spawn_vector_call(crate::SPAWN_VECTOR, program, command, argv, stdio)
+}
+
+pub fn spawn_linux(program: &str, argv: &ArgVector, stdio: Option<[u64; 3]>) -> Result<u64> {
+    spawn_vector_call(crate::LINUX_SPAWN, program, program, argv, stdio)
+}
+
+fn spawn_vector_call(
+    number: u64,
+    program: &str,
+    command: &str,
+    argv: &ArgVector,
+    stdio: Option<[u64; 3]>,
+) -> Result<u64> {
     argv.validate(MAX_ARGC)?;
     let request = SpawnVector {
         program: program.as_ptr() as u64,
@@ -59,10 +73,8 @@ pub fn spawn_vector(
         argv: argv as *const _ as u64,
         stdio: stdio.as_ref().map_or(0, |fds| fds.as_ptr() as u64),
     };
-    crate::result(unsafe {
-        crate::raw_syscall(crate::SPAWN_VECTOR, &request as *const _ as u64, 0, 0, 0)
-    })
-    .map(|pid| pid as u64)
+    crate::result(unsafe { crate::raw_syscall(number, &request as *const _ as u64, 0, 0, 0) })
+        .map(|pid| pid as u64)
 }
 
 /// Shell quoting affects the additive vector only, never legacy GET_ARGS.

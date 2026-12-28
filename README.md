@@ -126,6 +126,11 @@ streaming copy utility and a file/process/error test; they run from private
 `/data` images, not embedded `/bin`. See [C compatibility](docs/c-compatibility.md)
 for the build path, actual QEMU checks and deliberately unsupported features.
 
+[Experimental Linux ABI](docs/linux.md) adds an explicit `linux PATH [ARG ...]`
+launcher for freestanding static x86_64 Linux ELF programs. The guest kernel
+provides a Linux startup stack and a small syscall subset, with no host bridge.
+This does not yet run libc applications, Bash, Node/Bun or Claude Code.
+
 ## Initial architecture
 
 ```text
@@ -165,8 +170,8 @@ scheduler, ELF loader, RAMFS, and user-space programs are implemented here.
 
 ### Intentional limitations
 
-- This is not Linux and does not implement its binary format conventions or
-  syscall ABI.
+- This is not Linux. An explicit experimental Linux x86_64 static ELF/ABI
+  subset is available; general Linux binary compatibility is not.
 - No USB, GPU acceleration, login/password database, or supplementary groups.
   [Bounded native jails](docs/jails.md) are available, not full containers.
   `/bin`, `/etc`, and `/tmp` remain ephemeral; only `/data` persists.

@@ -180,6 +180,8 @@ pub const GET_ENV: u64 = 149;
 pub const ENV_SET: u64 = 150;
 pub const ENV_UNSET: u64 = 151;
 pub const SPAWN_VECTOR: u64 = 152;
+// Explicit Linux x86_64 static ELF launch; takes the same SpawnVector record.
+pub const LINUX_SPAWN: u64 = 306;
 pub const JAIL_ENTER: u64 = 160;
 pub const JAIL_INFO: u64 = 161;
 pub const DEVICE_IRQ_INFO: u64 = 211;

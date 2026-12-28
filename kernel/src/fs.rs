@@ -385,6 +385,7 @@ pub async fn init() {
     executable!("fault");
     executable!("probe");
     executable!("ip");
+    executable!("linux");
     executable!("arp");
     executable!("ping");
     executable!("nslookup");
