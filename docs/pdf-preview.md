@@ -118,8 +118,11 @@ of the host's committed surface. Editing the path, focus, pointer motion and key
 release still acknowledge their normal event credit, but do not parse/rasterize
 or resend an unchanged page. Open, page/zoom actions and viewport changes
 invalidate that identity; a failed page removes the surface reference. No extra
-page raster is retained in the client. The host can still repaint the unchanged
-surface area: this is not a new partial-damage protocol or a native latency
+page raster is retained in the client. Entering path editing preserves an
+existing failure diagnostic without reinterpreting the failed page. Initial
+fit still performs two PDF renders (page measurement and final raster), with one
+surface upload; unchanged chrome credits perform neither. The host can still
+repaint the unchanged surface area: this is not a new partial-damage protocol or a native latency
 acceptance claim. The frozen fit-width captures predate this optimization.
 
 Validated scaled destination bounds participate in retained-list damage,

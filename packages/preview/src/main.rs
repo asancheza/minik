@@ -8,6 +8,8 @@ use minik_preview::{Error,Preview,RasterCache,RasterKey,Viewport,ViewLayout};
 use minik_user::{self as os,buffer::Buffer};
 os::entry!(main);
 
+mod control;
+
 const FONT: &[u8] = include_bytes!("../assets/latin.ttf");
 struct State {
     path: [u8;128],
@@ -55,23 +57,6 @@ impl State {
                 self.document=None;
             }
         }
-    }
-    fn action(&mut self,action:u8) {
-        match action {
-            0 => { self.editing=true;self.message.clear(); }
-            1 => { self.page=self.page.saturating_sub(1);self.x=0.0;self.y=0.0; }
-            2 => {
-                if let Some(document)=&self.document {
-                    self.page=(self.page+1).min(document.pages()-1);
-                }
-                self.x=0.0;self.y=0.0;
-            }
-            3 => { self.fit=false;self.zoom=(self.zoom/1.25).max(0.05); }
-            4 => { self.fit=false;self.zoom=(self.zoom*1.25).min(4.0); }
-            5 => { self.fit=true;self.x=0.0;self.y=0.0; }
-            _ => ()
-        }
-        if action!=0 { self.raster.invalidate();self.message.clear(); }
     }
     fn event(&mut self,event:Event) {
         match event {

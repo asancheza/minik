@@ -404,6 +404,22 @@ pub fn zeroed(bytes: usize) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
+// Native I/O stays in the binary; host tests exercise the same action controller.
+#[cfg(test)]
+struct State {
+    editing: bool,
+    document: Option<Preview>,
+    page: u32,
+    zoom: f32,
+    fit: bool,
+    x: f32,
+    y: f32,
+    message: alloc::string::String,
+    raster: RasterCache,
+}
+#[cfg(test)]
+mod control;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,22 +478,28 @@ mod tests {
         assert!(ViewLayout::new(1281,320).is_err());
     }
     #[test]
-    fn chrome_credits_reuse_one_render_and_surface_upload() {
+    fn chrome_credits_reuse_one_upload_after_two_fit_renders() {
         let doc=document();
         let layout=ViewLayout::new(464,352).unwrap();
         let mut cache=RasterCache::default();
         let mut uploaded=0;
+        let mut render_calls=0;
         let mut zoom=1.0;
         for _ in 0..64 {
             let view=layout.viewport(zoom,0.0,0.0);
             let key=RasterKey::new(0,layout,view,true);
             if cache.begin(key) {
-                zoom=layout.fit_width(256).unwrap();
+                let measured=doc.render(0,view).unwrap();
+                render_calls+=1;
+                zoom=layout.fit_width(measured.page_width).unwrap();
+                drop(measured);
                 let view=layout.viewport(zoom,0.0,0.0);
                 let raster=doc.render(0,view).unwrap();
+                render_calls+=1;
                 uploaded+=raster.rgba.width()*raster.rgba.height()*2;
                 cache.complete(RasterKey::new(0,layout,view,true),true);
             }
+            assert_eq!(render_calls,2);
             assert!(cache.visible());
         }
         assert_eq!(uploaded,layout.raster_width*layout.raster_height*2);
@@ -486,6 +508,31 @@ mod tests {
         let key=RasterKey::new(0,layout,layout.viewport(zoom,0.0,0.0),true);
         assert!(cache.begin(key));
         assert!(!cache.visible());
+    }
+    #[test]
+    fn open_editor_preserves_failed_page_diagnostic_without_retrying() {
+        let doc=Preview::open(Arc::from(&include_bytes!("../fixtures/unsupported.pdf")[..]),
+            Arc::from(FONT)).unwrap();
+        let error=doc.render(0,viewport()).err().expect("unsupported page must fail");
+        let message=alloc::format!("{error}");
+        assert!(message.contains("render_operator_unsupported"));
+        let layout=ViewLayout::new(256,256).unwrap();
+        let key=RasterKey::new(0,layout,viewport(),true);
+        let mut state=State { editing:false,document:Some(doc),page:0,zoom:1.0,
+            fit:true,x:0.0,y:0.0,message:message.clone(),raster:RasterCache::default() };
+        assert!(state.raster.begin(key));
+        state.raster.complete(key,false);
+        state.action(0);
+        assert!(state.editing);
+        assert_eq!(state.message,message);
+        for _ in 0..64 {
+            assert!(!state.raster.begin(key));
+            assert!(!state.raster.visible());
+            assert_eq!(state.message,message);
+        }
+        state.action(5);
+        assert!(state.message.is_empty());
+        assert!(state.raster.begin(key),"an explicit retry must invalidate the failed key");
     }
     #[test]
     fn raster_identity_refreshes_page_zoom_scroll_fit_and_geometry() {
