@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host checks of the actual kernel virtual console queue and cooked input."""
+"""Host checks of the actual kernel graphical console and native PTY transport."""
 import json
 from pathlib import Path
 import subprocess
@@ -29,6 +29,7 @@ def main():
             " pub fn graphical_cooked() -> bool { false }"
             " pub fn console_input() -> bool { true } }\n"
             f'#[path = "{ROOT / "kernel/src/console.rs"}"] mod console;\n'
+            f'#[path = "{ROOT / "kernel/src/pty.rs"}"] mod pty;\n'
             f'#[path = "{ROOT / "kernel/src/graphical_console.rs"}"] mod graphical_console;\n')
         binary = Path(directory) / "checks"
         subprocess.run(["rustc", "--test", "--edition=2021", str(source),

@@ -32,6 +32,7 @@ impl Queue {
         self.len -= 1;
         Some(byte)
     }
+    #[cfg(test)]
     fn read(&mut self, bytes: &mut [u8]) -> usize {
         let count = bytes.len().min(self.len);
         for byte in &mut bytes[..count] {
@@ -41,6 +42,8 @@ impl Queue {
     }
 }
 static mut OWNER: u64 = 0;
+static mut PTY: usize = crate::pty::MAX_PTYS;
+static mut BOOTSTRAP_SLAVE: bool = false;
 static mut CLOSING: bool = false;
 static mut CONTROLLER: u64 = 0;
 static mut SELECTED: u64 = 0;
@@ -57,6 +60,21 @@ pub fn context() -> (u64, u64) {
 pub fn closing() -> bool {
     unsafe { CLOSING }
 }
+pub fn pty() -> Result<usize, i64> {
+    let index = unsafe { PTY };
+    if index == crate::pty::MAX_PTYS {
+        Err(NOT_TTY)
+    } else {
+        Ok(index)
+    }
+}
+pub fn started() {
+    unsafe {
+        assert!(BOOTSTRAP_SLAVE);
+        crate::pty::close(PTY, false);
+        BOOTSTRAP_SLAVE = false;
+    }
+}
 pub fn begin_close() {
     unsafe {
         CLOSING = true;
@@ -67,12 +85,23 @@ pub fn open(pid: u64) -> Result<(), i64> {
         if OWNER != 0 {
             return Err(BUSY);
         }
+        let (index, _) = crate::pty::allocate(pid)?;
+        PTY = index;
+        BOOTSTRAP_SLAVE = true;
         OWNER = pid;
     }
     Ok(())
 }
 pub fn release() {
     unsafe {
+        if PTY != crate::pty::MAX_PTYS {
+            if BOOTSTRAP_SLAVE {
+                crate::pty::close(PTY, false);
+            }
+            crate::pty::close(PTY, true);
+        }
+        PTY = crate::pty::MAX_PTYS;
+        BOOTSTRAP_SLAVE = false;
         OWNER = 0;
         CLOSING = false;
         CONTROLLER = 0;
@@ -126,10 +155,13 @@ pub fn switch_raw() -> Result<(), i64> {
     }
 }
 pub fn input(bytes: &[u8]) -> Result<usize, i64> {
-    unsafe { INPUT.write(bytes) }
+    crate::pty::write(pty()?, true, bytes)
 }
-pub fn output(bytes: &mut [u8]) -> usize {
-    unsafe { OUTPUT.read(bytes) }
+pub fn output(bytes: &mut [u8]) -> Result<usize, i64> {
+    match crate::pty::read(pty()?, true, bytes) {
+        Err(WOULD_BLOCK) => Ok(0),
+        result => result,
+    }
 }
 pub fn write(bytes: &[u8]) -> Result<usize, i64> {
     unsafe { OUTPUT.write(bytes) }
@@ -213,22 +245,36 @@ mod tests {
         assert_eq!(open(5), Ok(()));
         assert_eq!(open(6), Err(BUSY));
         assert_eq!(authorize(6), Err(PERMISSION));
+        let index = pty().unwrap();
+        assert_eq!(crate::pty::reopen(crate::pty::token(index), 5), Ok(index));
+        started();
+        crate::pty::set(index, Termios::RAW).unwrap();
         assert_eq!(input(b"z"), Ok(1));
         let mut bytes = [0; 1];
-        assert_eq!(read(&mut bytes), Ok(1));
+        assert_eq!(crate::pty::read(index, false, &mut bytes), Ok(1));
         assert_eq!(bytes[0], b'z');
-        assert_eq!(write(b"out"), Ok(3));
+        assert_eq!(crate::pty::write(index, false, b"out"), Ok(3));
         let mut bytes = [0; 8];
-        assert_eq!(output(&mut bytes), 3);
+        assert_eq!(output(&mut bytes), Ok(3));
         assert_eq!(&bytes[..3], b"out");
         select(7, 8);
         assert_eq!(context(), (7, 8));
         input(b"stale").unwrap();
         retire(8);
         assert_eq!(context(), (7, 7));
-        assert_eq!(read(&mut bytes), Err(WOULD_BLOCK));
         release();
+        crate::pty::close(index, false);
+        crate::pty::notifications(index);
+        assert_eq!(crate::pty::token(index), 0);
         assert_eq!(open(6), Ok(()));
+        let next = pty().unwrap();
+        assert_eq!(
+            crate::pty::read(pty().unwrap(), false, &mut bytes),
+            Err(WOULD_BLOCK)
+        );
+        assert_eq!(output(&mut bytes), Ok(0));
         release();
+        crate::pty::notifications(next);
+        assert_eq!(crate::pty::token(next), 0);
     }
 }

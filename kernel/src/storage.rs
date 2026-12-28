@@ -891,10 +891,27 @@ async fn rename_impl(old: &str, new: &str, no_replace: bool) -> Result<(), i64> 
     commit().await
 }
 
-pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
+pub async fn mode_supported() -> Result<(), i64> {
     let _lease = lease().await;
     if crate::storage5::active() {
-        return crate::storage5::create(path, directory).await;
+        return Ok(());
+    }
+    check()?;
+    if unsafe { version() } < 2 {
+        Err(FS_VERSION)
+    } else {
+        Ok(())
+    }
+}
+
+pub async fn create_mode(path: &str, directory: bool, mode: Option<u64>) -> Result<usize, i64> {
+    let _lease = lease().await;
+    if let Some(mode) = mode {
+        crate::access::mode(mode)?;
+        mode_supported().await?;
+    }
+    if crate::storage5::active() {
+        return crate::storage5::create_mode(path, directory, mode).await;
     }
     match lookup(path).await {
         Ok(_) => return Err(EXISTS),
@@ -923,7 +940,7 @@ pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
         set_attributes(
             index,
             crate::process::identity(),
-            if directory { 0o755 } else { 0o644 },
+            mode.unwrap_or(if directory { 0o755 } else { 0o644 }),
         );
         commit().await?;
         Ok(index)

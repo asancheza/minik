@@ -52,6 +52,17 @@ pub fn init() {
     write(b"Minik command console\n");
 }
 
+pub fn size() -> Result<minik_abi::WinSize, i64> {
+    let (width, height) = crate::display::console_dimensions().ok_or(minik_abi::UNAVAILABLE)?;
+    let scale = if width >= 2560 && height >= 1600 { 2 } else { 1 };
+    Ok(minik_abi::WinSize {
+        cols: terminal::COLS as u16,
+        rows: terminal::ROWS as u16,
+        xpixel: (terminal::COLS * 10 * scale) as u16,
+        ypixel: (terminal::ROWS * 20 * scale) as u16,
+    })
+}
+
 pub fn reset_keys() {
     let _guard = WriteGuard::acquire();
     unsafe {

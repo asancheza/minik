@@ -92,6 +92,29 @@ fn main() -> i32 {
             let pid = os::require(os::spawn(command), "control: spawn");
             return os::require(os::wait(pid), "control: wait");
         }
+        Some("profile") => {
+            let mut fields = args.splitn(4, ' ').skip(2);
+            let profile = match fields.next() {
+                Some("light") => os::NATIVE_PROFILE_LIGHT,
+                Some("large") => os::NATIVE_PROFILE_LARGE,
+                _ => os::fail("control: profile must be light or large", os::INVALID),
+            };
+            let command = fields.next().unwrap_or("");
+            let argv = os::require(os::arguments::parse(command), "control: profile argv");
+            let program = argv.iter().next().unwrap_or("");
+            let pid = os::require(
+                os::spawn_profile_vector(program, command, &argv, None, profile),
+                "control: profile spawn",
+            );
+            let status = os::require(os::pty::wait(pid), "control: profile wait");
+            os::println!(
+                "profile: wait kind={} status={} detail={}",
+                status.kind,
+                status.status,
+                status.detail
+            );
+            return status.status as i32;
+        }
         Some("jail") => {
             let mut fields = args.splitn(7, ' ').skip(2);
             let root = fields.next().unwrap_or("");
@@ -112,7 +135,7 @@ fn main() -> i32 {
             return os::require(os::wait(pid), "control: wait");
         }
         _ => {
-            os::println!("control id | stat PATH | chmod OCTAL PATH | chown UID GID PATH\ncontrol create PARENT | remove GROUP | limit GROUP PAGES TASKS CPU_MS\ncontrol attach PID GROUP | group [GROUP] | run UID GID GROUP COMMAND\ncontrol jail ROOT UID GID GROUP COMMAND | jail-info\nJail: nonzero UID/GID, fresh console FDs, no network, irreversible.\nZero limits mean unlimited; CPU period is 100 ms. Run/jail group 0 keeps membership.");
+            os::println!("control id | stat PATH | chmod OCTAL PATH | chown UID GID PATH\ncontrol create PARENT | remove GROUP | limit GROUP PAGES TASKS CPU_MS\ncontrol attach PID GROUP | group [GROUP] | run UID GID GROUP COMMAND\ncontrol profile light|large COMMAND\ncontrol jail ROOT UID GID GROUP COMMAND | jail-info\nJail: nonzero UID/GID, fresh console FDs, no network, irreversible.\nZero limits mean unlimited; CPU period is 100 ms. Run/jail group 0 keeps membership.");
             Ok(())
         }
     };

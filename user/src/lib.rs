@@ -8,7 +8,8 @@ use core::{
 pub use minik_abi::*;
 pub mod arguments;
 pub mod audio;
-pub use arguments::{argv, env_set, env_unset, environment, spawn_vector};
+pub use arguments::{argv, env_set, env_unset, environment, spawn_profile_vector, spawn_vector};
+pub use arguments::{env_set_extended, env_unset_extended, environment_extended};
 pub mod buffer;
 pub mod control;
 pub mod display;
@@ -60,6 +61,27 @@ pub fn write(bytes: &[u8]) -> Result<usize> {
 pub fn open(path: &str, flags: u64) -> Result<u64> {
     result(unsafe { raw_syscall(FD_OPEN, path.as_ptr() as u64, path.len() as u64, flags, 0) })
         .map(|fd| fd as u64)
+}
+
+pub fn open_mode(path: &str, flags: u64, mode: u64) -> Result<u64> {
+    result(unsafe {
+        raw_syscall(
+            FD_OPEN,
+            path.as_ptr() as u64,
+            path.len() as u64,
+            flags | OPEN_MODE,
+            mode,
+        )
+    })
+    .map(|fd| fd as u64)
+}
+
+pub fn open_null(flags: u64) -> Result<u64> {
+    result(unsafe { raw_syscall(FD_NULL, flags, 0, 0, 0) }).map(|fd| fd as u64)
+}
+
+pub fn chmod_fd(fd: u64, mode: u64) -> Result<()> {
+    result(unsafe { raw_syscall(FD_CHMOD, fd, mode, 0, 0) }).map(|_| ())
 }
 
 pub fn file_limit(path: &str) -> Result<usize> {

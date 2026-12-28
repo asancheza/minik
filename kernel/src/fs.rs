@@ -446,10 +446,17 @@ async fn lookup(path: &str) -> Result<usize, i64> {
 }
 
 pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
+    create_mode(path, directory, None).await
+}
+
+pub async fn create_mode(path: &str, directory: bool, mode: Option<u64>) -> Result<usize, i64> {
+    if let Some(mode) = mode {
+        crate::access::mode(mode)?;
+    }
     validate(path)?;
     if path.starts_with("/data/") {
         crate::access::check(&stat_node(0).await?, 1)?;
-        return crate::storage::create(path, directory)
+        return crate::storage::create_mode(path, directory, mode)
             .await
             .map(|index| MAX_NODES + index);
     }
@@ -477,7 +484,7 @@ pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
         let identity = crate::process::identity();
         node.uid = identity.uid;
         node.gid = identity.gid;
-        node.mode = if directory { 0o755 } else { 0o644 };
+        node.mode = mode.unwrap_or(if directory { 0o755 } else { 0o644 });
         Ok(index)
     }
 }
@@ -530,7 +537,10 @@ pub async fn read(path: &str, output: &mut [u8]) -> Result<usize, i64> {
 }
 
 pub enum Executable {
-    Embedded(&'static [u8]),
+    Embedded {
+        index: usize,
+        bytes: &'static [u8],
+    },
     Disk {
         index: usize,
         _lease: crate::storage::Lease,
@@ -538,9 +548,23 @@ pub enum Executable {
 }
 
 impl Executable {
+    pub fn node(&self) -> usize {
+        match self {
+            Self::Embedded { index, .. } => *index,
+            Self::Disk { index, .. } => MAX_NODES + *index,
+        }
+    }
+
+    pub fn source(&self) -> u64 {
+        match self {
+            Self::Embedded { .. } => minik_abi::EXECUTABLE_EMBEDDED,
+            Self::Disk { .. } => minik_abi::EXECUTABLE_DISK,
+        }
+    }
+
     pub async fn len(&self) -> Result<usize, i64> {
         match self {
-            Self::Embedded(bytes) => Ok(bytes.len()),
+            Self::Embedded { bytes, .. } => Ok(bytes.len()),
             Self::Disk { index, .. } => crate::storage::size(*index).await,
         }
     }
@@ -551,7 +575,7 @@ impl Executable {
             return Err(INVALID);
         }
         match self {
-            Self::Embedded(bytes) => output.copy_from_slice(&bytes[offset..end]),
+            Self::Embedded { bytes, .. } => output.copy_from_slice(&bytes[offset..end]),
             Self::Disk { index, .. } => {
                 if crate::storage::read_at(*index, offset, output).await? != output.len() {
                     return Err(INVALID);
@@ -562,6 +586,12 @@ impl Executable {
     }
 }
 
+impl Drop for Executable {
+    fn drop(&mut self) {
+        release(self.node());
+    }
+}
+
 pub async fn executable(path: &str) -> Result<Executable, i64> {
     validate(path)?;
     if path == "/data" || path.starts_with("/data/") {
@@ -569,6 +599,7 @@ pub async fn executable(path: &str) -> Result<Executable, i64> {
         let index = persistent(path).await?;
         crate::access::check(&crate::storage::stat(index).await?, 1)?;
         crate::storage::size(index).await?;
+        retain(MAX_NODES + index);
         return Ok(Executable::Disk {
             index,
             _lease: lease,
@@ -577,10 +608,9 @@ pub async fn executable(path: &str) -> Result<Executable, i64> {
     let index = lookup(path).await?;
     crate::access::check(&stat_node(index).await?, 1)?;
     unsafe {
-        NODES[index]
-            .executable
-            .map(Executable::Embedded)
-            .ok_or(INVALID)
+        let bytes = NODES[index].executable.ok_or(INVALID)?;
+        retain(index);
+        Ok(Executable::Embedded { index, bytes })
     }
 }
 
@@ -647,52 +677,96 @@ pub async fn write(path: &str, data: &[u8]) -> Result<(), i64> {
     Ok(())
 }
 
-pub async fn open(path: &str, flags: u64) -> Result<usize, i64> {
+pub fn open_flags(flags: u64, mode: Option<u64>) -> Result<(), i64> {
     use minik_abi::*;
-    if flags & !(OPEN_READ | OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE | OPEN_APPEND) != 0
+    if flags
+        & !(OPEN_READ
+            | OPEN_WRITE
+            | OPEN_CREATE
+            | OPEN_TRUNCATE
+            | OPEN_APPEND
+            | OPEN_EXCLUSIVE
+            | OPEN_MODE
+            | OPEN_DIRECTORY)
+        != 0
         || flags & (OPEN_READ | OPEN_WRITE) == 0
-        || (flags & (OPEN_CREATE | OPEN_TRUNCATE | OPEN_APPEND) != 0 && flags & OPEN_WRITE == 0)
+        || (flags & (OPEN_EXCLUSIVE | OPEN_MODE) != 0 && flags & OPEN_CREATE == 0)
+        || ((flags & OPEN_MODE != 0) != mode.is_some())
+        || (flags & OPEN_DIRECTORY != 0 && flags & (OPEN_WRITE | OPEN_TRUNCATE | OPEN_APPEND) != 0)
+        || (flags & OPEN_DIRECTORY == 0
+            && flags & (OPEN_CREATE | OPEN_TRUNCATE | OPEN_APPEND) != 0
+            && flags & OPEN_WRITE == 0)
     {
         return Err(INVALID);
     }
-    validate(path)?;
-    if path == "/data" || path.starts_with("/data/") {
-        let _lease = crate::storage::lease().await;
-        crate::access::check(&stat_node(0).await?, 1)?;
-        let index = match crate::storage::lookup(path).await {
-            Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => {
-                crate::storage::create(path, false).await?
-            }
-            other => other?,
-        };
-        crate::access::check(
-            &crate::storage::stat(index).await?,
-            (if flags & OPEN_READ != 0 { 4 } else { 0 })
-                | (if flags & OPEN_WRITE != 0 { 2 } else { 0 }),
-        )?;
-        crate::storage::size(index).await?;
-        if flags & OPEN_WRITE != 0 {
-            crate::storage::writable().await?;
-        }
-        if flags & OPEN_TRUNCATE != 0 {
-            crate::storage::write(index, &[]).await?;
-        }
-        return Ok(MAX_NODES + index);
+    if let Some(mode) = mode {
+        crate::access::mode(mode)?;
     }
-    let index = match lookup(path).await {
-        Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => create(path, false).await?,
-        other => other?,
-    };
+    Ok(())
+}
+
+fn open_access(stat: &FileStat, flags: u64) -> Result<(), i64> {
+    use minik_abi::*;
     crate::access::check(
-        &stat_node(index).await?,
+        stat,
         (if flags & OPEN_READ != 0 { 4 } else { 0 })
             | (if flags & OPEN_WRITE != 0 { 2 } else { 0 }),
     )?;
+    if flags & OPEN_DIRECTORY != 0 {
+        if stat.kind != 1 {
+            return Err(NOT_DIR);
+        }
+    } else if stat.kind == 1 {
+        return Err(IS_DIR);
+    }
+    Ok(())
+}
+
+pub async fn open(path: &str, flags: u64, mode: Option<u64>) -> Result<usize, i64> {
+    use minik_abi::*;
+    open_flags(flags, mode)?;
+    validate(path)?;
+    let directory = flags & OPEN_DIRECTORY != 0;
+    if path == "/data" || path.starts_with("/data/") {
+        let _lease = crate::storage::lease().await;
+        crate::access::check(&stat_node(0).await?, 1)?;
+        if mode.is_some() {
+            crate::storage::mode_supported().await?;
+        }
+        let (index, created) = match crate::storage::lookup(path).await {
+            Ok(_) if flags & OPEN_EXCLUSIVE != 0 => return Err(EXISTS),
+            Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => (
+                crate::storage::create_mode(path, directory, mode).await?,
+                true,
+            ),
+            other => (other?, false),
+        };
+        if !created {
+            open_access(&crate::storage::stat(index).await?, flags)?;
+            if !directory {
+                crate::storage::size(index).await?;
+            }
+            if flags & OPEN_WRITE != 0 {
+                crate::storage::writable().await?;
+            }
+            if flags & OPEN_TRUNCATE != 0 {
+                crate::storage::write(index, &[]).await?;
+            }
+        }
+        return Ok(MAX_NODES + index);
+    }
+    let (index, created) = match lookup(path).await {
+        Ok(_) if flags & OPEN_EXCLUSIVE != 0 => return Err(EXISTS),
+        Err(NOT_FOUND) if flags & OPEN_CREATE != 0 => {
+            (create_mode(path, directory, mode).await?, true)
+        }
+        other => (other?, false),
+    };
+    if !created {
+        open_access(&stat_node(index).await?, flags)?;
+    }
     unsafe {
         let node = &mut NODES[index];
-        if node.directory {
-            return Err(IS_DIR);
-        }
         if flags & OPEN_WRITE != 0 && node.executable.is_some() {
             return Err(READ_ONLY);
         }
@@ -744,6 +818,21 @@ pub async fn chmod(path: &str, mode: u64) -> Result<(), i64> {
     crate::access::mode(mode)?;
     let stat = stat(path).await?;
     crate::access::owner(&stat)?;
+    set_mode(stat, mode).await
+}
+
+pub async fn chmod_node(node: usize, mode: u64) -> Result<(), i64> {
+    crate::access::mode(mode)?;
+    let _lease = file_lease(node).await;
+    let stat = stat_node(node).await?;
+    crate::access::owner(&stat)?;
+    if node >= MAX_NODES {
+        crate::storage::mode_supported().await?;
+    }
+    set_mode(stat, mode).await
+}
+
+async fn set_mode(stat: FileStat, mode: u64) -> Result<(), i64> {
     if stat.node >= MAX_NODES as u64 {
         crate::storage::metadata(
             stat.node as usize - MAX_NODES,

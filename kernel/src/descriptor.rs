@@ -10,8 +10,10 @@ pub const EMPTY: Table = [NONE; MAX_FDS];
 #[derive(Clone, Copy)]
 enum Kind {
     Console,
+    Null,
     File(usize),
     Pipe(usize, bool),
+    Pty(usize, bool),
     Local(usize, usize),
     Listener(usize),
 }
@@ -312,6 +314,7 @@ pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
                 }) | (if eof { POLL_HUP } else { 0 })
                     | (if broken { POLL_ERROR } else { 0 })
             }
+            Kind::Pty(index, master) => crate::pty::events(index, master),
             Kind::Pipe(index, writing) => {
                 let p = &PIPES[index];
                 if writing {
@@ -353,7 +356,7 @@ pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
                 }
                 events
             }
-            Kind::File(_) => {
+            Kind::File(_) | Kind::Null => {
                 (if d.flags & OPEN_READ != 0 {
                     POLL_READ
                 } else {
@@ -382,6 +385,26 @@ pub fn initial() -> Result<Table, i64> {
             }
         }
     }
+    Ok(table)
+}
+
+pub fn graphical_initial(owner: u64, token: u64) -> Result<Table, i64> {
+    let id = allocate(Kind::Console, OPEN_READ | OPEN_WRITE)?;
+    let index = match crate::pty::reopen(token, owner) {
+        Ok(index) => index,
+        Err(error) => {
+            unsafe {
+                DESCRIPTIONS[id].refs = 0;
+            }
+            return Err(error);
+        }
+    };
+    let mut table = EMPTY;
+    unsafe {
+        DESCRIPTIONS[id].kind = Kind::Pty(index, false);
+        DESCRIPTIONS[id].refs = 3;
+    }
+    table[..3].fill(id);
     Ok(table)
 }
 
@@ -437,10 +460,40 @@ pub fn dup2(table: &mut Table, from: u64, to: u64) -> Result<i64, i64> {
     Ok(to as i64)
 }
 
-pub async fn open(table: &mut Table, path: &str, flags: u64) -> Result<i64, i64> {
+pub fn validate_stdio(table: &Table, fds: &[u64; 3]) -> Result<(), i64> {
+    for &fd in fds {
+        id(table, fd)?;
+    }
+    Ok(())
+}
+
+pub fn null(table: &mut Table, flags: u64) -> Result<i64, i64> {
+    if flags == 0 || flags & !(OPEN_READ | OPEN_WRITE) != 0 {
+        return Err(INVALID);
+    }
+    let fd = slot(table)?;
+    let description = allocate(Kind::Null, flags)?;
+    table[fd] = description;
+    Ok(fd as i64)
+}
+
+pub async fn chmod(table: Table, fd: u64, mode: u64) -> Result<(), i64> {
+    let Kind::File(node) = (unsafe { DESCRIPTIONS[id(&table, fd)?].kind }) else {
+        return Err(INVALID);
+    };
+    fs::chmod_node(node, mode).await
+}
+
+pub async fn open(
+    table: &mut Table,
+    path: &str,
+    flags: u64,
+    mode: Option<u64>,
+) -> Result<i64, i64> {
+    fs::open_flags(flags, mode)?;
     let fd = slot(table)?;
     let description = allocate(Kind::Console, flags)?;
-    match fs::open(path, flags).await {
+    match fs::open(path, flags, mode).await {
         Ok(node) => unsafe {
             fs::retain(node);
             DESCRIPTIONS[description].kind = Kind::File(node);
@@ -485,6 +538,66 @@ pub fn pipe(table: &mut Table) -> Result<[u64; 2], i64> {
 
 pub fn console(table: &Table, fd: u64) -> Result<bool, i64> {
     Ok(unsafe { matches!(DESCRIPTIONS[id(table, fd)?].kind, Kind::Console) })
+}
+
+pub fn terminal(table: &Table, fd: u64) -> Result<bool, i64> {
+    Ok(unsafe {
+        matches!(DESCRIPTIONS[id(table, fd)?].kind, Kind::Console | Kind::Pty(_, false))
+    })
+}
+
+pub fn pty_index(table: &Table, fd: u64) -> Result<(usize, bool), i64> {
+    match unsafe { DESCRIPTIONS[id(table, fd)?].kind } {
+        Kind::Pty(index, master) => Ok((index, master)),
+        _ => Err(NOT_TTY),
+    }
+}
+
+pub fn pty_open(table: &mut Table, owner: u64) -> Result<PtyPair, i64> {
+    let master = slot(table)?;
+    let mut probe = *table;
+    probe[master] = 0;
+    let slave = slot(&probe)?;
+    let first = allocate(Kind::Console, OPEN_READ | OPEN_WRITE)?;
+    let second = match allocate(Kind::Console, OPEN_READ | OPEN_WRITE) {
+        Ok(id) => id,
+        Err(error) => {
+            unsafe { DESCRIPTIONS[first].refs = 0 };
+            return Err(error);
+        }
+    };
+    let (index, token) = match crate::pty::allocate(owner) {
+        Ok(pair) => pair,
+        Err(error) => {
+            unsafe {
+                DESCRIPTIONS[first].refs = 0;
+                DESCRIPTIONS[second].refs = 0;
+            }
+            return Err(error);
+        }
+    };
+    unsafe {
+        DESCRIPTIONS[first].kind = Kind::Pty(index, true);
+        DESCRIPTIONS[second].kind = Kind::Pty(index, false);
+    }
+    table[master] = first;
+    table[slave] = second;
+    Ok(PtyPair { master: master as u64, slave: slave as u64, token })
+}
+
+pub fn pty_slave(table: &mut Table, token: u64, owner: u64) -> Result<i64, i64> {
+    let fd = slot(table)?;
+    let description = allocate(Kind::Console, OPEN_READ | OPEN_WRITE)?;
+    let index = match crate::pty::reopen(token, owner) {
+        Ok(index) => index,
+        Err(error) => {
+            unsafe { DESCRIPTIONS[description].refs = 0 };
+            return Err(error);
+        }
+    };
+    unsafe { DESCRIPTIONS[description].kind = Kind::Pty(index, false) };
+    table[fd] = description;
+    Ok(fd as i64)
 }
 
 pub async fn stat(table: Table, fd: u64) -> Result<FileStat, i64> {
@@ -540,6 +653,11 @@ pub fn ready(table: &Table, fd: u64, writing: bool, graphical: bool) -> bool {
                     != 0
             }
             Kind::Listener(_) => events(table, fd as i64, graphical) & POLL_READ != 0,
+            Kind::Pty(index, master) => {
+                crate::pty::events(index, master)
+                    & (if writing { POLL_WRITE } else { POLL_READ } | POLL_HUP | POLL_ERROR)
+                    != 0
+            }
             Kind::Console if graphical => crate::graphical_console::ready(writing),
             Kind::Console if !writing => console_ready(),
             Kind::Pipe(index, _) => {
@@ -602,6 +720,17 @@ pub async fn read(table: Table, fd: u64, output: &mut [u8]) -> Result<usize, i64
                 output[0] = byte;
                 Ok(1)
             }
+            Kind::Pty(index, master) => {
+                let (session, group) = crate::pty::control(index);
+                if !master
+                    && crate::pty::events(index, master) & POLL_HUP == 0
+                    && !crate::process::terminal_access(crate::pty::token(index), session, group)
+                {
+                    return Err(PERMISSION);
+                }
+                crate::pty::read(index, master, output)
+            }
+            Kind::Null => Ok(0),
             Kind::File(node) => {
                 let len = fs::read_at(node, d.offset, output).await?;
                 DESCRIPTIONS[id].offset += len;
@@ -648,6 +777,8 @@ pub async fn write(table: Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
                 serial::write(bytes);
                 Ok(bytes.len())
             }
+            Kind::Pty(index, master) => crate::pty::write(index, master, bytes),
+            Kind::Null => Ok(bytes.len()),
             Kind::File(node) => {
                 let _storage = fs::file_lease(node).await;
                 let offset = if d.flags & OPEN_APPEND != 0 {
@@ -751,7 +882,8 @@ fn drop_ref(id: usize) {
                         local_close(local, 1);
                     }
                 }
-                Kind::Console => {}
+                Kind::Pty(index, master) => crate::pty::close(index, master),
+                Kind::Console | Kind::Null => {}
                 Kind::Pipe(index, writing) => {
                     let pipe = &mut PIPES[index];
                     if writing {
@@ -804,6 +936,25 @@ fn local_stop_read(index: usize, side: usize) {
             }
         }
     }
+}
+
+pub fn local_shutdown(table: &Table, fd: u64, how: u64) -> Result<(), i64> {
+    if how > SHUTDOWN_BOTH {
+        return Err(INVALID);
+    }
+    unsafe {
+        let Kind::Local(index, side) = DESCRIPTIONS[id(table, fd)?].kind else {
+            return Err(INVALID);
+        };
+        crate::process::console_connection_closed(index, LOCAL_GENERATIONS[index]);
+        if how != SHUTDOWN_WRITE {
+            local_stop_read(index, side);
+        }
+        if how != SHUTDOWN_READ {
+            LOCALS[index].write_closed[side] = true;
+        }
+    }
+    Ok(())
 }
 
 pub fn dup(table: &mut Table, fd: u64) -> Result<i64, i64> {

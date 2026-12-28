@@ -330,7 +330,7 @@ impl Pipeline {
 
 pub fn spawn(text: &str) -> Result<Pipeline> {
     let (stages, count) = parse(text)?;
-    let environment = os::environment()?;
+    let environment = os::environment_extended()?;
     let path = environment.get("PATH").unwrap_or("/bin");
     if path.split(':').count() > 8 {
         return Err(os::TOO_LARGE);

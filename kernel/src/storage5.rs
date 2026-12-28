@@ -727,7 +727,10 @@ async fn reclaim() -> Result<(), i64> {
     }
     Ok(())
 }
-pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
+pub async fn create_mode(path: &str, directory: bool, mode: Option<u64>) -> Result<usize, i64> {
+    if let Some(mode) = mode {
+        crate::access::mode(mode)?;
+    }
     match lookup(path).await {
         Ok(_) => return Err(minik_abi::EXISTS),
         Err(NOT_FOUND) => (),
@@ -754,7 +757,11 @@ pub async fn create(path: &str, directory: bool) -> Result<usize, i64> {
                 let identity = crate::process::identity();
                 put32(&mut n.0, 24, identity.uid);
                 put32(&mut n.0, 28, identity.gid);
-                put32(&mut n.0, 32, if directory { 0o755 } else { 0o644 });
+                put32(
+                    &mut n.0,
+                    32,
+                    mode.unwrap_or(if directory { 0o755 } else { 0o644 }) as u32,
+                );
                 let mut tx = Transaction::new();
                 tx.inode(i, n);
                 tx.commit().await?;

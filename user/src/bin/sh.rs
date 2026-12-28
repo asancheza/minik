@@ -65,6 +65,7 @@ struct Shell {
     next_job: u64,
     console: bool,
     cooked: bool,
+    interactive: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +77,32 @@ struct Job {
 }
 
 impl Shell {
+    fn command_mode(&mut self, command: &str) -> i32 {
+        let command = command.trim();
+        let result = if command.is_empty() || command == "exit" {
+            Ok(0)
+        } else if let Some(rest) = command
+            .strip_prefix("exit")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+        {
+            let digits = rest.trim();
+            if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                digits.parse::<u8>().map(i32::from).map_err(|_| os::INVALID)
+            } else {
+                Err(os::INVALID)
+            }
+        } else {
+            self.execute(command, 0)
+        };
+        match result {
+            Ok(status) => status,
+            Err(error) => {
+                os::println!("sh: command: {}", os::error_message(error));
+                1
+            }
+        }
+    }
+
     fn poll_jobs(&mut self) -> os::Result<bool> {
         let mut changed = false;
         for job in self.jobs.iter_mut().flatten() {
@@ -116,6 +143,9 @@ impl Shell {
 
     fn execute(&mut self, command: &str, depth: usize) -> os::Result<i32> {
         let (command, background) = os::shell::command(command)?;
+        if !self.interactive && background {
+            return Err(os::INVALID);
+        }
         let (name, rest) = command
             .split_once(char::is_whitespace)
             .map_or((command, ""), |(name, rest)| (name, rest.trim_start()));
@@ -201,19 +231,20 @@ impl Shell {
             "unset" => {
                 match self.variables.unset(rest) {
                     Ok(()) => {}
-                    Err(Error::Undefined) if os::environment()?.get(rest).is_some() => {}
+                    Err(Error::Undefined | Error::Invalid)
+                        if os::environment_extended()?.get(rest).is_some() => {}
                     Err(failure) => return Err(error(failure)),
                 }
-                os::env_unset(rest)?;
+                os::env_unset_extended(rest)?;
                 return Ok(0);
             }
             "export" => {
                 if rest.is_empty() {
-                    for entry in os::environment()?.iter() {
+                    for entry in os::environment_extended()?.iter() {
                         os::println!("{}", entry);
                     }
                 } else if let Some((name, value)) = rest.split_once('=') {
-                    os::env_set(name, value)?;
+                    os::env_set_extended(name, value)?;
                 } else {
                     let mut value = None;
                     self.variables.each(|name, text| {
@@ -226,11 +257,14 @@ impl Shell {
                                 .expect("bounded variable");
                         }
                     });
-                    os::env_set(rest, value.as_ref().ok_or(os::NOT_FOUND)?.text())?;
+                    os::env_set_extended(rest, value.as_ref().ok_or(os::NOT_FOUND)?.text())?;
                 }
                 return Ok(0);
             }
             "terminal" => {
+                if !self.interactive {
+                    return Err(os::INVALID);
+                }
                 match rest {
                     "raw" => self.cooked = false,
                     "cooked" => self.cooked = true,
@@ -262,18 +296,24 @@ impl Shell {
         } else {
             None
         };
-        if !self.console && (background || self.cooked) {
+        if self.interactive
+            && !self.console
+            && (background || self.cooked)
+            && os::pty::session(0)?.tty == 0
+        {
             os::runtime::console_owner(0)?;
             self.console = true;
         }
         // Restore the editor only after its foreground job releases Console input.
-        os::terminal::mode(if self.cooked {
-            os::TERMINAL_COOKED
-        } else {
-            os::TERMINAL_RAW
-        })?;
+        if self.interactive {
+            os::terminal::mode(if self.cooked {
+                os::TERMINAL_COOKED
+            } else {
+                os::TERMINAL_RAW
+            })?;
+        }
         let spawned = os::shell::spawn(expanded.text());
-        let restored = if background || spawned.is_err() {
+        let restored = if self.interactive && (background || spawned.is_err()) {
             os::terminal::mode(os::TERMINAL_RAW)
         } else {
             Ok(())
@@ -317,7 +357,11 @@ impl Shell {
                     i32::try_from(pipeline.wait()?).map_err(|_| os::INVALID)
                 }
             })();
-            let restored = os::terminal::mode(os::TERMINAL_RAW);
+            let restored = if self.interactive {
+                os::terminal::mode(os::TERMINAL_RAW)
+            } else {
+                Ok(())
+            };
             if let (Err(error), Err(cleanup)) = (&outcome, &restored) {
                 os::eprintln!(
                     "sh: job {} / terminal restore {}",
@@ -380,11 +424,43 @@ impl Shell {
 }
 
 fn main() -> i32 {
-    let console = match os::pty::get(0).and_then(|_| {
-        os::runtime::console_owner(0)?;
-        os::terminal::mode(os::TERMINAL_RAW)
+    let mut shell = Shell {
+        history: History::new(),
+        variables: Variables::new(),
+        jobs: [None; 4],
+        next_job: 1,
+        console: false,
+        cooked: false,
+        interactive: true,
+    };
+    let argv = match os::arguments::argv() {
+        Ok(argv) => argv,
+        Err(error) => {
+            os::println!("sh: argv: {}", os::error_message(error));
+            return 1;
+        }
+    };
+    let mut args = argv.iter().skip(1);
+    match (args.next(), args.next(), args.next()) {
+        (Some("-c"), Some(command), None) => {
+            shell.interactive = false;
+            return shell.command_mode(command);
+        }
+        (None, None, None) => {}
+        _ => {
+            os::println!("sh: usage: sh [-c COMMAND]");
+            return 2;
+        }
+    }
+    shell.console = match os::pty::get(0).and_then(|_| {
+        let physical = os::pty::session(0)?.tty == 0;
+        if physical {
+            os::runtime::console_owner(0)?;
+        }
+        os::terminal::mode(os::TERMINAL_RAW)?;
+        Ok(physical)
     }) {
-        Ok(()) => true,
+        Ok(physical) => physical,
         Err(os::NOT_TTY) => false,
         Err(error) => {
             os::println!("sh: terminal input: {}", os::error_message(error));
@@ -394,14 +470,6 @@ fn main() -> i32 {
     os::println!(
         "Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot."
     );
-    let mut shell = Shell {
-        history: History::new(),
-        variables: Variables::new(),
-        jobs: [None; 4],
-        next_job: 1,
-        console,
-        cooked: false,
-    };
     loop {
         shell.history.reset_navigation();
         if let Err(error) = shell.poll_jobs() {

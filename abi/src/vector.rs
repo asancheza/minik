@@ -2,8 +2,10 @@ use crate::{INVALID, TOO_LARGE};
 
 pub const MAX_ARGC: usize = 128;
 pub const MAX_ENV: usize = 8;
+pub const MAX_ENV_EXT: usize = 16;
 pub type ArgVector = TextVector<512>;
 pub type EnvVector = TextVector<1280>;
+pub type EnvVectorExt = TextVector<3072>;
 
 /// Counted UTF-8 strings, each including a terminating NUL in `bytes`.
 #[derive(Clone, Copy)]
@@ -69,49 +71,101 @@ impl<const N: usize> TextVector<N> {
     }
 }
 
-pub fn env_name(name: &str) -> bool {
+fn env_name_limit(name: &str, limit: usize) -> bool {
     !name.is_empty()
-        && name.len() <= 16
+        && name.len() <= limit
         && name
             .bytes()
             .enumerate()
             .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i != 0 && b.is_ascii_digit()))
 }
 
-impl EnvVector {
+pub fn env_name(name: &str) -> bool {
+    env_name_limit(name, 16)
+}
+
+pub fn env_name_extended(name: &str) -> bool {
+    env_name_limit(name, 32)
+}
+
+impl<const N: usize> TextVector<N> {
     pub fn get(&self, name: &str) -> Option<&str> {
         self.iter()
             .filter_map(|entry| entry.split_once('='))
             .find_map(|(key, value)| (key == name).then_some(value))
     }
 
-    pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), i64> {
-        if !env_name(name) || value.is_some_and(|v| v.as_bytes().contains(&0)) {
+    fn set_environment(
+        &mut self,
+        name: &str,
+        value: Option<&str>,
+        count: usize,
+        key_limit: usize,
+    ) -> Result<(), i64> {
+        if !env_name_limit(name, key_limit) || value.is_some_and(|v| v.as_bytes().contains(&0)) {
             return Err(INVALID);
         }
         if value.is_some_and(|v| v.len() > 128) {
             return Err(TOO_LARGE);
         }
-        self.validate(MAX_ENV)?;
+        self.validate(count)?;
         let mut next = Self::EMPTY;
         for entry in self.iter() {
             if entry.split_once('=').is_none_or(|(key, _)| key != name) {
-                next.push(entry, MAX_ENV)?;
+                next.push(entry, count)?;
             }
         }
         if let Some(value) = value {
-            let mut entry = [0; 146];
+            let mut entry = [0; 162];
             entry[..name.len()].copy_from_slice(name.as_bytes());
             entry[name.len()] = b'=';
             entry[name.len() + 1..name.len() + 1 + value.len()].copy_from_slice(value.as_bytes());
             next.push(
                 core::str::from_utf8(&entry[..name.len() + 1 + value.len()])
                     .map_err(|_| INVALID)?,
-                MAX_ENV,
+                count,
             )?;
         }
         *self = next;
         Ok(())
+    }
+}
+
+impl EnvVector {
+    pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), i64> {
+        self.set_environment(name, value, MAX_ENV, 16)
+    }
+
+    pub fn extended(&self) -> Result<EnvVectorExt, i64> {
+        self.validate(MAX_ENV)?;
+        let mut extended = EnvVectorExt::EMPTY;
+        for entry in self.iter() {
+            let (name, value) = entry.split_once('=').ok_or(INVALID)?;
+            if !env_name(name) || value.len() > 128 {
+                return Err(INVALID);
+            }
+            extended.push(entry, MAX_ENV_EXT)?;
+        }
+        Ok(extended)
+    }
+}
+
+impl EnvVectorExt {
+    pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), i64> {
+        self.set_environment(name, value, MAX_ENV_EXT, 32)
+    }
+
+    pub fn legacy(&self) -> Result<EnvVector, i64> {
+        self.validate(MAX_ENV_EXT)?;
+        let mut legacy = EnvVector::EMPTY;
+        for entry in self.iter() {
+            let (name, value) = entry.split_once('=').ok_or(INVALID)?;
+            if !env_name(name) || value.len() > 128 {
+                return Err(TOO_LARGE);
+            }
+            legacy.push(entry, MAX_ENV)?;
+        }
+        Ok(legacy)
     }
 }
 
@@ -163,5 +217,30 @@ mod tests {
         env.set("I", Some("new")).unwrap();
         assert_eq!(env.get("B"), None);
         assert_eq!(env.set("1BAD", Some("x")), Err(INVALID));
+    }
+
+    #[test]
+    fn extended_environment_bounds_and_legacy_conversion_are_atomic() {
+        let mut env = EnvVectorExt::EMPTY;
+        let key = "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF";
+        env.set(key, Some(&"x".repeat(128))).unwrap();
+        assert_eq!(env.get(key).unwrap().len(), 128);
+        assert_eq!(env.legacy().err(), Some(TOO_LARGE));
+        assert_eq!(env.set(&std::format!("{key}G"), Some("bad")), Err(INVALID));
+        assert_eq!(env.set(key, Some(&"x".repeat(129))), Err(TOO_LARGE));
+        assert_eq!(env.count, 1);
+        for i in 0..15 {
+            env.set(&std::format!("KEY{i}"), Some("value")).unwrap();
+        }
+        assert_eq!(env.set("SEVENTEENTH", Some("extra")), Err(TOO_LARGE));
+        assert_eq!(env.count, 16);
+        env.set(key, None).unwrap();
+        assert_eq!(env.get(key), None);
+        let mut legacy = EnvVector::EMPTY;
+        legacy.set("TERM", Some("xterm")).unwrap();
+        assert_eq!(
+            legacy.extended().unwrap().legacy().unwrap().get("TERM"),
+            Some("xterm")
+        );
     }
 }
