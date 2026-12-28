@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture real native command ports on an isolated MinikFSv4 disk."""
 import argparse
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -52,6 +53,18 @@ def main():
             output.writestr("native/readme.txt", b"Native ZIP extraction\n")
         additions = [f"/data/bin/{name}={path}" for name, path in binaries.items()]
         additions += [f"/data/ports.txt={text}", f"/data/tools.zip={archive}"]
+        if args.verify_errors and {"gunzip", "unzip"}.intersection(args.tools):
+            oversized = b"x" * (2097152 + 1)
+            if "gunzip" in args.tools:
+                compressed = root / "limit.gz"
+                compressed.write_bytes(gzip.compress(oversized, mtime=0))
+                additions.append(f"/data/limit.gz={compressed}")
+            if "unzip" in args.tools:
+                oversized_zip = root / "limit.zip"
+                with zipfile.ZipFile(oversized_zip, "w",
+                                     compression=zipfile.ZIP_DEFLATED) as output:
+                    output.writestr("zip-limit", oversized)
+                additions.append(f"/data/limit.zip={oversized_zip}")
         editors["compat"]["image_tools"]["upgrade"](source, disk, version=4, additions=additions)
         guest = editors["Terminal"](cpus=args.cpus, network=False, disk=disk, iso=args.iso)
         try:
@@ -107,6 +120,23 @@ def main():
                 if "unzip" in args.tools:
                     result = guest.command("/data/bin/unzip -t /data/tools.zip")
                     assert result == "minik> ", result
+                for name, command, target, diagnostic in (
+                    ("gunzip", "/data/bin/gunzip -dk /data/limit.gz",
+                     "/data/limit", "output exceeds 2 MiB"),
+                    ("unzip", "/data/bin/unzip /data/limit.zip",
+                     "/data/zip-limit", "unsafe, unsupported or oversized entry"),
+                ):
+                    if name not in args.tools:
+                        continue
+                    baseline = free_pages(guest.command("mem"))
+                    absent = guest.command(f"control stat {target}")
+                    result = guest.command(command, timeout=180)
+                    contains(result, diagnostic)
+                    contains(result, "sh: exit status 1\n")
+                    assert guest.command(f"control stat {target}") == absent, name
+                    assert free_pages(guest.command("mem")) == baseline, name
+                    print(f"PASS native {name}: rejected 2 MiB + 1 decoded bytes, "
+                          "no partial output, exact frame recovery", flush=True)
             if args.verify_file_output or args.verify_exclusive_output:
                 for name, commands in (
                     ("gzip-force", [

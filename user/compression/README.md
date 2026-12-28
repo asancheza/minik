@@ -157,6 +157,13 @@ built from the integrated atomic-open foundation. Transcripts are
 (4 CPUs). The compression Makefile tracks the runtime objects as real link
 dependencies, so runtime changes rebuild the actual executables.
 
+`--verify-errors` also stages genuine gzip and ZIP fixtures containing exactly
+2 MiB + 1 decoded bytes. Native gunzip/unzip must reject them with status 1 and
+the expected size-limit diagnostic, leave no partial decoded file, and recover
+the exact free-frame baseline. This scenario passes on the corrected private
+`c6ce4ab` kernel with 2/4 CPUs and 128 MiB using the modern extended-environment
+ELFs; it is not a host-only codec or peak-heap claim.
+
 Measured stripped ELFs are 103096 bytes/25 loaded pages for both gzip and
 gunzip (SHA-256 `83920c793eb606ea3602c474d3662090b2c4e746b21787c8ac8ba13554283d67`),
 and 82584 bytes/20 loaded pages for unzip
