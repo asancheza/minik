@@ -56,6 +56,8 @@ def until_terminal(guest, marker):
         remaining = deadline - time.monotonic()
         assert remaining > 0, f"terminal did not produce {marker!r}"
         output += guest.until("\n", timeout=remaining)
+        assert "terminal: shell exited status=" not in output, \
+            f"shell exited before {marker!r}:\n{output}"
     return terminal_output(output)
 
 
@@ -209,7 +211,7 @@ def main():
             "cooked input echo and genuine cat output must both reach the framebuffer"
         guest.pending.clear()
         keys(monitor, "ctrl", "d")
-        until_terminal(guest, "\ninteractive-child-exit-zero\n")
+        until_terminal(guest, "interactive-child-exit-zero\n")
         guest.until("minik> ", timeout=120)
         guest.pending.clear()
         text(monitor, "source /data/cat-input\r")
@@ -259,7 +261,7 @@ def main():
             guest.pending.clear()
             keys(monitor, "ctrl", "b")
             keys(monitor, "d")
-            detached = until_terminal(guest, "\ntmux-attach-exit-zero\n")
+            detached = until_terminal(guest, "tmux-attach-exit-zero\n")
             guest.until("minik> ", timeout=120)
             contains(detached, "[detached")
             contains(detached, "\ntmux-attach-exit-zero\n")
