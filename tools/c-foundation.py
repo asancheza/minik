@@ -49,6 +49,9 @@ def run(cpus):
                 contains(result, "C foundation: native allocation/stdio/math/env/resize OK")
                 contains(result, "C exit: second\nC exit: first\n")
                 assert free_pages(guest.command("mem")) == baseline
+            contains(guest.command("/data/c-foundation exclusive"),
+                     "C foundation: exclusive OK")
+            assert free_pages(guest.command("mem")) == baseline
             contains(guest.command("/data/c-check test", timeout=90),
                      "C check: files/cwd/rename/unlink/pipe/wait/errors OK")
             contains(guest.command("/data/c-check args 'a b'"),

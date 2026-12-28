@@ -119,8 +119,14 @@ void *memset(void *to, int byte, size_t size) {
 }
 
 int open(const char *path, int flags, ...) {
-    if (flags & ~(O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND))
+    int allowed = O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND;
+#ifndef MINIK_LEGACY_OPEN
+    allowed |= O_EXCL;
+#endif
+    if (flags & ~allowed)
         return (int)fail(ENOTSUP);
+    if ((flags & O_EXCL) && !(flags & O_CREAT))
+        return (int)fail(EINVAL);
     int access = flags & O_ACCMODE;
     if (access == O_ACCMODE ||
         (access == O_RDONLY && (flags & (O_CREAT | O_TRUNC | O_APPEND))))
@@ -130,11 +136,14 @@ int open(const char *path, int flags, ...) {
         va_start(args, flags);
         mode_t mode = va_arg(args, mode_t);
         va_end(args);
-        /* Native creation has fixed 0644; changing it afterward is not atomic. */
+        /* Retain the legacy atomic 0644 creation contract in this wrapper. */
         if (mode != 0644) return (int)fail(ENOTSUP);
     }
     u64 native = access == O_RDONLY ? 1 : access == O_WRONLY ? 2 : 3;
     if (flags & O_CREAT) native |= 4;
+#ifndef MINIK_LEGACY_OPEN
+    if (flags & O_EXCL) native |= 32;
+#endif
     if (flags & O_TRUNC) native |= 8;
     if (flags & O_APPEND) native |= 16;
     return (int)path_call(26, path, native);

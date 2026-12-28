@@ -1,0 +1,138 @@
+--- a/test/minigzip.c
++++ b/test/minigzip.c
+@@ -341 +341 @@
+-static void gz_compress(FILE *in, gzFile out) {
++static int gz_compress(FILE *in, gzFile out) {
+@@ -344,0 +345 @@
++    unsigned long total = 0;
+@@ -356 +357 @@
+-            exit(1);
++            return 1;
+@@ -359,2 +360,9 @@
+-
+-        if (gzwrite(out, buf, (unsigned)len) != len) error(gzerror(out, &err));
++        if ((unsigned)len > 2097152UL - total) {
++            fprintf(stderr, "%s: input exceeds 2 MiB\n", prog);
++            return 1;
++        }
++        total += (unsigned)len;
++        if (gzwrite(out, buf, (unsigned)len) != len) {
++            fprintf(stderr, "%s: %s\n", prog, gzerror(out, &err));
++            return 1;
++        }
+@@ -362,2 +370 @@
+-    fclose(in);
+-    if (gzclose(out) != Z_OK) error("failed gzclose");
++    return 0;
+@@ -369 +376 @@
+-static void gz_uncompress(gzFile in, FILE *out) {
++static int gz_uncompress(gzFile in, FILE *out) {
+@@ -372,0 +380 @@
++    unsigned long total = 0;
+@@ -374,4 +382,4 @@
+-    for (;;) {
+-        len = gzread(in, buf, sizeof(buf));
+-        if (len < 0) error (gzerror(in, &err));
+-        if (len == 0) break;
++    if (gzdirect(in)) {
++        fprintf(stderr, "%s: input is not gzip\n", prog);
++        return 1;
++    }
+@@ -378,0 +387,12 @@
++    for (;;) {
++        len = gzread(in, buf, sizeof(buf));
++        if (len < 0) {
++            fprintf(stderr, "%s: %s\n", prog, gzerror(in, &err));
++            return 1;
++        }
++        if (len == 0) break;
++        if ((unsigned)len > 2097152UL - total) {
++            fprintf(stderr, "%s: output exceeds 2 MiB\n", prog);
++            return 1;
++        }
++        total += (unsigned)len;
+@@ -380 +400,2 @@
+-            error("failed fwrite");
++            perror("fwrite");
++            return 1;
+@@ -383,3 +404,6 @@
+-    if (fclose(out)) error("failed fclose");
+-
+-    if (gzclose(in) != Z_OK) error("failed gzclose");
++    gzerror(in, &err);
++    if (err != Z_OK && err != Z_STREAM_END) {
++        fprintf(stderr, "%s: %s\n", prog, gzerror(in, &err));
++        return 1;
++    }
++    return 0;
+--- a/contrib/minizip/miniunz.c
++++ b/contrib/minizip/miniunz.c
+@@ -55 +55,3 @@
+-# include <utime.h>
++# ifndef MINIK
++#  include <utime.h>
++# endif
+@@ -97 +99 @@
+-#if defined(unix) || defined(__APPLE__)
++#if !defined(MINIK) && (defined(unix) || defined(__APPLE__))
+@@ -130 +132 @@
+-#elif unix
++#elif defined(MINIK) || unix
+@@ -237,0 +240 @@
++    {
+@@ -238,0 +242,2 @@
++        return 1;
++    }
+@@ -253,0 +259,7 @@
++        if (file_info.size_filename >= sizeof(filename_inzip) ||
++            strlen(filename_inzip) != file_info.size_filename)
++        {
++            printf("invalid or overlong archive filename\n");
++            err = UNZ_BADZIPFILE;
++            break;
++        }
+@@ -303 +315 @@
+-    return 0;
++    return err == UNZ_OK ? 0 : 1;
+--- a/contrib/minizip/unzip.c
++++ b/contrib/minizip/unzip.c
+@@ -154,0 +155 @@
++    int stream_end;            /* Minik requires a complete deflate stream. */
+@@ -1378,0 +1380 @@
++    pfile_in_zip_read_info->stream_end=0;
+@@ -1464,7 +1466 @@
+-        /* windowBits is passed < 0 to tell that there is no zlib header.
+-         * Note that in this case inflate *requires* an extra "dummy" byte
+-         * after the compressed stream in order to complete decompression and
+-         * return Z_STREAM_END.
+-         * In unzip, i don't wait absolutely Z_STREAM_END because I known the
+-         * size of both compressed and uncompressed data
+-         */
++        /* Minik validates raw deflate termination as well as advertised sizes. */
+@@ -1569,0 +1566,2 @@
++    if (pfile_in_zip_read_info->stream_end)
++        return 0;
+@@ -1578,0 +1577,4 @@
++    if (!pfile_in_zip_read_info->raw &&
++        pfile_in_zip_read_info->compression_method == Z_DEFLATED &&
++        pfile_in_zip_read_info->rest_read_uncompressed == 0)
++        pfile_in_zip_read_info->stream.avail_out = 1;
+@@ -1731,0 +1734,3 @@
++            if (uOutThis > pfile_in_zip_read_info->rest_read_uncompressed)
++                return UNZ_BADZIPFILE;
++
+@@ -1743,0 +1749,6 @@
++            {
++                pfile_in_zip_read_info->stream_end = 1;
++                if (pfile_in_zip_read_info->rest_read_uncompressed ||
++                    pfile_in_zip_read_info->rest_read_compressed ||
++                    pfile_in_zip_read_info->stream.avail_in)
++                    return UNZ_BADZIPFILE;
+@@ -1744,0 +1756 @@
++            }
+@@ -1888,0 +1901,5 @@
++        if ((pfile_in_zip_read_info->compression_method == Z_DEFLATED &&
++             !pfile_in_zip_read_info->stream_end) ||
++            pfile_in_zip_read_info->rest_read_compressed ||
++            pfile_in_zip_read_info->stream.avail_in)
++            err=UNZ_BADZIPFILE;

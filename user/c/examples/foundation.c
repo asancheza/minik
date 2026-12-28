@@ -27,6 +27,20 @@ int main(int argc, char **argv) {
         CHECK(open("/data/resize", O_RDWR) < 0 && errno == EROFS);
         puts("C foundation: readonly OK"); return 0;
     }
+    if (!strcmp(argv[1], "exclusive")) {
+        char bytes[9];
+        int fd = open("/data/exclusive", O_RDWR | O_CREAT | O_EXCL, 0644u);
+        CHECK(fd >= 0);
+        CHECK(write(fd, "protected", 9) == 9 && !fsync(fd) && !close(fd));
+        CHECK(open("/data/exclusive", O_WRONLY | O_CREAT | O_EXCL | O_TRUNC,
+                   0644u) < 0 && errno == EEXIST);
+        CHECK(open("/data/exclusive", O_WRONLY | O_EXCL) < 0 && errno == EINVAL);
+        fd = open("/data/exclusive", O_RDONLY); CHECK(fd >= 0);
+        CHECK(read(fd, bytes, sizeof(bytes)) == sizeof(bytes) &&
+              !memcmp(bytes, "protected", sizeof(bytes)) && !close(fd));
+        CHECK(!unlink("/data/exclusive"));
+        puts("C foundation: exclusive OK"); return 0;
+    }
     CHECK(!strcmp(argv[1], "test"));
     CHECK(atexit(exit_first) == 0 && atexit(exit_second) == 0);
     pid_t pid = getpid(); CHECK(pid > 0 && getpid() == pid);

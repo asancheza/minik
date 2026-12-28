@@ -282,12 +282,20 @@ build/c/%.o: user/c/%.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
 build/c/libminikc.a: $(C_OBJECTS)
 	$(MINIK_AR) rcs $@ $^
 
+build/c/libc-legacy.o: user/c/libc.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
+	mkdir -p build/c
+	$(MINIK_CC) $(MINIK_CFLAGS) -DMINIK_LEGACY_OPEN -c $< -o $@
+
+build/c/libminikc-legacy.a: build/c/libc-legacy.o $(filter-out build/c/libc.o,$(C_OBJECTS))
+	$(MINIK_AR) rcs $@ $^
+
 C_STARTUP ?= build/c/crt0.o
-c-program: c-library $(C_STARTUP)
+C_LIBRARY ?= $(if $(filter build/c/crt0-legacy.o,$(C_STARTUP)),build/c/libminikc-legacy.a,build/c/libminikc.a)
+c-program: c-library $(C_STARTUP) $(C_LIBRARY)
 	@test -n "$(C_SOURCE)" -a -n "$(C_OUTPUT)" || \
 		{ echo "Set C_SOURCE and C_OUTPUT for c-program" >&2; exit 1; }
 	$(MINIK_CC) $(MINIK_CFLAGS) $(CFLAGS) $(MINIK_LDFLAGS) "$(C_STARTUP)" \
-		"$(C_SOURCE)" build/c/libminikc.a -o "$(C_OUTPUT)"
+		"$(C_SOURCE)" "$(C_LIBRARY)" -o "$(C_OUTPUT)"
 
 c-examples: c-library
 	$(MAKE) c-program C_STARTUP=build/c/crt0-legacy.o C_SOURCE=user/c/examples/check.c C_OUTPUT=build/c/check

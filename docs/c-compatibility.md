@@ -20,7 +20,8 @@ docker run --rm --pull=never --network none -v "$PWD:/work" -w /work \
   'make -j2 c-examples c-tools && python3 tools/test-c-runtime.py'
 ```
 
-This builds `build/c/crt0.o`, `build/c/libminikc.a`, `build/c/check` and
+This builds `build/c/crt0.o`, `build/c/libminikc.a`,
+`build/c/libminikc-legacy.a`, `build/c/check` and
 `build/c/copy`. To compile your own source inside the same toolchain:
 
 ```sh
@@ -51,10 +52,12 @@ Startup failure reports an error and exits 126; returning from main exits
 with the low eight bits of its result.
 
 The original `check`/`copy` examples deliberately use `crt0-legacy.o`, compiled
-from the same unchanged assembly with the raw-startup symbol selected. This
-preserves the original exact C compatibility tests. New `c-program` and selected
-upstream tools use the structured startup; `C_STARTUP` selects an explicit
-startup object when required.
+from the same unchanged assembly with the raw-startup symbol selected, and
+`libminikc-legacy.a`, which retains the original rejection of `O_EXCL`.
+This preserves the original exact C compatibility tests without editing them.
+New `c-program` and selected upstream tools use structured startup and the
+extended library. `C_STARTUP=build/c/crt0-legacy.o` automatically selects the
+matching legacy library; `C_LIBRARY` can select an explicit archive.
 
 The additive argv/environment API preserves the explicit legacy C startup
 contract. C native spawns inherit the kernel's bounded environment snapshot;
@@ -87,7 +90,7 @@ also included in `make check`.
 | Surface | Contract |
 | --- | --- |
 | `open`, `read`, `write`, `close`, `dup2`, `pipe`, `lseek` | Native descriptors (16/process), inherited offsets and blocking I/O; short reads/writes require caller loops |
-| Open flags | `O_RDONLY`, `O_WRONLY`, `O_RDWR`, `O_CREAT`, `O_TRUNC`, `O_APPEND`; create requires write access and exactly mode `0644`; other flag bits return `ENOTSUP` before any syscall |
+| Open flags | `O_RDONLY`, `O_WRONLY`, `O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`; create requires write access and exactly mode `0644`; `O_EXCL` requires `O_CREAT` and uses native atomic exclusive creation; other flag bits return `ENOTSUP` before any syscall |
 | `stat`, `fstat`, `chmod` | Only real node ID, size, type, UID/GID, permission bits; custom struct, not POSIX/Linux layout; `chmod` accepts only `0777` bits |
 | `mkdir` | Exactly mode `0755`, the native creation mode; other modes return `ENOTSUP`, never create-then-chmod |
 | `chdir`, `getcwd`, `rename`, `unlink`, `rmdir` | Inherited native cwd and relative paths, native namespace/DAC/open-description rules; 128-byte absolute paths and 47-byte components |
@@ -130,6 +133,10 @@ exceed the file capacity; seeking a pipe/console returns native `EINVAL`,
 not `ESPIPE`. Native errors do not distinguish every POSIX error cause.
 Open-create-with-read-only is rejected with `EINVAL`. Native filesystem
 rules, quotas, bounded tables and existing non-v4 limitations still apply.
+Extended exclusive creation uses flag 32 of native open 26. Existing names
+return `EEXIST` before truncation or replacement; there is no stat/open fallback.
+The separate legacy archive retains the immutable old flag contract and its
+original exact tests.
 `unlink`/`rmdir` check the type with `stat` before the shared native removal
 call, so callers must serialize competing type-changing namespace operations:
 this is not a POSIX atomic type-check/removal guarantee. The underlying
@@ -143,7 +150,7 @@ errno nor pthread safety is claimed.
 ## Explicitly unsupported
 
 `fork` and `execve` are declared only to return `ENOSYS`; they never spawn
-an unrelated process or report success. `O_EXCL`, `O_NONBLOCK`, `O_CLOEXEC`,
+an unrelated process or report success. `O_NONBLOCK`, `O_CLOEXEC`,
 unsupported modes and flag combinations are rejected before mutation.
 There is no full `fcntl`, `select`/`poll`, signals, pthreads, TLS,
 FILE/stdio buffering, non-C locale, local timezone conversion, microsecond wall
