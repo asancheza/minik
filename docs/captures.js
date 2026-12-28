@@ -9,6 +9,7 @@
   const count = document.querySelector("#capture-lightbox-count");
   const caption = document.querySelector("#capture-lightbox-caption");
   const original = document.querySelector("#capture-lightbox-original");
+  const provenance = document.querySelector("#capture-lightbox-provenance");
   const message = document.querySelector("#capture-lightbox-message");
   let links = [];
   let index = 0;
@@ -24,8 +25,10 @@
     message.textContent = "Loading capture…";
     title.textContent = description.querySelector("strong").textContent;
     caption.textContent = description.textContent;
+    caption.hidden = description.textContent.trim() === title.textContent;
     count.textContent = `${index + 1} / ${links.length}`;
     original.href = link.href;
+    if (provenance) provenance.href = link.closest("figure").dataset.provenance;
     image.alt = source.alt;
     image.src = link.href;
   }
