@@ -171,7 +171,17 @@ native SCM, but its read syscall 27 returns EACCES (13), drops the client and
 causes IPC EOF before a detach acknowledgement. Both the historical and current
 unmodified ELFs reproduce this failure. A graphical client sharing the server's
 controlling-terminal topology does not establish this independent-session case.
-Final acceptance requires the shared kernel owner's delegated noncontrolling-PTY
-access correction, preserved foreground/access-denial gates, and fresh
-uninstrumented 2/4-CPU attachment/exit-status/reclamation tests on the final
-composed freeze. Private tracing instrumentation is not included in this cut.
+Private tracing instrumentation is not included in this cut.
+
+The shared kernel owner's correction
+`c6ce4abf7cac361df9741a0dea29e80abe76e72f` restores the authorized
+noncontrolling-PTY case without changing physical Console delegation. On private
+ISO `cdda262a01df154a09a18a43004191ce6ec56d44267fbfa72f5ba0e5dec9dcef`,
+the same uninstrumented ELF and unchanged native driver pass with 2/4 CPUs and
+128 MiB: both panes render, Ctrl-B/d produces the genuine detach acknowledgement,
+the actual client wait status is zero, the server survives, and server shutdown
+recovers the exact free-frame baseline. The native PTY probe observes flags 48.
+Transcripts `build/tmux/session-attach-{2,4}.log` have SHA-256
+`bc921e4d4d074a595d08022a7972298a68fc237c7e099303c6cf1ab459f0209c`
+and `2ff55596ffc538e15711c415fde192adc212d9b56cebfe40ba782fe292be3577`.
+Final ROOT/USB/Linux/physical-Console composition remains a separate gate.
