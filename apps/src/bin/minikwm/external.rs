@@ -471,6 +471,12 @@ impl Channel {
                         {
                             return Err(os::INVALID);
                         }
+                        let changed = references != 0
+                            || self.frame_len != self.received
+                            || self.committed_view != self.view
+                            || &self.lists.bytes()
+                                [gui::MAX_FRAME..gui::MAX_FRAME + self.received]
+                                != b;
                         if let Some(surface) = &mut self.surface {
                             surface.commit();
                         }
@@ -482,13 +488,14 @@ impl Channel {
                         self.receiving = None;
                         self.header_len = 0;
                         os::println!(
-                            "gui: frame pid={} sequence={} bytes={} latency-ms={}",
+                            "gui: frame pid={} sequence={} bytes={} latency-ms={} repaint={}",
                             self.pid,
                             self.sequence,
                             len,
-                            now.saturating_sub(self.started)
+                            now.saturating_sub(self.started),
+                            changed
                         );
-                        return Ok(true);
+                        return Ok(changed);
                     }
                     gui::ERROR => {
                         if !b.iter().all(|c| (32..=126).contains(c)) {

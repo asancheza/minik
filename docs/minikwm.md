@@ -1131,6 +1131,12 @@ the WM handles at most 32 events before repainting and sleeps 4 ms when done.
 No new software event queue can grow without bound. Controller waits and
 initialization drains are bounded and fail explicitly.
 
+Modular clients still acknowledge every event, but an unchanged validated
+display list and view do not trigger another CPU repaint. This avoids
+repainting an entire client window for visually unchanged key releases.
+Surface-backed frames always repaint: their pixel content can change without
+changing the display-list commands. Existing frame buffers and bounds are reused.
+
 Parity/timeout flags, keyboard overrun bytes, packet sync errors and PS/2 mouse
 overflow produce a loss event with a saturating error count. Hardware FIFO
 losses not reported by the controller cannot be detected or reconstructed;
