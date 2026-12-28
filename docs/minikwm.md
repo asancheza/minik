@@ -2402,3 +2402,30 @@ focus mode 1004, bracketed paste 2004, extended key mode 7727, DA/version
 queries, OSC 10/11 palette queries and window save/restore requests. Genuine
 pane text, cursor navigation and detach/reattach do not imply those capabilities
 or general xterm/POSIX compatibility.
+
+The complete gate passed without exclusions on runtime
+`a811f6e402af266f2f348ca4de7d27d622be4625`, including its isolated foreground-job
+PTY proxy and the 307/308 ABI correction. Both 2- and 4-CPU runs used genuine
+1280x800 pixels, 128 MiB RAM, tmux 3.5a and the modern rich host. They verified
+physical UID/GID 1000 nested-shell input/output and root restoration, hidden
+keyboard isolation, cooked child input/output and EOF, Ctrl-C status 130 with
+the parent shell surviving, scrolling/history, two actual detach/reattach
+cycles returning zero, server shutdown, window dragging, shell exit and exact
+resource restoration.
+
+| CPUs | Original and final free pages | Original and final processes |
+|---|---:|---:|
+| 2 | 27798 | 3 |
+| 4 | 27766 | 3 |
+
+Artifacts are `build/terminal-modern-full-2/desktop-tmux-2-1-l7qonl_j` and
+`build/terminal-modern-full-4/desktop-tmux-4-1-98w39s2a`: `results.json`,
+`serial.log`, `format.log` and unmodified QEMU PPM/lossless PNG screenshots.
+Each run measured actual tmux client geometry 80x24, pane text at columns 0
+and 41, and 563 unsupported ANSI/byte events (the limitations above remain).
+The ISO SHA256 is
+`a1518b87537f234ed1202c5175afdd80eebc7f6fc3c5563582a34f27c116100e`;
+the genuine tmux ELF SHA256 is
+`a5d0ea0e02dd5d6000f74342c59890382e9e0c0c29542c35a8ae8d6f6231ce92`.
+These are isolated composed-gate results, not a claim that ROOT has been
+updated or that another owner's Linux/Console compatibility suite has passed.
