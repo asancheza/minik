@@ -710,8 +710,10 @@ fn terminal_notifications() {
 pub fn terminal_access(token: u64, session: u64, group: u64) -> bool {
     unsafe {
         let p = &PROCESSES[current()];
+        // Foreground membership restricts our controlling terminal, not a delegated FD.
         session == 0
-            || p.controlling_tty == token && p.session == session && p.process_group == group
+            || p.controlling_tty != token
+            || p.session == session && p.process_group == group
     }
 }
 
