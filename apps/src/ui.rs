@@ -136,6 +136,46 @@ pub fn coverage(byte: u8, size: u16, x: usize, y: usize) -> u8 {
     let index = font_offset(size) + (byte - 32) as usize * width * height + y * width + x;
     unpack(FONT, index)
 }
+pub fn terminal_coverage(symbol: char, scale: i32, large: &[u8], x: usize, y: usize) -> u8 {
+    if symbol.is_ascii() || symbol == '·' {
+        return character_coverage(symbol, 16, scale, large, x, y);
+    }
+    let (x, y) = (x / scale as usize, y / scale as usize);
+    if x >= 10 || y >= 20 {
+        return 0;
+    }
+    let directions = match symbol {
+        '─' => 3,
+        '│' => 12,
+        '┌' => 10,
+        '┐' => 9,
+        '└' => 6,
+        '┘' => 5,
+        '├' => 14,
+        '┤' => 13,
+        '┬' => 11,
+        '┴' => 7,
+        '┼' => 15,
+        _ => 0,
+    };
+    let border = (y == 9 && ((x <= 4 && directions & 1 != 0) || (x >= 4 && directions & 2 != 0)))
+        || (x == 4 && ((y <= 9 && directions & 4 != 0) || (y >= 9 && directions & 8 != 0)));
+    let chevrons = if (6..14).contains(&y) {
+        let distance = if y < 10 { 9 - y } else { y - 10 };
+        match symbol {
+            '«' => x == 1 + distance || x == 5 + distance,
+            '»' => x == 4 - distance || x == 8 - distance,
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if border || chevrons {
+        255
+    } else {
+        0
+    }
+}
 #[inline]
 fn unpack(data: &[u8], index: usize) -> u8 {
     let byte = data[index / 2];

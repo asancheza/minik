@@ -1,28 +1,76 @@
-//! Bounded ASCII ANSI grid and PS/2 set-1 keyboard translation.
+//! Bounded ANSI grid with native TUI symbols and PS/2 set-1 keyboard translation.
 pub const COLS: usize = 80;
 pub const ROWS: usize = 24;
 pub const HISTORY_ROWS: usize = 64;
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cell {
-    pub byte: u8,
-    pub fg: u8,
-    pub bg: u8,
+pub trait Color: Copy {
+    const DEFAULT_FG: Self;
+    const DEFAULT_BG: Self;
+    const RGB: bool;
+    fn resolve(color: u32, bold: bool) -> Self;
+    fn value(self) -> u32;
 }
-const BLANK: Cell = Cell {
-    byte: b' ',
-    fg: 7,
-    bg: 0,
-};
-pub struct Scrollback {
-    cells: [Cell; COLS * HISTORY_ROWS],
+impl Color for u8 {
+    const DEFAULT_FG: Self = 7;
+    const DEFAULT_BG: Self = 0;
+    const RGB: bool = false;
+    fn resolve(color: u32, bold: bool) -> Self {
+        color as u8 | if bold { 8 } else { 0 }
+    }
+    fn value(self) -> u32 {
+        COLORS[self as usize]
+    }
+}
+impl Color for [u8; 3] {
+    const DEFAULT_FG: Self = [0xdc, 0xe6, 0xeb];
+    const DEFAULT_BG: Self = [0x09, 0x1b, 0x29];
+    const RGB: bool = true;
+    fn resolve(color: u32, bold: bool) -> Self {
+        rgb(color, bold)
+    }
+    fn value(self) -> u32 {
+        u32::from_be_bytes([0, self[0], self[1], self[2]])
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell<C: Color = u8> {
+    pub byte: u8,
+    pub fg: C,
+    pub bg: C,
+}
+impl<C: Color> Cell<C> {
+    const BLANK: Self = Self {
+        byte: b' ',
+        fg: C::DEFAULT_FG,
+        bg: C::DEFAULT_BG,
+    };
+    pub fn foreground(self) -> u32 {
+        self.fg.value()
+    }
+    pub fn background(self) -> u32 {
+        self.bg.value()
+    }
+}
+// Non-ASCII cells use bounded glyph IDs, not truncated UTF-8 bytes.
+const SYMBOLS: &str = "─│┌┐└┘├┤┬┴┼·«»";
+pub fn symbol(byte: u8) -> Option<char> {
+    if byte < 128 {
+        Some(byte as char)
+    } else {
+        SYMBOLS.chars().nth(usize::from(byte - 128))
+    }
+}
+pub type Scrollback = History<u8>;
+pub type RgbScrollback = History<[u8; 3]>;
+pub struct History<C: Color + 'static> {
+    cells: [Cell<C>; COLS * HISTORY_ROWS],
     head: usize,
     count: usize,
     offset: usize,
 }
-impl Default for Scrollback {
+impl<C: Color> Default for History<C> {
     fn default() -> Self {
         Self {
-            cells: [BLANK; COLS * HISTORY_ROWS],
+            cells: [Cell::BLANK; COLS * HISTORY_ROWS],
             head: 0,
             count: 0,
             offset: 0,
@@ -33,17 +81,29 @@ pub const COLORS: [u32; 16] = [
     0x091b29, 0xb84040, 0x50aa70, 0xc8ae50, 0x648ccc, 0xac78bb, 0x60b8bb, 0xdce6eb, 0x607680,
     0xff7070, 0x80dd90, 0xffdc80, 0x90b8ff, 0xe4a0ff, 0x90eeee, 0xffffff,
 ];
-pub struct Grid {
-    pub cells: [Cell; COLS * ROWS],
-    alternate: [Cell; COLS * ROWS],
+fn rgb(color: u32, bold: bool) -> [u8; 3] {
+    let value = if color < 16 {
+        COLORS[(color | if bold { 8 } else { 0 }) as usize]
+    } else {
+        color
+    };
+    let bytes = value.to_be_bytes();
+    [bytes[1], bytes[2], bytes[3]]
+}
+// The physical Console includes this module and retains its indexed ASCII cells.
+pub type Grid = Terminal<u8>;
+pub type RgbGrid = Terminal<[u8; 3]>;
+pub struct Terminal<C: Color + 'static> {
+    pub cells: [Cell<C>; COLS * ROWS],
+    alternate: [Cell<C>; COLS * ROWS],
     pub x: usize,
     pub y: usize,
     saved: (usize, usize),
     primary_cursor: (usize, usize),
     pub visible: bool,
     pub unsupported: u64,
-    fg: u8,
-    bg: u8,
+    fg: u32,
+    bg: u32,
     bold: bool,
     inverse: bool,
     top: usize,
@@ -57,13 +117,16 @@ pub struct Grid {
     wrap: bool,
     pending_wrap: bool,
     application_cursor: bool,
-    history: Option<&'static mut Scrollback>,
+    utf8_value: u32,
+    utf8_minimum: u32,
+    utf8_remaining: u8,
+    history: Option<&'static mut History<C>>,
 }
-impl Default for Grid {
+impl<C: Color> Default for Terminal<C> {
     fn default() -> Self {
         Self {
-            cells: [BLANK; COLS * ROWS],
-            alternate: [BLANK; COLS * ROWS],
+            cells: [Cell::BLANK; COLS * ROWS],
+            alternate: [Cell::BLANK; COLS * ROWS],
             x: 0,
             y: 0,
             saved: (0, 0),
@@ -85,11 +148,31 @@ impl Default for Grid {
             wrap: true,
             pending_wrap: false,
             application_cursor: false,
+            utf8_value: 0,
+            utf8_minimum: 0,
+            utf8_remaining: 0,
             history: None,
         }
     }
 }
-impl Grid {
+impl RgbGrid {
+    pub fn initialize(storage: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        // RGB cells, integer counters, booleans and the optional reference admit zero.
+        // Initialize mapped storage directly rather than copying two grids on a 64KiB stack.
+        let grid = unsafe {
+            storage.as_mut_ptr().write_bytes(0, 1);
+            storage.assume_init_mut()
+        };
+        grid.cells.fill(Cell::BLANK);
+        grid.alternate.fill(Cell::BLANK);
+        grid.fg = 7;
+        grid.visible = true;
+        grid.bottom = ROWS - 1;
+        grid.wrap = true;
+        grid
+    }
+}
+impl<C: Color> Terminal<C> {
     pub fn input(&self, bytes: &mut [u8]) {
         if self.application_cursor
             && bytes.len() == 3
@@ -100,7 +183,7 @@ impl Grid {
         }
     }
 
-    pub fn attach_history(&mut self, history: &'static mut Scrollback) {
+    pub fn attach_history(&mut self, history: &'static mut History<C>) {
         self.history = Some(history);
     }
     pub fn history_available(&self) -> bool {
@@ -131,7 +214,7 @@ impl Grid {
         };
         before != history.offset
     }
-    pub fn display_cell(&self, index: usize) -> Cell {
+    pub fn display_cell(&self, index: usize) -> Cell<C> {
         let Some(history) = self.history.as_ref().filter(|_| !self.alt) else {
             return self.cells[index];
         };
@@ -145,17 +228,19 @@ impl Grid {
     }
     pub fn plain_echo(&self, bytes: &[u8]) -> bool {
         self.state == 0
+            && self.utf8_remaining == 0
             && self.view_offset() == 0
             && !self.pending_wrap
             && self.x + bytes.len() < COLS
             && bytes.iter().all(|byte| (32..127).contains(byte))
     }
-    fn blank(&self) -> Cell {
-        let fg = self.fg | if self.bold { 8 } else { 0 };
+    fn blank(&self) -> Cell<C> {
+        let fg = C::resolve(self.fg, self.bold);
+        let bg = C::resolve(self.bg, false);
         Cell {
             byte: b' ',
-            fg: if self.inverse { self.bg } else { fg },
-            bg: if self.inverse { fg } else { self.bg },
+            fg: if self.inverse { bg } else { fg },
+            bg: if self.inverse { fg } else { bg },
         }
     }
     fn scroll(&mut self, down: bool, count: usize) {
@@ -194,6 +279,25 @@ impl Grid {
         }
     }
     pub fn feed(&mut self, byte: u8, mut reply: impl FnMut(&[u8])) {
+        if self.state == 0 && self.utf8_remaining != 0 {
+            if byte & 0xc0 == 0x80 {
+                self.utf8_value = (self.utf8_value << 6) | u32::from(byte & 0x3f);
+                self.utf8_remaining -= 1;
+                if self.utf8_remaining == 0 {
+                    let symbol = char::from_u32(self.utf8_value)
+                        .filter(|_| C::RGB && self.utf8_value >= self.utf8_minimum)
+                        .and_then(|symbol| SYMBOLS.chars().position(|c| c == symbol));
+                    if let Some(index) = symbol {
+                        self.put(128 + index as u8);
+                    } else {
+                        self.unsupported += 1;
+                    }
+                }
+                return;
+            }
+            self.utf8_remaining = 0;
+            self.unsupported += 1;
+        }
         match self.state {
             1 => {
                 self.state = 0;
@@ -296,23 +400,34 @@ impl Grid {
                     self.pending_wrap = false;
                 }
                 7 => {}
-                0x20..=0x7e => {
-                    if self.pending_wrap && self.wrap {
-                        self.x = 0;
-                        self.newline();
-                    }
-                    self.cells[self.y * COLS + self.x] = Cell {
-                        byte,
-                        ..self.blank()
+                0x20..=0x7e => self.put(byte),
+                0xc2..=0xf4 if C::RGB => {
+                    let (mask, remaining, minimum) = match byte {
+                        0xc2..=0xdf => (0x1f, 1, 0x80),
+                        0xe0..=0xef => (0x0f, 2, 0x800),
+                        _ => (0x07, 3, 0x10000),
                     };
-                    self.pending_wrap = self.x == COLS - 1;
-                    self.x = (self.x + 1).min(COLS - 1);
+                    self.utf8_value = u32::from(byte & mask);
+                    self.utf8_remaining = remaining;
+                    self.utf8_minimum = minimum;
                 }
                 _ => {
                     self.unsupported += 1;
                 }
             },
         }
+    }
+    fn put(&mut self, byte: u8) {
+        if self.pending_wrap && self.wrap {
+            self.x = 0;
+            self.newline();
+        }
+        self.cells[self.y * COLS + self.x] = Cell {
+            byte,
+            ..self.blank()
+        };
+        self.pending_wrap = self.x == COLS - 1;
+        self.x = (self.x + 1).min(COLS - 1);
     }
     fn csi(&mut self, command: u8, reply: &mut impl FnMut(&[u8])) {
         let p = self.params;
@@ -334,7 +449,7 @@ impl Grid {
                                 core::mem::swap(&mut self.cells, &mut self.alternate);
                                 if alt {
                                     self.primary_cursor = (self.x, self.y);
-                                    self.cells.fill(BLANK);
+                                    self.cells.fill(Cell::BLANK);
                                     self.x = 0;
                                     self.y = 0;
                                 } else {
@@ -446,7 +561,9 @@ impl Grid {
             }
             b'n' if p[0] == 5 => reply(b"\x1b[0n"),
             b'm' => {
-                for value in &p[..=self.param] {
+                let mut index = 0;
+                while index <= self.param {
+                    let value = p[index];
                     match value {
                         0 => {
                             self.fg = 7;
@@ -458,14 +575,41 @@ impl Grid {
                         22 => self.bold = false,
                         7 => self.inverse = true,
                         27 => self.inverse = false,
-                        30..=37 => self.fg = (*value - 30) as u8,
-                        40..=47 => self.bg = (*value - 40) as u8,
-                        90..=97 => self.fg = (*value - 90 + 8) as u8,
-                        100..=107 => self.bg = (*value - 100 + 8) as u8,
+                        30..=37 => self.fg = (value - 30) as u32,
+                        40..=47 => self.bg = (value - 40) as u32,
+                        90..=97 => self.fg = (value - 90 + 8) as u32,
+                        100..=107 => self.bg = (value - 100 + 8) as u32,
+                        38 | 48 if C::RGB => {
+                            let remaining = &p[index + 1..=self.param];
+                            if remaining.len() >= 4 && remaining[0] == 2 {
+                                if remaining[1..4].iter().all(|&channel| channel <= 255) {
+                                    let color = 0x1000000
+                                        | (remaining[1] as u32) << 16
+                                        | (remaining[2] as u32) << 8
+                                        | remaining[3] as u32;
+                                    if value == 38 {
+                                        self.fg = color;
+                                    } else {
+                                        self.bg = color;
+                                    }
+                                } else {
+                                    self.unsupported += 1;
+                                }
+                                index += 4;
+                            } else {
+                                self.unsupported += 1;
+                                index += if remaining.len() >= 2 && remaining[0] == 5 {
+                                    2
+                                } else {
+                                    remaining.len()
+                                };
+                            }
+                        }
                         39 => self.fg = 7,
                         49 => self.bg = 0,
                         _ => self.unsupported += 1,
                     }
+                    index += 1;
                 }
             }
             _ => self.unsupported += 1,
@@ -552,7 +696,7 @@ impl Keyboard {
 mod tests {
     extern crate std;
     use super::*;
-    fn feed(grid: &mut Grid, bytes: &[u8]) {
+    fn feed<C: Color>(grid: &mut Terminal<C>, bytes: &[u8]) {
         for &b in bytes {
             grid.feed(b, |_| {});
         }
@@ -662,13 +806,114 @@ mod tests {
             *b"aZc"
         );
         feed(&mut g, b"\x1b[31;44m!\x1b[2;3r\x1b[3;1H\n");
-        assert_eq!(g.cells[2].fg, 1);
-        assert_eq!(g.cells[2].bg, 4);
+        assert_eq!(g.cells[2].foreground(), COLORS[1]);
+        assert_eq!(g.cells[2].background(), COLORS[4]);
         assert_eq!(g.cells[0].byte, b'a');
         feed(&mut g, b"\x1b[1;1H\x1b[31;44;1m!\x1b[7m?\x1b[27m.");
-        assert_eq!((g.cells[0].fg, g.cells[0].bg), (9, 4));
-        assert_eq!((g.cells[1].fg, g.cells[1].bg), (4, 9));
-        assert_eq!((g.cells[2].fg, g.cells[2].bg), (9, 4));
+        assert_eq!(
+            (g.cells[0].foreground(), g.cells[0].background()),
+            (COLORS[9], COLORS[4])
+        );
+        assert_eq!(
+            (g.cells[1].foreground(), g.cells[1].background()),
+            (COLORS[4], COLORS[9])
+        );
+        assert_eq!(
+            (g.cells[2].foreground(), g.cells[2].background()),
+            (COLORS[9], COLORS[4])
+        );
+    }
+    #[test]
+    fn fragmented_tui_symbols_decode_once_and_invalid_utf8_recovers() {
+        let mut physical = Grid::default();
+        feed(&mut physical, "│".as_bytes());
+        assert_eq!((physical.x, physical.unsupported), (0, 3));
+        assert_eq!((physical.cells[0].fg, physical.cells[0].bg), (7, 0));
+        let mut g = RgbGrid::default();
+        for symbol in SYMBOLS.chars() {
+            let mut bytes = [0; 4];
+            feed(&mut g, symbol.encode_utf8(&mut bytes).as_bytes());
+        }
+        for (index, _) in SYMBOLS.chars().enumerate() {
+            assert_eq!(g.cells[index].byte, 128 + index as u8);
+        }
+        assert_eq!(g.x, SYMBOLS.chars().count());
+        assert_eq!(g.unsupported, 0);
+        feed(&mut g, b"\xe2");
+        assert!(!g.plain_echo(b"x"));
+        feed(
+            &mut g,
+            b"\x1b[2;1Hx\xf0\x9f\x98\x80\xed\xa0\x80\xe0\x80\x80",
+        );
+        assert_eq!(g.cells[COLS].byte, b'x');
+        assert_eq!(g.x, 1);
+        assert_eq!(g.unsupported, 4);
+        feed(&mut g, b"\x1b[?1000h");
+        assert_eq!(g.unsupported, 5);
+    }
+    #[test]
+    fn truecolor_groups_preserve_bold_inverse_defaults_and_reject_bad_channels() {
+        let mut storage = std::boxed::Box::<RgbGrid>::new_uninit();
+        let g = RgbGrid::initialize(&mut storage);
+        feed(
+            g,
+            b"\x1b[1;38;2;108;112;134;48;2;24;24;37mA\x1b[7mB\x1b[27;39;49mC",
+        );
+        assert_eq!(
+            (g.cells[0].foreground(), g.cells[0].background()),
+            (0x6c7086, 0x181825)
+        );
+        assert_eq!(
+            (g.cells[1].foreground(), g.cells[1].background()),
+            (0x181825, 0x6c7086)
+        );
+        assert_eq!(
+            (g.cells[2].foreground(), g.cells[2].background()),
+            (COLORS[15], COLORS[0])
+        );
+        feed(g, b"\x1b[0;38;2;0;0;0mD\x1b[38;2;256;0;1mE\x1b[48;2;1mF");
+        assert_eq!(g.cells[3].foreground(), 0);
+        assert_eq!(g.cells[4].foreground(), 0);
+        assert_eq!(g.cells[5].background(), COLORS[0]);
+        assert!(!g.bold);
+        assert_eq!(g.unsupported, 2);
+        feed(g, b"\x1b[0mG");
+        assert_eq!(
+            g.cells[6],
+            Cell {
+                byte: b'G',
+                ..Cell::BLANK
+            }
+        );
+    }
+    #[test]
+    fn tui_border_coverage_joins_cells_at_both_native_scales() {
+        for scale in [1, 2] {
+            let coverage = |symbol, x, y| {
+                crate::ui::terminal_coverage(
+                    symbol,
+                    scale,
+                    &[],
+                    x * scale as usize,
+                    y * scale as usize,
+                )
+            };
+            assert_eq!(coverage('─', 0, 9), 255);
+            assert_eq!(coverage('─', 9, 9), 255);
+            assert_eq!(coverage('│', 4, 0), 255);
+            assert_eq!(coverage('│', 4, 19), 255);
+            assert_eq!(coverage('┌', 4, 19), 255);
+            assert_eq!(coverage('┌', 9, 9), 255);
+            assert_eq!(coverage('┌', 0, 9), 0);
+            assert_eq!(coverage('«', 1, 9), 255);
+            assert_eq!(coverage('«', 4, 6), 255);
+            assert_eq!(coverage('«', 1, 6), 0);
+            assert_eq!(coverage('»', 8, 9), 255);
+            assert_eq!(coverage('»', 5, 6), 255);
+            for symbol in ['·', '«', '»'] {
+                assert!((0..20).any(|y| (0..10).any(|x| coverage(symbol, x, y) != 0)));
+            }
+        }
     }
     #[test]
     fn keyboard_releases_modifiers_controls_and_arrows() {

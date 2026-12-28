@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
 use core::fmt::Write;
-use minik_apps::console::{Grid, Keyboard, COLORS, COLS, ROWS};
+use minik_apps::console::{
+    Keyboard, RgbGrid as Grid, RgbScrollback as Scrollback, COLORS, COLS, ROWS,
+};
 use minik_apps::graphical_games::{GameKey, MinesWidget, Painter, TetrisWidget};
 use minik_apps::ui;
 use minik_apps::wm::{glyph, App, Desktop, Rect};
@@ -608,7 +610,7 @@ impl Row<'_> {
 }
 
 struct Content {
-    terminal: Option<Grid>,
+    terminal: Option<&'static mut Grid>,
     terminal_status: Buffer<64>,
     terminal_exited: bool,
     terminal_history: u64,
@@ -1157,16 +1159,19 @@ fn render(
                                         w: 10,
                                         h: 1,
                                     },
-                                    COLORS[cell.bg as usize],
+                                    cell.background(),
                                 );
-                                if cell.byte != b' ' {
+                                if let Some(character) =
+                                    minik_apps::console::symbol(cell.byte).filter(|&c| c != ' ')
+                                {
                                     for bit in 0..10 * scale {
                                         row.physical_alpha(
                                             cx * scale + bit,
-                                            COLORS[cell.fg as usize],
-                                            ui::coverage(
-                                                cell.byte,
-                                                16 * scale as u16,
+                                            cell.foreground(),
+                                            ui::terminal_coverage(
+                                                character,
+                                                scale,
+                                                row.large_font,
                                                 bit as usize,
                                                 (physical_y - (r.y + 48) * scale) as usize
                                                     % (20 * scale) as usize,
@@ -1606,19 +1611,23 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
 #[inline(never)]
 fn prepare_terminal(c: &mut Content, d: &mut Desktop) -> os::Result<()> {
     c.terminal = None;
-    let pages = core::mem::size_of::<minik_apps::console::Scrollback>().div_ceil(os::PAGE_SIZE);
+    let bytes = core::mem::size_of::<Grid>() + core::mem::size_of::<Scrollback>();
+    let pages = bytes.div_ceil(os::PAGE_SIZE);
     if c.terminal_history != 0 {
         os::memory::unmap(c.terminal_history, pages)?;
         c.terminal_history = 0;
     }
     let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
-    c.terminal = Some(Grid::default());
-    // Zero-filled, page-aligned process-owned mapping; Cell and counters admit all-zero values.
-    let history = unsafe { &mut *(address as *mut minik_apps::console::Scrollback) };
-    c.terminal
-        .as_mut()
-        .expect("terminal grid")
-        .attach_history(history);
+    let grid = Grid::initialize(unsafe {
+        &mut *(address as *mut core::mem::MaybeUninit<Grid>)
+    });
+    // Both types have usize alignment; the grid size preserves history alignment.
+    // Zero-filled history cells and counters admit all-zero values.
+    let history = unsafe {
+        &mut *((address + core::mem::size_of::<Grid>() as u64) as *mut Scrollback)
+    };
+    grid.attach_history(history);
+    c.terminal = Some(grid);
     c.terminal_history = address;
     c.terminal_status = Buffer::default();
     write!(

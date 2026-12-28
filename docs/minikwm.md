@@ -2198,6 +2198,10 @@ Vim. It never opens the original data disk or a running user's VM.
 
 ## Native graphical terminal
 
+This section records the original ASCII terminal proof. The modern builtin
+Terminal's history, PTY integration and bounded Unicode/RGB extensions are
+documented under [the modern integration gate](#modern-terminal-and-native-tmux-integration-gate).
+
 Run `/data/minikwm term` as root on the private disk. The third window becomes
 an **80-column, 24-row** ASCII terminal using a grayscale monospace font at 10x20
 cell pitch. It launches the real `/bin/sh`; builtins, pipelines, child programs,
@@ -2395,8 +2399,24 @@ deadline instead of assuming tmux has completed terminal discovery after a
 fixed sleep. Raw serial logs are preserved; only known host repaint/widget
 diagnostics are removed from mirrored-output comparisons.
 
-The current renderer remains ASCII-only: tmux's UTF-8 box-drawing borders are
-not decoded. It reports, rather than fabricating support for, keypad mode
+The graphical renderer incrementally decodes the bounded UTF-8 symbol set
+`─│┌┐└┘├┤┬┴┼·«»`, preserving one terminal cell per supported symbol across
+fragmented output, scrolling and alternate screens. Box strokes join adjacent
+10x20 cells at both native scales; the dot uses the existing grayscale atlas.
+SGR `38;2;r;g;b` and `48;2;r;g;b` retain actual 24-bit colors per cell, including
+true black, inverse video and `39`/`49` theme-default restoration. Bold still
+brightens indexed colors, not RGB channels. Invalid/incomplete RGB groups are
+reported without applying their components as unrelated SGR attributes.
+
+The shared physical Console keeps its indexed ASCII `Grid`; only the graphical
+host selects `RgbGrid`. Packed seven-byte RGB cells and their bounded history
+are initialized directly in an owned mapping, avoiding large temporary grid
+copies on the unchanged 64KiB stack. No kernel/SH source, ABI, quota or upstream
+TUI implementation is replaced.
+
+Other Unicode scalars and malformed UTF-8 remain explicitly unsupported; this
+is not general Unicode text shaping. The counter also continues to report,
+rather than fabricate support for, keypad mode
 `ESC =/>`, cursor blinking mode 12, mouse modes 1000/1002/1003/1005/1006,
 focus mode 1004, bracketed paste 2004, extended key mode 7727, DA/version
 queries, OSC 10/11 palette queries and window save/restore requests. Genuine
@@ -2416,17 +2436,53 @@ resource restoration.
 
 | CPUs | Original and final free pages | Original and final processes |
 |---|---:|---:|
-| 2 | 27798 | 3 |
-| 4 | 27766 | 3 |
+| 2 | 27799 | 3 |
+| 4 | 27767 | 3 |
 
-Artifacts are `build/terminal-modern-drain-2/desktop-tmux-2-1-c2fooeem` and
-`build/terminal-modern-drain-4/desktop-tmux-4-1-rjwhcrsv`: `results.json`,
+After the RGB/symbol extension, the unchanged oracle passed again without
+exclusions. Artifacts are
+`build/terminal-modern-herdr-color-2/desktop-tmux-2-1-jf5dthp3` and
+`build/terminal-modern-herdr-color-4/desktop-tmux-4-1-gzyhj_ij`: `results.json`,
 `serial.log`, `format.log` and unmodified QEMU PPM/lossless PNG screenshots.
 Each run measured actual tmux client geometry 80x24, pane text at columns 0
-and 41, and 563 unsupported ANSI/byte events (the limitations above remain).
+and 41, and 80 unsupported ANSI/byte events (the limitations above remain).
 The ISO SHA256 is
-`ee338b4d0506fbaf4157f952c822b56ab3e560d98f3d71442fc69330d0ac82b9`;
+`c3816ca44fa1bb9ce08c9c6c4f0cb66c8d889f85c745c57c01239c9e6abeb549`;
 the genuine tmux ELF SHA256 is
 `a5d0ea0e02dd5d6000f74342c59890382e9e0c0c29542c35a8ae8d6f6231ce92`.
 These are isolated composed-gate results, not a claim that ROOT has been
 updated or that another owner's Linux/Console compatibility suite has passed.
+
+### Original Herdr TUI in the graphical Terminal
+
+The actual original Herdr TUI v2 and its native launcher run through this
+Terminal's PS/2 input and genuine PTYs on the same isolated a08 runtime.
+The 2-CPU/128MiB proof copies the owner's seed, verifies both installed ELF
+hashes against the supplied payloads and never writes the original seed.
+It uses the original commands/configuration in `ports/herdr-native/README.md`
+from the Herdr integration worktree, not a host client or replacement UI:
+
+```text
+write /tmp/herdr-config onboarding=false
+export HERDR_CONFIG_PATH=/tmp/herdr-config
+export SHELL=/bin/sh
+export XDG_CONFIG_HOME=/tmp/tui-private
+control profile light /data/tui-terminal /data/herdr-tui --session minik-live
+```
+
+Real shell scripts expand and echo `GUI_HERDR_LIVE_0`/`GUI_HERDR_LIVE_1`;
+those outputs are absent from the typed commands. Ctrl+B then q detaches
+twice with actual status0, reconnecting to the same daemon PID10/PPID1 and
+preserving previous visible output. The original `session stop minik-live`
+exits0; the proof waits for daemon disappearance, closes Terminal/WM and
+recovers the exact original27799 free pages and three processes before HALT.
+Both CPUs report a65536-byte dispatch-stack budget with25136 bytes remaining.
+
+Evidence is `build/herdr-graphical-color-2-zd9spzge`: `results.json`,
+`serial.log`, both original/live/detached PPM/PNG captures and
+`pixel-checks.json`. Both live captures have exact native border RGB `1e1e2e`,
+tab background `89b4fa` and panel background `181825`, not approximated palette
+colors. The final unsupported count is170; mouse, queries and other unsupported
+protocols have not been claimed or hidden. The rich host SHA256 is
+`34a1ee5ca394b59a591074b6b255238f26d1ad354abc0cb1a0e79936555b6107`.
+This verifies the original textual TUI inside a graphical window, **not GPUI**.
