@@ -23,7 +23,7 @@ def digest(path):
 
 def text(monitor, value):
     shifted = {"#": "3", "{": "bracket_left", "}": "bracket_right",
-               "%": "5", "$": "4", "?": "slash", "+": "equal"}
+               "%": "5", "$": "4", "?": "slash", "+": "equal", "&": "7"}
     for char in value:
         if char in shifted:
             keys(monitor, "shift", shifted[char])
