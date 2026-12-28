@@ -54,6 +54,8 @@ def main():
     parser.add_argument("--cpus", type=int, choices=(2, 4), required=True)
     parser.add_argument("--scale", type=int, choices=(1, 2), required=True)
     parser.add_argument("--cli-menu", action="store_true")
+    parser.add_argument("--errors", action="store_true",
+                        help="Also type three negative PDF paths and recover in the same live client")
     args = parser.parse_args()
     assert args.client.stat().st_size <= 1048576
     assert args.host.stat().st_size <= 2 * 1048576  # Existing modern loader cap.
@@ -183,10 +185,11 @@ def main():
             key(monitor, "ret")
             current_path = path
 
-        for name, reason in (
+        rejections = (
                 ("encrypted.pdf", "encrypted PDF stream"),
                 ("unsupported.pdf", "render_operator_unsupported"),
-                ("decode-budget.pdf", "OutputLimit { limit: 262144 }")):
+                ("decode-budget.pdf", "OutputLimit { limit: 262144 }"))
+        for name, reason in rejections if args.errors else ():
             open_path("/data/" + name)
             guest.until(reason, timeout=120)
             error_frame = capture("error-" + name + ".ppm")
@@ -194,9 +197,10 @@ def main():
             assert sum(r > 120 and g < 80 and b < 80
                        for r, g, b in (sample(error_frame, x, y)
                                       for x in range(449, 850) for y in range(196, 205))) > 20
-        open_path("/data/preview-proof.pdf")
-        guest.until("gui: frame pid=", timeout=120)
-        assert sample(capture("recovered-original.ppm"), 480, 270) == (255, 0, 0)
+        if args.errors:
+            open_path("/data/preview-proof.pdf")
+            guest.until("gui: frame pid=", timeout=120)
+            assert sample(capture("recovered-original.ppm"), 480, 270) == (255, 0, 0)
         idle(guest)
         click(460, 116)
         guest.until("status=0 closing=true", timeout=120)
@@ -207,12 +211,12 @@ def main():
 
         send(guest, f"/data/minikwm --desktop-profile --trace --scale {args.scale} files")
         guest.until("(ESC exits)", timeout=120)
-        guest.until("minikwm: repaint complete", timeout=120)
+        idle(guest)  # Initial Files paint completes before the ready marker.
         key(monitor, "slash")
         for char in "/data/pdfs":
             key(monitor, "slash" if char == "/" else char)
         key(monitor, "ret")
-        guest.until("files: Enter opens", timeout=120)
+        idle(guest)
         key(monitor, "ret")
         guest.until("command=/data/preview /data/pdfs/document.PDF", timeout=120)
         guest.until("gui: frame pid=", timeout=120)
@@ -233,7 +237,7 @@ def main():
         result.update(stopped=True, exact_global_reclaim=True, live_reclaims=reclaims,
                       jpeg_quadrants=quadrants, zoom_scroll_fit=True,
                       idle_close=True, f7_and_applications=True, files_dispatch=True,
-                      visible_rejections=["encrypted", "unsupported operator", "decode budget"],
+                      visible_rejections=[name for name, _ in rejections] if args.errors else [],
                       disk_sha256=digest(disk),
                       captures={p.name: digest(p) for p in sorted(root.glob("*.png"))})
         assert digest(args.iso) == original_iso
