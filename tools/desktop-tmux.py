@@ -8,6 +8,7 @@ import re
 import runpy
 import subprocess
 import tempfile
+import time
 
 from smoke import Minik, ROOT, contains, free_pages
 from minikwm import Monitor, key, mouse, move, provision, screenshot, send, upgrade
@@ -31,12 +32,31 @@ def text(monitor, value):
             terminal["text"](monitor, char)
 
 
+def terminal_output(output):
+    # Native mirror writes and host repaint diagnostics share serial, not the PTY.
+    return re.sub(
+        r"terminal: echo damage=\d+x\d+\n|minikwm: repaint complete\n|"
+        r"widgets: utc=\d+ date=\d{4}-\d\d-\d\d weekday=\d time=\d\d:\d\d:\d\d "
+        r"CPUs: \d+ RAM free/usable: \d+/\d+ MiB\n",
+        "", output)
+
+
 def command(guest, monitor, value):
     guest.pending.clear()
     text(monitor, value + "\r")
     output = guest.until("minik> ", timeout=120)
     assert "MINIK PANIC" not in output and "user panic:" not in output, output
-    return output
+    return terminal_output(output)
+
+
+def until_terminal(guest, marker):
+    deadline = time.monotonic() + 120
+    output = ""
+    while marker not in terminal_output(output):
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"terminal did not produce {marker!r}"
+        output += guest.until("\n", timeout=remaining)
+    return terminal_output(output)
 
 
 def boot(guest, socket, menu):
@@ -66,6 +86,20 @@ def pane_rows(image, labels, scale):
     assert any(column < 39 for column, _ in found[labels[0]])
     assert any(column >= 39 for column, _ in found[labels[1]])
     return found
+
+
+def wait_panes(guest, monitor, path, labels, scale):
+    deadline = time.monotonic() + 60
+    while True:
+        read_for(guest, 1)
+        image = screenshot(monitor, path)
+        try:
+            found = pane_rows(image, labels, scale)
+        except AssertionError:
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            return image, found
 
 
 def main():
@@ -115,6 +149,16 @@ def main():
     scroll = root / "scroll.sh"
     scroll.write_text("".join(f"echo scroll-{index:02d}\n" for index in range(40)))
     additions.append(f"/data/scroll.sh={scroll}")
+    for name, script in {
+        "cat-input": "cat -\necho interactive-child-exit-zero\n",
+        "tmux-attach": "/data/tmux -S /data/tmux.sock attach-session -t demo\n"
+                       "echo tmux-attach-exit-zero\n",
+        "tmux-stop": "/data/tmux -S /data/tmux.sock kill-server\n"
+                     "echo tmux-server-killed-zero\n",
+    }.items():
+        path = root / name
+        path.write_text(script)
+        additions.append(f"/data/{name}={path}")
     if args.scale == 2:
         for name in ("mono-large.bin", "inter-gray-32.bin"):
             additions.append(f"/data/{name}={ROOT / 'apps/assets' / name}")
@@ -155,7 +199,7 @@ def main():
         glyphs = terminal["native_font"](16 * args.scale)
         command(guest, monitor, "terminal cooked")
         guest.pending.clear()
-        text(monitor, "cat -\r")
+        text(monitor, "source /data/cat-input\r")
         read_for(guest, 1)
         text(monitor, "interactive-line\r")
         read_for(guest, 1)
@@ -165,15 +209,16 @@ def main():
             "cooked input echo and genuine cat output must both reach the framebuffer"
         guest.pending.clear()
         keys(monitor, "ctrl", "d")
+        until_terminal(guest, "\ninteractive-child-exit-zero\n")
         guest.until("minik> ", timeout=120)
-        contains(command(guest, monitor, "echo child-eof-$?"), "\nchild-eof-0")
         guest.pending.clear()
-        text(monitor, "cat -\r")
+        text(monitor, "source /data/cat-input\r")
         read_for(guest, 1)
         keys(monitor, "ctrl", "c")
+        cancelled = until_terminal(guest, "sh: /data/cat-input:1: exit status ")
         guest.until("minik> ", timeout=120)
-        cancelled = command(guest, monitor, "echo cancel-status-$?")
-        cancel_status = int(re.search(r"\ncancel-status-(-?\d+)", cancelled)[1])
+        assert "\ninteractive-child-exit-zero\n" not in cancelled, cancelled
+        cancel_status = int(re.search(r"sh: /data/cat-input:1: exit status (-?\d+)", cancelled)[1])
         assert cancel_status != 0, "cancelled native child reported success"
         command(guest, monitor, "terminal raw")
         contains(command(guest, monitor, "source /data/scroll.sh"), "scroll-39\n")
@@ -197,11 +242,10 @@ def main():
         for pane, label in enumerate(labels):
             command(guest, monitor, base + f" send-keys -t demo:0.{pane} 'echo {label}' C-m")
         guest.pending.clear()
-        text(monitor, base + " attach-session -t demo\r")
-        read_for(guest, 4)
-        image = screenshot(monitor, root / "01-real-panes.ppm")
+        text(monitor, "source /data/tmux-attach\r")
+        image, initial_panes = wait_panes(
+            guest, monitor, root / "01-real-panes.ppm", labels, args.scale)
         assert image[:2] == (1280 * args.scale, 800 * args.scale), image[:2]
-        initial_panes = pane_rows(image, labels, args.scale)
         # This is calculated by actual tmux from its native PTY size, not a host reply.
         guest.pending.clear()
         keys(monitor, "ctrl", "b")
@@ -215,19 +259,19 @@ def main():
             guest.pending.clear()
             keys(monitor, "ctrl", "b")
             keys(monitor, "d")
-            contains(guest.until("minik> ", timeout=120), "[detached")
-            contains(command(guest, monitor, f"echo detach-{index}-$?"),
-                     f"\ndetach-{index}-0")
+            detached = until_terminal(guest, "\ntmux-attach-exit-zero\n")
+            guest.until("minik> ", timeout=120)
+            contains(detached, "[detached")
+            contains(detached, "\ntmux-attach-exit-zero\n")
             sessions = command(guest, monitor, base + " list-sessions")
             assert re.search(r"demo: 1 windows \(created ", sessions), sessions
             statuses.append(0)
             if index == 1:
                 guest.pending.clear()
-                text(monitor, base + " attach-session -t demo\r")
-                read_for(guest, 3)
-                pane_rows(screenshot(monitor, root / "03-reattached.ppm"), labels, args.scale)
-        command(guest, monitor, base + " kill-server")
-        contains(command(guest, monitor, "echo server-killed-$?"), "\nserver-killed-0")
+                text(monitor, "source /data/tmux-attach\r")
+                wait_panes(guest, monitor, root / "03-reattached.ppm", labels, args.scale)
+        contains(command(guest, monitor, "source /data/tmux-stop"),
+                 "\ntmux-server-killed-zero\n")
         read_for(guest, 1)
         screenshot(monitor, root / "04-recovered-shell.ppm")
         move(monitor, (240 - 640) * args.scale, (134 - 400) * args.scale)
@@ -257,6 +301,7 @@ def main():
             "input_sha256": hashes, "staged_disk_sha256": installed,
             "final_private_disk_sha256": digest(disk),
             "native_ps2_ctrl_b_d_statuses": statuses, "server_survives_detach": True,
+            "exit_status_oracle": "native source aborts on nonzero; continuation markers require actual child exit0 (no POSIX $? assumption)",
             "hidden_keyboard_isolation": "Meta+D blocks command; Meta+8 restores actual shell input",
             "interactive_child": "cooked cat input+output pixels, Ctrl-D exit0, Ctrl-C and shell recovery",
             "cancelled_child_status": cancel_status,
