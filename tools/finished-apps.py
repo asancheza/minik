@@ -60,7 +60,8 @@ def main():
     root = Path(tempfile.mkdtemp(prefix=f"finished-{args.cpus}-",
                                 dir=args.evidence)).resolve()
     disk = root / "composed.img"
-    qemu = ("-vga", "std", "-global", "VGA.vgamem_mb=32", "-device", "AC97")
+    qemu = ("-vga", "std", "-global", "VGA.vgamem_mb=32",
+            "-audiodev", "none,id=audio", "-device", "AC97,audiodev=audio")
     files = payloads(args.dist.resolve(), args.clip.resolve(), args.dictionary.resolve(), root)
     manifest = [dict(destination=name, source=str(path), bytes=path.stat().st_size,
                      sha256=digest(path)) for name, path in files]
@@ -83,22 +84,29 @@ def main():
     storage = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))
     nodes = storage["validate_image"](disk.read_bytes())
     available = sum(node is None for node in nodes)
-    assert available >= 9, f"need eight data nodes plus persistent startup: {available}"
+    autoboot = any(node and node[3] == b"/data/desktop-startup" for node in nodes)
+    assert available >= (8 if autoboot else 9), f"insufficient persistent data nodes: {available}"
     prepared = dict(iso_sha256=digest(args.iso), disk_sha256=digest(disk),
                     source_disk_sha256=digest(args.disk) if args.disk else None,
-                    payloads=manifest, free_nodes_before_startup=available,
+                    payloads=manifest, initial_free_nodes=available, persistent_autoboot=autoboot,
                     cpus=args.cpus, ram_mib=128, private=True)
     (root / "prepared.json").write_text(json.dumps(prepared, indent=2) + "\n")
     guest = Minik(iso=args.iso.resolve(), disk=disk, network=True, cpus=args.cpus,
-                  qmp=root / "qmp.sock", qemu_args=qemu)
+                  qmp=root / "qmp.sock", qemu_args=qemu, capture=str(root / "network.pcap"))
     monitor = None
     results = []
     try:
         monitor = Monitor(root / "qmp.sock")
+        if autoboot:
+            guest.until("applications: ready F1/menu; 21 actual native frontends; state retained",
+                        timeout=180)
+            screenshot(monitor, root / "persistent-autoboot.ppm")
+            key(monitor, "f10")
         guest.until("minik> ", timeout=120)
         baseline = free_pages(guest.command("mem"))
         send(guest, "/data/minikwm --desktop-profile apps --trace")
-        painted = guest.until("applications: ready", timeout=180)
+        guest.until("applications: ready F1/menu; 21 actual native frontends; state retained",
+                    timeout=180)
         position = [640, 400]
 
         def click(x, y):
@@ -126,7 +134,7 @@ def main():
             assert image[:2] == (1280, 800)
             assert len(set(image[2][::97])) > 8, "empty or unpainted framebuffer"
             if index == 0:
-                close = (910, 146)
+                close = (590, 128)
             elif index == 1:
                 close = (40, 82)
             elif index == 7:
@@ -142,6 +150,16 @@ def main():
             click(*close)
             if index >= 15:
                 guest.until("gui: reclaim baseline-free=", timeout=180)
+            else:
+                marker = {
+                    8: "music-ui: closed; decoder/audio released",
+                    10: "notes-ui: closed; saved",
+                    11: "calendar-ui: closed; saved events reload on reopen",
+                    12: "activity-ui: closed; sampling released",
+                    13: "photos-ui: closed; images/cache released",
+                    14: "store-ui: closed; backend descriptors released; bounded state retained",
+                }.get(index, f"applications: closed {APPS[index]} (state retained)")
+                guest.until(marker, timeout=180)
             guest.until("minikwm: repaint complete", timeout=180)
             results.append(dict(index=index, app=APPS[index], launched_by="PS2 Applications click",
                                 closed_by="PS2 red window control", launch_output=opened))

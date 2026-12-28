@@ -834,8 +834,9 @@ impl Host {
         if self.panel {
             if scan & 128 == 0 {
                 match bytes {
-                    b"1" | b"2" | b"3" => {
-                        if let Err(e) = self.launch((bytes[0] - b'1') as usize, scale, light) {
+                    b"1" | b"2" | b"3" | b"4" | b"5" | b"6" => {
+                        let index = APPLICATIONS[(bytes[0] - b'1') as usize];
+                        if let Err(e) = self.launch(index, scale, light) {
                             self.failure(e);
                         }
                     }

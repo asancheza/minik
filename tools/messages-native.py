@@ -121,7 +121,7 @@ def main():
 
         def click(i, x, y, client=True):
             if client:
-                x, y = 441 + x, 136 + y
+                x, y = 161 + x, 100 + y
             pos = positions[i]
             move(monitors[i], (x-pos[0])*args.scale, (y-pos[1])*args.scale)
             pos[:] = [x, y]
@@ -145,17 +145,17 @@ def main():
                 assert image[:2] == (1280*args.scale, 800*args.scale)
                 if value:
                     mismatch = None
-                    # The exact private host starts in its dark theme.
+                    # The production client starts in the default dark theme.
                     bg = (30,58,95) if peers else (37,99,235) if own and not composer else (31,41,55)
                     ink = (255,255,255) if own and not composer else (241,245,249)
-                    left, top = ((495,210) if peers else (453,508) if composer
-                                 else (441 + (36 if own else 16), 136 + 124 + row * 40))
+                    left, top = ((215,174) if peers else (173,472) if composer
+                                 else (161 + (36 if own else 16), 100 + 124 + row * 40))
                     checks = [(value, left, top, bg, ink)]
                     if name in ("A-saved-ack", "B-saved-ack"):
-                        checks.append(("Delivered: peer accepted and saved", 453, 558,
+                        checks.append(("Delivered: peer accepted and saved", 173, 522,
                                        (17,24,39), (148,163,184)))
                     elif name in ("A-idle-native-receive", "B-idle-native-receive"):
-                        checks.append(("Peer message saved; ACK transmitted", 453, 558,
+                        checks.append(("Peer message saved; ACK transmitted", 173, 522,
                                        (17,24,39), (148,163,184)))
                     for label, left, top, bg, ink in checks:
                         for col, char in enumerate(label):

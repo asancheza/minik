@@ -684,7 +684,7 @@ def main():
             keys(monitor, "y")
             guest.until("status=0 closing=true", timeout=120)
             keys(monitor, "f7")
-            keys(monitor, "3")
+            keys(monitor, "2")
             guest.until("office: module=Docs", timeout=120)
             click(82, 40)
             line = wait("Opened native file")
