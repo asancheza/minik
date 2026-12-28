@@ -21,6 +21,7 @@ const HEAP_END: u64 = 0x1100_0000;
 #[derive(Clone, Copy, PartialEq)]
 enum Abi {
     Minik,
+    Darwin,
     Linux,
 }
 
@@ -566,12 +567,24 @@ async fn executable_load(
     path: &str,
     linux: bool,
 ) -> Result<(u64, u64), i64> {
+    let mut magic = [0; 4];
+    executable.read(0, &mut magic).await?;
     process.abi = if linux {
         Abi::Linux
+    } else if magic == crate::macho::MAGIC {
+        Abi::Darwin
     } else {
         Abi::Minik
     };
-    let image = elf_load(&mut process.space, executable, linux).await?;
+    let image = if process.abi == Abi::Darwin {
+        crate::linux::Image {
+            entry: crate::macho::load(&mut process.space, executable).await?,
+            phdr: 0,
+            phnum: 0,
+        }
+    } else {
+        elf_load(&mut process.space, executable, linux).await?
+    };
     for page in ((STACK_TOP - STACK_PAGES * PAGE_SIZE as u64)..STACK_TOP).step_by(PAGE_SIZE) {
         process.space.map(page, true, false)?;
     }
@@ -590,6 +603,7 @@ async fn executable_load(
             process.space.write(STACK_TOP - bytes.len() as u64, &bytes)?;
             stack
         }
+        Abi::Darwin => STACK_TOP - 32,
         Abi::Minik => STACK_TOP - 8,
     };
     Ok((image.entry, stack))
@@ -2616,12 +2630,16 @@ unsafe fn poll_job(index: usize) {
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
             TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE);
             TASKS[index].frame.rip -= 2;
-            if frame.vector == 129 {
+            if frame.vector == 129 && PROCESSES[current()].abi == Abi::Darwin {
+                TASKS[index].frame.rax = crate::macho::WRITE;
+            } else if frame.vector == 129 {
                 TASKS[index].frame.rax = crate::linux::number(frame.rax);
             }
             TASKS[index].io_pending = Some(crate::clock::micros());
         } else {
-            if frame.vector == 129 {
+            if frame.vector == 129 && PROCESSES[current()].abi == Abi::Darwin {
+                crate::macho::result(&mut TASKS[index].frame, result);
+            } else if frame.vector == 129 {
                 TASKS[index].frame.rax = crate::linux::result(result) as u64;
             } else {
                 TASKS[index].frame.rax = result as u64;
@@ -2825,7 +2843,27 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
         false
     };
     let abi = unsafe { PROCESSES[current()].abi };
-    if frame.vector == 129 && abi == Abi::Linux {
+    if frame.vector == 129 && abi == Abi::Darwin {
+        if frame.rax == crate::macho::EXIT {
+            begin_exit(frame.rdi as u8 as i64);
+        } else if frame.rax == crate::macho::WRITE {
+            unsafe {
+                TASKS[current_task()].frame.rax = FD_WRITE;
+                TASKS[current_task()].state = State::Kernel;
+                TASKS[current_task()].poll_at = 0;
+            }
+        } else {
+            unsafe {
+                TASKS[current_task()].frame.rax = 78;
+                TASKS[current_task()].frame.rflags |= 1;
+            }
+        }
+    } else if frame.vector == 128 && abi == Abi::Darwin {
+        unsafe {
+            TASKS[current_task()].frame.rax = 78;
+            TASKS[current_task()].frame.rflags |= 1;
+        }
+    } else if frame.vector == 129 && abi == Abi::Linux {
         linux_trap(frame);
     } else if frame.vector == 128 && abi == Abi::Linux {
         unsafe { TASKS[current_task()].frame.rax = crate::linux::ENOSYS as u64 };

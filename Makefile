@@ -37,14 +37,15 @@ USER_FLAGS := -C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-mo
 KERNEL_FLAGS := -C link-arg=-Tkernel/linker.ld -C relocation-model=static -C code-model=kernel -C no-redzone=yes
 KERNEL_FEATURES ?=
 DOCKER := docker run --rm --network none -e CPUS=$(CPUS) -v "$(CURDIR):/work" $(IMAGE)
-QEMU := qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 128M -smp $(CPUS) \
+QEMU = qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 128M -smp $(CPUS) \
 	-display none -chardev stdio,id=console,signal=off,mux=on \
 	-serial chardev:console -monitor none -no-reboot \
 	-netdev user,id=net0 -device rtl8139,netdev=net0 \
-	-device isa-debug-exit,iobase=0xf4,iosize=0x04 -cdrom build/minik.iso
+	-device isa-debug-exit,iobase=0xf4,iosize=0x04 -cdrom $(ISO)
 
 .PHONY: help docker-image build run test fmt image boot check python check-python disk-image optional-apps check-app-rules
 help:
+	@printf 'make darwin      Build a separate ISO and prepare the Darwin MVP disk\nmake run-darwin  Boot the Darwin MVP with Mach-O examples installed\n'
 	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\nCPUS=1|2|4  Select CPUs for run/test (default 2; 128 MiB)\n'
 
 docker-image:
@@ -171,6 +172,7 @@ check: image optional-apps
 	python3 tools/groups.py
 	python3 tools/jails.py --cpus $(CPUS)
 	python3 tools/disk-exec.py
+	$(MAKE) check-macho
 	$(MAKE) check-linux
 	$(MAKE) check-c
 	cargo test --offline -p minik-json -p minik-pkg
@@ -216,6 +218,34 @@ linux-examples:
 
 check-linux: linux-examples
 	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/linux.py --iso "$(ISO)" --cpus $(CPUS)
+
+.PHONY: macho-example check-macho
+macho-example:
+	python3 tools/macho-build.py
+
+check-macho: macho-example
+	python3 tools/macho.py
+
+.PHONY: darwin run-darwin darwin-image darwin-console
+darwin: docker-image
+	docker run --rm --network $(DOCKER_NETWORK) -e CPUS=$(CPUS) -v "$(CURDIR):/work" $(IMAGE) \
+		sh -c 'cargo fetch --locked --target $(TARGET) && make darwin-image'
+
+run-darwin: darwin
+	docker run --rm --network none -e CPUS=$(CPUS) -it -v "$(CURDIR):/work" $(IMAGE) make darwin-console
+
+darwin-image:
+	CARGO_TARGET_DIR=target/darwin $(MAKE) image OUT=target/darwin/$(TARGET)/release \
+		MICROPYTHON_BUILD=$(CURDIR)/build/darwin/micropython-port \
+		ISO_ROOT=build/darwin/iso ISO=build/darwin/minik.iso
+	python3 tools/macho-build.py --output build/darwin/apps
+	python3 tools/darwin.py
+
+darwin-console: ISO := build/darwin/minik.iso
+darwin-console: DISK := build/darwin/minik-data.img
+darwin-console:
+	@$(QEMU) -drive if=none,id=data,format=raw,file=$(DISK),cache=writeback \
+		-device virtio-blk-pci,drive=data,disable-modern=on; result=$$?; test $$result -eq 0 -o $$result -eq 33
 
 # Static C programs remain disk-only, outside the embedded RAMFS manifest.
 .PHONY: c-library c-program c-examples check-c

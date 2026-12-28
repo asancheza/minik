@@ -25,6 +25,7 @@ mod io;
 mod irq;
 mod jobs;
 mod linux;
+mod macho;
 mod memory;
 mod net;
 mod process;

@@ -131,6 +131,13 @@ launcher for freestanding static x86_64 Linux ELF programs. The guest kernel
 provides a Linux startup stack and a small syscall subset, with no host bridge.
 This does not yet run libc applications, Bash, Node/Bun or Claude Code.
 
+[Experimental Mach-O execution](docs/macho.md) runs a disk-only, freestanding
+x86_64 example using real Darwin `write`/`exit` syscalls. Native ELF execution
+is unchanged. This is not yet compatibility with ordinary macOS applications:
+there is no dyld, Apple framework runtime, ARM64 translation or bundle support.
+Use `make run-darwin` on your Mac to build a separate ISO and persistent demo
+disk, then run `/data/hello` or `/data/probe` at the Minik prompt.
+
 ## Initial architecture
 
 ```text
