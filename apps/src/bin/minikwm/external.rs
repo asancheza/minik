@@ -393,7 +393,8 @@ impl Channel {
                 let b = &self.lists.bytes()[..self.received];
                 match h.kind {
                     gui::CAPABILITIES => {
-                        if self.sequence != 1 || self.capabilities != 0 || !(1..=3).contains(&b[0])
+                        if self.sequence != 1 || self.capabilities != 0
+                            || b[0] == 0 || b[0] & !gui::KNOWN_CAPABILITIES != 0
                         {
                             return Err(os::INVALID);
                         }
@@ -465,11 +466,21 @@ impl Channel {
                         })?;
                         let mut references = 0;
                         for op in frame.ops() {
-                            if let Op::Surface(r) = op.map_err(|_| os::INVALID)? {
+                            let dimensions = match op.map_err(|_| os::INVALID)? {
+                                Op::Surface(r) => Some((r.w, r.h)),
+                                Op::ScaledSurface { width, height, .. } => {
+                                    if self.capabilities & gui::CAP_SCALED_SURFACE == 0 {
+                                        return Err(os::INVALID);
+                                    }
+                                    Some((width, height))
+                                }
+                                _ => None,
+                            };
+                            if let Some(dimensions) = dimensions {
                                 references += 1;
                                 if references > 1
                                     || self.surface.as_ref().ok_or(os::INVALID)?.dimensions()?
-                                        != (r.w, r.h)
+                                        != dimensions
                                 {
                                     return Err(os::INVALID);
                                 }
@@ -1281,6 +1292,13 @@ impl Host {
                                             + usize::from(b.w) * usize::from(b.h) * 2],
                                 );
                             }
+                            Op::ScaledSurface { destination, width, height } => {
+                                let s = c.surface.as_ref().expect("validated GUI surface");
+                                tile_scaled(row, rect(destination), width, height,
+                                    &s.pages.bytes()[s.front * 131072
+                                        ..s.front * 131072
+                                            + usize::from(width) * usize::from(height) * 2]);
+                            }
                         }
                     }
                 });
@@ -1325,6 +1343,19 @@ fn panel_rect(width: i32) -> Rect {
 fn tile(row: &mut Row<'_>, r: Rect, bytes: &[u8]) {
     if row.y < r.y || row.y >= r.y + r.h {
         return;
+    }
+    fn tile_scaled(row: &mut Row<'_>, r: Rect, width: u16, height: u16, bytes: &[u8]) {
+        if row.y < r.y || row.y >= r.y + r.h {
+            return;
+        }
+        for x in r.x.max(row.x / row.scale)
+            ..(r.x + r.w).min((row.x + row.pixels.len() as i32 + row.scale - 1) / row.scale)
+        {
+            let at = gui::surface_sample_offset(
+                (width, height), (r.w as u16, r.h as u16), ((x-r.x) as u16, (row.y-r.y) as u16),
+            ).expect("validated scaled GUI surface pixel");
+            row.alpha(x, ui::rgb565(get16(bytes, at)), 255);
+        }
     }
     let y = (row.y - r.y) as usize;
     for x in r.x.max(row.x / row.scale)

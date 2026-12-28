@@ -359,6 +359,42 @@ fn genuine_tile_lengths_and_surface_geometry() {
 }
 
 #[test]
+fn scaled_surface_preserves_source_cap_and_validates_destination() {
+    let mut b=[0;64];
+    let mut canvas=Canvas::new(&mut b,VIEW,0).unwrap();
+    let destination=Box2{x:8,y:20,w:340,h:280};
+    let op=Op::ScaledSurface{destination,width:256,height:179};
+    canvas.push(op).unwrap();
+    let frame=Frame::validate(canvas.finish(),VIEW).unwrap();
+    assert_eq!(frame.ops().next().unwrap().unwrap(),op);
+    let mut bad=b;
+    bad[15..17].copy_from_slice(&257u16.to_le_bytes());
+    assert!(matches!(Frame::validate(&bad[..19],VIEW),Err(Fault::Geometry)));
+    let mut canvas=Canvas::new(&mut b,VIEW,0).unwrap();
+    assert_eq!(canvas.push(Op::ScaledSurface{destination,width:0,height:1}),Err(Fault::Geometry));
+    assert_eq!(canvas.push(Op::ScaledSurface{destination,width:257,height:1}),Err(Fault::Geometry));
+    assert_eq!(canvas.push(Op::Surface(destination)),Err(Fault::Geometry));
+    assert_eq!(canvas.push(Op::ScaledSurface{
+        destination:Box2{x:VIEW.width-1,y:0,w:2,h:1},width:1,height:1,
+    }),Err(Fault::Geometry));
+}
+
+#[test]
+fn scaled_surface_nearest_samples_edges_without_crossing_source() {
+    let source=(256,179);
+    let destination=(464,324);
+    assert_eq!(surface_sample_offset(source,destination,(0,0)),Ok(0));
+    assert_eq!(surface_sample_offset(source,destination,(463,323)),Ok((178*256+255)*2));
+    assert_eq!(surface_sample_offset(source,destination,(232,162)),Ok((89*256+128)*2));
+    for (x,y) in [(0,0),(1279,799),(640,400)] {
+        assert!(surface_sample_offset((256,256),(1280,800),(x,y)).unwrap()+2<=131072);
+    }
+    assert_eq!(surface_sample_offset(source,(0,324),(0,0)),Err(Fault::Geometry));
+    assert_eq!(surface_sample_offset((257,1),destination,(0,0)),Err(Fault::Geometry));
+    assert_eq!(surface_sample_offset(source,destination,(464,0)),Err(Fault::Geometry));
+}
+
+#[test]
 fn surface_rows_require_exact_contiguous_complete_coverage() {
     assert_eq!(SurfaceTransfer::new(257, 256), Err(Fault::Geometry));
     let mut s = SurfaceTransfer::new(256, 16).unwrap();

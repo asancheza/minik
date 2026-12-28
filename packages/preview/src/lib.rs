@@ -15,6 +15,36 @@ pub mod memory;
 pub const FILE_BYTES: usize = 256 * 1024;
 pub const VIEW: u32 = 256;
 
+#[derive(Clone, Copy, Debug)]
+pub struct ViewLayout {
+    pub width: u32,
+    pub height: u32,
+    pub raster_width: u32,
+    pub raster_height: u32,
+    pub scale: f32,
+}
+impl ViewLayout {
+    pub fn new(width: u32, height: u32) -> Result<Self, Error> {
+        if width == 0 || height == 0 || width > 1280 || height > 800 {
+            return Err(Error::Geometry);
+        }
+        let raster_width = width.min(VIEW).min((width * VIEW / height).max(1));
+        let raster_height = (height * raster_width / width).min(VIEW).max(1);
+        let painted_height = raster_height * width / raster_width;
+        if painted_height > height { return Err(Error::Geometry); }
+        Ok(Self { width, height: painted_height, raster_width, raster_height,
+            scale: width as f32 / raster_width as f32 })
+    }
+    pub fn fit_width(self, page_width: u32) -> Result<f32, Error> {
+        if page_width == 0 { return Err(Error::Geometry); }
+        Ok((self.width as f32 / page_width as f32).clamp(0.05*self.scale,4.0))
+    }
+    pub fn viewport(self, zoom: f32, x: f32, y: f32) -> Viewport {
+        Viewport { width: self.raster_width, height: self.raster_height,
+            zoom: zoom/self.scale, scroll_x: x/self.scale, scroll_y: y/self.scale }
+    }
+}
+
 /// Minik includes the executable name in its argument string.
 pub fn path_argument(args: &str) -> Option<&str> {
     args.split_whitespace().skip(1).find(|arg| arg.starts_with('/'))
@@ -372,6 +402,23 @@ mod tests {
         assert!(red[0]>200&&red[1]<50&&red[2]<50,"JPEG top-left: {red:?}");
         assert!(green[1]>180&&green[0]<50&&green[2]<50,"JPEG top-right: {green:?}");
         assert!(blue[2]>200&&blue[0]<50&&blue[1]<50,"JPEG bottom-left: {blue:?}");
+    }
+    #[test]
+    fn fit_width_fills_available_width_with_bounded_proportional_raster() {
+        for (width,height) in [(464,352),(944,640),(256,256),(300,720)] {
+            let layout=ViewLayout::new(width,height).unwrap();
+            assert_eq!(layout.width,width);
+            assert!(layout.height<=height && height-layout.height<=8);
+            assert!(layout.raster_width<=256 && layout.raster_height<=256);
+            assert!(layout.raster_width*layout.raster_height*4<=256*1024);
+            let zoom=layout.fit_width(612).unwrap();
+            let view=layout.viewport(zoom,0.0,64.0);
+            assert!((612.0*view.zoom-layout.raster_width as f32).abs()<0.001);
+            assert!((view.scroll_y*layout.scale-64.0).abs()<0.001);
+            assert!(view.transform().is_ok());
+        }
+        assert!(ViewLayout::new(0,320).is_err());
+        assert!(ViewLayout::new(1281,320).is_err());
     }
     #[test]
     fn letter_page_uses_viewport_budget_not_full_page_bitmap() {

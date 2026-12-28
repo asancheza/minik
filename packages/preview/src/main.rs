@@ -3,8 +3,8 @@
 extern crate alloc;
 use alloc::sync::Arc;
 use core::fmt::Write;
-use minik_gui::{client::Client,Box2,Canvas,Event,Op,View};
-use minik_preview::{Error,Preview,Viewport};
+use minik_gui::{client::Client,Box2,Canvas,Event,GuardEvent,Op,View};
+use minik_preview::{Error,Preview,Viewport,ViewLayout};
 use minik_user::{self as os,buffer::Buffer};
 os::entry!(main);
 
@@ -157,20 +157,22 @@ fn render(
     if view.width<272||view.height<160 {
         return client.error("Preview needs a window at least 272x160");
     }
-    let width=256u32.min(u32::from(view.width-16));
-    let height=256u32.min(u32::from(view.height-80));
-    state.view_width=width;state.view_height=height;
+    let layout=ViewLayout::new(u32::from(view.width-16),u32::from(view.height-88))
+        .map_err(|_|os::INVALID)?;
+    let width=layout.raster_width;
+    let height=layout.raster_height;
+    state.view_width=layout.width;state.view_height=layout.height;
+    state.zoom=state.zoom.clamp(0.05*layout.scale,4.0);
     let mut surface=false;
     let mut status=Buffer::<96>::default();
     if let Some(document)=&state.document {
-        let mut viewport=Viewport { width,height,zoom:state.zoom,scroll_x:state.x,scroll_y:state.y };
+        let mut viewport=layout.viewport(state.zoom,state.x,state.y);
         if state.fit {
             // Obtain actual page dimensions, never infer them from fixture data.
             match document.render(state.page,viewport) {
                 Ok(raster)=> {
-                    state.zoom=(width as f32/raster.page_width as f32)
-                        .min(height as f32/raster.page_height as f32).clamp(0.05,4.0);
-                    viewport.zoom=state.zoom;
+                    state.zoom=layout.fit_width(raster.page_width).map_err(|_|os::INVALID)?;
+                    viewport=layout.viewport(state.zoom,state.x,state.y);
                 }
                 Err(error)=>{
                     os::eprintln!("preview: page {}: {}",state.page+1,error);
@@ -199,8 +201,8 @@ fn render(
                         y+=count;
                     }
                     surface=true;
-                    let _=write!(status,"Page {}/{}  {}%  arrows scroll",state.page+1,document.pages(),
-                        (state.zoom*100.0) as u32);
+                    let _=write!(status,"Page {}/{} {}% | {}px nearest | arrows scroll",
+                        state.page+1,document.pages(),(state.zoom*100.0) as u32,width);
                 }
                 Err(error)=>{
                     os::eprintln!("preview: page {}: {}",state.page+1,error);
@@ -211,7 +213,7 @@ fn render(
     }
     let mut canvas=Canvas::new(frame,view,if view.light{0xe6e8ec}else{0x20242c}).map_err(|_|os::INVALID)?;
     for (x,w,text,action) in [(8,48,"Open",0),(64,44,"Prev",1),(112,44,"Next",2),
-        (160,24,"-",3),(188,24,"+",4),(216,40,"Fit",5)] {
+        (160,24,"-",3),(188,24,"+",4),(216,40,"Width",5)] {
         let color=if action==0&&state.editing{0x377acd}else{0x536273};
         canvas.push(Op::Rounded(Box2{x,y:8,w,h:24},color,5)).map_err(|_|os::INVALID)?;
         canvas.push(Op::Text{x:x+4,y:12,color:0xffffff,size:12,text}).map_err(|_|os::INVALID)?;
@@ -229,7 +231,10 @@ fn render(
     canvas.push(Op::Text{x:8,y:60,color:if state.message.bytes().is_empty(){0x777777}else{0xc02929},
         size:8,text:&label[..label.len().min(limit.min(96))]}).map_err(|_|os::INVALID)?;
     if surface {
-        canvas.push(Op::Surface(Box2{x:8,y:80,w:width as u16,h:height as u16})).map_err(|_|os::INVALID)?;
+        canvas.push(Op::ScaledSurface {
+            destination:Box2{x:8,y:80,w:layout.width as u16,h:layout.height as u16},
+            width:width as u16,height:height as u16,
+        }).map_err(|_|os::INVALID)?;
     }
     client.frame(canvas.finish(),view)
 }
@@ -265,10 +270,35 @@ fn run()->os::Result<()> {
     let mut rows=io_buffer(4096)?;
     let mut packet=io_buffer(4102)?;
     loop {
-        let event=client.event()?;
+        let event=match client.guard_event()? {
+            GuardEvent::Event(event)=>event,
+            GuardEvent::Ping=>{
+                client.alive()?;
+                client.invalidate()?;
+                continue;
+            }
+            GuardEvent::Paint=>{
+                let Some(view)=view else{return Err(os::INVALID);};
+                render(&mut state,&mut client,view,&mut frame,&mut rows,&mut packet)?;
+                continue;
+            }
+            _=>return Err(os::INVALID),
+        };
         match event {
             Event::Close=>return Ok(()),
-            Event::Configure(configured)=>view=Some(configured),
+            Event::Configure(configured)=>{
+                if view.is_none() {
+                    os::eprintln!("preview: width mode requires scaled-surface and async-paint host support; raster <=256, nearest scaling");
+                    client.enable_capabilities(minik_gui::CAP_SCALED_SURFACE|minik_gui::CAP_ASYNC_PAINT)?;
+                    let mut canvas=Canvas::new(&mut frame,configured,0x20242c).map_err(|_|os::INVALID)?;
+                    canvas.push(Op::Text{x:8,y:12,color:0xffffff,size:12,text:"Negotiating width mode"})
+                        .map_err(|_|os::INVALID)?;
+                    client.frame(canvas.finish(),configured)?;
+                    view=Some(configured);
+                    continue;
+                }
+                view=Some(configured);
+            }
             Event::Focus(focused)=>if let Some(view)=&mut view{view.focused=focused;},
             _=>state.event(event),
         }

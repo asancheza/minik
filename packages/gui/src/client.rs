@@ -82,7 +82,8 @@ impl Client {
         self.enable_capabilities(CAP_CLOSE_GUARD)
     }
     pub fn enable_capabilities(&mut self, capabilities: u8) -> os::Result<()> {
-        if self.sequence != 1 || self.capabilities != 0 || !(1..=3).contains(&capabilities) {
+        if self.sequence != 1 || self.capabilities != 0
+            || capabilities == 0 || capabilities & !KNOWN_CAPABILITIES != 0 {
             return Err(os::INVALID);
         }
         self.send(CAPABILITIES, &[capabilities])?;

@@ -18,7 +18,25 @@ pub const ALIVE: u8 = 22;
 pub const INVALIDATE: u8 = 23;
 pub const CAP_CLOSE_GUARD: u8 = 1;
 pub const CAP_ASYNC_PAINT: u8 = 2;
+pub const CAP_SCALED_SURFACE: u8 = 4;
+pub const KNOWN_CAPABILITIES: u8 = CAP_CLOSE_GUARD | CAP_ASYNC_PAINT | CAP_SCALED_SURFACE;
 pub const MAX_SURFACE: u16 = 256;
+
+pub fn surface_sample_offset(
+    source: (u16, u16),
+    destination: (u16, u16),
+    point: (u16, u16),
+) -> Result<usize, Fault> {
+    SurfaceTransfer::new(source.0, source.1)?;
+    if destination.0 == 0 || destination.1 == 0
+        || destination.0 > MAX_WIDTH || destination.1 > MAX_HEIGHT
+        || point.0 >= destination.0 || point.1 >= destination.1 {
+        return Err(Fault::Geometry);
+    }
+    let x = u32::from(point.0) * u32::from(source.0) / u32::from(destination.0);
+    let y = u32::from(point.1) * u32::from(source.1) / u32::from(destination.1);
+    Ok((y as usize * usize::from(source.0) + x as usize) * 2)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseDecision {
@@ -387,6 +405,7 @@ pub enum Op<'a> {
     },
     Tile(Box2, &'a [u8]),
     Surface(Box2),
+    ScaledSurface { destination: Box2, width: u16, height: u16 },
 }
 pub fn text_width(text: &str, size: u8) -> u16 {
     text.len() as u16 * ((u16::from(size) * 3 + 4) / 5)
@@ -493,6 +512,10 @@ impl<'a> Iterator for Ops<'a> {
                     (Op::Tile(r, &b[9..n]), n)
                 }
                 5 => (Op::Surface(r), 9),
+                7 if b.len() >= 13 => (
+                    Op::ScaledSurface { destination: r, width: u16_at(b, 9), height: u16_at(b, 11) },
+                    13,
+                ),
                 _ => return Err(Fault::Record),
             };
             Ok((op, n))
@@ -613,6 +636,10 @@ impl<'a> Frame<'a> {
                     if r.w > MAX_SURFACE || r.h > MAX_SURFACE {
                         return Err(Fault::Geometry);
                     }
+                }
+                Op::ScaledSurface { destination, width, height } => {
+                    destination.validate(view)?;
+                    SurfaceTransfer::new(width, height)?;
                 }
                 Op::Line { x0, y0, x1, y1, .. } => {
                     if x0 >= view.width
@@ -839,6 +866,15 @@ impl<'a> Canvas<'a> {
                 prefix[0] = 5;
                 put_box(&mut prefix, r);
                 9
+            }
+            Op::ScaledSurface { destination, width, height } => {
+                destination.validate(self.view)?;
+                SurfaceTransfer::new(width, height)?;
+                prefix[0] = 7;
+                put_box(&mut prefix, destination);
+                prefix[9..11].copy_from_slice(&width.to_le_bytes());
+                prefix[11..13].copy_from_slice(&height.to_le_bytes());
+                13
             }
         };
         let end = self.used + n + extra.len();
