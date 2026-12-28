@@ -8,6 +8,189 @@ const VIEW: View = View {
 };
 
 #[test]
+fn retained_damage_erases_old_text_without_invalidating_unchanged_paper() {
+    let mut before = [0; 1024];
+    let mut after = [0; 1024];
+    let paper = Op::Rect(
+        Box2 {
+            x: 0,
+            y: 0,
+            w: 360,
+            h: 480,
+        },
+        0xffffff,
+    );
+    let mut old = Canvas::new(&mut before, VIEW, 0).unwrap();
+    old.push(paper).unwrap();
+    old.push(Op::Text {
+        x: 20,
+        y: 40,
+        size: 16,
+        color: 0,
+        text: "long text",
+    })
+    .unwrap();
+    let old = Frame::validate(old.finish(), VIEW).unwrap();
+    let mut new = Canvas::new(&mut after, VIEW, 0).unwrap();
+    new.push(paper).unwrap();
+    new.push(Op::Text {
+        x: 20,
+        y: 40,
+        size: 16,
+        color: 0,
+        text: "x",
+    })
+    .unwrap();
+    let new = Frame::validate(new.finish(), VIEW).unwrap();
+    assert_eq!(
+        new.damage(Some(&old)).regions(),
+        &[Box2 {
+            x: 20,
+            y: 40,
+            w: 90,
+            h: 20
+        }]
+    );
+    assert!(old.damage(Some(&old)).regions().is_empty());
+    assert_eq!(
+        new.damage(None).regions(),
+        &[Box2 {
+            x: 0,
+            y: 0,
+            w: 360,
+            h: 480
+        }]
+    );
+}
+
+#[test]
+fn retained_damage_covers_removed_operations_background_view_and_surface_pixels() {
+    let mut before = [0; 256];
+    let mut after = [0; 256];
+    let mut old = Canvas::new(&mut before, VIEW, 0).unwrap();
+    old.push(Op::Line {
+        x0: 80,
+        y0: 60,
+        x1: 20,
+        y1: 40,
+        color: 1,
+    })
+    .unwrap();
+    let old = Frame::validate(old.finish(), VIEW).unwrap();
+    let new = Frame::validate(Canvas::new(&mut after, VIEW, 0).unwrap().finish(), VIEW).unwrap();
+    assert_eq!(
+        new.damage(Some(&old)).regions(),
+        &[Box2 {
+            x: 20,
+            y: 40,
+            w: 61,
+            h: 21
+        }]
+    );
+    let changed =
+        Frame::validate(Canvas::new(&mut after, VIEW, 1).unwrap().finish(), VIEW).unwrap();
+    assert_eq!(
+        changed.damage(Some(&old)).regions(),
+        &[Box2 {
+            x: 0,
+            y: 0,
+            w: 360,
+            h: 480
+        }]
+    );
+    let view = View { width: 320, ..VIEW };
+    let resized =
+        Frame::validate(Canvas::new(&mut after, view, 0).unwrap().finish(), view).unwrap();
+    assert_eq!(
+        resized.damage(Some(&old)).regions(),
+        &[Box2 {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 480
+        }]
+    );
+    let mut canvas = Canvas::new(&mut after, VIEW, 0).unwrap();
+    let area = Box2 {
+        x: 10,
+        y: 20,
+        w: 32,
+        h: 32,
+    };
+    canvas.push(Op::Surface(area)).unwrap();
+    let surface = Frame::validate(canvas.finish(), VIEW).unwrap();
+    assert_eq!(surface.damage(Some(&surface)).regions(), &[area]);
+}
+
+#[test]
+fn bounded_damage_overflow_conservatively_covers_every_changed_operation() {
+    let mut before = [0; 1024];
+    let mut after = [0; 1024];
+    let mut old = Canvas::new(&mut before, VIEW, 0).unwrap();
+    let mut new = Canvas::new(&mut after, VIEW, 0).unwrap();
+    for index in 0..12 {
+        let area = Box2 {
+            x: index * 24,
+            y: index * 24,
+            w: 8,
+            h: 8,
+        };
+        old.push(Op::Rounded(area, 1, 2)).unwrap();
+        new.push(Op::Rounded(area, 2, 2)).unwrap();
+    }
+    let old = Frame::validate(old.finish(), VIEW).unwrap();
+    let new = Frame::validate(new.finish(), VIEW).unwrap();
+    let damage = new.damage(Some(&old));
+    assert!(damage.regions().len() <= 8);
+    for index in 0..12 {
+        let x = index * 24;
+        assert!(damage
+            .regions()
+            .iter()
+            .any(|r| r.x <= x && r.y <= x && r.x + r.w >= x + 8 && r.y + r.h >= x + 8));
+    }
+}
+
+#[test]
+fn text_damage_preserves_stationary_prefix_suffix_but_covers_shifted_suffixes() {
+    let mut before = [0; 128];
+    let mut after = [0; 128];
+    let mut canvas = Canvas::new(&mut before, VIEW, 0).unwrap();
+    canvas
+        .push(Op::Text {
+            x: 20,
+            y: 40,
+            size: 16,
+            color: 0,
+            text: "abXde",
+        })
+        .unwrap();
+    let old = Frame::validate(canvas.finish(), VIEW).unwrap();
+    for (text, width) in [("abYde", 10), ("abQXde", 40), ("abde", 30)] {
+        let mut canvas = Canvas::new(&mut after, VIEW, 0).unwrap();
+        canvas
+            .push(Op::Text {
+                x: 20,
+                y: 40,
+                size: 16,
+                color: 0,
+                text,
+            })
+            .unwrap();
+        let new = Frame::validate(canvas.finish(), VIEW).unwrap();
+        assert_eq!(
+            new.damage(Some(&old)).regions(),
+            &[Box2 {
+                x: 40,
+                y: 40,
+                w: width,
+                h: 20
+            }]
+        );
+    }
+}
+
+#[test]
 fn complete_frame_and_exact_text_bounds() {
     let mut b = [0; 1024];
     let mut c = Canvas::new(&mut b, VIEW, 0x202127).unwrap();

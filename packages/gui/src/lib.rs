@@ -512,6 +512,78 @@ impl<'a> Iterator for Ops<'a> {
 pub struct Frame<'a> {
     pub background: u32,
     bytes: &'a [u8],
+    view: View,
+}
+
+#[derive(Clone, Copy)]
+pub struct Damage {
+    regions: [Box2; 8],
+    len: usize,
+}
+impl Damage {
+    pub const fn new() -> Self {
+        Self {
+            regions: [Box2 {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            }; 8],
+            len: 0,
+        }
+    }
+    pub fn regions(&self) -> &[Box2] {
+        &self.regions[..self.len]
+    }
+    fn add(&mut self, mut area: Box2) {
+        let union = |a: Box2, b: Box2| Box2 {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+            w: (a.x + a.w).max(b.x + b.w) - a.x.min(b.x),
+            h: (a.y + a.h).max(b.y + b.h) - a.y.min(b.y),
+        };
+        let mut index = 0;
+        while index < self.len {
+            let old = self.regions[index];
+            if area.x <= old.x + old.w
+                && old.x <= area.x + area.w
+                && area.y <= old.y + old.h
+                && old.y <= area.y + area.h
+            {
+                area = union(area, old);
+                self.len -= 1;
+                self.regions[index] = self.regions[self.len];
+                index = 0;
+            } else {
+                index += 1;
+            }
+        }
+        if self.len == self.regions.len() {
+            for old in self.regions() {
+                area = union(area, *old);
+            }
+            self.len = 0;
+        }
+        self.regions[self.len] = area;
+        self.len += 1;
+    }
+}
+
+impl Op<'_> {
+    fn bounds(self) -> Box2 {
+        match self {
+            Self::Rect(r, _) | Self::Rounded(r, _, _) | Self::Tile(r, _) | Self::Surface(r) => r,
+            Self::Text {
+                x, y, size, text, ..
+            } => text_box(x, y, size, text),
+            Self::Line { x0, y0, x1, y1, .. } => Box2 {
+                x: x0.min(x1),
+                y: y0.min(y1),
+                w: x0.max(x1) - x0.min(x1) + 1,
+                h: y0.max(y1) - y0.min(y1) + 1,
+            },
+        }
+    }
 }
 impl<'a> Frame<'a> {
     pub fn validate(bytes: &'a [u8], view: View) -> Result<Self, Fault> {
@@ -522,6 +594,7 @@ impl<'a> Frame<'a> {
         let frame = Self {
             background: u32_at(bytes, 0),
             bytes: &bytes[6..],
+            view,
         };
         let count = u16_at(bytes, 4) as usize;
         if frame.background > 0xffffff || count > MAX_OPS {
@@ -565,6 +638,86 @@ impl<'a> Frame<'a> {
             bytes: self.bytes,
             at: 0,
         }
+    }
+    /// Conservative damage between validated retained lists, including erased pixels.
+    pub fn damage(&self, previous: Option<&Frame<'_>>) -> Damage {
+        let mut damage = Damage::new();
+        let Some(previous) =
+            previous.filter(|old| old.view == self.view && old.background == self.background)
+        else {
+            damage.add(Box2 {
+                x: 0,
+                y: 0,
+                w: self.view.width,
+                h: self.view.height,
+            });
+            return damage;
+        };
+        let mut old = previous.ops();
+        let mut new = self.ops();
+        loop {
+            let a = old.next().map(|op| op.expect("validated previous frame"));
+            let b = new.next().map(|op| op.expect("validated current frame"));
+            if a.is_none() && b.is_none() {
+                break;
+            }
+            if let (
+                Some(Op::Text {
+                    x,
+                    y,
+                    size,
+                    color,
+                    text: before,
+                }),
+                Some(Op::Text {
+                    x: nx,
+                    y: ny,
+                    size: ns,
+                    color: nc,
+                    text: after,
+                }),
+            ) = (a, b)
+            {
+                if (x, y, size, color) == (nx, ny, ns, nc) {
+                    let prefix = before
+                        .bytes()
+                        .zip(after.bytes())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let end = if before.len() == after.len() {
+                        before.len()
+                            - before
+                                .bytes()
+                                .rev()
+                                .zip(after.bytes().rev())
+                                .take(before.len() - prefix)
+                                .take_while(|(a, b)| a == b)
+                                .count()
+                    } else {
+                        before.len().max(after.len())
+                    };
+                    if prefix != end {
+                        let advance = (u16::from(size) * 3 + 4) / 5;
+                        damage.add(Box2 {
+                            x: x + prefix as u16 * advance,
+                            y,
+                            w: (end - prefix) as u16 * advance,
+                            h: text_height(size),
+                        });
+                    }
+                    continue;
+                }
+            }
+            if a != b {
+                for op in a.into_iter().chain(b) {
+                    damage.add(op.bounds());
+                }
+            } else if let Some(Op::Surface(area)) = b {
+                // Surface pixels are committed separately from the retained list.
+                damage.add(area);
+            }
+        }
+        damage
     }
 }
 

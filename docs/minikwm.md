@@ -1163,6 +1163,21 @@ repainting an entire client window for visually unchanged key releases.
 Surface-backed frames always repaint: their pixel content can change without
 changing the display-list commands. Existing frame buffers and bounds are reused.
 
+Changed modular frames damage the old and new bounds of each changed drawing
+operation, rather than automatically repainting the entire window. Up to eight
+overlapping/coincident regions are coalesced; exhausting that fixed budget
+conservatively unions all outstanding damage. Removed text and moved carets
+therefore erase their previous pixels. Background/view changes repaint the full
+client, and changed host geometry/focus/visibility still repaints the window.
+Surface references always damage their pixel bounds even when their commands
+are identical. Stationary text preserves its identical prefix, and its suffix
+only when the character positions remain identical. Every region is recomposited
+from the complete validated retained scene, preserving overlays and occlusion.
+The immutable retained list is revalidated once per repaint, not once per
+scanline; every incoming frame still undergoes complete validation before commit.
+Frame credits and the wire protocol are unchanged. With `--trace`, `gui: paint`
+reports actual region count, logical pixel area and synchronous composition time.
+
 Parity/timeout flags, keyboard overrun bytes, packet sync errors and PS/2 mouse
 overflow produce a loss event with a saturating error count. Hardware FIFO
 losses not reported by the controller cannot be detected or reconstructed;

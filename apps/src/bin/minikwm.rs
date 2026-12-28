@@ -794,6 +794,7 @@ fn render(
     let scale = content.scale;
     let width = display.info.width as i32 / scale;
     let height = display.info.height as i32 / scale;
+    let external_frame = content.external.frame();
     let left = dirty.x.max(0) * scale;
     let right = (dirty.x + dirty.w).min(width) * scale;
     let (pw, ph) = content.wallpaper_dimensions;
@@ -1352,7 +1353,7 @@ fn render(
                 }
             }
             if desktop.fullscreen.is_none() {
-                content.external.draw(&mut row, width);
+                content.external.draw(&mut row, width, external_frame.as_ref());
             }
             content
                 .launcher
@@ -1535,6 +1536,7 @@ fn render_video_frame(
     let window = desktop.windows[2];
     let image = video.picture(window);
     let scale = content.scale;
+    let external_frame = content.external.frame();
     let left = (image.x * scale).max(0);
     let right = ((image.x + image.w) * scale).min(display.info.width as i32);
     let mut pixels = [0u32; 960];
@@ -1559,7 +1561,7 @@ fn render_video_frame(
             if desktop.fullscreen.is_none() {
                 content
                     .external
-                    .draw(&mut row, display.info.width as i32 / scale);
+                    .draw(&mut row, display.info.width as i32 / scale, external_frame.as_ref());
             }
             draw_cursor(&mut row, desktop);
             display.span(x as u64, y as u64, row.pixels)?;
@@ -4026,6 +4028,7 @@ fn run() -> os::Result<()> {
         let light = c.settings.prefs.light;
         c.external.theme(scale, light);
         let external_damage = c.external.damage(width);
+        let external_state = c.external.visual_state();
         if c.external.pump(os::monotonic_ms()?) {
             if trace {
                 report_memory("gui-frame")?;
@@ -4033,9 +4036,34 @@ fn run() -> os::Result<()> {
             if c.external.quit_ready() {
                 return Ok(());
             }
-            let area = external_damage.union(c.external.damage(width));
-            dirty = Some(dirty.map_or(area, |r| r.union(area)));
-            only_cursor = false;
+            if external_state != c.external.visual_state() {
+                let area = external_damage.union(c.external.damage(width));
+                dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                only_cursor = false;
+            } else {
+                let start = os::monotonic_ms()?;
+                let mut regions = 0;
+                let mut pixels = 0;
+                for area in c.external.frame_damage() {
+                    if let Some(other) = dirty {
+                        dirty = Some(other.union(area));
+                        only_cursor = false;
+                    } else {
+                        render(&display, &d, &c, area)?;
+                        regions += 1;
+                        pixels += area.w * area.h;
+                    }
+                }
+                if trace && regions != 0 {
+                    os::println!(
+                        "gui: paint regions={} pixels={} ms={}",
+                        regions,
+                        pixels,
+                        os::monotonic_ms()?.saturating_sub(start)
+                    );
+                    os::println!("minikwm: repaint complete");
+                }
+            }
         }
         if let Some(dirty) = dirty {
             if only_cursor && pointer_event {

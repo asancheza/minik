@@ -97,6 +97,7 @@ struct Channel {
     lists: Pages,
     surface: Option<Surface>,
     frame_len: usize,
+    frame_damage: gui::Damage,
     header: [u8; gui::HEADER],
     header_len: usize,
     receiving: Option<Header>,
@@ -153,6 +154,7 @@ impl Channel {
             lists,
             surface: None,
             frame_len: 0,
+            frame_damage: gui::Damage::new(),
             header: [0; gui::HEADER],
             header_len: 0,
             receiving: None,
@@ -471,12 +473,21 @@ impl Channel {
                         {
                             return Err(os::INVALID);
                         }
-                        let changed = references != 0
-                            || self.frame_len != self.received
-                            || self.committed_view != self.view
-                            || &self.lists.bytes()
-                                [gui::MAX_FRAME..gui::MAX_FRAME + self.received]
-                                != b;
+                        let previous = if self.frame_len == 0 {
+                            None
+                        } else {
+                            Some(
+                                Frame::validate(
+                                    &self.lists.bytes()
+                                        [gui::MAX_FRAME..gui::MAX_FRAME + self.frame_len],
+                                    self.committed_view,
+                                )
+                                .expect("validated retained GUI frame"),
+                            )
+                        };
+                        let damage = frame.damage(previous.as_ref());
+                        let changed = !damage.regions().is_empty();
+                        self.frame_damage = damage;
                         if let Some(surface) = &mut self.surface {
                             surface.commit();
                         }
@@ -778,6 +789,19 @@ impl Host {
             self.channel.is_some(),
         )
     }
+    pub fn frame_damage(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.channel
+            .iter()
+            .filter(|_| !self.hidden)
+            .flat_map(|channel| {
+                channel.frame_damage.regions().iter().map(|area| Rect {
+                    x: self.rect.x + 1 + i32::from(area.x),
+                    y: self.rect.y + 40 + i32::from(area.y),
+                    w: i32::from(area.w),
+                    h: i32::from(area.h),
+                })
+            })
+    }
     pub fn owns_input(&self) -> bool {
         self.panel || (self.channel.is_some() && self.focused && !self.hidden)
     }
@@ -1010,7 +1034,19 @@ impl Host {
             }
         }
     }
-    pub fn draw(&self, row: &mut Row<'_>, width: i32) {
+    pub fn frame(&self) -> Option<Frame<'_>> {
+        self.channel
+            .as_ref()
+            .filter(|c| !self.hidden && c.frame_len != 0)
+            .map(|c| {
+                Frame::validate(
+                    &c.lists.bytes()[gui::MAX_FRAME..gui::MAX_FRAME + c.frame_len],
+                    c.committed_view,
+                )
+                .expect("validated retained GUI frame")
+            })
+    }
+    pub fn draw(&self, row: &mut Row<'_>, width: i32, frame: Option<&Frame<'_>>) {
         if let Some(c) = &self.channel {
             if !self.hidden {
                 let r = self.rect;
@@ -1045,12 +1081,7 @@ impl Host {
                         );
                         return;
                     }
-                    // Retained data was validated against its own view before commit.
-                    let frame = Frame::validate(
-                        &c.lists.bytes()[gui::MAX_FRAME..gui::MAX_FRAME + c.frame_len],
-                        c.committed_view,
-                    )
-                    .expect("validated GUI frame");
+                    let frame = frame.expect("validated GUI frame for this repaint");
                     row.rect(
                         Rect {
                             x: origin.0,
