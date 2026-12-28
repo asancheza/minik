@@ -238,8 +238,17 @@ pub fn run(args: &str) -> i32 {
     }
 
     check(os::close(u64::MAX) == Err(os::BAD_FD), "bad close");
-    check(os::read(1, &mut [0]) == Err(os::BAD_FD), "write-only read");
-    check(os::write_fd(0, b"x") == Err(os::BAD_FD), "read-only write");
+    let descriptors = get(os::pty::count());
+    let [reader, writer] = get(os::pipe());
+    let mut untouched = [0xa5];
+    check(os::read(writer, &mut untouched) == Err(os::BAD_FD)
+        && untouched == [0xa5], "write-only read");
+    check(os::write_fd(reader, b"x") == Err(os::BAD_FD), "read-only write");
+    get(os::close(writer));
+    check(get(os::read(reader, &mut untouched)) == 0 && untouched == [0xa5],
+        "failed access preserves pipe bytes");
+    get(os::close(reader));
+    check(get(os::pty::count()) == descriptors, "access probe descriptor reclamation");
     check(
         os::dup2(99, 1) == Err(os::BAD_FD),
         "invalid dup source preserves stdout",
@@ -252,6 +261,19 @@ pub fn run(args: &str) -> i32 {
     ));
     check(fd == 3, "lowest available descriptor");
     get(os::write_all(fd, b"abcdef"));
+    let readonly = get(os::open(PATH, os::OPEN_READ));
+    let writeonly = get(os::open(PATH, os::OPEN_WRITE));
+    check(os::write_fd(readonly, b"x") == Err(os::BAD_FD)
+        && get(os::seek(readonly, 0, 1)) == 0, "readonly file write preserves offset");
+    check(os::read(writeonly, &mut untouched) == Err(os::BAD_FD)
+        && untouched == [0xa5] && get(os::seek(writeonly, 0, 1)) == 0,
+        "writeonly file read preserves buffer and offset");
+    let mut original = [0; 6];
+    check(get(os::read(readonly, &mut original)) == 6 && &original == b"abcdef",
+        "failed file access preserves bytes");
+    get(os::close(readonly));
+    get(os::close(writeonly));
+    check(get(os::pty::count()) == descriptors + 1, "file access probe reclamation");
     get(os::seek(fd, 0, 0));
     let bad_read = unsafe { os::raw_syscall(os::FD_READ, fd, u64::MAX, 1, 0) };
     check(
