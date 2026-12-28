@@ -18,6 +18,22 @@ enum Kind {
     Listener(usize),
 }
 
+pub enum Object {
+    File,
+    Console,
+    Null,
+    Pty(usize, bool, Identity),
+    Pipe(usize, Identity),
+    Socket(usize, Identity),
+}
+
+pub struct Status {
+    pub object: Object,
+    pub access: u64,
+    pub append: bool,
+    pub nonblocking: bool,
+}
+
 #[derive(Clone, Copy)]
 pub enum Class {
     Character,
@@ -74,6 +90,7 @@ async fn lease(id: usize) -> crate::jobs::Guard {
 
 struct Pipe {
     used: bool,
+    identity: Identity,
     readers: usize,
     writers: usize,
     start: usize,
@@ -84,6 +101,7 @@ struct Pipe {
 impl Pipe {
     const EMPTY: Self = Self {
         used: false,
+        identity: crate::access::ROOT,
         readers: 0,
         writers: 0,
         start: 0,
@@ -305,6 +323,31 @@ pub fn flags(table: &Table, fd: u64, flags: Option<u64>) -> Result<i64, i64> {
 
 pub fn blocking(table: &Table, fd: u64) -> bool {
     id(table, fd).is_ok_and(|id| unsafe { !DESCRIPTIONS[id].nonblocking })
+}
+
+pub fn status(table: &Table, fd: u64) -> Result<Status, i64> {
+    let description = unsafe { DESCRIPTIONS[id(table, fd)?] };
+    let object = match description.kind {
+        Kind::File(_) => Object::File,
+        Kind::Console => Object::Console,
+        Kind::Null => Object::Null,
+        Kind::Pty(index, master) => Object::Pty(index, master, crate::pty::identity(index)?),
+        Kind::Pipe(index, _) => Object::Pipe(index, unsafe { PIPES[index].identity }),
+        Kind::Local(index, side) => {
+            let peer = unsafe { LOCALS[index].peers[side] };
+            Object::Socket(index * 2 + side, Identity { uid: peer.uid, gid: peer.gid })
+        }
+        Kind::Listener(index) => {
+            let peer = unsafe { LISTENERS[index].peer };
+            Object::Socket(MAX_LOCAL * 2 + index, Identity { uid: peer.uid, gid: peer.gid })
+        }
+    };
+    Ok(Status {
+        object,
+        access: description.flags & (OPEN_READ | OPEN_WRITE),
+        append: description.flags & OPEN_APPEND != 0,
+        nonblocking: description.nonblocking,
+    })
 }
 
 pub fn count(table: &Table) -> i64 {
@@ -578,6 +621,7 @@ pub fn pipe(table: &mut Table) -> Result<[u64; 2], i64> {
         };
         PIPES[index] = Pipe {
             used: true,
+            identity: crate::process::identity(),
             readers: 1,
             writers: 1,
             ..Pipe::EMPTY
@@ -656,6 +700,43 @@ pub async fn stat(table: Table, fd: u64) -> Result<FileStat, i64> {
     match unsafe { DESCRIPTIONS[id(&table, fd)?].kind } {
         Kind::File(node) => fs::stat_node(node).await,
         _ => Err(INVALID),
+    }
+}
+
+pub struct RegularFile {
+    description: usize,
+    pub node: usize,
+}
+
+impl Drop for RegularFile {
+    fn drop(&mut self) {
+        drop_ref(self.description);
+    }
+}
+
+impl RegularFile {
+    pub fn read_granule(&self) -> usize {
+        fs::read_granule(self.node)
+    }
+    pub async fn read_at(&self, offset: usize, bytes: &mut [u8]) -> Result<usize, i64> {
+        let _lease = lease(self.description).await;
+        fs::read_at(self.node, offset, bytes).await
+    }
+    pub async fn stat(&self) -> Result<FileStat, i64> {
+        fs::stat_node(self.node).await
+    }
+}
+
+pub fn regular_file(table: Table, fd: u64) -> Result<RegularFile, i64> {
+    let description = id(&table, fd)?;
+    unsafe {
+        let d = DESCRIPTIONS[description];
+        let Kind::File(node) = d.kind else { return Err(INVALID) };
+        if d.flags & OPEN_READ == 0 {
+            return Err(BAD_FD);
+        }
+        DESCRIPTIONS[description].refs += 1;
+        Ok(RegularFile { description, node })
     }
 }
 

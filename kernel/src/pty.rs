@@ -37,6 +37,7 @@ impl Ring {
 struct Pty {
     token: u64,
     owner: u64,
+    identity: Identity,
     masters: usize,
     slaves: usize,
     hangup: bool,
@@ -60,6 +61,7 @@ impl Pty {
     const EMPTY: Self = Self {
         token: 0,
         owner: 0,
+        identity: crate::access::ROOT,
         masters: 0,
         slaves: 0,
         hangup: false,
@@ -196,11 +198,21 @@ pub fn allocate(owner: u64) -> Result<(usize, u64), i64> {
         PTYS[index] = Pty {
             token,
             owner,
+            identity: crate::process::identity(),
             masters: 1,
             slaves: 1,
             ..Pty::EMPTY
         };
         Ok((index, token))
+    }
+}
+pub fn identity(index: usize) -> Result<Identity, i64> {
+    unsafe {
+        Ok(PTYS
+            .get(index)
+            .filter(|pty| pty.token != 0)
+            .ok_or(BAD_FD)?
+            .identity)
     }
 }
 pub fn reopen(token: u64, owner: u64) -> Result<usize, i64> {

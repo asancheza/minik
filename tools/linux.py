@@ -48,7 +48,6 @@ def malformed_files(examples):
         "truncated": (32, None, None),
         "class": (4, "<B", 1),
         "osabi": (7, "<B", 9),
-        "pie": (16, "<H", 3),
         "arm": (18, "<H", 183),
         "phoff": (32, "<Q", (1 << 64) - 1),
         "phsize": (54, "<H", 55),

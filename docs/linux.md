@@ -1,14 +1,14 @@
 # Experimental Linux x86_64 ABI
 
-MiniK can now execute freestanding static Linux x86_64 ELF programs in ring 3.
+MiniK can execute freestanding Linux x86_64 ELF programs, tested static musl
+programs, and an original GNU dynamic loader with a small shared-library fixture.
 The programs issue actual Linux `syscall` instructions. MiniK handles them in
 its own kernel, using its own scheduler, address spaces and descriptors.
 There is no Linux kernel, host service, remote CLI bridge or CPU translation
 inside MiniK. Docker/QEMU remain build and test infrastructure.
 
-**This is the first execution milestone, not general Linux compatibility.
-Claude Code, Node/Bun, Bash, musl/glibc applications and shared libraries do
-not run with this subset.**
+**This is not general Linux compatibility. Node, Claude Code, Cursor, Bun,
+Bash and general glibc applications are not established as executable.**
 
 ## Execution and ABI selection
 
@@ -27,15 +27,20 @@ disk. The acceptance harness provisions them on private temporary disks.
 Explicit selection is necessary: native MiniK ELF files and many Linux ELF
 files both use the System V OSABI byte. ELF magic alone cannot select a syscall
 ABI. Ordinary native launches retain MiniK's `int 0x80` interface. This
-standalone unit does not include a Mach-O loader or Darwin syscall handlers.
-The separate shared x86_64 SYSCALL-entry prerequisite supplies the generic
-`syscall64_entry` and rejects fast syscalls from native MiniK processes.
+unit preserves the modern Mach-O/Darwin loader and the shared x86_64 SYSCALL
+entry. Native MiniK processes cannot dispatch Linux calls through that entry.
 
 `LINUX_SPAWN` (native call 306) takes the same checked `SpawnVector` record as
 `SPAWN_VECTOR`, with zero reserved arguments. Native callers can use
 `minik_user::spawn_linux`. The child inherits descriptors, environment, cwd,
 identity, jail and resource-group membership. The launcher waits for the child
 and returns its exit status; it is not Linux `execve`.
+Cancellation of the actual Linux PID releases its resources and lets the
+launcher finish. Killing only a background launcher (`kill %JOB`) does **not**
+kill its Linux child: native `PROCESS_KILL` is PID-only and native reparenting
+is intentional. Shell-direct Linux launch or an explicit child-lifetime
+contract is a separate required integration; do not signal the inherited
+background process group, which can contain the shell and other jobs.
 
 Linux processes cannot enter MiniK's native `int 0x80` ABI or Darwin's syscall
 namespace. Unsupported calls return Linux `-ENOSYS` (-38), not fake success.
@@ -43,7 +48,7 @@ The 32-bit Linux `int 0x80` interface is not implemented.
 
 ## Implemented loading and startup
 
-- ELF64, little-endian x86_64 `ET_EXEC`, OSABI System V or GNU/Linux, ABI version
+- ELF64, little-endian x86_64 `ET_EXEC` or supported `ET_DYN`, OSABI System V or GNU/Linux, ABI version
   zero; at most 16 program headers.
 - Existing executable address range `0x400000..0x1000000`, private zero-filled
   data/BSS, readable segments, W^X and a nonexecutable 64-KiB stack.
@@ -59,9 +64,13 @@ The 32-bit Linux `int 0x80` interface is not implemented.
 - Current native limits apply: up to 128 arguments within 512 encoded bytes,
   eight environment entries within 1280 encoded bytes, and bounded paths.
 
-The loader rejects PIE/`ET_DYN`, `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS`,
-executable GNU stacks and unsupported program-header types. It does not
-silently ignore a required dynamic linker or TLS setup.
+`ET_DYN` uses an explicit fixed 4-MiB load bias. Only the planner's metadata
+is normalized; mapped ELF bytes and executable fingerprints remain original.
+File-backed `PT_DYNAMIC` and `PT_TLS` metadata are checked against load segments.
+The kernel does not relocate an application or initialize its libc TLS:
+the original loader or tested musl startup performs that work. FSBASE is
+saved/restored per task. `PT_INTERP`, executable GNU stacks and unsupported
+program-header features are rejected rather than ignored.
 
 ## Implemented syscalls
 
@@ -72,13 +81,32 @@ silently ignore a required dynamic linker or TLS setup.
 | 60, 231 | `exit`, `exit_group` |
 | 102, 104, 107, 108 | `getuid`, `getgid`, `geteuid`, `getegid` |
 | 63 | `uname` |
+| 2, 5, 17, 21, 72, 257, 262 | Bounded read-only `open`/`openat`, descriptor `fstat`, `pread64`, access checks, supported `fcntl`, limited `newfstatat` |
+| 9, 10, 11, 12 | Supported private anonymous/file `mmap`, `mprotect`, `munmap`, `brk` |
+| 16 | `TIOCGWINSZ` on real Console/PTY descriptors |
+| 20 | Bounded `writev` |
+| 96, 201, 228, 229 | Supported timeval/UTC/monotonic clocks and resolutions |
+| 158, 218, 302 | FSBASE, `set_tid_address`, read-only actual resource limits |
+| 202 | Real private futex wait/wake subset and deadlines; no Linux threads |
 
-Read/write reuse native bounded asynchronous descriptor jobs. Pipes really
+Read/write call the existing asynchronous descriptor backend directly, without
+nesting the large native dispatcher. Pipes really
 block and resume; writes can be short and callers must loop. Each transfer is
 limited to the native 4096-byte buffer. File descriptors use Linux's low
 32-bit argument convention, including during blocked-call retries. Guest
 copies check range, overflow and write permission. Errors use negative Linux
-errno values, including EBADF, EFAULT, EAGAIN and EPIPE.
+errno values, including EBADF, EFAULT, EAGAIN and EPIPE. Descriptor validity/access
+is checked before copying read/write buffers. Even a zero-length transfer
+rejects an address above the supported user range, while a null zero-length
+buffer remains valid. Blocking retries retain the original Linux syscall.
+
+Metadata and flags describe actual shared open-file descriptions, not an
+assumed object based on FD number. Modern shell Console descriptors can be
+read/write on all three standard FDs; `F_GETFL` then correctly reports
+`O_RDWR` on each. Regular-file mapping holds the actual description/node;
+positioned reads and stat do not consume its shared offset. Console, PTY and
+local sockets are never treated as regular files. Unsupported null-device
+stat currently returns `ENOSYS`.
 
 MiniK has one UID/GID pair, so real and effective IDs are equal. Linux clone is
 not available, and the sole thread reports TID equal to PID. Existing MiniK
@@ -86,9 +114,72 @@ jail visibility controls `getppid`. `uname` identifies the kernel as MiniK,
 not a fabricated Linux release.
 
 This is not a full implementation of every Linux side effect. In particular,
-there is no signal delivery, including SIGPIPE, Linux terminal ioctl layer,
-filesystem-opening/stat ABI or Linux socket ABI. Inherited native descriptors
-are the only I/O handles this subset can use.
+there is no signal delivery, including SIGPIPE, general Linux termios layer,
+directory descriptors/enumeration or Linux socket ABI. Unsupported flags and
+operations, including robust-list registration, are rejected explicitly.
+
+## Reduced modern replay and resource contract
+
+The source reference is frozen Linux revision
+`851cc7ec7324faa59838531d9c600ea7ae9b4583`; this is a semantic port onto modern
+runtimeCore base `857214c36d0852b442ec71b496d1d4dab9ad84f6`, not an overlay of
+the old Process, AddressSpace, ELF, ABI or architecture implementations.
+Native/Darwin admission, executable byte fingerprints/auditing, OFD ownership,
+physical Console loans and native process/session conventions are retained.
+
+Only existing `LINUX_SPAWN306` LIGHT is admitted: **512 owned pages, 32 VMAs,
+64-KiB user stack, 64-KiB dispatch stacks, 128-MiB default guests**.
+Native 512/2048/4096 profiles, the 8192-page allocator ceiling, 512-MiB
+physical ceiling and 2-GiB user-address ceiling are unchanged. The frozen
+153 selectors, 65536-page budget, 48 VMAs and 128-KiB user stack are **not**
+ported or inferred from file size, inheritance or ELF OSABI.
+
+Linux mappings remain low: images `0x400000..0x1000000`, heap
+`0x10000000..0x11000000`, private mappings `0x40000000..0x50000000`.
+File staging, scratch/data/table frames and retained backing nodes have real
+ownership, permission checks and rollback. V5's 3584-byte payload hint avoids
+misaligned repeated I/O; it does not bypass backend validation or create a cache.
+
+The pinned original Linux Node from the frozen branch needs **29434 PT_LOAD
+pages**, already exceeding even modern PRIVATE4096 before stack/TLS/heap or
+staging. Its 8-library namespace and NodeStart experiments are excluded here.
+On the frozen larger profile, `--version` reached the real
+`pthread_sigmask(SIG_SETMASK,{SIGUSR1},NULL)` and failed at Linux14 `ENOSYS`;
+there was **no version or JavaScript output**. Those historical results are not
+modern-port passes. Do not store masks/actions and return success without real
+signal delivery/return machinery.
+
+The modern focused harness is:
+
+```sh
+# Existing minik-dev image and musl1.2.5 toolchain in build/musl/install.
+docker run --rm --network none --memory=768m --memory-swap=768m \
+  -v "$PWD:/work" -w /work minik-dev \
+  python3 tools/linux-compat.py --cpus 2
+# Repeat with --cpus 4.
+```
+
+It uses original Linux toolchains, a hash-pinned original GNU loader, new
+private V5 disks and CLI ISOs. It exercises GNU static/PIE startup/argv/env,
+musl TLS/allocation, VM/heap/protection/rollback, actual metadata/clocks,
+small-library loader resolution, genuine faults and actual-Linux-PID
+cancellation with exact reclamation. Each persistent run directory contains
+the exact fixtures, hashes, transcript and kernel/ISO. It does not run Node
+or authenticate an agent.
+
+The fixture ELF preflight below includes 16 user-stack pages, six root/page-table
+pages and one ownership-record page in each total; no initial heap is allocated.
+These are initial loading budgets, not claimed peaks after libc allocation or
+file staging. Musl's checked TLS template has 4 file bytes, 5 memory bytes and
+4-byte alignment. Subsequent allocations/staging remain charged to LIGHT512.
+
+| Fixture | Image pages | Read-only image pages | Initial owned-page preflight |
+|---|---:|---:|---:|
+| GNU freestanding static | 7 | 3 | 30 |
+| GNU freestanding PIE | 8 | 3 | 31 |
+| Static musl | 10 | 8 | 33 |
+| Original GNU loader | 52 | 48 | 75 |
+| File/VM probe | 7 | 4 | 30 |
 
 ## Reproducible private acceptance
 
@@ -119,7 +210,8 @@ The GNU-built fixtures also execute unchanged in the Linux toolchain as a
 baseline. On ARM this requires the existing x86_64 QEMU user-mode/binfmt
 support. The ABI-isolation fixture is MiniK-only.
 
-The private ISO passed the guest suite on 1, 2 and 4 CPUs at 128 MiB:
+Historical first-milestone evidence (before this semantic port): its private
+ISO passed the guest suite on 1, 2 and 4 CPUs at 128 MiB:
 startup vectors, BSS, identity, checked copies/errno, inherited file and pipe
 I/O, repeated backpressure with wide FD arguments, nonzero exit, jailed
 execution, 21 malformed/unsupported ELF cases, exact repeated frame baselines
@@ -134,9 +226,9 @@ dispatch from a native MiniK process.
 
 ## Remaining path to Claude Code
 
-1. **Memory and a real libc baseline:** implement Linux `brk`, anonymous and
-   file-backed `mmap`, `munmap`, `mprotect`, per-thread FS/TLS and `arch_prctl`;
-   validate unmodified musl programs, then the required libc/runtime.
+1. **Beyond the measured libc subset:** extend the proven static musl/low-VM
+   subset to the actual libc/runtime requirements. Do not equate small
+   GNU-loader resolution or static musl with general glibc/Node support.
 2. **Files, processes and synchronization:** Linux layouts and semantics for
    `openat`/stat/getdents/fcntl, cwd/path operations, `execve`, clone/fork,
    wait, futexes, clocks and random bytes. Preserve descriptors and cleanup

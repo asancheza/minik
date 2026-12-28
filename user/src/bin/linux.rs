@@ -10,7 +10,7 @@ fn main() -> i32 {
         os::require(args.push(arg, os::MAX_ARGC), "linux: arguments");
     }
     let Some(program) = args.iter().next() else {
-        os::eprintln!("usage: linux PATH [ARG ...] (experimental static Linux x86_64 ABI)");
+        os::eprintln!("usage: linux PATH [ARG ...] (experimental Linux x86_64 ABI)");
         return 2;
     };
     let pid = os::require(os::spawn_linux(program, &args, None), "linux: load");

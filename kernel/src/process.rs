@@ -20,6 +20,8 @@ const STACK_TOP: u64 = 0x7000_0000;
 const STACK_PAGES: u64 = 16;
 const HEAP_START: u64 = 0x1000_0000;
 const HEAP_END: u64 = 0x1100_0000;
+mod linux;
+mod linux_elf;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Abi {
@@ -46,6 +48,7 @@ enum State {
 }
 
 struct Process {
+    linux_cloexec: u64,
     pid: u64,
     birth_ms: u64,
     parent: u64,
@@ -87,6 +90,7 @@ struct Process {
 
 impl Process {
     const EMPTY: Self = Self {
+        linux_cloexec: 0,
         pid: 0,
         birth_ms: 0,
         parent: 0,
@@ -145,6 +149,8 @@ impl Process {
 }
 
 struct Task {
+    fs_base: u64,
+    clear_tid: u64,
     tid: u64,
     owner: usize,
     state: State,
@@ -176,6 +182,8 @@ struct Task {
 
 impl Task {
     const EMPTY: Self = Self {
+        fs_base: 0,
+        clear_tid: 0,
         tid: 0,
         owner: 0,
         state: State::Free,
@@ -667,6 +675,7 @@ pub fn restore_fpu() {
             "FPU return without task lease"
         );
         crate::fpu::restore_task(ptr::addr_of!(TASKS[current_task()].fpu));
+        arch::fs_base(TASKS[current_task()].fs_base);
     }
 }
 
@@ -1090,6 +1099,30 @@ async fn executable_load(
     profile: crate::elf::Profile,
     linux: bool,
 ) -> Result<(Frame, usize, [u8; 32]), i64> {
+    if linux {
+        let image = linux_elf::load(&mut process.space, executable, profile).await?;
+        let entry = image.entry;
+        let stack = linux::stack(
+            &mut process.space,
+            &process.argv,
+            &process.environment,
+            process.identity,
+            image,
+            path,
+        )?;
+        let mut contents = [0; PAGE_SIZE];
+        let (bytes, hash) = executable_fingerprint(executable, &mut contents).await?;
+        process.abi = Abi::Linux;
+        return Ok((
+            Frame {
+                rip: entry,
+                rsp: stack,
+                ..Frame::EMPTY
+            },
+            bytes,
+            hash,
+        ));
+    }
     let mut magic = [0; 4];
     executable.read(0, &mut magic).await?;
     process.abi = if linux {
@@ -1900,6 +1933,11 @@ fn finish_process(owner: usize, status: WaitStatus) {
             .iter_mut()
             .filter(|t| t.state != State::Free && t.owner == owner)
         {
+            if task.clear_tid != 0 && PROCESSES[owner].abi == Abi::Linux {
+                // Linux exit ignores an inaccessible clear_child_tid destination.
+                let _ = PROCESSES[owner].space.write(task.clear_tid, &0u32.to_ne_bytes());
+                task.clear_tid = 0;
+            }
             task.state = State::Zombie;
             task.reap = true;
         }
@@ -4117,7 +4155,11 @@ fn schedule() -> *const Frame {
                     && now >= task.deadline
                 {
                     if task.state == State::Futex {
-                        task.frame.rax = TIMED_OUT as u64;
+                        task.frame.rax = if PROCESSES[task.owner].abi == Abi::Linux {
+                            linux::errno(TIMED_OUT) as u64
+                        } else {
+                            TIMED_OUT as u64
+                        };
                     }
                     task.state = State::Ready;
                     task.deadline = 0;
@@ -4196,12 +4238,17 @@ unsafe fn poll_job(index: usize) {
     if let Some(start) = TASKS[index].io_pending.take() {
         PROCESSES[current()].metrics.io_wait_us += now.saturating_sub(start);
     }
+    let linux_abi = PROCESSES[current()].abi == Abi::Linux;
+    let is_darwin = PROCESSES[current()].abi == Abi::Darwin;
+    let io_frame = if linux_abi {
+        linux::io_frame(TASKS[index].frame)
+    } else if is_darwin {
+        darwin::native_frame(TASKS[index].frame)
+    } else {
+        TASKS[index].frame
+    };
     if matches!(
-        if PROCESSES[current()].abi == Abi::Darwin {
-            darwin::native_frame(TASKS[index].frame).rax
-        } else {
-            TASKS[index].frame.rax
-        },
+        io_frame.rax,
         WRITE
             | READ_KEY
             | TERMINAL_READ
@@ -4226,13 +4273,11 @@ unsafe fn poll_job(index: usize) {
         assert_eq!(PROCESSES[current()].job, 0);
         PROCESSES[current()].job = TASKS[index].tid;
         TASKS[index].job_started = true;
-        let frame = if PROCESSES[current()].abi == Abi::Linux {
-            crate::linux::native_frame(TASKS[index].frame)
-        } else {
-            TASKS[index].frame
-        };
+        let frame = TASKS[index].frame;
         // Isolate copied spawn records from every unrelated file-I/O poll frame.
-        if PROCESSES[current()].abi == Abi::Darwin {
+        if linux_abi {
+            crate::jobs::install(index, linux::syscall(frame));
+        } else if is_darwin {
             darwin::install(index, frame);
         } else if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
             crate::jobs::install(index, observation_syscall(frame));
@@ -4256,16 +4301,9 @@ unsafe fn poll_job(index: usize) {
     if let core::task::Poll::Ready(result) = crate::jobs::poll(index) {
         PROCESSES[current()].job = 0;
         TASKS[index].job_started = false;
-        let is_darwin = PROCESSES[current()].abi == Abi::Darwin;
         let result = result.unwrap_or_else(|error| if is_darwin { -error } else { error });
         let would_block = result == if is_darwin { -35 } else { WOULD_BLOCK };
-        let frame = if PROCESSES[current()].abi == Abi::Linux {
-            crate::linux::native_frame(TASKS[index].frame)
-        } else if is_darwin {
-            darwin::native_frame(TASKS[index].frame)
-        } else {
-            TASKS[index].frame
-        };
+        let frame = io_frame;
         if !would_block
             || !matches!(
                 frame.rax,
@@ -4297,15 +4335,12 @@ unsafe fn poll_job(index: usize) {
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
             TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE | LOCAL_SEND);
             TASKS[index].frame.rip -= 2;
-            if frame.vector == 129 && !is_darwin {
-                TASKS[index].frame.rax = crate::linux::number(frame.rax);
-            }
             TASKS[index].io_pending = Some(crate::clock::micros());
         } else {
             if frame.vector == 129 && PROCESSES[current()].abi == Abi::Darwin {
                 darwin::result(&mut TASKS[index].frame, result);
-            } else if frame.vector == 129 {
-                TASKS[index].frame.rax = crate::linux::result(result) as u64;
+            } else if linux_abi {
+                TASKS[index].frame.rax = linux::errno(result) as u64;
             } else {
                 TASKS[index].frame.rax = result as u64;
             }
@@ -4402,52 +4437,10 @@ fn linux_trap(frame: &Frame) {
         begin_exit(frame.rdi as u8 as i64);
         return;
     }
-    if let Some(number) = crate::linux::native(frame.rax) {
-        unsafe {
-            let required = match frame.rax {
-                0 => OPEN_READ,
-                1 => OPEN_WRITE,
-                _ => 0,
-            };
-            if let Err(error) = descriptor::check_access(
-                &PROCESSES[current()].fds,
-                frame.rdi & u32::MAX as u64,
-                required,
-            ) {
-                TASKS[current_task()].frame.rax = crate::linux::result(error) as u64;
-                return;
-            }
-            if frame.rax != 3
-                && frame
-                    .rsi
-                    .checked_add(frame.rdx)
-                    .is_none_or(|end| end > memory::USER_LIMIT)
-            {
-                TASKS[current_task()].frame.rax = (-14i64) as u64;
-                return;
-            }
-            TASKS[current_task()].frame.rax = number;
-            TASKS[current_task()].state = State::Kernel;
-            TASKS[current_task()].poll_at = 0;
-        }
-        return;
+    unsafe {
+        TASKS[current_task()].state = State::Kernel;
+        TASKS[current_task()].poll_at = 0;
     }
-    let result = unsafe {
-        let process = &PROCESSES[current()];
-        match frame.rax {
-            // Linux's initial thread has TID == PID; clone is not implemented.
-            39 | 186 => process.pid as i64,
-            102 | 107 => i64::from(process.identity.uid),
-            104 | 108 => i64::from(process.identity.gid),
-            110 => visible_parent(process) as i64,
-            63 => match write_value(frame.rdi, &crate::linux::uname()) {
-                Ok(()) => 0,
-                Err(error) => crate::linux::result(error),
-            },
-            _ => crate::linux::ENOSYS,
-        }
-    };
-    unsafe { TASKS[current_task()].frame.rax = result as u64 };
 }
 
 #[no_mangle]
@@ -4482,6 +4475,9 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
             "invalid CPU task lease"
         );
         TASKS[current_task()].frame = *frame;
+        if PROCESSES[current()].abi == Abi::Linux {
+            TASKS[current_task()].fs_base = arch::read_fs_base();
+        }
         crate::fpu::save_task(ptr::addr_of_mut!(TASKS[current_task()].fpu));
         charge_cpu(crate::smp::cpu(), crate::smp::entry_us(crate::smp::cpu()));
         RUN_STARTS[crate::smp::cpu()] = Some(crate::clock::micros());

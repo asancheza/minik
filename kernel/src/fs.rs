@@ -884,6 +884,14 @@ pub async fn size(index: usize) -> Result<usize, i64> {
     }
 }
 
+pub fn read_granule(index: usize) -> usize {
+    if index >= MAX_NODES && crate::storage5::active() {
+        crate::storage5::PAYLOAD
+    } else {
+        4096
+    }
+}
+
 pub async fn read_at(index: usize, offset: usize, output: &mut [u8]) -> Result<usize, i64> {
     if index >= MAX_NODES {
         return crate::storage::read_at(index - MAX_NODES, offset, output).await;

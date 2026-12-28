@@ -5,7 +5,7 @@ use minik_abi::{
     MAX_PATH, NOT_DIR, NOT_EMPTY, NOT_FOUND, READ_ONLY, TOO_LARGE,
 };
 
-const PAYLOAD: usize = 3584;
+pub(crate) const PAYLOAD: usize = 3584;
 const TX_SECTORS: usize = 16;
 const INODES: u64 = 18;
 const JOURNAL: &[u8; 8] = b"MINIKR05";

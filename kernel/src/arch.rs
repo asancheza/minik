@@ -239,6 +239,22 @@ pub fn kernel_stack(top: u64) {
     }
 }
 
+pub fn fs_base(base: u64) {
+    unsafe {
+        asm!("wrmsr", in("ecx") 0xc0000100u32, in("eax") base as u32,
+             in("edx") (base >> 32) as u32, options(nostack));
+    }
+}
+
+pub fn read_fs_base() -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!("rdmsr", in("ecx") 0xc0000100u32, out("eax") low, out("edx") high, options(nostack));
+    }
+    (high as u64) << 32 | low as u64
+}
+
 pub fn fault_address() -> u64 {
     let address;
     unsafe { asm!("mov {}, cr2", out(reg) address, options(nomem, nostack)) };

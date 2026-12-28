@@ -2,6 +2,7 @@ use core::{arch::asm, ptr};
 use minik_abi::{INVALID, NO_MEMORY, PAGE_SIZE, QUOTA, VM_EXEC, VM_READ, VM_WRITE};
 
 use crate::boot::MemoryMap;
+mod linux;
 
 const MAX_FRAMES: usize = 512 * 1024 * 1024 / PAGE_SIZE;
 const DEFAULT_LIMIT: usize = 512;
@@ -248,17 +249,29 @@ struct Ownership {
 
 const _: () = assert!(core::mem::size_of::<Ownership>() == PAGE_SIZE);
 
+const REGION_CAPACITY: usize = 32;
+
 #[derive(Clone, Copy)]
 struct Region {
     start: u64,
     end: u64,
     protection: u64,
+    file_end: u64,
+    file_node: usize,
+}
+
+impl Region {
+    fn backed(&self, address: u64) -> bool {
+        self.file_node == 0 || (address / PAGE_SIZE as u64) < self.file_end.div_ceil(PAGE_SIZE as u64)
+    }
 }
 
 const EMPTY_REGION: Region = Region {
     start: 0,
     end: 0,
     protection: 0,
+    file_end: 0,
+    file_node: 0,
 };
 
 pub struct AddressSpace {
@@ -267,7 +280,8 @@ pub struct AddressSpace {
     records: u64,
     count: usize,
     limit: usize,
-    regions: [Region; 32],
+    regions: [Region; REGION_CAPACITY],
+    linux_image: [(u64, u64); 16],
 }
 
 impl AddressSpace {
@@ -277,7 +291,8 @@ impl AddressSpace {
         records: 0,
         count: 0,
         limit: DEFAULT_LIMIT,
-        regions: [EMPTY_REGION; 32],
+        regions: [EMPTY_REGION; REGION_CAPACITY],
+        linux_image: [(0, 0); 16],
     };
 
     pub fn create(&mut self) -> Result<(), i64> {
@@ -552,7 +567,10 @@ impl AddressSpace {
             for page in ((address & !(PAGE_SIZE as u64 - 1))..end).step_by(PAGE_SIZE) {
                 if self.translate(page, writable).is_err() {
                     let region = self.region(page).ok_or(INVALID)?;
-                    if writable && region.protection & VM_WRITE == 0 {
+                    if region.protection == 0
+                        || !region.backed(page)
+                        || writable && region.protection & VM_WRITE == 0
+                    {
                         return Err(INVALID);
                     }
                 }
@@ -663,6 +681,8 @@ impl AddressSpace {
                     start,
                     end,
                     protection,
+                    file_end: 0,
+                    file_node: 0,
                 };
                 return Ok(start);
             }
@@ -671,7 +691,9 @@ impl AddressSpace {
 
     pub fn resolve(&mut self, address: u64, writable: bool, execute: bool) -> Result<(), i64> {
         let region = self.region(address).ok_or(INVALID)?;
-        if writable && region.protection & VM_WRITE == 0
+        if region.protection == 0
+            || !region.backed(address)
+            || writable && region.protection & VM_WRITE == 0
             || execute && region.protection & VM_EXEC == 0
         {
             return Err(INVALID);
@@ -697,6 +719,9 @@ impl AddressSpace {
         let end = self.regions[index].end;
         for page in (start..end).step_by(PAGE_SIZE) {
             self.unmap(page);
+        }
+        if self.regions[index].file_node != 0 {
+            crate::fs::release(self.regions[index].file_node - 1);
         }
         self.regions[index] = EMPTY_REGION;
         Ok(())
@@ -760,6 +785,9 @@ impl AddressSpace {
 
     pub fn destroy(&mut self) {
         crate::smp::quiesce();
+        for region in self.regions.iter().filter(|region| region.file_node != 0) {
+            crate::fs::release(region.file_node - 1);
+        }
         self.rollback(0);
         *self = Self::EMPTY;
     }
