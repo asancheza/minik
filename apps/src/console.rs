@@ -56,6 +56,7 @@ pub struct Grid {
     alt: bool,
     wrap: bool,
     pending_wrap: bool,
+    application_cursor: bool,
     history: Option<&'static mut Scrollback>,
 }
 impl Default for Grid {
@@ -83,11 +84,22 @@ impl Default for Grid {
             alt: false,
             wrap: true,
             pending_wrap: false,
+            application_cursor: false,
             history: None,
         }
     }
 }
 impl Grid {
+    pub fn input(&self, bytes: &mut [u8]) {
+        if self.application_cursor
+            && bytes.len() == 3
+            && bytes[..2] == *b"\x1b["
+            && matches!(bytes[2], b'A'..=b'D' | b'H' | b'F')
+        {
+            bytes[1] = b'O';
+        }
+    }
+
     pub fn attach_history(&mut self, history: &'static mut Scrollback) {
         self.history = Some(history);
     }
@@ -313,6 +325,7 @@ impl Grid {
             if command == b'h' || command == b'l' {
                 for mode in &p[..=self.param] {
                     match mode {
+                        1 => self.application_cursor = command == b'h',
                         25 => self.visible = command == b'h',
                         7 => self.wrap = command == b'h',
                         1049 => {
@@ -584,6 +597,27 @@ mod tests {
         assert_eq!(grid.history.as_ref().unwrap().count, count);
         feed(&mut grid, b"\x1b[?1049l");
         assert_eq!(grid.display_cell(0), before);
+    }
+    #[test]
+    fn application_cursor_input_follows_fragmented_native_output() {
+        let mut grid = Grid::default();
+        let mut up = *b"\x1b[A";
+        grid.input(&mut up);
+        assert_eq!(&up, b"\x1b[A");
+        feed(&mut grid, b"\x1b[?1h");
+        grid.input(&mut up);
+        assert_eq!(&up, b"\x1bOA");
+        let mut home = *b"\x1b[H";
+        grid.input(&mut home);
+        assert_eq!(&home, b"\x1bOH");
+        let mut page_up = *b"\x1b[5~";
+        grid.input(&mut page_up);
+        assert_eq!(&page_up, b"\x1b[5~");
+        feed(&mut grid, b"\x1b[?1l");
+        let mut down = *b"\x1b[B";
+        grid.input(&mut down);
+        assert_eq!(&down, b"\x1b[B");
+        assert_eq!(grid.unsupported, 0);
     }
     #[test]
     fn wrapping_scrolling_and_bounds() {

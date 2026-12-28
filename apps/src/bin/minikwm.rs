@@ -3046,7 +3046,7 @@ fn run() -> os::Result<()> {
                     if trace && loading {
                         report_memory("after-fetch")?;
                     }
-                } else if d.apps[2] == App::Terminal && d.order[2] == 2 {
+                } else if d.apps[2] == App::Terminal && d.order[2] == 2 && d.visible(2) {
                     let exited = c.terminal_exited;
                     let grid = c.terminal.as_mut().expect("terminal grid");
                     if matches!(event.key, 0x149 | 0x151) && grid.history_available() {
@@ -3056,6 +3056,7 @@ fn run() -> os::Result<()> {
                             os::println!("terminal: history offset={}", grid.view_offset());
                         }
                     } else if !exited && count != 0 {
+                        grid.input(&mut bytes[..count]);
                         if grid.scroll_view(i32::MIN) {
                             dirty = Some(d.windows[2]);
                         }

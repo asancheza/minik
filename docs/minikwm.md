@@ -2341,3 +2341,44 @@ proof measured 421, 422 and 422 owned frames through syscall 193/top, with
 fixture workload, not a guarantee that every maximum-capacity document fits.
 The separately requested `--desktop-profile` remains explicit; it is not used
 to make the default-budget proof pass.
+
+## Modern Terminal and native tmux integration gate
+
+The builtin Terminal stays in the modern desktop (Meta+8), without an external
+MGUI application or registry replacement. Keyboard delivery requires its window
+to be visible and focused. Native `CSI ? 1 h/l` output selects application/normal
+cursor input: arrows and Home/End become SS3/CSI respectively; PageUp/PageDown
+and other keys keep their existing behavior. This is not full xterm support.
+
+`tools/desktop-tmux.py` is the composed-runtime gate, not evidence that a
+pre-PTY kernel supports tmux. Supply the frozen **modern** Console/PTY/session
+kernel ISO, the matching rich desktop host, genuine tmux 3.5a ELF and compiled
+`xterm` terminfo entry. Do not substitute historical release artifacts:
+
+```sh
+python3 tools/desktop-tmux.py \
+  --iso build/modern-pty.iso \
+  --host target/terminal-modern/x86_64-unknown-none/release/minikwm \
+  --tmux build/tmux/native/tmux/tmux \
+  --terminfo build/tmux/terminfo-native/x/xterm \
+  --runtime-revision "$FROZEN_MODERN_RUNTIME_SHA" \
+  --evidence build/modern-terminal-proof --cpus 2
+```
+
+Run inside the existing ARM-native `minik-storage-dev` image with
+`--pull=never --network none`, and repeat with `--cpus 4`. The host build uses
+`--features web-fonts,messages-async` and the existing user linker flags.
+`--scale 2` additionally stages the existing large fonts and requires a genuine
+2560x1600 framebuffer ISO; the default requires 1280x800. `--boot-menu` is only
+for an ISO which actually waits for a boot choice.
+
+The gate provisions new private disks, checks physical nested-shell identity,
+input/output and exit before launching the desktop, then starts the real
+Terminal through PS/2 Meta+8. All tmux commands and Ctrl-B/detach interactions
+use actual PS/2 input. It requires pixel-exact output in both genuine panes,
+the guest tmux client's measured 80x24 PTY geometry, two detach cycles,
+reattachment to the surviving server, explicit server shutdown and shell exit,
+and exact original free-page/process recovery. Input hashes, private disk
+hashes, unsupported-ANSI count, serial logs and real QEMU PPM/PNG screenshots
+are recorded; `results.json` is written only after every check succeeds.
+No existing disk, user VM, publisher key or authentication setting is modified.
