@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline v5 format/conversion failure and extent validation cases."""
 from pathlib import Path
+import hashlib
 import runpy
 import struct
 import tempfile
@@ -145,6 +146,54 @@ class Format(unittest.TestCase):
                 with path.open("rb") as image, self.assertRaises(ValueError):
                     validate(image)
                 self.assertEqual(path.read_bytes(), bad)
+
+    def test_gallery_payload_verification(self):
+        helpers = runpy.run_path(str(Path(__file__).with_name("finished-apps.py")))
+        source, _ = self.source()
+        payload = self.root / "payload"
+        payload.write_bytes(bytes(range(256)) * 19)
+        item = dict(destination="/data/assets/example", bytes=payload.stat().st_size,
+                    sha256=hashlib.sha256(payload.read_bytes()).hexdigest())
+        startup = self.root / "startup"
+        startup.write_bytes(b"/data/minikwm --desktop-profile apps\n")
+        for version in (4, 5):
+            with self.subTest(version=version):
+                output = self.root / f"gallery-{version}.img"
+                LEGACY["upgrade"](source, output, version, [
+                    f"/data/assets/example={payload}", f"/data/desktop-startup={startup}"])
+                before = hashlib.sha256(output.read_bytes()).hexdigest()
+                result = helpers["verify_payloads"](output, [item])
+                self.assertEqual(result["disk_format"], version)
+                self.assertTrue(result["persistent_autoboot"])
+                self.assertGreaterEqual(result["initial_free_nodes"], 8)
+                for invalid in (dict(item, bytes=item["bytes"] + 1),
+                                dict(item, sha256="0" * 64)):
+                    with self.assertRaises(AssertionError):
+                        helpers["verify_payloads"](output, [invalid])
+                self.assertEqual(hashlib.sha256(output.read_bytes()).hexdigest(), before)
+        with self.assertRaises(ValueError):
+            helpers["verify_payloads"](source, [item])
+
+    def test_gallery_preserves_node_reserve(self):
+        helpers = runpy.run_path(str(Path(__file__).with_name("finished-apps.py")))
+        source, _ = self.source()
+        empty = self.root / "empty"
+        empty.write_bytes(b"")
+        for version, capacity in ((4, 32), (5, 64)):
+            for autoboot, reserve in ((False, 9), (True, 8)):
+                for exhausted in (False, True):
+                    with self.subTest(version=version, autoboot=autoboot, exhausted=exhausted):
+                        additions = [f"/data/desktop-startup={empty}"] if autoboot else []
+                        count = capacity - 1 - int(autoboot) - reserve + int(exhausted)
+                        additions += [f"/data/f{i}={empty}" for i in range(count)]
+                        output = self.root / f"reserve-{version}-{autoboot}-{exhausted}.img"
+                        LEGACY["upgrade"](source, output, version, additions, nodes=capacity)
+                        if exhausted:
+                            with self.assertRaisesRegex(AssertionError, f"data nodes: {reserve - 1}"):
+                                helpers["verify_payloads"](output, [])
+                        else:
+                            result = helpers["verify_payloads"](output, [])
+                            self.assertEqual(result["initial_free_nodes"], reserve)
 
 
 if __name__ == "__main__":

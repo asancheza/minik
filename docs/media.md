@@ -44,7 +44,15 @@ This distinction lets subsequent Music playback use the existing explicit
 64-KiB stack. `tools/finished-apps.py --gallery --indices 2 3 8 2 3 8 2 3 8`
 exercises repeated Browser/Video close followed by actual Music playback.
 The same runner preserves native framebuffer captures, source-disk checksums,
-exact staged-payload identities and final resource recovery.
+exact staged-payload identities, its own driver checksum and final resource
+recovery. Video must log a successfully loaded native RGB24 frame before its
+capture; opening only a loading or error window does not satisfy this gate.
+Frozen `--disk` inputs may use V4 or V5. The runner validates the actual format
+and checks each expected file's length and SHA-256 from the disk; V5 extent
+payloads are hashed incrementally rather than read through V4 offsets.
+The reserve remains eight free data nodes with autoboot, or nine without it.
+New expanded disks use the existing V5 builder; old V4 disks are not converted
+in place.
 
 The standalone optional `mediaprobe /data/clip.mpg [--loop]` uses the existing
 native Display/PS2 interface: Space pauses/resumes, R seeks to zero and Escape

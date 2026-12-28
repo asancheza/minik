@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import struct
 import tempfile
 import wave
 
@@ -52,6 +53,69 @@ def payloads(dist, clip, dictionary, output, preview_pdf=None):
     if preview_pdf is not None:
         files.append(("/data/preview-proof.pdf", preview_pdf.resolve()))
     return files
+
+
+def verify_payloads(disk, manifest):
+    with disk.open("rb") as image:
+        image.seek(8)
+        version = int.from_bytes(image.read(4), "little")
+        if version == 5:
+            from minikfs5 import INODES, PAYLOAD, read_sector, validate
+
+            nodes = validate(image)
+            header = read_sector(image, 0)
+            capacity = struct.unpack_from("<I", header, 20)[0]
+            data = struct.unpack_from("<Q", header, 48)[0]
+            paths = {}
+            for index, node in nodes.items():
+                if node[0] != 1 or node[7]:
+                    continue
+                parts = []
+                current = index
+                while current:
+                    parts.append(nodes[current][2].decode())
+                    current = nodes[current][1]
+                paths["/data/" + "/".join(reversed(parts))] = index
+            for item in manifest:
+                index = paths[item["destination"]]
+                length = nodes[index][3]
+                assert length == item["bytes"], item
+                inode = read_sector(image, INODES + index)
+                block = struct.unpack_from("<I", inode, 16)[0]
+                actual = hashlib.sha256()
+                remaining = length
+                for _ in range((length + PAYLOAD - 1) // PAYLOAD):
+                    extent = read_sector(image, data + (block - 1) * 8)
+                    size = min(PAYLOAD, remaining)
+                    chunk = image.read(size)
+                    if len(chunk) != size:
+                        raise ValueError("truncated frozen payload")
+                    actual.update(chunk)
+                    remaining -= size
+                    block = struct.unpack_from("<I", extent, 8)[0]
+                assert actual.hexdigest() == item["sha256"], item
+            available = capacity - len(nodes)
+            autoboot = "/data/desktop-startup" in paths
+        elif version == 4:
+            image.seek(0)
+            disk_bytes = image.read()
+            storage = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))
+            nodes = storage["validate_image"](disk_bytes)
+            paths = {node[3].decode(): index for index, node in enumerate(nodes)
+                     if node and node[0] == 1}
+            for item in manifest:
+                index = paths[item["destination"]]
+                record = 512 + index * 64
+                length = int.from_bytes(disk_bytes[record + 4:record + 8], "little")
+                offset = storage["METADATA"] + index * storage["LARGE_CAPACITY"]
+                actual = disk_bytes[offset:offset + length]
+                assert length == item["bytes"] and hashlib.sha256(actual).hexdigest() == item["sha256"], item
+            available = sum(node is None for node in nodes)
+            autoboot = "/data/desktop-startup" in paths
+        else:
+            raise ValueError("require a frozen MinikFS V4 or V5 disk")
+    assert available >= (8 if autoboot else 9), f"insufficient persistent data nodes: {available}"
+    return dict(disk_format=version, initial_free_nodes=available, persistent_autoboot=autoboot)
 
 
 def main():
@@ -99,27 +163,13 @@ def main():
             formatter.close()
         upgrade(blank, disk, version=4,
                 additions=[f"{name}={path}" for name, path in files])
-    storage = runpy.run_path(str(ROOT / "tools/upgrade-image.py"))
-    disk_bytes = disk.read_bytes()
-    assert int.from_bytes(disk_bytes[8:12], "little") == 4, "require the frozen MinikFS V4 format"
-    nodes = storage["validate_image"](disk_bytes)
-    paths = {node[3].decode(): index for index, node in enumerate(nodes)
-             if node and node[0] == 1}
-    for item in manifest:
-        index = paths[item["destination"]]
-        record = 512 + index * 64
-        length = int.from_bytes(disk_bytes[record + 4:record + 8], "little")
-        offset = storage["METADATA"] + index * storage["LARGE_CAPACITY"]
-        actual = disk_bytes[offset:offset + length]
-        assert length == item["bytes"] and hashlib.sha256(actual).hexdigest() == item["sha256"], item
-    del disk_bytes
-    available = sum(node is None for node in nodes)
-    autoboot = any(node and node[3] == b"/data/desktop-startup" for node in nodes)
-    assert available >= (8 if autoboot else 9), f"insufficient persistent data nodes: {available}"
+    storage_info = verify_payloads(disk, manifest)
+    autoboot = storage_info["persistent_autoboot"]
     prepared = dict(iso_sha256=digest(args.iso), disk_sha256=digest(disk),
                     source_disk_sha256=digest(args.disk) if args.disk else None,
+                    driver_sha256=digest(Path(__file__)),
                     payloads=manifest, verified_payloads_from_disk=True,
-                    initial_free_nodes=available, persistent_autoboot=autoboot,
+                    **storage_info,
                     cpus=args.cpus, ram_mib=128, private=True)
     (root / "prepared.json").write_text(json.dumps(prepared, indent=2) + "\n")
     guest = Minik(iso=args.iso.resolve(), disk=disk, network=True, cpus=args.cpus,
@@ -156,6 +206,9 @@ def main():
             click(334 + index % 5 * 122 + 48, 105 + index // 5 * 118 + 40)
             opened = guest.until(f"applications: opened {APPS[index]}", timeout=180)
             painted = guest.until("minikwm: repaint complete", timeout=180)
+            if index == 3:
+                assert re.search(r"video: loaded [1-9]\d*x[1-9]\d* RGB24; native window;", opened), \
+                    "Video capture requires a decoded native frame, not an error/loading window"
             # The real frame must contain content, not only a launch log.
             if index >= 15:
                 if "gui: frame pid=" not in opened + painted:
