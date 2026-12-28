@@ -1,0 +1,136 @@
+# Native modular PDF Preview
+
+Preview is a separate, read-only ELF client of the existing MGUI v1 desktop
+host. The desktop retains its single Display, window, focus and physical input;
+Preview owns the PDF objects, font outlines and page raster. This integration
+selectively ports the proven client from `1671f1892ecf09748047eb83a983196f3d4902b2`
+onto `b32b424db50e29b42c3baafde66c17703c1efb92`. It does not import the old
+window manager, Console experiment, kernel, ABI or user runtime.
+
+## Launch and controls
+
+Stage the stripped `preview` executable at `/data/preview`. Preview is appended
+to Applications (index 21), preserving the existing 21 indices, and appended
+to the F7 modular panel (key 7), preserving its six existing choices.
+The existing host registry index 1 and `--gui preview` startup remain unchanged.
+
+Files opens a selected `.pdf` file, case-insensitively, in Preview rather than
+displaying its binary contents as text. The dispatch constructs only
+`/data/preview /absolute/file.pdf`, with the existing printable ASCII, no-space,
+127-byte path limit. It never interprets a shell command or executes the file.
+If a modular client is already open, dispatch explicitly reports Busy and
+asks that it be closed first; it does not pretend a different document opened.
+
+The default editable filename is `/data/preview-proof.pdf`; an absolute argument
+overrides it. Missing files and unsupported/malformed PDFs show an error and
+allow another Open. The default fixture is optional, not silently installed
+into an existing user's filesystem.
+
+Open (`o`) edits the filename; Backspace edits and Enter opens it. Prev/Next
+(`p`/`n`, PageUp/PageDown) navigate, Minus/Plus zoom, Fit (`f`) resets fit, and
+arrows scroll. The minimum window is 272x160; the normal Preview window has
+room for the complete 256x256 viewport and controls. Local red Close exits the
+client, unmapping its owned document/raster/heap and releasing its descriptors.
+
+## Actual renderer and limits
+
+The MIT `pdf-toolkit` object/page/content interpreter is vendored at upstream
+`2571f0420fc33535408fcb827c54345975aac699`. `ttf-parser` reads static TrueType
+outlines; `tiny-skia` rasterizes positioned glyphs, paths, fills, strokes and
+clips. Shared image code is taken from the **current** Browser/Photos tree:
+its GIF, bounded-ratio and other existing changes are retained. The only image
+module change is the Preview-only SVG gate needed when importing that module
+without the rest of `minik-apps`.
+
+Supported cases include multipage page trees, classic/stream cross references,
+object streams, bounded Flate/ASCII/LZW/RunLength filters, solid paths and
+cubic curves, static TrueType text, embedded Identity-H CIDFontType2, raw
+image samples and RGB/grayscale JPEG. The open-licensed DejaVu Latin subset
+is a width-matched substitute for nonembedded fonts, not exact Standard 14
+typography or Adobe compatibility. No PDF is rasterized or preconverted on
+the host. Only one real page is rasterized, into a clipped/scaled maximum
+256x256 viewport, with no whole-document bitmap cache. Scale 2 presents that
+same logical viewport; it is not a higher-resolution PDF-font claim.
+
+Encrypted documents are refused before authentication/decryption. Unsupported
+font programs/glyphs, CFF/Type1, variable fonts, CCITT/JBIG2, image masks,
+unsupported colors, gradients/shadings and nonnormal blend modes are errors.
+Any interpreter recovery or missing-font warning rejects the page. Errors
+replace the page frame and appear visibly and on stderr, never as a silent
+blank/partial success. Stdout is reserved for MGUI packets.
+
+Bounds are unchanged: file 256 KiB, fallback font 64 KiB, 128 pages,
+2048 objects, reference/nesting depth 16, 8192 tokens/operations, 256 KiB per
+decoded stream, 1 MiB cumulative decoded bytes, 4 MiB decode work, four clip
+levels, 16 images and 64 KiPixels per image. JPEG scratch tries
+64/128/256/512 KiB only on Capacity; Busy/Format is not retried. Flate checksums
+are validated. Large decoder/font tables and I/O buffers are owned allocations,
+not large automatic arrays. Stacks remain 64 KiB.
+
+Preview defaults to the existing 512-page process quota. Only an explicit
+`--desktop-profile` requests the existing 2048-page opt-in; the host never
+adds it to the Preview launch. Larger PDFs can fail the documented budgets.
+The modern desktop host itself uses its existing explicit desktop profile in
+the integration proofs; no claim that the full modern host fits 512 pages is
+made. Neither kernel quotas nor ELF loader limits are raised by this port.
+
+## Build and staging
+
+`make pdf-preview` builds the separate native package; `make optional-apps`
+also builds it. Package-only size overrides are confined to that command,
+not global release profiles or LTO. The binary is
+`target/x86_64-unknown-none/release/preview` (not `minik-preview`).
+Strip a separate distribution copy with `x86_64-linux-gnu-objcopy --strip-all`.
+
+The reproduced Rust 1.85.1 build uses `minik-storage-dev`, `--pull=never`,
+`--network none`, and `bash -c` (a login shell would replace the toolchain PATH).
+The established offline registry is
+`/Users/sancheza/Adobe/copilot-worktrees/minik-pdf-preview/build/preview-vendor`,
+mounted read-only at `/preview-vendor`; no Cargo-home write or network is needed.
+Pass Cargo:
+
+```text
+--config 'source.crates-io.replace-with="vendored-sources"'
+--config 'source.vendored-sources.directory="/preview-vendor"'
+```
+
+Native flags are `--cfg poly1305_backend="soft"`,
+`-C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small
+-C no-redzone=yes`. See `make pdf-preview` for the exact package-size overrides.
+For focused host tests use the same offline configuration and
+`cargo test --locked --offline -p minik-apps -p minik-preview
+-p pdf-toolkit-text -p minik-gui --lib -- --test-threads=1`.
+The shared image codec is intentionally single-flight.
+
+`tools/finished-apps.py` stages `/data/preview` from its distribution directory.
+`--preview-pdf` optionally stages a real PDF as `/data/preview-proof.pdf`.
+The original two-page fixture is `packages/preview/fixtures/multipage.pdf`,
+SHA-256 `add0de227761d34fd9acd5331323322245983165feba27179ad8db437618aa68`.
+It contains Flate TrueType/text streams, independent vectors and an original
+32x24 JPEG placed at 64x48 PDF units. `tools/preview-fixture.py` authors these
+original fixtures, never screenshots or rendered pages.
+
+Complete PDF/font/shared-codec notices and licenses are concatenated into the
+existing `THIRD-PARTY-NOTICES` payload; no extra filesystem node is allocated.
+On the existing 32-node V4 release, adding an ELF and a fixture can exhaust
+the reserved free-node budget. Staging does **not** lower its existing
+eight-free-node startup guard or remove data. Expanded new-image V5 composition
+is the final integrator's separate responsibility, not an in-place conversion.
+
+## Modern-cut proof
+
+`tools/preview-native.py` copies an approved ISO into its own new evidence
+directory, formats new private disks and uses only isolated QEMU processes.
+It checks real page-one vector/stroke/glyph pixels, page-two JPEG quadrants
+and geometry, zoom/scroll/Fit, four quiet MGUI seconds before local Close,
+new-PID reopen through F7 and Applications, and actual mixed-case Files PDF
+dispatch. It also checks visible errors for genuine encryption, unsupported
+operators and decoded-stream limits, recovery to the original document, exact
+live free-page/PID/FD restoration, and exact global F10 restoration.
+Every capture is a real QEMU PPM with a lossless PNG copy, not a mock.
+
+`tools/preview-core-native.py` separately checks both page pixel hashes,
+specific rejection reasons and exact per-case reclamation through the actual
+native CLI diagnostic. `--proof` renders and exits; it is not the GUI launch.
+The genuine encrypted fixture uses public test credentials and is rejected;
+it is not a recommendation to use its legacy encryption algorithm.

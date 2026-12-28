@@ -31,14 +31,16 @@ def boot(guest, socket, menu):
 
 
 def idle(guest):
-    # A quiet interval starts only after the last actual reply, not the last key.
+    # Widgets keep logging once a second; require the MGUI credit stream itself
+    # to be quiet after the last actual reply, not merely after the last key.
     deadline = time.monotonic() + 120
-    before = len(guest.transcript)
+    before = guest.transcript.count(b"\ngui:")
     quiet = time.monotonic()
     while time.monotonic() < deadline:
         read_for(guest, 0.1)
-        if len(guest.transcript) != before:
-            before = len(guest.transcript)
+        current = guest.transcript.count(b"\ngui:")
+        if current != before:
+            before = current
             quiet = time.monotonic()
         if time.monotonic() - quiet >= 4:
             return
@@ -94,6 +96,7 @@ def main():
                   host_profile_pages=2048, client_profile_pages=512,
                   iso_sha256=original_iso, host_sha256=digest(args.host),
                   client_sha256=digest(args.client),
+                  harness_sha256=digest(Path(__file__)),
                   pdf_sha256=digest(fixtures / "multipage.pdf"))
     position = [640, 400]
     try:
@@ -167,6 +170,33 @@ def main():
         guest.until("applications: opened Preview independent-client=true", timeout=120)
         guest.until("gui: frame pid=", timeout=120)
         assert sample(capture("08-applications-open.ppm"), 480, 270) == (255, 0, 0)
+        current_path = "/data/preview-proof.pdf"
+
+        def open_path(path):
+            nonlocal current_path
+            idle(guest)
+            click(470, 155)
+            for _ in current_path:
+                key(monitor, "backspace")
+            for char in path:
+                key(monitor, {"/": "slash", ".": "dot", "-": "minus"}.get(char, char))
+            key(monitor, "ret")
+            current_path = path
+
+        for name, reason in (
+                ("encrypted.pdf", "encrypted PDF stream"),
+                ("unsupported.pdf", "render_operator_unsupported"),
+                ("decode-budget.pdf", "OutputLimit { limit: 262144 }")):
+            open_path("/data/" + name)
+            guest.until(reason, timeout=120)
+            error_frame = capture("error-" + name + ".ppm")
+            assert sample(error_frame, 480, 270) != (255, 0, 0), "Old page must not mask error"
+            assert sum(r > 120 and g < 80 and b < 80
+                       for r, g, b in (sample(error_frame, x, y)
+                                      for x in range(449, 850) for y in range(196, 205))) > 20
+        open_path("/data/preview-proof.pdf")
+        guest.until("gui: frame pid=", timeout=120)
+        assert sample(capture("recovered-original.ppm"), 480, 270) == (255, 0, 0)
         idle(guest)
         click(460, 116)
         guest.until("status=0 closing=true", timeout=120)
@@ -203,6 +233,7 @@ def main():
         result.update(stopped=True, exact_global_reclaim=True, live_reclaims=reclaims,
                       jpeg_quadrants=quadrants, zoom_scroll_fit=True,
                       idle_close=True, f7_and_applications=True, files_dispatch=True,
+                      visible_rejections=["encrypted", "unsupported operator", "decode budget"],
                       disk_sha256=digest(disk),
                       captures={p.name: digest(p) for p in sorted(root.glob("*.png"))})
         assert digest(args.iso) == original_iso

@@ -18,7 +18,7 @@ APPS = [
     "Files", "Settings", "Browser", "Video", "Minesweeper", "Tetris", "Mail",
     "Terminal", "Music", "Arcade", "Notes", "Calendar", "Activity Monitor",
     "Photos", "App Store", "Calculator", "Office", "Messages", "Text Editor",
-    "Disk Utility", "App Monitor",
+    "Disk Utility", "App Monitor", "Preview",
 ]
 
 
@@ -26,16 +26,20 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def payloads(dist, clip, dictionary, output):
+def payloads(dist, clip, dictionary, output, preview_pdf=None):
     files = [(f"/data/{name}", dist / name) for name in
              ("minikwm", "calculator", "office", "messages", "text-editor",
-              "disk-utility", "app-monitor")]
+              "disk-utility", "app-monitor", "preview")]
     files += [(f"/data/{name}", ROOT / "apps/assets" / name) for name in
               ("mono-large.bin", "inter-gray-32.bin", "browser-sans.ttf",
                "browser-sans-bold.ttf", "browser-serif.ttf", "browser-serif-bold.ttf")]
     notices = output / "THIRD-PARTY-NOTICES"
     licenses = ("apps/assets/NOTICE.md", "apps/assets/INTER-LICENSE",
-                "apps/assets/DEJAVU-LICENSE", "apps/music/NOTICE")
+                "apps/assets/DEJAVU-LICENSE", "apps/music/NOTICE",
+                "packages/preview/assets/NOTICE", "packages/preview/assets/DEJAVU-LICENSE",
+                "packages/pdf-toolkit/NOTICE", "packages/pdf-toolkit/LICENSE",
+                "packages/pdf-toolkit/licenses/PDFium-LICENSE", "apps/image/NOTICE",
+                "apps/image/LICENSE")
     notices.write_bytes(b"".join(
         f"\n===== {name} (complete original) =====\n".encode() + (ROOT / name).read_bytes()
         for name in licenses))
@@ -45,6 +49,8 @@ def payloads(dist, clip, dictionary, output):
               ("/data/brotli-dictionary.bin", dictionary)]
     files += [(f"/data/music/{name}", ROOT / "apps/music" / name) for name in
               ("final-bell.mp2", "night.mp2", "inspiration.mp2")]
+    if preview_pdf is not None:
+        files.append(("/data/preview-proof.pdf", preview_pdf.resolve()))
     return files
 
 
@@ -54,6 +60,8 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--disk", type=Path,
                         help="Copy an already frozen composed disk instead of preparing a new one")
+    parser.add_argument("--preview-pdf", type=Path,
+                        help="Optional real PDF; consumes a data node, never weakens free-node guard")
     parser.add_argument("--cpus", type=int, choices=(2, 4), required=True)
     parser.add_argument("--indices", type=int, nargs="+", default=list(range(len(APPS))))
     parser.add_argument("--gallery", action="store_true",
@@ -71,7 +79,8 @@ def main():
              if args.gallery else "none,id=audio")
     qemu = ("-vga", "std", "-global", "VGA.vgamem_mb=32",
             "-audiodev", audio, "-device", "AC97,audiodev=audio")
-    files = payloads(args.dist.resolve(), args.clip.resolve(), args.dictionary.resolve(), root)
+    files = payloads(args.dist.resolve(), args.clip.resolve(), args.dictionary.resolve(), root,
+                     args.preview_pdf)
     manifest = [dict(destination=name, source=str(path), bytes=path.stat().st_size,
                      sha256=digest(path)) for name, path in files]
     assert all(item["bytes"] <= 2 * 1024 * 1024 for item in manifest)
@@ -120,14 +129,14 @@ def main():
     try:
         monitor = Monitor(root / "qmp.sock")
         if autoboot:
-            guest.until("applications: ready F1/menu; 21 actual native frontends; state retained",
+            guest.until(f"applications: ready F1/menu; {len(APPS)} actual native frontends; state retained",
                         timeout=180)
             screenshot(monitor, root / "persistent-autoboot.ppm")
             key(monitor, "f10")
         guest.until("minik> ", timeout=120)
         baseline = free_pages(guest.command("mem"))
         send(guest, "/data/minikwm --desktop-profile apps --trace")
-        guest.until("applications: ready F1/menu; 21 actual native frontends; state retained",
+        guest.until(f"applications: ready F1/menu; {len(APPS)} actual native frontends; state retained",
                     timeout=180)
         position = [640, 400]
 
@@ -198,7 +207,7 @@ def main():
                 close = (154, 142)
             elif index == 10:
                 close = (110, 82)
-            elif index == 15:
+            elif index == 15 or APPS[index] == "Preview":
                 close = (450, 114)
             elif index >= 16:
                 close = (170, 78)

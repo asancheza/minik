@@ -114,8 +114,18 @@ disk-image:
 
 # Optional executables are not kernel resources. Keep debug originals here;
 # the package publisher stages and strips separate distribution copies.
-optional-apps:
+optional-apps: pdf-preview
 	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(USER_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-apps --bins
+
+.PHONY: pdf-preview
+pdf-preview:
+	CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS='$(USER_FLAGS) --cfg poly1305_backend="soft"' \
+		cargo build --locked --offline --release --target $(TARGET) -p minik-preview --bin preview \
+		--config 'profile.release.package."*".opt-level="z"' \
+		--config 'profile.release.package.minik-preview.opt-level="z"' \
+		--config 'profile.release.package.pdf-toolkit-core.opt-level="z"' \
+		--config 'profile.release.package.pdf-toolkit-text.opt-level="z"' \
+		--config 'profile.release.package.pdf-toolkit-render.opt-level="z"'
 
 check-app-rules:
 	cargo test --offline -p minik-apps --lib
