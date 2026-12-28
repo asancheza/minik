@@ -1118,6 +1118,109 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             crate::graphical_console::release();
             Ok(0)
         }
+        GPU_INFO | GPU_OPEN | GPU_CREATE | GPU_UPLOAD | GPU_PRESENT | GPU_DESTROY | GPU_CLOSE
+        | GPU_READBACK => {
+            crate::access::admin()?;
+            let pid = unsafe { PROCESSES[current()].pid };
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            if frame.rax != GPU_INFO {
+                crate::display::check(pid)?;
+            }
+            match frame.rax {
+                GPU_INFO => {
+                    write_value(a, &crate::gpu::info())?;
+                    Ok(0)
+                }
+                GPU_OPEN => {
+                    let (native_width, native_height) = crate::display::dimensions(pid)?;
+                    let (width, height) = if a == 0 {
+                        (native_width, native_height)
+                    } else {
+                        let mode = read_value::<GpuMode>(a)?;
+                        (mode.width, mode.height)
+                    };
+                    crate::gpu::open(pid, width, height)?;
+                    Ok(0)
+                }
+                GPU_CREATE => {
+                    let request = read_value::<GpuTexture>(a)?;
+                    unsafe {
+                        PROCESSES[current()]
+                            .space
+                            .check_write(a, size_of::<GpuTexture>())?;
+                    }
+                    let texture = crate::gpu::create(pid, request)?;
+                    write_value(a, &texture)?;
+                    Ok(0)
+                }
+                GPU_UPLOAD => {
+                    let request = read_value::<GpuUpload>(a)?;
+                    crate::gpu::validate_upload(pid, request)?;
+                    let mut pixels = [0u32; GPU_MAX_UPLOAD];
+                    let length = request.count as usize;
+                    let buffer = unsafe {
+                        core::slice::from_raw_parts_mut(
+                            pixels.as_mut_ptr().cast::<u8>(),
+                            length * 4,
+                        )
+                    };
+                    unsafe {
+                        PROCESSES[current()].space.read(request.pixels, buffer)?;
+                    }
+                    crate::gpu::upload(pid, request, &pixels[..length])?;
+                    Ok(0)
+                }
+                GPU_PRESENT => {
+                    let request = read_value::<GpuFrame>(a)?;
+                    crate::display::check(pid)?;
+                    if request.count > GPU_MAX_LAYERS as u64 {
+                        return Err(INVALID);
+                    }
+                    let mut layers = [GpuLayer::default(); GPU_MAX_LAYERS];
+                    for index in 0..request.count as usize {
+                        let address = request
+                            .layers
+                            .checked_add((index * size_of::<GpuLayer>()) as u64)
+                            .ok_or(INVALID)?;
+                        layers[index] = read_value::<GpuLayer>(address)?;
+                    }
+                    crate::gpu::present(pid, request.clear, &layers[..request.count as usize])?;
+                    Ok(0)
+                }
+                GPU_DESTROY => {
+                    crate::gpu::destroy(pid, a)?;
+                    Ok(0)
+                }
+                GPU_READBACK => {
+                    let request = read_value::<GpuReadback>(a)?;
+                    crate::gpu::validate_readback(pid, request)?;
+                    let length = request.count as usize;
+                    unsafe {
+                        PROCESSES[current()]
+                            .space
+                            .check_write(request.pixels, length * 4)?;
+                    }
+                    let mut pixels = [0u32; GPU_MAX_READBACK];
+                    crate::gpu::readback(pid, request, &mut pixels[..length])?;
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), length * 4)
+                    };
+                    unsafe {
+                        PROCESSES[current()].space.write(request.pixels, bytes)?;
+                    }
+                    Ok(0)
+                }
+                _ => {
+                    if a != 0 {
+                        return Err(INVALID);
+                    }
+                    crate::gpu::close(pid)?;
+                    Ok(0)
+                }
+            }
+        }
         DISPLAY_ACQUIRE | DISPLAY_SPAN | DISPLAY_INPUT | DISPLAY_RELEASE => {
             crate::access::admin()?;
             let pid = unsafe { PROCESSES[current()].pid };
@@ -1141,7 +1244,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     let mut pixels = [0; 4096];
                     let pixels = &mut pixels[..request.count as usize * 4];
                     unsafe {
-                        PROCESSES[current()].space.read(request.pixels, pixels)?;
+                        PROCESSES[current()]
+                            .space
+                            .read_pages(request.pixels, pixels)?;
                     }
                     crate::display::write(request, pixels);
                     Ok(0)
@@ -1903,7 +2008,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             Ok(0)
         }
-        RENAME => {
+        RENAME | RENAME_NO_REPLACE => {
             let (old, _old_namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut new_buffer = [0; MAX_PATH];
             let (new, _new_namespace) = read_path(c, d, &mut new_buffer).await?;
@@ -1917,7 +2022,11 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     Err(error) => return Err(error),
                 }
             }
-            fs::rename(old, new).await?;
+            if frame.rax == RENAME_NO_REPLACE {
+                fs::rename_no_replace(old, new).await?;
+            } else {
+                fs::rename(old, new).await?;
+            }
             Ok(0)
         }
         GETCWD => {

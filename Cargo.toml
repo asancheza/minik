@@ -1,5 +1,5 @@
 [workspace]
-members = ["abi", "kernel", "user", "apps", "packages/json", "packages/pkg"]
+members = ["abi", "kernel", "user", "apps", "packages/json", "packages/pkg", "packages/mail"]
 resolver = "2"
 
 [profile.dev]
@@ -10,3 +10,15 @@ panic = "abort"
 opt-level = 2
 codegen-units = 1
 debug = true
+
+[profile.release.package.minik-apps]
+opt-level = "s"
+
+[profile.release.package.minik-mail]
+opt-level = "s"
+
+[profile.release.package.minik-user]
+opt-level = "s"
+
+[profile.release.package.ttf-parser]
+opt-level = "z"

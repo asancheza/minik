@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 0 }
+.flex { display: flex; flex-direction: row-reverse; width: 100px }
+a { display: block; background: red; height: 10px }
+#row { height: 40px; padding: 5px; border: 1px solid blue; box-sizing: border-box; gap: 4px }
+#row-a { width: 20px; margin-left: 3px; margin-right: 7px }
+#row-b { width: 30px }
+#column { flex-direction: column-reverse; width: 40px; height: 50px; gap: 5px; align-items: flex-start }
+#column-a { width: 10px; height: 10px; margin-top: 2px; margin-bottom: 3px }
+#column-b { width: 10px; height: 20px }
+#static { position: relative; height: 20px }
+#absolute { position: absolute; width: 20px }
+#logical { height: 20px; justify-content: start }
+#logical-a { width: 20px }
+#logical-b { width: 30px }
+#automatic { height: 20px; gap: 4px }
+#automatic-a { width: 20px; margin-left: auto; margin-right: 7px }
+#automatic-b { width: 30px }
+</style>
+<div id="row" class="flex"><a id="row-a" href="row-a"></a><a id="row-b" href="row-b"></a></div>
+<div id="column" class="flex"><a id="column-a" href="column-a"></a><a id="column-b" href="column-b"></a></div>
+<div id="static" class="flex"><a id="absolute" href="absolute"></a></div>
+<div id="logical" class="flex"><a id="logical-a" href="logical-a"></a><a id="logical-b" href="logical-b"></a></div>
+<div id="automatic" class="flex"><a id="automatic-a" href="automatic-a"></a><a id="automatic-b" href="automatic-b"></a></div>

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bounded flex reference</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0 }
+.box { display:flex; width:300px; height:120px; padding:10px; gap:8px; justify-content:space-between; align-items:center; background:#ffffff }
+#a { width:40px; height:20px; background:#ff0000 }
+#b { width:60px; height:30px; background:#00ff00 }
+#c { width:50px; height:40px; background:#0000ff }
+.shrink { display:flex; width:120px; height:40px }
+.shrink div { min-width:0; height:20px }
+#d { width:80px; background:#ff0000 }
+#e { width:100px; background:#0000ff }
+.column { display:flex; flex-direction:column; width:100px; height:100px; gap:10px; justify-content:center; align-items:flex-end }
+.column div { width:20px; height:20px }
+</style>
+<div id="row" class="box"><a id="a" href="/selected.html">A</a><div id="b">B</div><div id="c">C</div></div>
+<div class="shrink"><div id="d">D</div><div id="e">E</div></div>
+<div class="column"><div id="f">F</div><div id="g">G</div></div>

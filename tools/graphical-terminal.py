@@ -50,17 +50,18 @@ def native_font(size=16):
                        for y in range(height)] for code in range(32,127)}
 
 
-def framebuffer_rows(image, needle, glyphs, left=160, top=172, cursor=None):
+def framebuffer_rows(image, needle, glyphs, left=160, top=172, cursor=None, scale=1):
     matches = []
     for row in range(24):
         matched = True
         for col, char in enumerate(needle):
             for y, coverage in enumerate(glyphs[char]):
                 for x, alpha in enumerate(coverage):
-                    actual = pixel(image, left + col * 10 + x, top + row * 20 + y)
+                    actual = pixel(image, (left + col * 10) * scale + x,
+                                   (top + row * 20) * scale + y)
                     expected = tuple((bg*(255-alpha)+fg*alpha+127)//255
                                      for bg,fg in zip((9,27,41),(0xdc,0xe6,0xeb)))
-                    if cursor == (col,row) and y >= 18:
+                    if cursor == (col,row) and y >= 18 * scale:
                         expected = (0xdc,0xe6,0xeb)
                     matched &= actual == expected
         if matched:
@@ -166,7 +167,11 @@ def main():
         time.sleep(0.4)
         text(qmp, "interactive-line\r")
         guest.until("interactive-line", timeout=90)
-        guest.until("interactive-line", timeout=90)
+        # Repaint traces can split mirrored input; require both actual glyph rows.
+        time.sleep(0.8)
+        interactive = screenshot(qmp, root / "01-cooked-echo.ppm")
+        assert len(framebuffer_rows(interactive, "interactive-line", glyphs)) == 2, \
+            "cooked input echo and actual child output must both reach the framebuffer"
         keys(qmp, "ctrl", "d")
         guest.until("minik> ", timeout=90)
         guest.pending.clear()

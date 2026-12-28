@@ -12,7 +12,8 @@ extern long minik_tls_recv(uint64_t, unsigned char *, size_t);
 extern int minik_tls_entropy(unsigned char *, size_t);
 extern long minik_tls_millis(void);
 
-static _Alignas(16) unsigned char arena[512 * 1024];
+enum { ARENA_BYTES = 512 * 1024 };
+static unsigned char *arena;
 static mbedtls_ssl_context ssl;
 static mbedtls_ssl_config config;
 static mbedtls_x509_crt authorities;
@@ -50,10 +51,13 @@ void minik_crypto_sha256_free(void *context) {
 
 int minik_crypto_verify(const unsigned char *key, size_t key_length,
                         const unsigned char digest[32],
-                        const unsigned char *signature, size_t signature_length) {
+                        const unsigned char *signature, size_t signature_length,
+                        unsigned char *buffer) {
     if (active || key_length != 91 || signature_length < 8 || signature_length > 72)
         return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
-    mbedtls_memory_buffer_alloc_init(arena, sizeof(arena));
+    if (!buffer)
+        return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
+    mbedtls_memory_buffer_alloc_init(buffer, ARENA_BYTES);
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     int result = mbedtls_pk_parse_public_key(&pk, key, key_length);
@@ -66,7 +70,7 @@ int minik_crypto_verify(const unsigned char *key, size_t key_length,
                                    signature, signature_length);
     mbedtls_pk_free(&pk);
     mbedtls_memory_buffer_alloc_free();
-    mbedtls_platform_zeroize(arena, sizeof(arena));
+    mbedtls_platform_zeroize(buffer, ARENA_BYTES);
     return result;
 }
 
@@ -151,14 +155,17 @@ void minik_tls_free(void) {
     mbedtls_x509_crt_free(&authorities);
     mbedtls_ctr_drbg_free(&drbg);
     mbedtls_memory_buffer_alloc_free();
-    mbedtls_platform_zeroize(arena, sizeof(arena));
+    mbedtls_platform_zeroize(arena, ARENA_BYTES);
+    arena = NULL;
     active = 0;
 }
 
-int minik_tls_open(uint64_t handle, const char *hostname, uint32_t *flags) {
-    if (active)
+int minik_tls_open(uint64_t handle, const char *hostname, uint32_t *flags,
+                  unsigned char *buffer) {
+    if (active || !buffer)
         return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
-    mbedtls_memory_buffer_alloc_init(arena, sizeof(arena));
+    arena = buffer;
+    mbedtls_memory_buffer_alloc_init(arena, ARENA_BYTES);
     mbedtls_ssl_init(&ssl);
     mbedtls_ssl_config_init(&config);
     mbedtls_x509_crt_init(&authorities);

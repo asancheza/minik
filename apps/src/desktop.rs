@@ -1,0 +1,322 @@
+//! Bounded shared desktop input and persisted preference model.
+use core::fmt::{self, Write};
+
+#[derive(Clone)]
+pub struct Text<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+impl<const N: usize> Default for Text<N> {
+    fn default() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+}
+impl<const N: usize> Text<N> {
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).expect("ASCII desktop input")
+    }
+    pub fn set(&mut self, value: &str) -> Result<(), fmt::Error> {
+        if !value.is_ascii() || value.len() > N {
+            return Err(fmt::Error);
+        }
+        self.len = 0;
+        self.write_str(value)
+    }
+    pub fn push(&mut self, byte: u8) -> bool {
+        if (32..127).contains(&byte) && self.len < N {
+            self.bytes[self.len] = byte;
+            self.len += 1;
+            return true;
+        }
+        false
+    }
+    pub fn pop(&mut self) {
+        self.len = self.len.saturating_sub(1);
+    }
+}
+impl<const N: usize> fmt::Write for Text<N> {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        if !value.is_ascii() || self.len + value.len() > N {
+            return Err(fmt::Error);
+        }
+        self.bytes[self.len..self.len + value.len()].copy_from_slice(value.as_bytes());
+        self.len += value.len();
+        Ok(())
+    }
+}
+
+pub fn child_path(parent: &str, name: &str) -> Result<Text<127>, fmt::Error> {
+    if !valid_path(parent)
+        || name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.bytes().any(|b| !b.is_ascii_graphic() || b == b'/')
+    {
+        return Err(fmt::Error);
+    }
+    let mut path = Text::default();
+    use fmt::Write;
+    write!(
+        path,
+        "{}{}{}",
+        parent,
+        if parent == "/" { "" } else { "/" },
+        name
+    )?;
+    Ok(path)
+}
+pub fn valid_path(path: &str) -> bool {
+    path == "/"
+        || (path.starts_with('/')
+            && path.len() < 128
+            && path.bytes().all(|b| b.is_ascii_graphic())
+            && (path == "/" || !path.ends_with('/'))
+            && !path
+                .split('/')
+                .skip(1)
+                .any(|part| part.is_empty() || part == "." || part == ".."))
+}
+pub fn parent_path(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) | None => "/",
+        Some(at) => &path[..at],
+    }
+}
+
+pub const TRASH_ROOT: &str = "/data/.minik-trash";
+pub const TRASH_FILES: &str = "/data/.minik-trash/files";
+pub const TRASH_INFO: &str = "/data/.minik-trash/info";
+
+pub struct TrashRecord {
+    pub original: Text<127>,
+    pub node: u64,
+}
+impl TrashRecord {
+    pub fn original_allowed(path: &str) -> bool {
+        valid_path(path)
+            && path != "/"
+            && path != "/data"
+            && path != TRASH_ROOT
+            && !path.starts_with("/data/.minik-trash/")
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        let mut lines = value.split(' ');
+        if lines.next()? != "MTR1" {
+            return None;
+        }
+        let node = lines.next()?.parse::<u64>().ok()?;
+        let path = lines.next()?;
+        if node == 0 || !Self::original_allowed(path) || lines.next().is_some() {
+            return None;
+        }
+        let mut original = Text::default();
+        original.set(path).ok()?;
+        Some(Self { original, node })
+    }
+    pub fn encode(&self) -> Result<Text<160>, fmt::Error> {
+        if self.node == 0 || !Self::original_allowed(self.original.as_str()) {
+            return Err(fmt::Error);
+        }
+        let mut value = Text::default();
+        write!(value, "MTR1 {} {}", self.node, self.original.as_str())?;
+        Ok(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub weekday: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+impl CalendarDate {
+    pub fn from_unix(seconds: u64) -> Option<Self> {
+        if !(946_684_800..4_102_444_800).contains(&seconds) {
+            return None;
+        }
+        let days = (seconds - 946_684_800) / 86400;
+        let weekday = ((days + 6) % 7) as u8;
+        let mut remaining = days;
+        let mut year = 2000;
+        loop {
+            let length = if leap(year) { 366 } else { 365 };
+            if remaining < length {
+                break;
+            }
+            remaining -= length;
+            year += 1;
+        }
+        let mut month = 1;
+        while remaining >= u64::from(month_days(year, month)) {
+            remaining -= u64::from(month_days(year, month));
+            month += 1;
+        }
+        Some(Self {
+            year,
+            month,
+            day: remaining as u8 + 1,
+            weekday,
+            hour: (seconds % 86400 / 3600) as u8,
+            minute: (seconds % 3600 / 60) as u8,
+            second: (seconds % 60) as u8,
+        })
+    }
+    pub fn month_days(self) -> u8 {
+        month_days(self.year, self.month)
+    }
+    pub fn first_weekday(self) -> u8 {
+        (self.weekday + 7 - (self.day - 1) % 7) % 7
+    }
+}
+fn leap(year: u16) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+fn month_days(year: u16, month: u8) -> u8 {
+    match month {
+        2 if leap(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => panic!("invalid calendar month"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preferences {
+    pub light: bool,
+    pub accent: u8,
+    pub footer: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            light: false,
+            accent: 0,
+            footer: true,
+        }
+    }
+}
+impl Preferences {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != 8
+            || &bytes[..4] != b"MDP1"
+            || bytes[4] > 1
+            || bytes[5] > 2
+            || bytes[6] > 1
+            || bytes[7] != b'\n'
+        {
+            return None;
+        }
+        Some(Self {
+            light: bytes[4] != 0,
+            accent: bytes[5],
+            footer: bytes[6] != 0,
+        })
+    }
+    pub fn encode(self) -> [u8; 8] {
+        [
+            b'M',
+            b'D',
+            b'P',
+            b'1',
+            u8::from(self.light),
+            self.accent,
+            u8::from(self.footer),
+            b'\n',
+        ]
+    }
+    pub fn accent_color(self) -> u32 {
+        [0x537de8, 0x8c65d8, 0x208c80][self.accent as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    #[test]
+    fn trash_record_roundtrip_preserves_identity_and_rejects_ambiguous_paths() {
+        let record = TrashRecord::parse("MTR1 42 /data/work/note.txt").unwrap();
+        assert_eq!(record.node, 42);
+        assert_eq!(record.original.as_str(), "/data/work/note.txt");
+        assert_eq!(
+            record.encode().unwrap().as_str(),
+            "MTR1 42 /data/work/note.txt"
+        );
+        for invalid in [
+            "MTR1 42 /data/work/note.txt extra",
+            "MTR1 42 /data/work/note.txt\n",
+            "MTR1 0 /data/work/note.txt",
+            "MTR1 42 /data/../protected",
+            "MTR1 42 /data/.minik-trash/files/x",
+            "MTR1 42 /data",
+            "MTR1 42 /",
+            "MTR2 42 /data/work/note.txt",
+        ] {
+            assert!(TrashRecord::parse(invalid).is_none(), "{invalid}");
+        }
+    }
+    #[test]
+    fn utc_calendar_handles_leap_midnight_weekday_and_rtc_bounds() {
+        let first = CalendarDate::from_unix(946_684_800).unwrap();
+        assert_eq!(
+            (first.year, first.month, first.day, first.weekday),
+            (2000, 1, 1, 6)
+        );
+        let leap_day = CalendarDate::from_unix(1_582_934_400).unwrap();
+        assert_eq!((leap_day.year, leap_day.month, leap_day.day), (2020, 2, 29));
+        assert_eq!((leap_day.month_days(), leap_day.first_weekday()), (29, 6));
+        let march = CalendarDate::from_unix(1_583_020_800).unwrap();
+        assert_eq!((march.month, march.day, march.weekday), (3, 1, 0));
+        let last = CalendarDate::from_unix(4_102_444_799).unwrap();
+        assert_eq!(
+            (
+                last.year,
+                last.month,
+                last.day,
+                last.hour,
+                last.minute,
+                last.second
+            ),
+            (2099, 12, 31, 23, 59, 59)
+        );
+        assert!(CalendarDate::from_unix(946_684_799).is_none());
+        assert!(CalendarDate::from_unix(4_102_444_800).is_none());
+    }
+    #[test]
+    fn navigation_never_builds_ambiguous_or_overflowing_paths() {
+        assert_eq!(child_path("/", "data").unwrap().as_str(), "/data");
+        assert_eq!(
+            child_path("/data", "note.txt").unwrap().as_str(),
+            "/data/note.txt"
+        );
+        for name in ["..", ".", "a/b", "a\nb", ""] {
+            assert!(child_path("/data", name).is_err());
+        }
+        for path in ["data", "/data/", "/data//x", "/data/../bin"] {
+            assert!(!valid_path(path));
+        }
+        assert!(child_path(&std::format!("/{}", "a".repeat(120)), "toolong").is_err());
+        assert_eq!(parent_path("/data/notes"), "/data");
+        assert_eq!(parent_path("/data"), "/");
+    }
+    #[test]
+    fn preferences_round_trip_and_reject_corruption() {
+        let p = Preferences {
+            light: true,
+            accent: 2,
+            footer: false,
+        };
+        assert_eq!(Preferences::decode(&p.encode()), Some(p));
+        assert_eq!(Preferences::decode(b"MDP1\x01\x03\x01\n"), None);
+        assert_eq!(Preferences::decode(b"MDP1"), None);
+        assert_eq!(Preferences::decode(b"MDP1\x01\x02\x01\nx"), None);
+    }
+}

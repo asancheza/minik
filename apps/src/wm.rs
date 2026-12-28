@@ -7,6 +7,34 @@ pub struct Rect {
     pub h: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum App {
+    Settings,
+    Files,
+    Welcome,
+    Browser,
+    Terminal,
+    Mail,
+    Mines,
+    Tetris,
+    Video,
+}
+impl App {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::Files => "Files",
+            Self::Welcome => "Welcome",
+            Self::Browser => "Browser",
+            Self::Terminal => "Terminal",
+            Self::Mail => "Mail",
+            Self::Mines => "Minesweeper",
+            Self::Tetris => "Tetris",
+            Self::Video => "Video",
+        }
+    }
+}
+
 impl Rect {
     pub fn contains(self, x: i32, y: i32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
@@ -24,6 +52,7 @@ impl Rect {
 }
 
 pub struct Desktop {
+    pub apps: [App; 3],
     pub windows: [Rect; 3],
     pub order: [usize; 3],
     pub x: i32,
@@ -41,6 +70,7 @@ pub struct Desktop {
 impl Desktop {
     pub fn new(width: i32, height: i32) -> Self {
         Self {
+            apps: [App::Settings, App::Files, App::Welcome],
             windows: [
                 Rect {
                     x: 30,
@@ -81,6 +111,10 @@ impl Desktop {
         self.hidden[id] = false;
         let position = self.order.iter().position(|v| *v == id).unwrap();
         self.order[position..].rotate_left(1);
+    }
+    pub fn open_app(&mut self, id: usize, app: App) {
+        self.apps[id] = app;
+        self.focus(id);
     }
     pub fn move_window(&mut self, id: usize, dx: i32, dy: i32) {
         if self.fullscreen == Some(id) {

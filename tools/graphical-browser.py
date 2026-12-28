@@ -31,6 +31,8 @@ def text(qmp, value):
     for char in value:
         if char in shifted and shifted[char]:
             key(qmp, "shift", shifted[char])
+        elif "A" <= char <= "Z":
+            key(qmp, "shift", char.lower())
         else:
             key(qmp, "equal" if char == "=" else names.get(char, char))
 

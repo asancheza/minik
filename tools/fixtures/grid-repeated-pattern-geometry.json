@@ -1,0 +1,42 @@
+{
+  "source": "Browser canvas, grid-repeated-pattern.html; authored desktop fixture and unchanged markup in a 140px browsing frame",
+  "desktop": {
+    "grid": [0, 0, 140, 30],
+    "a": [0, 0, 20, 10],
+    "b": [30, 0, 35, 10],
+    "c": [75, 0, 20, 10],
+    "d": [105, 0, 35, 10],
+    "e": [0, 15, 20, 15],
+    "f": [30, 15, 35, 15]
+  },
+  "viewport140": {
+    "grid": [0, 0, 140, 45],
+    "a": [0, 0, 20, 10],
+    "b": [30, 0, 110, 10],
+    "c": [0, 15, 20, 10],
+    "d": [30, 15, 110, 10],
+    "e": [0, 30, 20, 15],
+    "f": [30, 30, 110, 15]
+  },
+  "surrounding_tracks": {
+    "mutation": "width:200px;column-gap:0;grid-template-columns:10px repeat(2,minmax(20px,1fr) 10px) 20px!important",
+    "grid": [0, 0, 200, 15],
+    "a": [0, 0, 10, 10],
+    "b": [10, 0, 75, 10],
+    "c": [85, 0, 10, 10],
+    "d": [95, 0, 75, 10],
+    "e": [170, 0, 10, 15],
+    "f": [180, 0, 20, 15]
+  },
+  "minimum_overflow": {
+    "mutation": "Same surrounding-track declaration with width:80px",
+    "grid": [0, 0, 80, 15],
+    "a": [0, 0, 10, 10],
+    "b": [10, 0, 20, 10],
+    "c": [30, 0, 10, 10],
+    "d": [40, 0, 20, 10],
+    "e": [60, 0, 10, 15],
+    "f": [70, 0, 20, 15]
+  },
+  "native_difference": "All target x/y/width/height values match exactly. Native additionally checks hit geometry, mutation, the eight-track boundary, explicit invalid-pattern errors and cache-on/off parity. This fixture is a general prerequisite, not proof of improved Apple or EngineerGame rendering."
+}

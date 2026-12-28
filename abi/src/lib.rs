@@ -6,6 +6,8 @@ mod vector;
 pub use vector::*;
 mod display;
 pub use display::*;
+pub mod graphics;
+pub use graphics::*;
 
 pub const WRITE: u64 = 1;
 pub const READ_KEY: u64 = 2;
@@ -170,6 +172,7 @@ pub const GROUP_ATTACH: u64 = 137;
 pub const GROUP_INFO: u64 = 138;
 pub const UNLINK: u64 = 144;
 pub const RENAME: u64 = 145;
+pub const RENAME_NO_REPLACE: u64 = 272;
 pub const CHDIR: u64 = 146;
 pub const GETCWD: u64 = 147;
 pub const GET_ARGV: u64 = 148;

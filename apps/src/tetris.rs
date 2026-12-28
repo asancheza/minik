@@ -110,6 +110,33 @@ impl Board {
 mod tests {
     use super::*;
     #[test]
+    fn rotation_collision_multiple_lines_and_finished_input() {
+        let mut rng = Random::new(9);
+        let mut b = Board::new(&mut rng);
+        b.piece = 0;
+        let horizontal = b.blocks(b.x, b.y, b.rotation);
+        b.rotate();
+        assert_ne!(b.blocks(b.x, b.y, b.rotation), horizontal);
+        assert!(b.fits(b.x, b.y, b.rotation));
+        b.x = -2;
+        let before = b.rotation;
+        b.rotate();
+        assert_eq!(b.rotation, before, "rotation cannot cross the wall");
+
+        b.cells[(HEIGHT - 2) * WIDTH..].fill(true);
+        b.cells[(HEIGHT - 3) * WIDTH + 2] = true;
+        b.clear_lines();
+        assert_eq!(b.lines, 2);
+        assert!(b.cells[(HEIGHT - 1) * WIDTH + 2]);
+        assert_eq!(b.cells.iter().filter(|v| **v).count(), 1);
+        b.lost = true;
+        let before = (b.x, b.y, b.rotation, b.score, b.cells);
+        b.move_by(1);
+        b.rotate();
+        b.drop_piece(&mut rng);
+        assert_eq!((b.x, b.y, b.rotation, b.score, b.cells), before);
+    }
+    #[test]
     fn collision_lock_clear_and_loss() {
         let mut rng = Random::new(1);
         let mut b = Board::new(&mut rng);

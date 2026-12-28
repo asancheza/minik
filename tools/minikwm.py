@@ -80,16 +80,23 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="directory containing minikwm and examples/display-probe")
     parser.add_argument("--evidence", type=Path, default=ROOT / "build/minikwm")
     parser.add_argument("--cpus", type=int, choices=(1, 2, 4), default=2)
+    parser.add_argument("--resolution", choices=("1280x800", "2560x1600"),
+                        help="require the actual guest framebuffer mode, not viewport scaling")
+    parser.add_argument("--vga-ram", type=int, choices=(16, 32),
+                        help="optional standard VGA MiB for a private resolution proof")
     args = parser.parse_args()
     args.iso, args.out = args.iso.resolve(), args.out.resolve()
     args.evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="native-", dir=args.evidence)).resolve()
     source, disk = root / "blank.img", root / "desktop.img"
     provision(source)
-    guest = Minik(iso=args.iso, disk=source, network=False, cpus=args.cpus)
+    qemu_args = ("-vga", "none", "-device", f"VGA,vgamem_mb={args.vga_ram}") if args.vga_ram else ()
+    guest = Minik(iso=args.iso, disk=source, network=False, cpus=args.cpus, qemu_args=qemu_args)
     try:
         boot = guest.until("minik> ")
         contains(boot, "display: Limine")
+        if args.resolution:
+            contains(boot, f"display: Limine {args.resolution} ")
         guest.halt()
     finally:
         (root / "format.log").write_bytes(guest.transcript)
@@ -111,7 +118,8 @@ def main():
         additions.append(f"/data/{name}={fixture}")
     upgrade(source, disk, additions=additions)
     qmp = None
-    guest = Minik(iso=args.iso, disk=disk, network=False, qmp=root / "qmp.sock", cpus=args.cpus)
+    guest = Minik(iso=args.iso, disk=disk, network=False, qmp=root / "qmp.sock",
+                  cpus=args.cpus, qemu_args=qemu_args)
     results = {}
     try:
         boot = guest.until("minik> ")
@@ -132,6 +140,17 @@ def main():
             assert free_pages(guest.command("mem")) == baseline, output
         contains(guest.command("control run 1001 1001 0 /data/display-probe denied"), "display-probe: denied")
         contains(guest.command("control jail /data 1001 1001 0 /display-probe denied"), "display-probe: denied")
+        qmp = Monitor(root / "qmp.sock")
+        send(guest, "/data/display-probe pages")
+        guest.until("display-probe: cross-page/readonly/zero/invalid checked; pixels ready")
+        copied = screenshot(qmp, root / "00-page-copy.ppm")
+        for x, rgb in [(0, (255, 0, 0)), (1, (0, 255, 0)), (2, (0, 0, 255)),
+                       (4, (0x12, 0x34, 0x56)), (5, (0xab, 0xcd, 0xef)),
+                       (8, (0, 0, 0)), (9, (0, 0, 0))]:
+            assert pixel(copied, x, 0) == rgb, (x, pixel(copied, x, 0), rgb)
+        guest.until("minik> ")
+        assert free_pages(guest.command("mem")) == baseline
+        results["page_staging"] = "readonly cross-page RGB/ignored alpha, zero-page read, atomic invalid-span rejection"
         # A separate live owner denies another process, then native kill retires it.
         send(guest, "/data/display-probe hold &")
         output = guest.until("display-probe: holding pid=") + guest.until("\n")
@@ -141,12 +160,13 @@ def main():
         guest.command(f"kill {pid}")
         contains(guest.command("/data/display-probe"), "bounds/copies/ownership/release OK")
         assert free_pages(guest.command("mem")) == baseline
-        qmp = Monitor(root / "qmp.sock")
         send(guest, "/data/minikwm")
         ready = guest.until("(ESC exits)", timeout=90)
         dimensions = re.search(r"ready (\d+)x(\d+) focus=2 pointer=(\d+),(\d+)", ready)
         assert dimensions, ready
         width, height, x, y = map(int, dimensions.groups())
+        if args.resolution:
+            assert f"{width}x{height}" == args.resolution, ready
         before = screenshot(qmp, root / "01-before.ppm")
         assert before[:2] == (width, height)
         assert pixel(before, 120, 67) == (0x29, 0x2a, 0x32), "inactive rounded system title"

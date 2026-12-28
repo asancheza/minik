@@ -16,6 +16,8 @@ mod display;
 mod display_format;
 mod fpu;
 mod fs;
+mod gpu;
+mod gpu_protocol;
 mod graphical_console;
 mod groups;
 mod io;
@@ -41,6 +43,7 @@ pub extern "C" fn _start() -> ! {
     memory::init(map, direct);
     display::init(map, direct);
     clock::init().expect("calibrate the polled clock");
+    gpu::init();
     smp::init();
     process::init_stacks();
     arch::init();

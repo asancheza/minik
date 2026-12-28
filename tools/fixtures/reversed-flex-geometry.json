@@ -1,0 +1,15 @@
+{
+  "source": "Browser canvas, reversed-flex.html, unmodified fixture",
+  "boxes": {
+    "row-a": [67, 6, 20, 10],
+    "row-b": [30, 6, 30, 10],
+    "column-a": [0, 77, 10, 10],
+    "column-b": [0, 50, 10, 20],
+    "absolute": [80, 90, 20, 10],
+    "logical-a": [30, 110, 20, 10],
+    "logical-b": [0, 110, 30, 10],
+    "automatic-a": [73, 130, 20, 10],
+    "automatic-b": [0, 130, 30, 10]
+  },
+  "native_difference": "All nine target boxes match exactly. Native additionally checks clickable geometry, mutation from reverse to normal direction and Grid logical end alignment."
+}

@@ -1,0 +1,29 @@
+{
+  "fixture": "intrinsic-grid.html",
+  "reference": "browser canvas getBoundingClientRect on unchanged fixture",
+  "native_metrics": "advance=size*3/5; height=size+4",
+  "maximum_structural_error_px": 0.5,
+  "scope": "Structural boxes only; this does not assert identical glyph metrics or complete site rendering.",
+  "rect_order": ["x", "y", "width", "height"],
+  "boxes": [
+    {"id":"button","browser":[0,0,38,38],"native":[0,0,38,38]},
+    {"id":"icon","browser":[13,14,12,10],"native":[13,14,12,10]},
+    {"id":"after","browser":[48,0,20,20],"native":[48,0,20,20]},
+    {"id":"e1","browser":[0,60,23,10],"native":[0,60,23,10]},
+    {"id":"e2","browser":[25,60,23,10],"native":[25,60,23,10]},
+    {"id":"e8","browser":[175,60,23,10],"native":[175,60,23,10]},
+    {"id":"e9","browser":[0,72,23,10],"native":[0,72,23,10]},
+    {"id":"f1","browser":[0,120,105,10],"native":[0,120,105,10]},
+    {"id":"f2","browser":[105,120,100,10],"native":[105,120,100,10]},
+    {"id":"wide","browser":[0,180,40,10],"native":[0,180,40,10]},
+    {"id":"fill1","browser":[0,240,103.328125,10],"native":[0,240,103,10]},
+    {"id":"fill2","browser":[113.328125,240,103.328125,10],"native":[113,240,103,10]},
+    {"id":"fit1","browser":[0,300,160,10],"native":[0,300,160,10]},
+    {"id":"fit2","browser":[170,300,160,10],"native":[170,300,160,10]},
+    {"id":"m1","browser":[0,360,155,10],"native":[0,360,155,10]},
+    {"id":"m2","browser":[165,360,77.5,10],"native":[165,360,77,10]},
+    {"id":"m3","browser":[252.5,360,77.5,10],"native":[252,360,78,10]},
+    {"id":"center-item","browser":[40,430,20,10],"native":[40,430,20,10]},
+    {"id":"content-item","browser":[43.984375,480,12.015625,10],"native":[44,480,12,10]}
+  ]
+}

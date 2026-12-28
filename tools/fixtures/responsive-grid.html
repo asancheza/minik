@@ -1,0 +1,14 @@
+<!doctype html>
+<style>
+html, body { margin: 0 }
+.grid { display: grid; width: 300px; grid-template-columns: 1fr 2fr; gap: 10px }
+.grid > a { min-width: 0; background: blue }
+#a { height: 20px }
+#b { height: 30px }
+#c { height: 40px }
+@media screen and (max-width: 350px) {
+  .grid { grid-template-columns: 1fr }
+}
+</style>
+<div class="grid"><a id="a" href="/a">A</a><a id="b" href="/b">B</a><a id="c" href="/c">C</a></div>
+<div id="after" style="height:10px">After</div>

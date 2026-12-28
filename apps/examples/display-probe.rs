@@ -66,6 +66,63 @@ fn main() -> i32 {
             os::require(os::thread::sleep_ms(10), "hold sleep");
         }
     }
+    if mode == "pages" {
+        let region = os::require(
+            os::memory::reserve(2, os::VM_READ | os::VM_WRITE),
+            "reserve pixel pages",
+        );
+        let spacer = os::require(
+            os::memory::reserve(1, os::VM_READ | os::VM_WRITE),
+            "reserve spacer page",
+        );
+        let zero = os::require(
+            os::memory::reserve(1, os::VM_READ | os::VM_WRITE),
+            "reserve zero page",
+        );
+        assert_eq!(spacer, region + 8192);
+        let source = region + 4092;
+        unsafe {
+            let pixels = source as *mut u32;
+            pixels.write(0x00ff_0000);
+            (spacer as *mut u32).write(0xdead_beef);
+            pixels.add(1).write(0xff00_ff00);
+            pixels.add(2).write(0x8000_00ff);
+            ((region + 8192 - 4) as *mut u32).write(0xff11_2233);
+        }
+        os::require(
+            os::memory::protect(region, 2, os::VM_READ),
+            "readonly pixels",
+        );
+        let mut span = os::DisplaySpan {
+            x: 0,
+            y: 0,
+            count: 3,
+            pixels: source,
+        };
+        let send = |span: &os::DisplaySpan| call(os::DISPLAY_SPAN, span as *const _ as u64);
+        assert_eq!(send(&span), 0);
+        os::require(
+            display.span(4, 0, &[0xff12_3456, 0xffab_cdef]),
+            "sentinel pixels",
+        );
+        os::require(os::memory::unmap(spacer, 1), "unmap next pixel page");
+        span.x = 4;
+        span.count = 2;
+        span.pixels = region + 8192 - 4;
+        assert_eq!(send(&span), os::INVALID);
+        span.x = 8;
+        span.pixels = zero;
+        assert_eq!(send(&span), 0);
+        span.pixels = 0x8000_0000 - 4;
+        assert_eq!(send(&span), os::INVALID);
+        os::require(os::memory::unmap(region, 2), "unmap readonly pixel pages");
+        os::require(os::memory::unmap(zero, 1), "unmap zero pixel page");
+        os::println!("display-probe: cross-page/readonly/zero/invalid checked; pixels ready");
+        os::require(os::thread::sleep_ms(2000), "pixel proof wait");
+        drop(display);
+        os::println!("display-probe: page-copy lease released");
+        return 0;
+    }
     assert!(matches!(Display::acquire(), Err(os::BUSY)));
     assert_eq!(call(os::DISPLAY_INPUT, 0), os::INVALID);
     assert_eq!(call(os::DISPLAY_ACQUIRE, 0x400000), os::INVALID);

@@ -24,6 +24,15 @@ MINIK_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
 MINIK_LDFLAGS := -nostdlib -static -no-pie -Wl,--build-id=none,-T,user/linker.ld
 ISO_ROOT ?= build/iso
 ISO ?= build/minik.iso
+FRAMEBUFFER ?=
+ifneq ($(FRAMEBUFFER),)
+ifneq ($(words $(FRAMEBUFFER)),1)
+$(error FRAMEBUFFER must be empty, 1280x800 or 2560x1600)
+endif
+ifeq ($(filter 1280x800 2560x1600,$(FRAMEBUFFER)),)
+$(error FRAMEBUFFER must be empty, 1280x800 or 2560x1600)
+endif
+endif
 USER_FLAGS := -C link-arg=-Tuser/linker.ld -C relocation-model=static -C code-model=small -C no-redzone=yes
 KERNEL_FLAGS := -C link-arg=-Tkernel/linker.ld -C relocation-model=static -C code-model=kernel -C no-redzone=yes
 KERNEL_FEATURES ?=
@@ -81,6 +90,12 @@ image:
 	MINIK_USER_DIR="$(abspath $(EMBEDDED_USER_DIR))" CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="$(KERNEL_FLAGS)" cargo build --offline --release --target $(TARGET) -p minik-kernel --features "$(KERNEL_FEATURES)"
 	cp $(OUT)/minik-kernel $(ISO_ROOT)/boot/minik
 	cp boot/limine.conf $(ISO_ROOT)/boot/limine/limine.conf
+	@if [ -n "$(FRAMEBUFFER)" ]; then \
+		printf '    resolution: %sx32\n' "$(FRAMEBUFFER)" >> $(ISO_ROOT)/boot/limine/limine.conf; \
+	fi
+	@if [ "$(FRAMEBUFFER)" = 2560x1600 ]; then \
+		printf '\n/Minik CPU fallback 1280x800\n    protocol: limine\n    path: boot():/boot/minik\n    kaslr: no\n    resolution: 1280x800x32\n' >> $(ISO_ROOT)/boot/limine/limine.conf; \
+	fi
 	cp user/micropython/LICENSE $(ISO_ROOT)/MICROPYTHON-LICENSE.txt
 	cp /opt/mbedtls/LICENSE $(ISO_ROOT)/MBEDTLS-LICENSE.txt
 	cp /opt/certifi/LICENSE $(ISO_ROOT)/MOZILLA-ROOTS-LICENSE.txt

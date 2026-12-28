@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin:0; }
+.box { position:relative; display:flex; width:200px; height:100px; box-sizing:border-box; padding:10px; border:2px solid #000; }
+#row { justify-content:center; align-items:center; }
+#column { flex-direction:column; justify-content:center; align-items:flex-end; }
+.normal { width:30px; height:20px; box-sizing:border-box; background:#333; }
+.absolute { position:absolute; width:40px; height:20px; box-sizing:border-box; margin:2px 4px; background:#f00; }
+#clip { position:absolute; left:0; top:200px; width:100px; height:60px; clip:rect(5px,80px,45px,10px); }
+#clipped { position:absolute; left:20px; top:10px; width:80px; height:40px; clip:rect(auto,50px,25px,5px); background:#00f; }
+</style>
+<div id="row" class="box"><div class="normal"></div><div id="row-child" class="absolute"></div></div>
+<div id="column" class="box"><div class="normal"></div><div id="column-child" class="absolute"></div></div>
+<div id="clip"><a id="clipped" href="#row">MMMMMMMM</a></div>

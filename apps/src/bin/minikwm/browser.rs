@@ -6,11 +6,22 @@ use minik_apps::{
     ui,
 };
 use minik_user::{self as os, buffer::Buffer};
+#[path = "browser_fonts.rs"]
+mod fonts;
+#[path = "browser_images.rs"]
+mod images;
 
 enum Error {
     Http(os::http::Error),
     Mime,
     Address,
+    Clock(ScriptLoadError),
+    Encoding(minik_apps::web::EncodingError),
+}
+impl From<minik_apps::web::EncodingError> for Error {
+    fn from(error: minik_apps::web::EncodingError) -> Self {
+        Self::Encoding(error)
+    }
 }
 impl From<os::http::Error> for Error {
     fn from(e: os::http::Error) -> Self {
@@ -28,33 +39,223 @@ impl core::fmt::Display for Error {
             Self::Http(e) => write!(f, "{}", e),
             Self::Mime => f.write_str("unsupported Content-Type (need HTML or plain text)"),
             Self::Address => f.write_str("URL entry full (1100 bytes); Backspace or Ctrl-L"),
+            Self::Clock(error) => write!(f, "JavaScript clock: {}", error),
+            Self::Encoding(error) => write!(f, "{}", error),
         }
     }
 }
-fn arena<T: Copy>(count: usize, empty: T) -> Result<&'static mut [T], os::http::Error> {
-    let bytes = core::mem::size_of::<T>() * count;
-    let pointer = os::allocate_pages(bytes.div_ceil(os::PAGE_SIZE))?.cast::<T>();
-    // Initialize before forming references, including enum/Option discriminants.
-    for i in 0..count {
+const DESKTOP_DOM: usize = 8192;
+const DESKTOP_RULES: usize = 6144;
+const DESKTOP_STRINGS: usize = 1024 * 1024;
+const DESKTOP_LINKS: usize = 512;
+const DESKTOP_ATTRIBUTES: usize = 8192;
+const BASIC_BODY: usize = 96 * 1024;
+
+// Inactive arena slots are zero-valid; admission writes complete records before
+// advancing their counters. Keep these compile-time checks when fields change.
+const _: engine::Node = unsafe { core::mem::zeroed() };
+const _: engine::Rule = unsafe { core::mem::zeroed() };
+const _: engine::Paint = unsafe { core::mem::zeroed() };
+const _: engine::js::Ast = unsafe { core::mem::zeroed() };
+
+#[derive(Clone, Copy)]
+enum ScriptLoadError {
+    Http(os::http::Error),
+    Source(engine::Error),
+    Mime,
+    Requests,
+    Origin,
+    ModuleRequests,
+    Specifier,
+    Fragment,
+    Async,
+    EmptySource,
+    Clock(i64),
+}
+impl core::fmt::Display for ScriptLoadError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Http(error) => write!(f, "{}", error),
+            Self::Source(error) => write!(f, "{}", error),
+            Self::Mime => f.write_str("script MIME must be JavaScript"),
+            Self::Requests => f.write_str("script request limit 8"),
+            Self::Origin => f.write_str("cross-origin modules require unsupported CORS"),
+            Self::ModuleRequests => f.write_str("module request limit 16"),
+            Self::Specifier => f.write_str("bare module specifier is unsupported"),
+            Self::Fragment => f.write_str("module URL fragments are unsupported"),
+            Self::Async => f.write_str("async script scheduling is unsupported"),
+            Self::EmptySource => f.write_str("empty script src"),
+            Self::Clock(code) => write!(
+                f,
+                "monotonic clock: {} ({})",
+                os::error_message(*code),
+                code
+            ),
+        }
+    }
+}
+struct Arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize> {
+    headers: [u8; os::http::HEADER_LIMIT],
+    body: [u8; BODY],
+    rules: [engine::Rule; RULES],
+    paints: [engine::Paint; engine::PAINTS],
+    strings: [u8; STRINGS],
+    ast: [engine::js::Ast; engine::js::ASTS],
+    bindings: [engine::js::Binding; engine::js::BINDINGS],
+    objects: [engine::js::Object; engine::js::OBJECTS],
+    properties: [engine::js::Property; engine::js::PROPERTIES],
+    timers: [engine::js::Timer; engine::js::TIMERS],
+    listeners: [engine::js::Listener; engine::js::LISTENERS],
+    events: [(u16, engine::Span); engine::js::EVENTS],
+    actions: [engine::media::MediaAction; engine::media::ACTIONS],
+    history: [u8; HISTORY * URL],
+    link_has_target: [bool; DESKTOP_LINKS],
+    link_nodes: [u16; DESKTOP_LINKS],
+    attributes: [engine::Attribute; DESKTOP_ATTRIBUTES],
+    nodes: [engine::Node; DOM],
+}
+impl<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize>
+    Arenas<DOM, RULES, STRINGS, BODY>
+{
+    #[inline(never)]
+    fn new() -> Result<&'static mut Self, os::http::Error> {
+        let bytes = core::mem::size_of::<Self>();
+        let pointer = os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)
+            .map_err(|error| {
+                os::eprintln!(
+                    "browser: arenas ({} bytes): {} ({})",
+                    bytes,
+                    os::error_message(error),
+                    error
+                );
+                error
+            })? as *mut Self;
+        // VM_RESERVE supplies zero-filled demand pages. Zero-valid, count-bounded
+        // record arenas stay lazy; storage whose inactive sentinel is consulted
+        // is initialized before creating references.
         unsafe {
-            pointer.add(i).write(empty);
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).bindings),
+                engine::js::Binding::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).objects),
+                engine::js::Object::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).properties),
+                engine::js::Property::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).timers),
+                engine::js::Timer::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).listeners),
+                engine::js::Listener::EMPTY,
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).events),
+                (NONE, engine::Span::default()),
+            );
+            initialize(
+                core::ptr::addr_of_mut!((*pointer).actions),
+                engine::media::MediaAction::EMPTY,
+            );
+            Ok(&mut *pointer)
         }
     }
-    Ok(unsafe { core::slice::from_raw_parts_mut(pointer, count) })
 }
-pub fn metrics() -> Metrics {
-    Metrics {
-        advance: ui::text_advance,
-        height: ui::text_height,
+unsafe fn initialize<T: Copy, const N: usize>(array: *mut [T; N], empty: T) {
+    for index in 0..N {
+        unsafe { array.cast::<T>().add(index).write(empty) };
     }
+}
+pub fn metrics() -> Metrics<'static> {
+    Metrics::fixed(ui::web_text_advance, ui::web_text_height)
+}
+struct IntrinsicStore {
+    address: u64,
+    pages: usize,
+    capacity: usize,
+}
+struct StylesheetStore {
+    address: u64,
+    pages: usize,
+}
+impl StylesheetStore {
+    fn new() -> Result<Self, os::http::Error> {
+        let pages = os::http::STREAM_LIMIT / os::PAGE_SIZE;
+        Ok(Self {
+            address: os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?,
+            pages,
+        })
+    }
+    fn bytes(&mut self) -> &mut [u8] {
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.address as *mut u8,
+                self.pages * os::PAGE_SIZE,
+            )
+        }
+    }
+}
+impl Drop for StylesheetStore {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, self.pages) {
+            os::eprintln!("browser: stylesheet unmap: {} ({})", os::error_message(error), error);
+        }
+    }
+}
+impl IntrinsicStore {
+    fn new(count: usize) -> Result<Self, i64> {
+        let bytes = count * core::mem::size_of::<engine::IntrinsicCache>();
+        let pages = bytes.div_ceil(os::PAGE_SIZE);
+        let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
+        let capacity = pages * os::PAGE_SIZE / core::mem::size_of::<engine::IntrinsicCache>();
+        unsafe {
+            for index in 0..capacity {
+                (address as *mut engine::IntrinsicCache)
+                    .add(index)
+                    .write(engine::IntrinsicCache::EMPTY);
+            }
+        }
+        Ok(Self { address, pages, capacity })
+    }
+    fn entries(&mut self) -> &'static mut [engine::IntrinsicCache] {
+        // The browser replaces the engine view before retiring this owned mapping.
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.address as *mut engine::IntrinsicCache,
+                self.capacity,
+            )
+        }
+    }
+}
+impl Drop for IntrinsicStore {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, self.pages) {
+            os::eprintln!("browser: intrinsic cache unmap: {} ({})", os::error_message(error), error);
+        }
+    }
+}
+fn no_referrer(headers: &[u8]) -> bool {
+    headers.split(|b| *b == b'\n').any(|line| {
+        line.iter().position(|b| *b == b':').is_some_and(|at| {
+            line[..at].eq_ignore_ascii_case(b"referrer-policy")
+                && line[at + 1..]
+                    .split(|b| *b == b',')
+                    .any(|value| value.trim_ascii().eq_ignore_ascii_case(b"no-referrer"))
+        })
+    })
 }
 
 pub struct Browser {
     client: os::http::Client,
     pub engine: Engine<'static>,
     vm: engine::js::Vm<'static>,
-    link_lengths: [usize; LINKS],
-    link_nodes: [u16; LINKS],
+    link_has_target: &'static mut [bool],
+    link_nodes: &'static mut [u16],
     links: usize,
     selected: usize,
     scroll: i32,
@@ -63,40 +264,114 @@ pub struct Browser {
     history: &'static mut [u8],
     lengths: [usize; HISTORY],
     scrolls: [i32; HISTORY],
+    horizontal_scrolls: [i32; HISTORY],
     selections: [usize; HISTORY],
     depth: usize,
     current: Buffer<URL>,
     address: Buffer<URL>,
     editing: bool,
-    pub status: Buffer<256>,
+    pub status: Buffer<512>,
     code: u16,
     page_error: Option<engine::Error>,
     peak_owned: u64,
+    stylesheet_loaded: usize,
+    stylesheet_failures: usize,
+    stylesheet_error: Option<engine::Error>,
+    stylesheet_http_error: Option<os::http::Error>,
+    stylesheet_mime_error: bool,
+    stylesheet_request_limit: bool,
+    stylesheet_requests: usize,
+    script_load_error: Option<ScriptLoadError>,
+    module_fetches: [(engine::Span, u16); engine::js::MODULES],
+    module_requests: usize,
+    frame_limit: u64,
+    images: &'static mut images::Cache,
+    image_limited: bool,
+    device_scale: u32,
+    fonts: core::cell::RefCell<&'static mut fonts::Cache>,
+    intrinsic: Option<IntrinsicStore>,
+    referrer_allowed: bool,
 }
 impl Browser {
-    pub fn new() -> Result<Self, os::http::Error> {
+    pub fn new(profile: bool, device_scale: i32) -> Result<Self, os::http::Error> {
+        if cfg!(feature = "web-fonts") && !profile {
+            os::eprintln!("browser: web-fonts build requires --desktop-profile; use the default build for 512-page browsing");
+            return Err(os::http::Error::System(os::INVALID));
+        }
+        let mut browser = if profile {
+            Self::from_arenas(Arenas::<
+                DESKTOP_DOM,
+                DESKTOP_RULES,
+                DESKTOP_STRINGS,
+                { os::http::BODY_LIMIT },
+            >::new()?)
+        } else {
+            Self::from_arenas(Arenas::<
+                { engine::NODES },
+                { engine::RULES },
+                { engine::STRINGS },
+                BASIC_BODY,
+            >::new()?)
+        }?;
+        if profile {
+            browser.client.preallocate_tls_workspace()?;
+        }
+        browser.device_scale = device_scale.clamp(1, 4) as u32;
+        browser.fonts.get_mut().scale(device_scale);
+        Ok(browser)
+    }
+    fn from_arenas<
+        const DOM: usize,
+        const RULES: usize,
+        const STRINGS: usize,
+        const BODY: usize,
+    >(
+        arenas: &'static mut Arenas<DOM, RULES, STRINGS, BODY>,
+    ) -> Result<Self, os::http::Error> {
+        let link_capacity = if DOM > engine::NODES {
+            DESKTOP_LINKS
+        } else {
+            LINKS
+        };
         let mut b = Self {
-            client: os::http::Client::new()?,
+            client: os::http::Client::with_bounded_buffers(&mut arenas.headers, &mut arenas.body)?,
             engine: Engine::new(
-                arena(engine::NODES, engine::Node::EMPTY)?,
-                arena(engine::RULES, engine::Rule::EMPTY)?,
-                arena(engine::PAINTS, engine::Paint::EMPTY)?,
-                arena(engine::STRINGS, 0u8)?,
+                &mut arenas.nodes,
+                &mut arenas.rules,
+                &mut arenas.paints,
+                &mut arenas.strings,
+            )
+            .with_attributes(
+                &mut arenas.attributes[..if DOM > engine::NODES {
+                    DESKTOP_ATTRIBUTES
+                } else {
+                    128
+                }],
             ),
             vm: engine::js::Vm::new(
-                arena(engine::js::ASTS, engine::js::Ast::EMPTY)?,
-                arena(engine::js::BINDINGS, engine::js::Binding::EMPTY)?,
+                &mut arenas.ast,
+                &mut arenas.bindings,
+                engine::js::Storage::new(
+                    &mut arenas.objects,
+                    &mut arenas.properties,
+                    &mut arenas.timers,
+                    &mut arenas.listeners,
+                    &mut arenas.events,
+                    &mut arenas.actions,
+                )
+                .map_err(|_| os::http::Error::Limit)?,
             ),
-            link_lengths: [0; LINKS],
-            link_nodes: [NONE; LINKS],
+            link_has_target: &mut arenas.link_has_target[..link_capacity],
+            link_nodes: &mut arenas.link_nodes[..link_capacity],
             links: 0,
             selected: 0,
             scroll: 0,
             width: 480,
             viewport_height: 160,
-            history: arena(HISTORY * URL, 0u8)?,
+            history: &mut arenas.history,
             lengths: [0; HISTORY],
             scrolls: [0; HISTORY],
+            horizontal_scrolls: [0; HISTORY],
             selections: [0; HISTORY],
             depth: 0,
             current: Buffer::default(),
@@ -106,6 +381,23 @@ impl Browser {
             code: 0,
             page_error: None,
             peak_owned: 0,
+            stylesheet_loaded: 0,
+            stylesheet_failures: 0,
+            stylesheet_error: None,
+            stylesheet_http_error: None,
+            stylesheet_mime_error: false,
+            stylesheet_request_limit: false,
+            stylesheet_requests: if DOM > engine::NODES { 16 } else { 8 },
+            script_load_error: None,
+            module_fetches: [(engine::Span::default(), NONE); engine::js::MODULES],
+            module_requests: 0,
+            frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
+            images: images::Cache::new(DOM > engine::NODES)?,
+            fonts: core::cell::RefCell::new(fonts::Cache::new(DOM > engine::NODES, 1)?),
+            intrinsic: None,
+            referrer_allowed: true,
+            image_limited: false,
+            device_scale: 1,
         };
         b.status
             .write_str("TYPE HTTP[S] URL THEN ENTER; CTRL-L: NEW URL")?;
@@ -123,10 +415,11 @@ impl Browser {
                 Ok(Some(info)) if info.pid == pid as u64 => {
                     self.peak_owned = self.peak_owned.max(info.owned_frames);
                     os::println!(
-                        "browser: memory owned={} peak={} headroom={} default_cap=512 pid={} source=193",
+                        "browser: memory owned={} peak={} headroom={} default_cap=512 actual_cap={} pid={} source=193",
                         info.owned_frames,
                         self.peak_owned,
-                        512u64.saturating_sub(self.peak_owned),
+                        self.frame_limit.saturating_sub(self.peak_owned),
+                        self.frame_limit,
                         info.pid
                     );
                     return;
@@ -146,15 +439,125 @@ impl Browser {
         self.viewport_height = page.h;
         if self.engine.count > 0 {
             self.relayout();
+            self.refresh_images();
+            if !self.editing {
+                self.compatibility();
+            }
         }
     }
+    fn permits_referrer(&self) -> bool {
+        self.referrer_allowed
+            && !self.engine.nodes[..self.engine.count]
+                .iter()
+                .enumerate()
+                .any(|(index, node)| {
+                    let id = index as u16;
+                    (self.engine.text(node.tag).eq_ignore_ascii_case("meta")
+                        && self
+                            .engine
+                            .attribute(id, "name")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("referrer"))
+                        && self
+                            .engine
+                            .attribute(id, "content")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("no-referrer")))
+                        || (self.engine.text(node.tag).eq_ignore_ascii_case("link")
+                            && self
+                                .engine
+                                .attribute(id, "referrerpolicy")
+                                .is_some_and(|v| v.trim().eq_ignore_ascii_case("no-referrer")))
+                })
+    }
+    fn layout_content(&mut self) -> Result<(), engine::Error> {
+        if self.frame_limit > 512
+            && self.engine.count != 0
+            && self.intrinsic.as_ref().is_none_or(|cache| cache.capacity < self.engine.count)
+        {
+            let mut next = IntrinsicStore::new(self.engine.count).map_err(|error| {
+                os::eprintln!("browser: intrinsic cache admission: {} ({})", os::error_message(error), error);
+                engine::Error::IntrinsicCache
+            })?;
+            self.engine.set_intrinsic_cache(next.entries());
+            self.intrinsic = Some(next);
+        }
+        let fonts = self.fonts.borrow();
+        self.engine.layout(
+            self.width,
+            engine::Metrics {
+                fonts: Some(&**fonts),
+                ..metrics()
+            },
+        )
+    }
+    #[inline(never)]
+    fn load_visible_fonts(&mut self) -> bool {
+        let before = self.fonts.borrow().revision();
+        let referrer = self.permits_referrer();
+        self.fonts.get_mut().load(
+            &self.engine,
+            &mut self.client,
+            self.current.text(),
+            self.width,
+            self.viewport_height,
+            self.scroll,
+            referrer.then(|| self.current.text()),
+        );
+        self.fonts.borrow().revision() != before
+    }
     fn relayout(&mut self) {
+        self.fonts.get_mut().invalidate_paints();
         self.page_error = None;
-        if let Err(e) = self.engine.layout(self.width, metrics()) {
+        self.engine.set_viewport(self.width, self.viewport_height);
+        let mut result = self.layout_content();
+        if result.is_ok() && self.load_visible_fonts() {
+            result = self.layout_content();
+        }
+        if let Err(e) = result {
             self.page_error = Some(e);
             self.status.clear();
             write!(self.status, "PAGE ERROR: {}", e).expect("bounded engine diagnostic");
             os::eprintln!("browser: {}", e);
+        }
+        let (steps, measured) = self.engine.layout_work();
+        os::eprintln!(
+            "browser: layout steps={} measured_bytes={} error_node={} cache_hits={}",
+            steps,
+            measured,
+            self.engine.layout_error_node,
+            self.engine.intrinsic_cache_hits
+        );
+        if let Some(node) = self.engine.nodes.get(self.engine.layout_error_node as usize) {
+            os::eprintln!("browser: layout error tag={} parent={} overflow={:?} position={} display={}",
+                self.engine.text(node.tag), node.parent, node.style.overflow,
+                node.style.position, node.style.display);
+        }
+        if self.fonts.borrow().has_text_metrics() {
+            for paint in self.engine.paints[..self.engine.paint_count]
+                .iter()
+                .filter(|p| p.text_node != NONE)
+                .enumerate()
+                .filter(|(index, paint)| {
+                    *index < 4
+                        || matches!(
+                            self.engine
+                                .text(self.engine.nodes[paint.text_node as usize].tag),
+                            "h1" | "h2"
+                        )
+                })
+                .map(|(_, paint)| paint)
+            {
+                let style = self.engine.nodes[paint.text_node as usize].style;
+                os::println!(
+                    "browser: font text family={} weight={} size64={} rect={},{},{},{}",
+                    self.engine.text(style.font_family),
+                    style.font_weight,
+                    style.font_size_fixed(),
+                    paint.rect.x,
+                    paint.rect.y,
+                    paint.rect.w,
+                    paint.rect.h
+                );
+            }
         }
         self.scroll = self
             .scroll
@@ -178,13 +581,70 @@ impl Browser {
         }
         if let Some(e) = self.engine.script_error {
             write!(self.status, "JS ERROR: {}; ", e).expect("bounded status");
+        } else if let Some(e) = self.script_load_error {
+            write!(self.status, "JS LOAD ERROR: {}; ", e).expect("bounded status");
         }
         write!(
             self.status,
-            "CSS IGNORED {}; EXTERNAL NOT LOADED {}; ASCII/MONO SUBSET",
-            self.engine.css_ignored, self.engine.external_omitted
+            "CSS IGNORED {}; STYLES OK {} FAIL {}; EXTERNAL NOT LOADED {}",
+            self.engine.css_ignored,
+            self.stylesheet_loaded,
+            self.stylesheet_failures,
+            self.engine.external_omitted
         )
         .expect("bounded status");
+        {
+            let fonts = self.fonts.borrow();
+            write!(
+                self.status,
+                "; FONTS OK {} FAIL {}; BITMAP FALLBACK {}",
+                fonts.loaded,
+                fonts.failed,
+                fonts.fallback.get()
+            )
+            .expect("bounded font status");
+            if let Some(error) = fonts.error {
+                write!(self.status, "; FONT ERROR: {}", error).expect("bounded font error");
+            } else if let Some(error) = self.engine.font_face_error {
+                write!(self.status, "; FONT CSS ERROR: {}", error).expect("bounded font CSS error");
+            }
+        }
+        if self.images.failed > 0 {
+            write!(
+                self.status,
+                "; IMAGES OK {} FAIL {}",
+                self.images.loaded, self.images.failed
+            )
+            .expect("bounded image diagnostic");
+        }
+        if self.image_limited {
+            write!(
+                self.status,
+                "; VISIBLE IMAGES PRIORITIZED {}",
+                images::ENTRIES
+            )
+            .expect("bounded image limit");
+        }
+        // Script load errors already consume the bounded status line. CSS
+        // failure counts remain above; individual CSS diagnostics are logged.
+        if self.script_load_error.is_some() {
+            return;
+        }
+        if let Some(error) = self.stylesheet_error {
+            write!(self.status, "; CSS ERROR: {}", error).expect("bounded status");
+        } else if self.stylesheet_request_limit {
+            write!(
+                self.status,
+                "; CSS ERROR: stylesheet request limit {}",
+                self.stylesheet_requests
+            )
+            .expect("bounded status");
+        } else if self.stylesheet_mime_error {
+            write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")
+                .expect("bounded status");
+        } else if let Some(error) = self.stylesheet_http_error {
+            write!(self.status, "; CSS ERROR: {}", error).expect("bounded status");
+        }
     }
     fn rebuild_links(&mut self, base: &os::http::Url) {
         self.links = 0;
@@ -210,22 +670,25 @@ impl Browser {
             if target.is_none() && !button {
                 continue;
             }
-            if self.links == LINKS {
-                self.status.clear();
-                self.status
-                    .write_str("PAGE LIMIT: 64 INTERACTIVE ELEMENTS; TRUNCATED")
-                    .expect("bounded");
+            if self.links == self.link_nodes.len() {
+                write!(
+                    self.status,
+                    "; LINK LIMIT: {} INTERACTIVE ELEMENTS",
+                    self.link_nodes.len()
+                )
+                .expect("bounded");
                 break;
             }
-            // Resolve on activation from the DOM; do not retain a redundant 64x1100 URL arena.
-            self.link_lengths[self.links] = usize::from(target.is_some());
+            // Resolve on activation from the DOM instead of retaining another URL arena.
+            self.link_has_target[self.links] = target.is_some();
             self.link_nodes[self.links] = i as u16;
             self.links += 1;
         }
         self.selected = self.selected.min(self.links.saturating_sub(1));
     }
     fn load(&mut self, url: &str) -> Result<(), Error> {
-        let response = self.client.get(url)?;
+        let mut response = self.client.get(url)?;
+        let allowed = !no_referrer(response.headers());
         let mut plain = false;
         for h in response.headers().split(|&b| b == b'\n') {
             if let Some(colon) = h.iter().position(|&b| b == b':') {
@@ -249,41 +712,646 @@ impl Browser {
                 }
             }
         }
+        let encoding = minik_apps::web::document_encoding(response.headers(), response.body(), plain)?;
+        response.rewrite_body::<Error>(|storage, length|
+            minik_apps::web::decode_document(storage, length, encoding).map_err(Error::from))?;
+        if encoding == minik_apps::web::TextEncoding::Windows1252 {
+            os::println!("browser: document decoded=windows-1252 bytes={}", response.body().len());
+        }
+        self.images.reset();
+        self.engine.set_intrinsic_cache(&mut []);
+        self.intrinsic = None;
         self.vm.reset();
+        self.module_fetches.fill((engine::Span::default(), NONE));
+        self.module_requests = 0;
+        self.fonts.get_mut().reset();
+        self.script_load_error = None;
         self.links = 0;
         self.selected = 0;
         self.scroll = 0;
         self.code = response.status;
-        let parsed = self.engine.parse(response.body(), plain, os::html::entity);
+        self.engine.set_scripting(true);
+        let parsed = self
+            .engine
+            .parse_markup(response.body(), plain, os::html::entity);
+        self.referrer_allowed = allowed && parsed.is_ok();
         self.current.clear();
         write!(self.current, "{}", response.url)?;
         self.address.clear();
         self.address.write_str(self.current.text())?;
         self.editing = false;
+        self.load_stylesheets();
         if let Err(e) = parsed {
             self.relayout();
+            self.refresh_images();
             self.status.clear();
-            write!(self.status, "PAGE ERROR: {}; TRUNCATED", e)?;
+            write!(
+                self.status,
+                "PAGE ERROR: {}; TRUNCATED; STYLES OK {} FAIL {}",
+                e, self.stylesheet_loaded, self.stylesheet_failures
+            )?;
+            if let Some(error) = self.stylesheet_error {
+                write!(self.status, "; CSS ERROR: {}", error)?;
+            } else if self.stylesheet_request_limit {
+                write!(
+                    self.status,
+                    "; CSS ERROR: stylesheet request limit {}",
+                    self.stylesheet_requests
+                )?;
+            } else if self.stylesheet_mime_error {
+                write!(self.status, "; CSS ERROR: stylesheet MIME must be text/css")?;
+            } else if let Some(error) = self.stylesheet_http_error {
+                write!(self.status, "; CSS ERROR: {}", error)?;
+            }
             os::eprintln!("browser: {}", e);
             return Ok(());
         }
-        let original = self.engine.count;
-        for i in 1..original {
-            let n = self.engine.nodes[i];
-            if self.engine.text(n.tag) == "script" && n.href.len == 0 {
-                if let Err(e) = self.vm.run(&mut self.engine, n.text) {
-                    self.engine.script_error = Some(e);
-                    os::eprintln!("browser: JS {}", e);
-                    break;
-                }
-            }
-        }
+        self.load_scripts();
         let base = os::http::Url::parse(self.current.text())?;
         self.relayout();
+        self.refresh_images();
         self.compatibility();
         self.rebuild_links(&base);
         self.memory_snapshot();
         Ok(())
+    }
+    fn load_scripts(&mut self) {
+        let original = self.engine.count;
+        let mut requests = 0;
+        // The existing host parses DOM before script execution. Only external
+        // deferred classics move after the ordinary document-order scripts.
+        for deferred in [false, true] {
+            for index in 1..original {
+                let node = self.engine.nodes[index];
+                if self.engine.text(node.tag) != "script"
+                    || node.script.kind == engine::js::ScriptKind::Data
+                    || (node.script.kind == engine::js::ScriptKind::Classic && node.script.nomodule)
+                    || (node.script.deferred_classic()
+                        || node.script.kind == engine::js::ScriptKind::Module)
+                        != deferred
+                {
+                    continue;
+                }
+                if node.script.kind == engine::js::ScriptKind::Module {
+                    match self.load_module(index, &node) {
+                        Ok(()) => {
+                            if node.script.external {
+                                self.engine.external_omitted =
+                                    self.engine.external_omitted.saturating_sub(1);
+                            }
+                        }
+                        Err(ScriptLoadError::Source(engine::Error::JavaScript(error))) => {
+                            self.engine.script_error.get_or_insert(error);
+                            os::eprintln!("browser: module node {}: {}", index, error);
+                        }
+                        Err(error) => {
+                            self.script_load_error.get_or_insert(error);
+                            os::eprintln!("browser: module load node {}: {}", index, error);
+                        }
+                    }
+                    continue;
+                }
+                let executed = (|| -> Result<Result<(), engine::js::Error>, ScriptLoadError> {
+                    if node.script.external && node.script.asynchronous {
+                        return Err(ScriptLoadError::Async);
+                    }
+                    if !node.script.external {
+                        Self::sync_clock(&mut self.vm)?;
+                        return Ok(self.vm.run_script(&mut self.engine, node.script, node.text));
+                    }
+                    if node.href.len == 0 {
+                        return Err(ScriptLoadError::EmptySource);
+                    }
+                    requests += 1;
+                    if requests > 8 {
+                        return Err(ScriptLoadError::Requests);
+                    }
+                    let base =
+                        os::http::Url::parse(self.current.text()).map_err(ScriptLoadError::Http)?;
+                    let target = base
+                        .resolve(self.engine.text(node.href))
+                        .map_err(ScriptLoadError::Http)?;
+                    let mut address = Buffer::<URL>::default();
+                    write!(address, "{}", target)
+                        .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+                    if self.current.text().starts_with("https:")
+                        && !address.text().starts_with("https:")
+                    {
+                        return Err(ScriptLoadError::Http(os::http::Error::Downgrade));
+                    }
+                    let response = self
+                        .client
+                        .get(address.text())
+                        .map_err(ScriptLoadError::Http)?;
+                    if !(200..300).contains(&response.status) {
+                        return Err(ScriptLoadError::Http(os::http::Error::Status(
+                            response.status,
+                        )));
+                    }
+                    let javascript =
+                        response
+                            .headers()
+                            .split(|&byte| byte == b'\n')
+                            .any(|header| {
+                                header
+                                    .iter()
+                                    .position(|&byte| byte == b':')
+                                    .is_some_and(|colon| {
+                                        header[..colon].eq_ignore_ascii_case(b"content-type")
+                                            && engine::js::javascript_mime(
+                                                header[colon + 1..]
+                                                    .split(|&byte| byte == b';')
+                                                    .next()
+                                                    .unwrap_or_default()
+                                                    .trim_ascii(),
+                                            )
+                                    })
+                            });
+                    if !javascript {
+                        return Err(ScriptLoadError::Mime);
+                    }
+                    Self::sync_clock(&mut self.vm)?;
+                    match self
+                        .vm
+                        .run_external_classic(&mut self.engine, response.body())
+                    {
+                        Ok(()) => Ok(Ok(())),
+                        Err(engine::Error::JavaScript(error)) => Ok(Err(error)),
+                        Err(error) => Err(ScriptLoadError::Source(error)),
+                    }
+                })();
+                match executed {
+                    Ok(result) => {
+                        if node.script.external {
+                            self.engine.external_omitted =
+                                self.engine.external_omitted.saturating_sub(1);
+                        }
+                        if let Err(error) = result {
+                            self.engine.script_error.get_or_insert(error);
+                            os::eprintln!("browser: JS node {}: {}", index, error);
+                        }
+                    }
+                    Err(error) => {
+                        self.script_load_error.get_or_insert(error);
+                        os::eprintln!("browser: JS load node {}: {}", index, error);
+                    }
+                }
+            }
+        }
+    }
+    #[inline(never)]
+    fn module_address(
+        address: &mut Buffer<URL>,
+        base: &str,
+        specifier: &str,
+    ) -> Result<(), ScriptLoadError> {
+        let target = os::http::Url::parse(base)
+            .and_then(|base| base.resolve(specifier))
+            .and_then(|url| url.normalized())
+            .map_err(ScriptLoadError::Http)?;
+        write!(address, "{}", target)
+            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
+    }
+    #[inline(never)]
+    fn module_origin(current: &str, address: &str) -> Result<(), ScriptLoadError> {
+        let page = os::http::Url::parse(current).map_err(ScriptLoadError::Http)?;
+        let target = os::http::Url::parse(address).map_err(ScriptLoadError::Http)?;
+        if !page.same_origin(&target) {
+            return Err(ScriptLoadError::Origin);
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    fn final_module_address(
+        address: &mut Buffer<URL>,
+        current: &str,
+        url: &os::http::Url,
+    ) -> Result<(), ScriptLoadError> {
+        let page = os::http::Url::parse(current).map_err(ScriptLoadError::Http)?;
+        let target = url.normalized().map_err(ScriptLoadError::Http)?;
+        if !page.same_origin(&target) {
+            return Err(ScriptLoadError::Origin);
+        }
+        write!(address, "{}", target)
+            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
+    }
+    #[inline(never)]
+    fn fetch_module(&mut self, address: &str) -> Result<u16, ScriptLoadError> {
+        for &(url, module) in &self.module_fetches[..self.module_requests] {
+            if module != NONE && self.engine.text(url) == address {
+                return Ok(module);
+            }
+        }
+        if let Some(module) = self.vm.find_module(&self.engine, address) {
+            return Ok(module);
+        }
+        if self.module_requests == engine::js::MODULES {
+            return Err(ScriptLoadError::ModuleRequests);
+        }
+        let request = self.module_requests;
+        self.module_requests += 1;
+        Self::module_origin(self.current.text(), address)?;
+        let response = self.client.get(address).map_err(ScriptLoadError::Http)?;
+        if !(200..300).contains(&response.status) {
+            return Err(ScriptLoadError::Http(os::http::Error::Status(
+                response.status,
+            )));
+        }
+        let mut final_address = Buffer::<URL>::default();
+        Self::final_module_address(&mut final_address, self.current.text(), &response.url)?;
+        let javascript = response.headers().split(|&b| b == b'\n').any(|header| {
+            header.iter().position(|&b| b == b':').is_some_and(|colon| {
+                header[..colon].eq_ignore_ascii_case(b"content-type")
+                    && engine::js::javascript_mime(
+                        header[colon + 1..]
+                            .split(|&b| b == b';')
+                            .next()
+                            .unwrap_or_default()
+                            .trim_ascii(),
+                    )
+            })
+        });
+        if !javascript {
+            return Err(ScriptLoadError::Mime);
+        }
+        let module = self
+            .vm
+            .prepare_module(&mut self.engine, final_address.text(), response.body())
+            .map_err(ScriptLoadError::Source)?;
+        let requested = self
+            .engine
+            .store_script(address.as_bytes())
+            .map_err(ScriptLoadError::Source)?;
+        self.module_fetches[request] = (requested, module);
+        Ok(module)
+    }
+    #[inline(never)]
+    fn load_module(&mut self, index: usize, node: &engine::Node) -> Result<(), ScriptLoadError> {
+        if node.script.asynchronous {
+            return Err(ScriptLoadError::Async);
+        }
+        let root = if node.script.external {
+            if node.href.len == 0 {
+                return Err(ScriptLoadError::EmptySource);
+            }
+            if self.engine.text(node.href).contains('#') {
+                return Err(ScriptLoadError::Fragment);
+            }
+            let mut address = Buffer::<URL>::default();
+            Self::module_address(
+                &mut address,
+                self.current.text(),
+                self.engine.text(node.href),
+            )?;
+            self.fetch_module(address.text())?
+        } else {
+            let mut address = Buffer::<URL>::default();
+            write!(address, "{}#inline-{}", self.current.text(), index)
+                .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))?;
+            self.vm
+                .prepare_inline_module(&mut self.engine, address.text(), node.text)
+                .map_err(ScriptLoadError::Source)?
+        };
+        let mut pending = [NONE; engine::js::MODULES];
+        let mut seen = [false; engine::js::MODULES];
+        pending[0] = root;
+        seen[root as usize] = true;
+        let mut count = 1;
+        let mut cursor = 0;
+        while cursor < count {
+            let module = pending[cursor];
+            let mut after = NONE;
+            while let Some((import, specifier)) = self.vm.next_module_import(module, after) {
+                after = import;
+                let target = if let Some(target) = self.vm.module_import_target(import) {
+                    target
+                } else {
+                    let value = self.engine.text(specifier);
+                    if value.contains('#') {
+                        return Err(ScriptLoadError::Fragment);
+                    }
+                    if !["./", "../", "/", "http://", "https://"]
+                        .iter()
+                        .any(|prefix| value.starts_with(prefix))
+                    {
+                        return Err(ScriptLoadError::Specifier);
+                    }
+                    let mut address = Buffer::<URL>::default();
+                    Self::module_address(
+                        &mut address,
+                        self.engine.text(self.vm.module_url(module)),
+                        value,
+                    )?;
+                    let target = self.fetch_module(address.text())?;
+                    self.vm
+                        .resolve_module_import(import, target)
+                        .map_err(|error| {
+                            ScriptLoadError::Source(engine::Error::JavaScript(error))
+                        })?;
+                    target
+                };
+                if !seen[target as usize] {
+                    if count == pending.len() {
+                        return Err(ScriptLoadError::ModuleRequests);
+                    }
+                    pending[count] = target;
+                    seen[target as usize] = true;
+                    count += 1;
+                }
+            }
+            cursor += 1;
+        }
+        Self::sync_clock(&mut self.vm)?;
+        self.vm
+            .link_module_graph(&mut self.engine, root)
+            .and_then(|_| self.vm.evaluate_module(&mut self.engine, root))
+            .map_err(|error| ScriptLoadError::Source(engine::Error::JavaScript(error)))
+    }
+    fn visible_image_area(&self, paint: engine::Paint) -> Option<i64> {
+        if !paint.image {
+            return None;
+        }
+        let y = paint.rect.y - if paint.fixed { 0 } else { self.scroll };
+        let x = paint.rect.x - if paint.fixed { 0 } else { self.engine.scroll_x };
+        let mut left = x.max(0);
+        let mut top = y.max(0);
+        let mut right = (x + paint.rect.w).min(self.width);
+        let mut bottom = (y + paint.rect.h).min(self.viewport_height);
+        if let Some(clip) = self.engine.paint_clip(&paint, self.scroll) {
+            left = left.max(clip.x);
+            top = top.max(clip.y);
+            right = right.min(clip.x + clip.w);
+            bottom = bottom.min(clip.y + clip.h);
+        }
+        (left < right && top < bottom).then(|| i64::from(right - left) * i64::from(bottom - top))
+    }
+    fn refresh_images(&mut self) {
+        if self.page_error.is_none() && self.load_visible_fonts() {
+            self.relayout();
+        }
+        let mut selected = [NONE; images::ENTRIES];
+        let mut areas = [0; images::ENTRIES];
+        let mut count = 0;
+        let mut visible = 0;
+        for index in 0..self.engine.paint_count {
+            let paint = self.engine.paints[index];
+            let Some(area) = self.visible_image_area(paint) else {
+                continue;
+            };
+            if selected[..count]
+                .iter()
+                .any(|&p| self.engine.paints[p as usize].node == paint.node)
+            {
+                continue;
+            }
+            visible += 1;
+            let mut slot = 0;
+            while slot < count && areas[slot] >= area {
+                slot += 1;
+            }
+            if slot == images::ENTRIES {
+                continue;
+            }
+            for next in (slot + 1..images::ENTRIES).rev() {
+                selected[next] = selected[next - 1];
+                areas[next] = areas[next - 1];
+            }
+            selected[slot] = index as u16;
+            areas[slot] = area;
+            count = (count + 1).min(images::ENTRIES);
+        }
+        self.image_limited = visible > images::ENTRIES;
+        if self.image_limited {
+            os::eprintln!(
+                "browser: visible image cache budget exceeded; prioritizing {}",
+                images::ENTRIES
+            );
+        }
+        if count == 0 {
+            return;
+        }
+        let mut raster_pages = [0; images::ENTRIES];
+        let pages = match self.images.raster_pages() {
+            Ok(pages) if pages > 0 => {
+                if pages < count {
+                    count = pages;
+                    self.image_limited = true;
+                    os::eprintln!(
+                        "browser: visible image raster memory budget exceeded; prioritizing {}",
+                        count
+                    );
+                }
+                pages
+            }
+            result => {
+                self.images.failed = self.images.failed.saturating_add(1);
+                match result {
+                    Ok(_) => os::eprintln!("browser: visible image raster memory budget exceeded"),
+                    Err(error) => os::eprintln!("browser: visible image raster admission: {}", error),
+                }
+                return;
+            }
+        };
+        let mut remaining = pages - count;
+        let mut precise_svg = [false; images::ENTRIES];
+        for i in 0..count {
+            raster_pages[i] = 1;
+            let node = self.engine.nodes[self.engine.paints[selected[i] as usize].node as usize];
+            let width = (node.bounds.w.max(1) as u32).saturating_mul(self.device_scale);
+            let height = (node.bounds.h.max(1) as u32).saturating_mul(self.device_scale);
+            if node.image.vector.len > 0 && width <= 128 && height <= 64 {
+                let required = (width as usize * height as usize * 4).div_ceil(os::PAGE_SIZE);
+                let extra = (required - 1).min(remaining);
+                raster_pages[i] += extra;
+                remaining -= extra;
+                precise_svg[i] = raster_pages[i] == required;
+            }
+        }
+        let total_area: i64 = (0..count).filter(|&i| !precise_svg[i]).map(|i| areas[i]).sum();
+        if total_area > 0 {
+            let mut assigned = 0;
+            for i in 0..count {
+                if !precise_svg[i] {
+                    let extra = (remaining as i64 * areas[i] / total_area) as usize;
+                    raster_pages[i] += extra;
+                    assigned += extra;
+                }
+            }
+            for i in 0..count {
+                if assigned == remaining {
+                    break;
+                }
+                if !precise_svg[i] {
+                    raster_pages[i] += 1;
+                    assigned += 1;
+                }
+            }
+        }
+        let mut changed = false;
+        for (slot, &index) in selected[..count].iter().enumerate() {
+            let paint = self.engine.paints[index as usize];
+            match self.images.ensure(
+                &mut self.engine,
+                &mut self.client,
+                self.current.text(),
+                paint.node,
+                minik_apps::image::Size {
+                    width: self.width.max(1) as u32,
+                    height: self.viewport_height.max(1) as u32,
+                },
+                self.device_scale,
+                raster_pages[slot] * (os::PAGE_SIZE / 4),
+            ) {
+                Ok(update) => changed |= update,
+                Err(error) => {
+                    self.images.failed = self.images.failed.saturating_add(1);
+                    os::eprintln!("browser: image request node {}: {}", paint.node, error)
+                }
+            }
+        }
+        if changed {
+            self.relayout();
+        }
+        os::println!(
+            "browser: images decoded={} failed={}",
+            self.images.loaded,
+            self.images.failed
+        );
+    }
+    fn load_stylesheets(&mut self) {
+        self.engine.rule_count = 0;
+        self.engine.font_face_count = 0;
+        self.engine.font_face_error = None;
+        self.engine.css_ignored = 0;
+        self.stylesheet_loaded = 0;
+        self.stylesheet_failures = 0;
+        self.stylesheet_error = None;
+        self.stylesheet_http_error = None;
+        self.stylesheet_mime_error = false;
+        self.stylesheet_request_limit = false;
+        let mut requests = 0;
+        for index in 1..self.engine.count {
+            let node = self.engine.nodes[index];
+            if node.stylesheet {
+                match engine::screen_media_matches(
+                    self.engine.text(node.image.media),
+                    self.width,
+                    self.viewport_height,
+                ) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        self.engine.css_ignored += 1;
+                        os::eprintln!("browser: unsupported stylesheet media condition");
+                        continue;
+                    }
+                }
+            }
+            if self.engine.text(node.tag) == "style" {
+                if !node.stylesheet {
+                    self.engine.css_ignored += 1;
+                    continue;
+                }
+                if let Err(error) = self.engine.stylesheet(node.text) {
+                    self.stylesheet_error.get_or_insert(error);
+                    self.stylesheet_failures += 1;
+                    os::eprintln!("browser: inline CSS {}", error);
+                }
+                continue;
+            }
+            if self.engine.text(node.tag) != "link" || !node.stylesheet {
+                continue;
+            }
+            requests += 1;
+            let fetched = (|| -> Result<(), os::http::Error> {
+                if requests > self.stylesheet_requests {
+                    self.stylesheet_request_limit = true;
+                    return Err(os::http::Error::Limit);
+                }
+                if node.href.len == 0 {
+                    return Err(os::http::Error::Limit);
+                }
+                let base = os::http::Url::parse(self.current.text())?;
+                let target = base.resolve(self.engine.text(node.href))?;
+                let mut address = Buffer::<URL>::default();
+                write!(address, "{}", target)?;
+                if self.current.text().starts_with("https:")
+                    && !address.text().starts_with("https:")
+                {
+                    return Err(os::http::Error::Downgrade);
+                }
+                let allowed = self.permits_referrer();
+                let mut staging = if self.frame_limit > 512 {
+                    Some(StylesheetStore::new()?)
+                } else {
+                    None
+                };
+                let response = match &mut staging {
+                    Some(staging) => self.client.get_resource_into(
+                        address.text(),
+                        allowed.then(|| self.current.text()),
+                        staging.bytes(),
+                    )?,
+                    None => self.client.get_resource(
+                        address.text(),
+                        allowed.then(|| self.current.text()),
+                    )?,
+                };
+                if !(200..300).contains(&response.status) {
+                    return Err(os::http::Error::Status(response.status));
+                }
+                let css = response.headers().split(|&b| b == b'\n').any(|header| {
+                    header
+                        .split(|&b| b == b':')
+                        .next()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(b"content-type"))
+                        && header.iter().position(|&b| b == b':').is_some_and(|colon| {
+                            header[colon + 1..]
+                                .split(|&b| b == b';')
+                                .next()
+                                .is_some_and(|mime| {
+                                    mime.trim_ascii().eq_ignore_ascii_case(b"text/css")
+                                })
+                        })
+                });
+                if !css {
+                    self.stylesheet_mime_error = true;
+                    return Err(os::http::Error::Encoding);
+                }
+                self.referrer_allowed &= !no_referrer(response.headers());
+                let mut font_base = Buffer::<URL>::default();
+                write!(font_base, "{}", response.url)?;
+                match self
+                    .engine
+                    .external_stylesheet_with_base(response.body(), font_base.text())
+                {
+                    Ok(()) => {
+                        self.stylesheet_loaded += 1;
+                        self.engine.external_omitted =
+                            self.engine.external_omitted.saturating_sub(1);
+                    }
+                    Err(error) => {
+                        self.stylesheet_error.get_or_insert(error);
+                        self.stylesheet_failures += 1;
+                        os::eprintln!("browser: CSS node {}: {}", index, error);
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = fetched {
+                self.stylesheet_http_error.get_or_insert(error);
+                self.stylesheet_failures += 1;
+                os::eprintln!("browser: CSS node {}: {}", index, error);
+            }
+        }
+        os::println!(
+            "browser: styles loaded={} failed={} rules={} nodes={}/{}",
+            self.stylesheet_loaded,
+            self.stylesheet_failures,
+            self.engine.rule_count,
+            self.engine.count,
+            self.engine.nodes.len()
+        );
     }
     fn navigate(&mut self, target: &str) -> Result<(), Error> {
         if self.depth == HISTORY && !self.current.bytes().is_empty() {
@@ -294,7 +1362,7 @@ impl Browser {
         }
         let mut previous = Buffer::<URL>::default();
         previous.write_str(self.current.text())?;
-        let (scroll, selected) = (self.scroll, self.selected);
+        let (scroll, horizontal, selected) = (self.scroll, self.engine.scroll_x, self.selected);
         self.load(target)?;
         if !previous.bytes().is_empty() {
             let i = self.depth;
@@ -302,6 +1370,7 @@ impl Browser {
                 .copy_from_slice(previous.bytes());
             self.lengths[i] = previous.bytes().len();
             self.scrolls[i] = scroll;
+            self.horizontal_scrolls[i] = horizontal;
             self.selections[i] = selected;
             self.depth += 1;
         }
@@ -311,35 +1380,90 @@ impl Browser {
         let r = self.load(url);
         self.report(r);
     }
+    fn sync_clock(vm: &mut engine::js::Vm<'_>) -> Result<(), ScriptLoadError> {
+        let now = os::monotonic_ms().map_err(ScriptLoadError::Clock)?;
+        let now = u32::try_from(now).map_err(|_| {
+            ScriptLoadError::Source(engine::Error::JavaScript(engine::js::Error::Arithmetic))
+        })?;
+        vm.set_clock(now)
+            .map_err(|e| ScriptLoadError::Source(engine::Error::JavaScript(e)))
+    }
+    pub fn tick(&mut self, now: u64) -> bool {
+        if self.code == 0 {
+            return false;
+        }
+        let now = match u32::try_from(now)
+            .map_err(|_| engine::js::Error::Arithmetic)
+            .and_then(|now| self.vm.set_clock(now).map(|_| now))
+        {
+            Ok(now) => now,
+            Err(error) => {
+                if self.engine.script_error == Some(error) {
+                    return false;
+                }
+                self.engine.script_error = Some(error);
+                os::eprintln!("browser: JS clock {}", error);
+                if !self.editing {
+                    self.compatibility();
+                }
+                self.report(Ok(()));
+                return true;
+            }
+        };
+        if !self.vm.ready_turn() {
+            return false;
+        }
+        if let Err(error) = self.vm.pump(&mut self.engine, now) {
+            self.engine.script_error = Some(error);
+            os::eprintln!("browser: JS event-loop {}", error);
+        }
+        self.relayout();
+        if !self.editing {
+            self.compatibility();
+        }
+        let result = os::http::Url::parse(self.current.text())
+            .map(|base| self.rebuild_links(&base))
+            .map_err(Error::from);
+        self.report(result);
+        self.memory_snapshot();
+        true
+    }
     fn report(&mut self, result: Result<(), Error>) {
         if let Err(e) = result {
             self.status.clear();
             write!(self.status, "ERROR (PAGE UNCHANGED): {}", e).expect("bounded diagnostic");
             os::eprintln!("browser: {}", e);
         }
-        os::println!("browser: state HTTP={} nodes={} paints={} links={} scroll={} selected={} history={} edit={} status={}",
-            self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.selected,self.depth,self.editing,self.status.text());
+        if !self.editing {
+            self.refresh_images();
+        }
+        os::println!("browser: state HTTP={} nodes={} paints={} links={} scroll={} document={} viewport={} selected={} history={} edit={} status={}",
+            self.code,self.engine.count,self.engine.paint_count,self.links,self.scroll,self.engine.height,self.viewport_height,self.selected,self.depth,self.editing,self.status.text());
     }
     fn activate(&mut self, id: u16) -> Result<(), Error> {
+        Self::sync_clock(&mut self.vm).map_err(Error::Clock)?;
         let n = self.engine.nodes[id as usize];
-        let result = if n.callback != NONE {
-            self.vm.callback(&mut self.engine, n.callback, id)
-        } else if n.handler.len > 0 {
-            self.vm.run(&mut self.engine, n.handler)
+        let result = if n.handler.len > 0 && (n.callback == NONE || n.callback == NONE - 1) {
+            self.vm
+                .run_user_script(&mut self.engine, n.handler)
+                .and_then(|_| self.vm.callback_event(&mut self.engine, NONE, id))
         } else {
-            Ok(())
+            self.vm.callback_event(&mut self.engine, n.callback, id)
         };
         let failed = result.is_err();
+        let cancelled = matches!(result, Ok(true));
         if let Err(e) = result {
             self.engine.script_error = Some(e);
             os::eprintln!("browser: JS {}", e);
         }
         self.relayout();
+        self.refresh_images();
         self.compatibility();
         let base = os::http::Url::parse(self.current.text())?;
         self.rebuild_links(&base);
-        if !failed && self.engine.text(n.tag) == "a" && n.href.len > 0 {
-            let target = base.resolve(self.engine.text(n.href))?;
+        let current = self.engine.nodes[id as usize];
+        if !failed && !cancelled && self.engine.text(current.tag) == "a" && current.href.len > 0 {
+            let target = base.resolve(self.engine.text(current.href))?;
             let mut url = Buffer::<URL>::default();
             write!(url, "{}", target)?;
             return self.navigate(url.text());
@@ -347,11 +1471,25 @@ impl Browser {
         Ok(())
     }
     pub fn click(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        if y >= r.y + 48 && y < r.y + 72 {
+            if x >= r.x + 12 && x < r.x + 44 {
+                return !self.editing && self.key(0, b"b");
+            }
+            if x >= r.x + 50 && x < r.x + 82 {
+                return !self.editing && self.key(0, b"r");
+            }
+            if x >= r.x + 90 && x < r.x + r.w - 12 {
+                return self.key(0, &[12]);
+            }
+        }
         let page = Self::page_rect(r);
         if self.editing || !page.contains(x, y) {
             return false;
         }
-        if let Some(id) = self.engine.hit(x - page.x, y - page.y + self.scroll) {
+        if let Some(id) = self
+            .engine
+            .hit_scrolled(x - page.x, y - page.y, self.scroll)
+        {
             if let Some(i) = self.link_nodes[..self.links].iter().position(|&n| n == id) {
                 self.selected = i;
             }
@@ -361,13 +1499,41 @@ impl Browser {
         }
         false
     }
+    pub fn click_will_load(&self, x: i32, y: i32, r: Rect) -> bool {
+        if self.editing {
+            return false;
+        }
+        if y >= r.y + 48 && y < r.y + 72 {
+            return (x >= r.x + 12 && x < r.x + 44 && self.depth > 0)
+                || (x >= r.x + 50 && x < r.x + 82 && !self.current.bytes().is_empty());
+        }
+        let page = Self::page_rect(r);
+        page.contains(x, y)
+            && self
+                .engine
+                .hit_scrolled(x - page.x, y - page.y, self.scroll)
+                .is_some_and(|id| self.engine.nodes[id as usize].href.len > 0)
+    }
     pub fn key(&mut self, code: u64, bytes: &[u8]) -> bool {
         if code & 128 != 0 {
             return false;
         }
+        if bytes.is_empty() && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151 | 0x14b | 0x14d)) {
+            return false;
+        }
+        let old_scroll = (self.scroll, self.engine.scroll_x);
         let result = self.handle(code, bytes);
+        if result.is_ok() && !self.editing && (self.scroll, self.engine.scroll_x) != old_scroll {
+            self.refresh_images();
+            self.compatibility();
+        }
         self.report(result);
         true
+    }
+    pub fn address_edit(&self, bytes: &[u8]) -> bool {
+        self.editing
+            && self.address.bytes().len() < URL
+            && matches!(bytes, [8] | [127] | [32..=126])
     }
     fn handle(&mut self, code: u64, bytes: &[u8]) -> Result<(), Error> {
         if bytes == [12] {
@@ -407,9 +1573,14 @@ impl Browser {
             match code {
                 0x148 | 0x150 => self.select(code == 0x150),
                 0x149 | 0x151 => self.scroll_by(code == 0x151, self.viewport_height),
+                0x14b | 0x14d => self.engine.set_scroll_x(
+                    self.engine.scroll_x + if code == 0x14d { 18 } else { -18 }),
                 _ => match bytes {
+                    [9] => self.select(true),
                     [b'j'] | [b'k'] => self.select(bytes == b"j"),
                     [b'd'] | [b'u'] => self.scroll_by(bytes == b"d", 18),
+                    [b'h'] | [b'l'] => self.engine.set_scroll_x(
+                        self.engine.scroll_x + if bytes == b"l" { 18 } else { -18 }),
                     [13] if self.links > 0 => return self.activate(self.link_nodes[self.selected]),
                     [b'b'] | [8] | [127] => {
                         if self.depth == 0 {
@@ -428,6 +1599,7 @@ impl Browser {
                             self.depth = i;
                             self.scroll = self.scrolls[i]
                                 .min((self.engine.height - self.viewport_height).max(0));
+                            self.engine.set_scroll_x(self.horizontal_scrolls[i]);
                             self.selected = self.selections[i].min(self.links.saturating_sub(1));
                         }
                     }
@@ -458,7 +1630,20 @@ impl Browser {
         }
         .min(self.links.saturating_sub(1));
         if self.links > 0 {
+            let mut node = self.link_nodes[self.selected];
+            for _ in 0..32 {
+                if node == engine::NONE {
+                    break;
+                }
+                if self.engine.nodes[node as usize].style.position == 3 {
+                    return;
+                }
+                node = self.engine.nodes[node as usize].parent;
+            }
             let r = self.engine.nodes[self.link_nodes[self.selected] as usize].bounds;
+            if r.x < self.engine.scroll_x || r.x + r.w > self.engine.scroll_x + self.width {
+                self.engine.set_scroll_x(r.x - self.width / 2);
+            }
             if r.y < self.scroll || r.y + r.h > self.scroll + self.viewport_height {
                 self.scroll = (r.y - self.viewport_height / 2)
                     .clamp(0, (self.engine.height - self.viewport_height).max(0));
@@ -471,7 +1656,7 @@ impl Browser {
             return bytes == [13] && room;
         }
         match bytes {
-            [13] => self.links > 0 && self.link_lengths[self.selected] > 0 && room,
+            [13] => self.links > 0 && self.link_has_target[self.selected] && room,
             [b'r'] => !self.current.bytes().is_empty(),
             [b'b'] | [8] | [127] => self.depth > 0,
             _ => false,
@@ -501,50 +1686,143 @@ impl Browser {
     pub fn draw(&self, row: &mut Row<'_>, r: Rect, active: bool) {
         let x = r.x + 12;
         let y = r.y + ui::TITLE + 8;
-        let columns = ((r.w - 60) / 6).max(1) as usize;
+        let columns = ((r.w - 132) / 8).max(1) as usize;
         let offset = self.address.bytes().len().saturating_sub(columns);
-        row.small_text(x, y, if self.editing { "URL> " } else { "URL: " }, 0x153448);
-        row.small_text(x + 30, y, &self.address.text()[offset..], 0x153448);
-        row.small_text(
-            x,
-            y + 14,
-            "CTRL-L URL  UP/DOWN LINKS  ENTER/CLICK  B BACK  R RELOAD  PGUP/DN",
-            0x153448,
+        row.rounded(Rect { x, y, w: 32, h: 24 }, 6, 0xd1dce5, 255);
+        row.text(x + 10, y + 1, "<", 0x153448);
+        row.rounded(
+            Rect {
+                x: x + 38,
+                y,
+                w: 32,
+                h: 24,
+            },
+            6,
+            0xd1dce5,
+            255,
         );
+        row.text(x + 47, y + 1, "R", 0x153448);
+        row.rounded(
+            Rect {
+                x: x + 78,
+                y,
+                w: r.w - 104,
+                h: 24,
+            },
+            10,
+            0xffffff,
+            255,
+        );
+        row.sized_text(x + 88, y + 4, &self.address.text()[offset..], 0x153448, 12);
         let page = Self::page_rect(r);
         row.rect(page, 0xffffff);
         if row.y >= page.y && row.y < page.y + page.h {
-            let left = row.x.max(page.x);
-            let right = (row.x + row.pixels.len() as i32).min(page.x + page.w);
+            let left = row.x.max(page.x * row.scale);
+            let right = (row.x + row.pixels.len() as i32).min((page.x + page.w) * row.scale);
             if left < right {
                 let begin = (left - row.x) as usize;
                 let end = (right - row.x) as usize;
-                let mut clipped = Row {
+                let clipped = Row {
                     x: left,
                     y: row.y,
+                    physical_y: row.physical_y,
+                    scale: row.scale,
+                    large_font: row.large_font,
+                    inter2: row.inter2,
                     pixels: &mut row.pixels[begin..end],
                 };
-                for p in &self.engine.paints[..self.engine.paint_count] {
+                for (paint_index, p) in self.engine.paints[..self.engine.paint_count].iter().enumerate() {
+                    let mut left = clipped.x;
+                    let mut right = clipped.x + clipped.pixels.len() as i32;
+                    if let Some(clip) = self.engine.paint_clip(p, self.scroll) {
+                        let top = page.y + clip.y;
+                        if clipped.y < top || clipped.y >= top + clip.h {
+                            continue;
+                        }
+                        left = left.max((page.x + clip.x) * clipped.scale);
+                        right = right.min((page.x + clip.x + clip.w) * clipped.scale);
+                    }
+                    if left >= right {
+                        continue;
+                    }
+                    let begin = (left - clipped.x) as usize;
+                    let end = (right - clipped.x) as usize;
+                    let mut clipped = Row {
+                        x: left,
+                        y: clipped.y,
+                        physical_y: clipped.physical_y,
+                        scale: clipped.scale,
+                        large_font: clipped.large_font,
+                        inter2: clipped.inter2,
+                        pixels: &mut clipped.pixels[begin..end],
+                    };
                     let rect = Rect {
-                        x: page.x + p.rect.x,
-                        y: page.y + p.rect.y - self.scroll,
+                        x: page.x + p.rect.x - if p.fixed { 0 } else { self.engine.scroll_x },
+                        y: page.y + p.rect.y - if p.fixed { 0 } else { self.scroll },
                         w: p.rect.w,
                         h: p.rect.h,
                     };
                     let selected = self.links > 0 && p.node == self.link_nodes[self.selected];
-                    if p.font == 0 {
-                        clipped.rect(rect, p.color);
-                    } else {
+                    if p.image {
+                        let Some((left, right)) = clipped.rounded_span(rect, i32::from(p.radius))
+                        else {
+                            continue;
+                        };
+                        let left = (left * clipped.scale).max(clipped.x);
+                        let right =
+                            (right * clipped.scale).min(clipped.x + clipped.pixels.len() as i32);
+                        if left >= right {
+                            continue;
+                        }
+                        let begin = (left - clipped.x) as usize;
+                        let end = (right - clipped.x) as usize;
+                        let mut image_row = Row {
+                            x: left,
+                            y: clipped.y,
+                            physical_y: clipped.physical_y,
+                            scale: clipped.scale,
+                            large_font: clipped.large_font,
+                            inter2: clipped.inter2,
+                            pixels: &mut clipped.pixels[begin..end],
+                        };
+                        self.images.draw(
+                            &mut image_row,
+                            rect,
+                            p.node,
+                            self.engine.nodes[p.node as usize].style.object_fit,
+                        );
+                    } else if p.font == 0 {
+                        if p.stroke > 0 {
+                            clipped.rounded_border(
+                                rect,
+                                i32::from(p.radius),
+                                i32::from(p.stroke),
+                                p.color,
+                                p.alpha,
+                            );
+                        } else {
+                            clipped.rounded(rect, i32::from(p.radius), p.color, p.alpha);
+                        }
+                    } else if p.alpha != 0 {
                         if selected {
                             clipped.rect(rect, if active { 0x167b80 } else { 0x435d70 });
                         }
                         let color = if selected { 0xffffff } else { p.color };
-                        clipped.sized_text(
-                            rect.x,
-                            rect.y,
+                        let id = if p.text_node == engine::NONE {
+                            p.owner
+                        } else {
+                            p.text_node
+                        };
+                        let mut style = self.engine.nodes[id as usize].style;
+                        style.font = p.font;
+                        self.fonts.borrow_mut().draw(
+                            &mut clipped,
+                            rect,
                             self.engine.text(p.text),
+                            style,
+                            self.engine.text(style.font_family),
                             color,
-                            u16::try_from(p.font).expect("bounded engine font"),
+                            paint_index,
                         );
                     }
                 }
@@ -562,10 +1840,12 @@ impl Browser {
         let mut info = Buffer::<128>::default();
         write!(
             info,
-            "HTTP {} SCROLL {}/{} LINK {}/{} BACK {}/16",
+            "HTTP {} SCROLL {}/{} X {}/{} LINK {}/{} BACK {}/16",
             self.code,
             self.scroll,
             self.engine.height,
+            self.engine.scroll_x,
+            self.engine.content_width,
             usize::from(self.links > 0) * (self.selected + 1),
             self.links,
             self.depth
@@ -575,7 +1855,7 @@ impl Browser {
         row.small_text(
             x,
             r.y + r.h - 12,
-            "OWN ENGINE: NO FRAMEWORKS/IMAGES/FORMS/WEBGL; BOUNDED JS",
+            "OWN ENGINE: JPEG/PNG/SVG SUBSET; NO FORMS/WEBGL; BOUNDED JS",
             0x153448,
         );
     }

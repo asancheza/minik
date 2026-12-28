@@ -207,6 +207,11 @@ pub fn check(pid: u64) -> Result<(), i64> {
     }
 }
 
+pub fn dimensions(pid: u64) -> Result<(u64, u64), i64> {
+    check(pid)?;
+    unsafe { Ok((INFO.width, INFO.height)) }
+}
+
 pub fn validate_span(pid: u64, span: DisplaySpan) -> Result<(), i64> {
     check(pid)?;
     if unsafe { display_format::span(INFO.width, INFO.height, span.x, span.y, span.count) } {
@@ -272,6 +277,7 @@ pub fn input(pid: u64) -> Result<Option<DisplayInput>, i64> {
 
 pub fn release(pid: u64) -> Result<(), i64> {
     check(pid)?;
+    crate::gpu::retire(pid);
     unsafe {
         OWNER = 0;
         INPUT = None;

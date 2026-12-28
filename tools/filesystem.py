@@ -20,10 +20,15 @@ def exercise(disk=None):
         startup = guest.until("minik> ")
         if disk:
             contains(startup, "/data mounted (v4")
-        contains(guest.command("probe fs-ram"), "filesystem rename/unlink/cwd/leases/resources OK")
+        output = guest.command("probe fs-ram")
+        contains(output, "atomic no-replace collision/move/restore/contenders OK")
+        contains(output, "filesystem rename/unlink/cwd/leases/resources OK")
         contains(guest.command("probe fs-permissions"), "filesystem ancestor DAC OK")
+        contains(guest.command("probe fs-no-replace-jail"), "no-replace jail bounds/retirement OK")
         if disk:
-            contains(guest.command("probe fs-disk"), "filesystem rename/unlink/cwd/leases/resources OK")
+            output = guest.command("probe fs-disk")
+            contains(output, "atomic no-replace collision/move/restore/contenders OK")
+            contains(output, "filesystem rename/unlink/cwd/leases/resources OK")
             contains(guest.command("disk"), "nodes=1/32")
             assert guest.command("write /data/ack acknowledged") == "minik> "
         guest.halt()
@@ -50,6 +55,31 @@ def main():
         finally:
             guest.close()
         original = disk.read_bytes()
+        readonly = Path(directory) / "readonly.img"
+        readonly.write_bytes(original)
+        guest = Minik(network=False, disk=readonly, disk_options=",readonly=on")
+        try:
+            contains(guest.until("minik> "), "/data mounted (v4")
+            contains(guest.command("probe fs-no-replace-unsupported readonly"),
+                     "no-replace unsupported/readonly unchanged OK")
+            guest.halt()
+        finally:
+            guest.close()
+        assert readonly.read_bytes() == original, "readonly rejection modified disk"
+        for version in (3, 5):
+            unsupported = Path(directory) / f"unsupported-v{version}.img"
+            provision(unsupported, version=version)
+            guest = Minik(network=False, disk=unsupported)
+            try:
+                contains(guest.until("minik> "), f"/data mounted (v{version}")
+                guest.command("write /data/old retained")
+                before = unsupported.read_bytes()
+                contains(guest.command("probe fs-no-replace-unsupported"),
+                         "no-replace unsupported/readonly unchanged OK")
+                assert unsupported.read_bytes() == before, "unsupported rejection modified disk"
+                guest.halt()
+            finally:
+                guest.close()
         for label, bad_name, bad_parent in (("future-parent", 1, 65535), ("future-name", 255, 0)):
             damaged = bytearray(original)
             struct.pack_into("<H", damaged, 512 + 64 + 2, 2)
@@ -68,7 +98,7 @@ def main():
             finally:
                 guest.close()
             assert rejected.read_bytes() == damaged, "invalid future ancestor was modified"
-    print("Filesystem: real RAMFS/v4 unlink, atomic replacement, open leases, cwd, DAC, reuse, resources and reboot OK")
+    print("Filesystem: real RAMFS/v4 atomic no-replace contenders/identity/restore, normal replacement, leases, cwd, DAC/jail, readonly/unsupported rejection, exact resources and reboot OK")
 
 
 if __name__ == "__main__":

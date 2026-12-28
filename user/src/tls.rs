@@ -1,9 +1,14 @@
 use crate::{http::Error, raw_syscall, SocketIo, MONOTONIC_MS, RANDOM_BYTES, UNIX_TIME};
 use core::ffi::{c_char, c_int};
-use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 extern "C" {
-    fn minik_tls_open(handle: u64, hostname: *const c_char, flags: *mut u32) -> c_int;
+    fn minik_tls_open(
+        handle: u64,
+        hostname: *const c_char,
+        flags: *mut u32,
+        arena: *mut u8,
+    ) -> c_int;
     fn minik_tls_read(data: *mut u8, length: usize) -> c_int;
     fn minik_tls_write(data: *const u8, length: usize) -> c_int;
     fn minik_tls_close() -> c_int;
@@ -20,11 +25,119 @@ extern "C" {
         digest: *const u8,
         signature: *const u8,
         signature_length: usize,
+        arena: *mut u8,
     ) -> c_int;
 }
 
 static IO_ERROR: AtomicI64 = AtomicI64::new(0);
 static OWNED: AtomicBool = AtomicBool::new(false);
+static WORKSPACE: AtomicU64 = AtomicU64::new(0);
+
+const ARENA_PAGES: usize = 128;
+const RUNTIME_RESERVE: usize = 16;
+
+struct Arena(u64, bool);
+
+/// Opt in to one process-lifetime TLS workspace before admitting large caches.
+/// The existing exclusive session lease still serializes every use.
+pub fn preallocate_workspace() -> Result<(), Error> {
+    let _lease = Lease::acquire()?;
+    if WORKSPACE.load(Ordering::Acquire) == 0 {
+        let arena = Arena::new(0)?;
+        // Charge all pages now, so later cache admission includes the workspace.
+        unsafe { core::ptr::write_bytes(arena.0 as *mut u8, 0, ARENA_PAGES * crate::PAGE_SIZE) };
+        WORKSPACE.store(arena.0, Ordering::Release);
+        core::mem::forget(arena);
+    }
+    Ok(())
+}
+
+pub fn with_idle_workspace<R>(length: usize, operation: impl FnOnce(&mut [u8]) -> R)
+    -> Result<Option<R>, Error>
+{
+    if length > ARENA_PAGES * crate::PAGE_SIZE {
+        return Ok(None);
+    }
+    let _lease = Lease::acquire()?;
+    let address = WORKSPACE.load(Ordering::Acquire);
+    if address == 0 {
+        return Ok(None);
+    }
+    let arena = Arena(address, false);
+    // The lease excludes both live TLS sessions and another scratch borrower.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(arena.0 as *mut u8, length) };
+    Ok(Some(operation(bytes)))
+}
+
+impl Arena {
+    fn new(additional_bytes: usize) -> Result<Self, Error> {
+        let workspace = WORKSPACE.load(Ordering::Acquire);
+        let required = (if workspace == 0 { ARENA_PAGES } else { 0 })
+            .checked_add(additional_bytes.div_ceil(crate::PAGE_SIZE))
+            .and_then(|n| n.checked_add(RUNTIME_RESERVE))
+            .ok_or(Error::TlsPlatform("arena reserve overflow", crate::INVALID))?;
+        let pid = unsafe { raw_syscall(crate::SELF_PID, 0, 0, 0, 0) };
+        if pid <= 0 {
+            return Err(Error::TlsPlatform("arena process identity", pid));
+        }
+        let mut owned = None;
+        for index in 0..16 {
+            let info = crate::runtime::process_info(index)
+                .map_err(|error| Error::TlsPlatform("arena memory accounting", error))?;
+            if let Some(info) = info {
+                if info.pid == pid as u64 {
+                    owned = Some(info.owned_frames);
+                    break;
+                }
+            }
+        }
+        let owned = owned.ok_or(Error::TlsPlatform(
+            "arena process accounting",
+            crate::NOT_FOUND,
+        ))?;
+        if (crate::memory::current_limit() as u64).saturating_sub(owned) < required as u64 {
+            return Err(Error::TlsPlatform("arena page budget", crate::NO_MEMORY));
+        }
+        let mut group = crate::control::group_info(0)
+            .map_err(|error| Error::TlsPlatform("arena group accounting", error))?;
+        for _ in 0..16 {
+            if group.limits.pages != 0
+                && group.limits.pages.saturating_sub(group.pages) < required as u64
+            {
+                return Err(Error::TlsPlatform("arena group page quota", crate::QUOTA));
+            }
+            if group.parent == 0 {
+                if workspace != 0 {
+                    return Ok(Self(workspace, false));
+                }
+                return crate::memory::reserve(ARENA_PAGES, crate::VM_READ | crate::VM_WRITE)
+                    .map(|address| Self(address, true))
+                    .map_err(|error| Error::TlsPlatform("arena mapping", error));
+            }
+            group = crate::control::group_info(group.parent)
+                .map_err(|error| Error::TlsPlatform("arena ancestor accounting", error))?;
+        }
+        Err(Error::TlsPlatform("arena group ancestry", crate::INVALID))
+    }
+    fn pointer(&self) -> *mut u8 {
+        self.0 as *mut u8
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        if !self.1 {
+            // Do not retain a prior connection's secrets in the reusable arena.
+            for index in 0..ARENA_PAGES * crate::PAGE_SIZE / 8 {
+                unsafe { core::ptr::write_volatile((self.0 as *mut u64).add(index), 0) };
+            }
+            return;
+        }
+        if let Err(error) = crate::memory::unmap(self.0, ARENA_PAGES) {
+            crate::eprintln!("TLS arena unmap failed: {}", error);
+        }
+    }
+}
 
 pub fn sha256(data: &[u8]) -> Result<[u8; 32], Error> {
     let mut digest = [0; 32];
@@ -79,6 +192,7 @@ impl Drop for Sha256 {
 pub fn verify_p256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Error> {
     let _lease = Lease::acquire()?;
     let digest = sha256(data)?;
+    let arena = Arena::new(0)?;
     let code = unsafe {
         minik_crypto_verify(
             key.as_ptr(),
@@ -86,6 +200,7 @@ pub fn verify_p256(key: &[u8], data: &[u8], signature: &[u8]) -> Result<(), Erro
             digest.as_ptr(),
             signature.as_ptr(),
             signature.len(),
+            arena.pointer(),
         )
     };
     if code != 0 {
@@ -112,11 +227,12 @@ impl Drop for Lease {
 }
 
 pub struct Tls {
+    _arena: Arena,
     _lease: Lease,
 }
 
 impl Tls {
-    pub fn open(handle: u64, hostname: &str) -> Result<Self, Error> {
+    pub fn open(handle: u64, hostname: &str, additional_bytes: usize) -> Result<Self, Error> {
         let lease = Lease::acquire()?;
         let time = unsafe { raw_syscall(UNIX_TIME, 0, 0, 0, 0) };
         if time < 0 {
@@ -124,13 +240,18 @@ impl Tls {
         }
         let mut name = [0u8; 254];
         name[..hostname.len()].copy_from_slice(hostname.as_bytes());
+        let arena = Arena::new(additional_bytes)?;
         let mut flags = 0;
         if unsafe { minik_tls_test_trust() } != 0 {
             crate::println!("TLS: TEST TRUST BUNDLE (not for production)");
         }
         IO_ERROR.store(0, Ordering::Relaxed);
-        let result = unsafe { minik_tls_open(handle, name.as_ptr().cast(), &mut flags) };
-        let session = Self { _lease: lease };
+        let result =
+            unsafe { minik_tls_open(handle, name.as_ptr().cast(), &mut flags, arena.pointer()) };
+        let session = Self {
+            _lease: lease,
+            _arena: arena,
+        };
         if result != 0 {
             return Err(session.error(result, flags));
         }

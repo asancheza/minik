@@ -1,0 +1,12 @@
+{
+  "source": "Browser canvas, intrinsic-row.html, default viewport",
+  "metrics": "10px monospace; native fixture uses advance 6px and line height 12px",
+  "boxes": {
+    "row": [0, 0, 30.015625, 48],
+    "column": [0, 0, 30.015625, 48],
+    "fit": [0, 48, 100, 20],
+    "a": [0, 48, 40, 20],
+    "b": [40, 48, 60, 20]
+  },
+  "native_difference": "Min-content width rounds to 30px; remaining box coordinates match exactly. This is geometry evidence, not identical glyph rendering."
+}

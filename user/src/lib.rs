@@ -16,6 +16,7 @@ pub mod filetools;
 pub mod games;
 pub mod gameterminal;
 pub mod graphical_console;
+pub mod graphics;
 pub mod html;
 pub mod http;
 pub mod memory;
@@ -72,6 +73,19 @@ pub fn rename(old: &str, new: &str) -> Result<()> {
     result(unsafe {
         raw_syscall(
             RENAME,
+            old.as_ptr() as u64,
+            old.len() as u64,
+            new.as_ptr() as u64,
+            new.len() as u64,
+        )
+    })
+    .map(|_| ())
+}
+
+pub fn rename_no_replace(old: &str, new: &str) -> Result<()> {
+    result(unsafe {
+        raw_syscall(
+            RENAME_NO_REPLACE,
             old.as_ptr() as u64,
             old.len() as u64,
             new.as_ptr() as u64,
@@ -197,6 +211,11 @@ pub fn yield_now() {
 
 pub fn monotonic_ms() -> Result<u64> {
     result(unsafe { raw_syscall(MONOTONIC_MS, 0, 0, 0, 0) }).map(|value| value as u64)
+}
+
+/// Unix epoch seconds from the RTC; returns an error if its date is unavailable.
+pub fn unix_time() -> Result<u64> {
+    result(unsafe { raw_syscall(UNIX_TIME, 0, 0, 0, 0) }).map(|value| value as u64)
 }
 
 pub fn cpu_current() -> Result<usize> {

@@ -1,0 +1,10 @@
+{
+  "source": "independent browser getBoundingClientRect; clipping does not move paint origins",
+  "boxes": {
+    "row-child": [80, 40, 40, 20],
+    "column-child": [144, 140, 40, 20],
+    "clip": [0, 200, 100, 60],
+    "clipped": [20, 210, 80, 40]
+  },
+  "intersected_clip": [25, 210, 45, 25]
+}

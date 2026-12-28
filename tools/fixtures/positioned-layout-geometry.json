@@ -1,0 +1,20 @@
+{
+  "source": "Unchanged positioned-layout.html in independent browser iframe",
+  "viewport": {"width": 400, "height": 200},
+  "box_raster_tolerance_px": 1,
+  "boxes": {
+    "container": {"x": 10, "y": 25, "w": 200, "h": 100},
+    "normal": {"x": 10, "y": 25, "w": 100, "h": 20},
+    "absolute": {"x": 100, "y": 35, "w": 40, "h": 20},
+    "fixed": {"x": 0, "y": 0, "w": 400, "h": 44},
+    "fit": {"x": 191.984375, "y": 111, "w": 18.015625, "h": 14},
+    "after": {"x": 0, "y": 120, "w": 400, "h": 10},
+    "label": {"x": 90.99853515625, "y": 131, "w": 18.0029296875, "h": 12},
+    "wrapped": {"x": 0, "y": 158, "w": 50, "h": 28}
+  },
+  "text_ranges": [
+    {"text": "ABC", "x": 15.99853515625, "y": 159, "w": 18.0029296875, "h": 12},
+    {"text": "DEFGHI", "x": 6.9970703125, "y": 173, "w": 36.005859375, "h": 12}
+  ],
+  "text_metrics_limit": "Native test Metrics use 6px advance and 14px line boxes; independent browser inline glyph bounds are 12px high with a 1px baseline offset. This proves horizontal alignment and line flow, not identical font rasterization."
+}

@@ -1,0 +1,14 @@
+[
+  {"id":"apple","url":"https://www.apple.com/","category":"responsive photography"},
+  {"id":"wikipedia","url":"https://www.wikipedia.org/","category":"multilingual positioned portal"},
+  {"id":"python","url":"https://www.python.org/","category":"large stylesheet and menus"},
+  {"id":"w3c","url":"https://www.w3.org/","category":"standards and responsive layout"},
+  {"id":"rust","url":"https://www.rust-lang.org/","category":"typography and landing page"},
+  {"id":"sqlite","url":"https://www.sqlite.org/index.html","category":"technical documentation"},
+  {"id":"lua","url":"https://www.lua.org/","category":"serif text and navigation"},
+  {"id":"kernel","url":"https://www.kernel.org/","category":"tables and technical content"},
+  {"id":"engineergame","url":"https://www.engineergame.com/","category":"interactive landing page"},
+  {"id":"example","url":"https://example.org/","category":"minimal reference document"},
+  {"id":"mdn","url":"https://developer.mozilla.org/en-US/","category":"modern documentation"},
+  {"id":"openstreetmap","url":"https://www.openstreetmap.org/","category":"JavaScript application"}
+]

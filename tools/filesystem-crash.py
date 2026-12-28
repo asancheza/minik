@@ -31,6 +31,7 @@ OPERATIONS = {
     "create": ("touch /data/created", METADATA_PHASES),
     "unlink": ("probe fs-unlink", METADATA_PHASES),
     "rename": ("probe fs-rename", METADATA_PHASES),
+    "rename-no-replace": ("probe fs-rename-no-replace", METADATA_PHASES),
     "chmod": ("control chmod 600 /data/old", METADATA_PHASES),
     "replace": ("write /data/old replacement-text", DATA_PHASES),
     "overwrite": ("python -c f=open('/data/old','r+'); f.seek(5); f.write('overwrite'); f.close()", DATA_PHASES),
@@ -126,9 +127,11 @@ def seed(directory):
     return v4, v3
 
 
-def negative_controls(directory, recovery_seed, normal):
+def negative_controls(directory, recovery_seed, normal, data_undo=True):
     disk = directory / "negative.img"
     for label in ("bad-control", "bad-bounds", "bad-undo-metadata", "bad-undo-data", "readonly-undo"):
+        if label == "bad-undo-data" and not data_undo:
+            continue
         shutil.copyfile(recovery_seed, disk)
         with disk.open("r+b") as image:
             if label == "bad-control":
@@ -165,6 +168,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iso", type=Path,
                         help="private baseline ISO; also isolates target, embedded and MicroPython outputs")
+    parser.add_argument("--operation", choices=tuple(OPERATIONS),
+                        help="limit mutation cuts to one operation; default keeps the full suite")
     args = parser.parse_args()
     if args.iso and args.iso.resolve() == (ROOT / "build/minik.iso").resolve():
         parser.error("--iso must not select the normal ISO")
@@ -177,7 +182,8 @@ def main():
         before = base.read_bytes()
         completed = {}
         disk = directory / "cut.img"
-        for name, (command, _) in OPERATIONS.items():
+        operations = {args.operation: OPERATIONS[args.operation]} if args.operation else OPERATIONS
+        for name, (command, _) in operations.items():
             shutil.copyfile(base, disk)
             guest = Minik(network=False, disk=disk, iso=normal)
             try:
@@ -192,14 +198,17 @@ def main():
             assert completed[name][:MAIN_BYTES] != before[:MAIN_BYTES]
         cuts = 0
         recovery_seed = directory / "recover.img"
-        for phase in dict.fromkeys(DATA_PHASES):
+        phases = dict.fromkeys(phase for _, selected in operations.values() for phase in selected)
+        for phase in phases:
             iso = build_iso(directory, phase, private=bool(args.iso))
-            for name, (command, phases) in OPERATIONS.items():
+            for name, (command, phases) in operations.items():
                 if phase not in phases:
                     continue
                 shutil.copyfile(base, disk)
                 kill_at(directory, f"{name}-{phase}-cut", disk, iso, phase, command)
                 if name == "gap" and phase == "main-data":
+                    shutil.copyfile(disk, recovery_seed)
+                elif args.operation and phase == "main-dirty":
                     shutil.copyfile(disk, recovery_seed)
                 recovered = reboot(directory, f"{name}-{phase}-reboot", disk, normal)
                 validate(recovered)
@@ -208,7 +217,8 @@ def main():
                 assert not any(recovered[MAIN_BYTES:MAIN_BYTES + 512]), "live undo after recovery"
                 cuts += 1
             print(f"Crash phase {phase}: exact recovery verified", flush=True)
-        for phase in RECOVERY_PHASES:
+        data_undo = not args.operation or args.operation in ("replace", "overwrite", "gap")
+        for phase in RECOVERY_PHASES if data_undo else RECOVERY_PHASES[2:]:
             iso = build_iso(directory, phase, private=bool(args.iso))
             shutil.copyfile(recovery_seed, disk)
             kill_at(directory, f"{phase}-cut", disk, iso, phase)
@@ -224,7 +234,7 @@ def main():
         reboot(directory, "v3-negative-reboot", disk, normal, mounted=False)
         assert disk.read_bytes() == damaged, "legacy rejection modified image"
         # Invalid undo and read-only pending undo must not touch the main image.
-        negative_controls(directory, recovery_seed, normal)
+        negative_controls(directory, recovery_seed, normal, data_undo)
         # Keep a concise durable evidence log, not dozens of temporary ISOs/images.
         report = ROOT / "build/filesystem-crash-test.log"
         with report.open("wb") as output:

@@ -1,0 +1,17 @@
+[package]
+name = "minik-mail"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+native = ["dep:minik-user"]
+proof = ["native"]
+
+[dependencies]
+minik-json = { path = "../json" }
+minik-user = { path = "../../user", optional = true }
+
+[[bin]]
+name = "mailprobe"
+path = "src/probe.rs"
+required-features = ["proof"]

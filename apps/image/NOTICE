@@ -1,0 +1,9 @@
+stb_image v2.30, upstream nothings/stb revision
+21866938dc8288aec83f31bb02e655a0d3847cd7 (retrieved 2026-12-26).
+The unmodified license is at the end of stb_image.h (MIT or public domain).
+Minik uses the MIT option. Local changes: STBI_MINIK_PLANE_ALLOC and
+STBI_MINIK_IDCT keep only viewport-selected IDCT samples. The bridge
+converts these bounded planes without allocating a full RGB image.
+Progressive coefficients remain bounded by the scratch arena and may fail.
+PNG decoding remains bounded by the caller-provided scratch arena.
+No site assets are included.

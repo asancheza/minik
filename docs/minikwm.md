@@ -1,5 +1,370 @@
 # MinikWM native desktop v1
 
+## Bounded browser document profiles
+
+The explicit `--desktop-profile` still requests 2048 process-owned pages after
+entry, without changing the kernel quota or 64KiB stacks. Its browser maps
+8192 DOM nodes, 6144 CSS rule slots, 1MiB shared document strings, 8192
+attribute slots and 512 interactive-link slots; it permits 16 stylesheet requests. These capacities
+do not imply support for every admitted selector, script or media format.
+Paint commands remain bounded to 2048.
+Tab advances the native browser's interactive selection, like Down/j;
+Enter activates the selected link, including links beyond the default 64 slots
+in the explicit desktop profile.
+Inactive DOM/rule/paint/AST slots remain zero-backed demand mappings: compile-time
+zero-validity checks protect their types, and admission writes complete records
+before advancing the corresponding counters. This avoids charging all unused
+profile capacity before the first document.
+
+Normal 512-page launches retain the 512-node, 128-rule, 96KiB-string, 64-link
+and eight-stylesheet budgets. Their buffered HTTP responses are now limited
+to 96KiB, including stylesheets: larger responses return an explicit HTTP
+budget error rather than demand-faulting the browser. A failed navigation
+retains the previous page and editable URL. Use the explicit desktop profile
+for larger responses; its buffered response ceiling remains 256KiB.
+Other HTTP clients using `Client::with_buffers` retain their 256KiB ceiling.
+Image admission accounts for resident document/response pages and a runtime
+reserve. Explicit cache/mapping failures remain visible in the page status.
+Use the desktop profile for large documents together with images.
+The visible working set is bounded to 32 compact cache slots and
+prioritized by viewport-clipped area, with stable document-order ties.
+Fixed-position and legacy-clipped paints use the same visibility as drawing.
+This avoids cycling requests through too few slots and starving a later
+large photograph. Excess visible images are explicitly diagnosed; neither
+the pixel quota nor the process quota is increased.
+If memory admits fewer slots, the largest visible images still receive the
+available shares instead of rejecting the whole working set.
+JPEG/PNG scratch starts at 16KiB and grows geometrically only on a decoder
+capacity error, up to the existing scratch ceiling and physical reserve.
+Each failed attempt is unmapped before retrying. Small photographs no longer
+request a multi-megabyte virtual region merely because those physical pages
+are still free; format, source and mapping errors are not silently retried.
+`tools/apple-snapshot.py` is an opt-in diagnostic capture of unchanged public
+HTML, stylesheets and script responses with the real Minik identity. Its
+manifest preserves HTTP errors, original URLs, MIME types, sizes and SHA256
+hashes. Captured bytes are not injected into production pages or used as
+evidence of native rendering.
+
+Legacy CSS `<!--` and `-->` tokens are ignored between top-level rules,
+without stripping quoted declaration values or hiding malformed CSS errors.
+HTML text and attributes decode the common Latin/punctuation named references
+covered by the bundled atlas, plus valid decimal/hexadecimal Unicode scalars.
+The existing bounded reference length, shared string budget and legacy ASCII
+callback remain unchanged. Unknown named references and invalid Unicode scalars
+remain literal; this is not the complete HTML5 named-reference table.
+Decoded characters outside the bundled font coverage still use the diagnosed
+bitmap fallback.
+
+Image rasters use a ratio-preserving integer search instead of repeatedly
+halving both axes: a 1068x570 box can use 494x264 pixels within the unchanged
+128Ki-pixel limit, rather than only 267x143. The visible 32-image working
+set shares page-aligned cache capacity by clipped visible area, leaving a
+runtime/decoder reserve and crediting reclaimable cached mappings. Total
+cache capacity remains 512KiB; failed admission remains an explicit error.
+Drawing uses bilinear, alpha-premultiplied sampling, so enlargement is smoother
+without dark transparent edges. This does not invent source detail or promise
+one stored pixel per display pixel for arbitrarily large photographs.
+Cache keys use SHA256 of the resolved source rather than retaining a URL buffer
+per entry; the larger entry count uses less mapped metadata than the old eight
+URL-bearing entries (3888 bytes/one native page, previously three pages).
+Small inline SVGs up to 128x64 physical pixels receive
+native-size page shares when available before the remaining capacity is
+weighted across photographs. This prevents navigation labels from disappearing
+merely because one photograph and seven larger SVGs occupied every slot.
+The 512KiB pixel limit, memory admission and explicit errors remain unchanged.
+
+`tools/web-reference.mjs` captures the installed Chrome browser in a separate
+temporary profile, at an explicit viewport/DPR, and records font/box/resource
+metadata. Its output is labeled reference-only, never Minik output. Optional
+`--html`, `--css` and `--css-url` supply unchanged retained public bytes at
+their original URLs, with SHA256 recorded; other resources remain live.
+DOM readiness, used fonts and visible images are awaited; resource/decode
+failures and whether the full load event fired remain in the evidence.
+Font-face states, actual CDP platform fonts and successful font resource URLs
+distinguish declared CSS families from fonts genuinely used in the reference.
+CTA anchors are measured alongside buttons, including computed padding,
+white-space, line height and box sizing, so narrow pills can be diagnosed
+independently of font differences.
+Rejected main documents exit with an error and retain `failure.json`; a
+HTTP403/429 screenshot is not a successful website comparison.
+For example:
+
+```sh
+node tools/web-reference.mjs --url https://www.engineergame.com/ \
+  --out build/web-reference/engineergame --width 1056 --height 446
+```
+
+`tools/web-compare.py` (Python with Pillow) crops the native scale1 framebuffer
+to the same page viewport without rescaling. Supply its native `preview.json`
+or frozen-proof result JSON and the reference metadata. It writes a labeled
+side-by-side image, amplified absolute RGB differences and descriptive pixel
+metrics. It rejects mismatched viewports and unsuccessful reference documents.
+Regional metrics also measure viewport-clipped reference rectangles for visible
+headings, navigation, images and controls. Reference visibility excludes hidden
+display/visibility/opacity and offscreen boxes, not occlusion or overflow clipping.
+These are pixel regions, not native DOM geometry or isolated element pixels;
+older metadata without explicit visibility retains only whole-viewport metrics.
+Live-source differences and resource failures remain explicit; these metrics
+are not compatibility percentages or evidence of perfect rendering.
+The native runner's optional `--grid-patterns --phase after` checks all six
+repeated-pattern rectangles against actual framebuffer pixels, activates a real
+link with mouse input, and verifies invalid-pattern diagnostics and recovery.
+The existing private native harness accepts `--live-url https://...` to capture
+an unchanged page, move the cursor off the page, preserve all rendering errors
+in `preview.json`, and verify exact exit reclamation. It uses the supplied
+private ISO/disk workflow, never Chrome or rewritten source for native output.
+Assertion failures retain a diagnostic screenshot and serial log and still
+exit unsuccessfully; a crashed browser is not a successful preview.
+Font-enabled builds also require `--decoder-data` pointing to their generated
+`target/x86_64-unknown-none/release/build/minik-apps-*/out/brotli-dictionary.bin`.
+The harness installs it only on its private disk and records its SHA256.
+
+```sh
+python3 tools/web-compare.py --native NATIVE/live-web.png \
+  --native-metadata NATIVE/preview.json \
+  --reference REFERENCE/reference.png \
+  --reference-metadata REFERENCE/reference.json \
+  --out build/web-comparison
+```
+
+### Translucent backgrounds and rounded boxes
+
+Background colors support `transparent`, RGB/RGBA functional colors with comma
+or space/slash alpha, percentage alpha and four/eight-digit hexadecimal colors.
+Alpha is clamped and composited against the already painted row; an opaque
+cascade override clears the previous alpha. This is background alpha, not
+element/group `opacity`, gradients or backdrop filtering.
+
+A single fixed-pixel `border-radius` rounds block, Flex and Grid backgrounds
+and borders, and clips decoded image rows. Radii use whole logical pixels and
+are clamped to half the box dimensions. Four-corner/elliptical radii and
+rounded clipping of arbitrary descendant content remain unsupported.
+The existing 64px border limit applies equally to square and rounded borders.
+Compositing reuses the row buffer, without allocating another framebuffer.
+The automatic-height Flex-column fast path uses the same alpha/radius and
+bounded border painter as other layout modes.
+
+The unchanged 512KiB TLS/P256 allocator arena is mapped per operation instead
+of occupying the executable's eager BSS. It is initialized only after the
+existing profile quota has been selected, preflights the known self and ancestor group quotas,
+bounded response storage and 16 runtime pages, and is zeroized then unmapped
+after use. Plain HTTP and subsequent image decoding no longer retain these
+128 pages. Root certificates, certificate verification, ALPN and TLS protocol
+behavior are unchanged; no kernel quota or stack limit is increased.
+
+`tools/css-browser-native.py` includes `/rounded-alpha.html`, checking actual
+blue corner, green border, blended red/blue center and rounded PNG pixels.
+It retains the unchanged-document render assertion and existing memory limits.
+
+## Application launcher and dock
+
+`/data/minikwm --desktop-profile apps` opens a native four-column application
+grid: Files, Settings, Browser, Video, Minesweeper, Tetris, Mail and Terminal.
+F1 or the Applications menu opens it; arrows select, Enter opens and Escape
+dismisses. The bottom dock has nine shortcuts: Applications, Files, Browser,
+Video, Settings, Mines, Tetris, Mail and Terminal, with labels and focused/visible
+indicators. It retains actual game/mail models and restarts an exited shell.
+Its centered width adapts to smaller displays; narrow slots use compact labels
+without allocating a framebuffer cache.
+These open the actual frontend, not a store, installer or mock application.
+
+Models are created lazily, retained on close/reopen, and remember their window
+rectangles. Settings and Files have their own slots; the other clients share
+the third slot. Invisible games/video pause. In launcher mode red close hides
+the client; F10 quits the desktop and releases its single Display lease.
+An exited Terminal can be reopened as a new genuine shell. Without activating
+the launcher, legacy third-window close still exits the desktop.
+Mail requires a registered provider client ID and real consent; it never
+pretends to have an account. Initialization/resource failures remain visible.
+
+The advanced profile explicitly requests 2048 pages through the existing
+per-process API; normal launches retain 512 pages and 64KiB stacks. Large mail
+pages initialize in caller storage, not large stack temporaries. Cursor-only
+movement repaints the old/new cursor regions. The compositor splits spans at
+opaque window boundaries and avoids painting covered clients during drags.
+
+## Context menus and translucent dock
+
+The original Minik menu bar now includes the focused application and functional
+File, Edit, View and Window menus plus a genuine shortcut-help panel. F2 opens
+menus, Left/Right changes menu, Up/Down selects, Enter executes and Escape
+dismisses. File/Edit use the existing Files copy/move/destination, Browser
+reload/address, Mail compose and game/video handlers; unsupported editing
+actions are not invented. View/Window control actual geometry, focus and
+hide/restore. Show Desktop hides windows without destroying their models.
+The system menu opens Applications/Settings and requires a second explicit
+confirmation to quit; cancelling preserves the desktop and unsent work.
+F10 remains the legacy direct exit.
+
+Popup presses are captured before underlying window focus/drag; outside-click
+dismisses without clicking through. F2 restores a fullscreen client before
+opening visible menus. The dock blends its surface with actual underlying
+pixels using inexpensive alpha composition, not a blurred framebuffer cache.
+`tools/desktop-launcher.py --menus` additionally verifies real menu-triggered
+file copy/Mail composition, close/reopen, geometry, dismissal, quit cancellation
+and confirmed exit with exact reclamation. It compares actual mouse-opened
+Minik popup pixels and the dock's two alpha layers against scanout. A Files
+outside-click leaves both real selection rows unchanged; the identical press
+with no popup must select the other row, providing a working positive control
+instead of relying only on a paused game's unchanged pixels.
+
+The private integrated menu candidate passes these native proofs at 2 and
+4 CPUs. `tools/wm-budget.py --cpus 2|4` measures the original default 512-page
+quota independently: HTTP uses 422/423/423 owned frames (89 pages remaining);
+the isolated disposable-CA TLS build uses 423/424/424 (88 remaining).
+The test CA is not added to the production image. These are fixture workloads,
+not guarantees that every maximum-capacity document fits. The candidate is
+stopped and separate from the previously frozen launcher/UTM pair.
+
+## Real desktop widgets
+
+Applications mode starts on the uncluttered native desktop, retaining unopened
+window models without displaying placeholder windows. Its glass cards show
+actual UTC RTC time, the current month with correct weekday/leap-year placement
+and today's highlight, reported CPUs and actual free/usable physical memory.
+There is no weather, battery or Wi-Fi simulation. Missing/invalid RTC or runtime
+data has an explicit unavailable state and diagnostic.
+
+Sampling/formatting is cached at one-second intervals; framebuffer blur or
+full-screen caches are not allocated. The menu bar shows the same actual UTC
+clock, including when the cards are hidden after activation. Background widget painters are skipped
+under opaque windows, and periodic card updates do not force a whole Video
+window repaint or delay console DSR processing. View's Show/Hide Widgets is a
+session toggle. Clicking an exposed card opens the real Settings client.
+`tools/desktop-launcher.py --menus --widgets` compares native RTC seconds/date/
+weekday/CPU count and real scanout today's-highlight pixels, then exercises
+the full desktop lifecycle. The UTC calendar is bounded to the kernel's
+validated2000..2099 RTC range.
+
+Opaque window interiors skip shadow overdraw and blank terminal cells skip
+glyph rasterization; their background, selection and cursor still paint normally.
+This avoids unnecessary CPU work without changing window pixels or adding caches.
+The scale-two launcher proof synchronizes repeated navigation keys with actual
+guest selection/repaint events, rather than relying on host sleep timings.
+
+The widget increment was verified on two and four CPUs at actual1280x800 and
+2560x1600 scanout (scale2 means logical1280x800), including hiding/restoring cards
+while retaining the UTC bar, real Files popup positive control and178-alpha Dock.
+The explicit desktop profile remains2048 pages; the separate default512 Browser
+HTTP fixture measured426/427/427 owned pages (85-page sampled headroom) with an
+851512-byte stripped ELF and exact reclamation. These are measured fixtures,
+not guarantees for maximal webpages or high-resolution frame rates. The native
+Files/Settings proof also checked206 actual Inter32 scanout glyph samples.
+The2560 CPU ISO and32MiB standard-VGA profile are explicit prerequisites; this
+does not claim deployment in the user's UTM VM or Mac-native GPU acceleration.
+
+## Safe native Trash
+
+Files has a real Trash sidebar and File-menu actions. `T` asks to move the
+selected item, `G` opens Trash, `U` restores without overwriting, `E` asks before
+emptying all Trash, and `H` repairs demonstrably safe pending metadata. Escape
+cancels either destructive confirmation. The legacy Delete key remains a
+separate permanent-delete confirmation; inside Trash it also retires the journal.
+Rows cache original names, not filesystem reads during painting.
+
+This increment requires the additive atomic `rename_no_replace` syscall272
+(kernel dependency `b8197fd67a4ef5048f20624412aa529bfbf05be1`).
+Persistent operations require writable MinikFSv4. A non-mutating self-rename
+checks capability before creating anything, so missing ABI, v2/v3/v5, read-only,
+cross-mount and permission failures remain explicit; there is no copy or racy
+stat-plus-rename fallback. Ordinary Files moves now use the same atomic operation.
+The first frozen desktop/UTM bundle has not been modified.
+
+Private700 directories `/data/.minik-trash/files` and `/data/.minik-trash/info`
+hold uniquely named payloads and600 metadata. A bounded ASCII `MTR1 NODE ORIGINAL`
+record is created exclusively and flushed before moving the inode. Restore uses
+atomic non-replacement and flushes before retiring metadata. Journal plus rename
+are not one transaction: failed/interrupted operations may leave pending records.
+Recovery removes only records whose absent payload and original inode prove that
+data is still safe; missing/changed data, malformed metadata and unknown payloads
+are preserved with errors, never guessed or automatically deleted.
+
+Confirmed emptying validates all payload metadata and walks trees before deleting
+anything. It is bounded to64 entries,256 nodes and16 descendant levels; oversized
+trees remain restorable. Actual deletion is sequential, not an atomic all-or-none
+empty: concurrent mutation or I/O failure can leave a partial empty and an explicit
+error. Reserved Trash locations cannot be clipboard-moved or overwritten.
+
+`tools/desktop-apps.py --trash` verifies actual PS/2 cancellation/sidebar/restore,
+cold-boot inode persistence, collision preservation of both nodes and byte contents,
+safe and ambiguous journal stages using native writes, unknown-payload protection,
+recursive confirmed empty, a depth17 preflight preserving data and successful restore,
+and exact resource reclamation on two and four CPUs. The original fixture is
+preserved. These reconstructed journal stages do not claim exhaustive power-loss
+coverage of the application; the kernel owner separately proved the rename transaction.
+
+Final native2/4 runs also pass the complete launcher at1280 and true2560/scale2,
+and the actual HiDPI Trash/Files/Settings flow including206 Inter32 glyph samples.
+`--trash-unavailable v5|readonly` verifies explicit errors and byte-identical disks.
+`tools/desktop-launcher.py --menus --widgets --trash` additionally exercises
+cancel/move/restore inside the complete nine-shortcut desktop, captures real Trash
+with the shared host, and verifies the restored source inode and bytes after exit.
+It rejects destructive keys after Show Desktop and explicitly reopens Files
+through the real Dock before requiring visible Trash row pixels.
+`tools/desktop-coldboot.py --scale 2` verifies the stopped startup pair across
+two real cold boots with explicit32MiB VGA, actual2560 scanout/logical1280
+and shell recovery; its default remains1280/scale1. Source disks are never modified.
+The859704-byte stripped ELF's separate default512 HTTP fixture owns428/429/429
+pages (83-page sampled headroom) and returns the exact baseline. The combined
+test-CA TLS ELF is863800 bytes and owns429/430/430 pages (82-page headroom)
+on2/4 CPUs, also returning the exact baseline; production trust is unchanged.
+These are measured fixture workloads, not maximum-document guarantees. Legacy native
+Video still presents199/200 frames in8000ms on2/4 (24.875fps), with measured
+maximum lateness54ms on each, exact frame/cursor/drag/seek pixels and cleanup. Those
+video figures are not a widgets-enabled or high-resolution frame-rate claim.
+
+## Native Video window
+
+`/data/minikwm --desktop-profile video /data/earth.mpg` opens real bounded
+MPEG-1 video in the shared desktop. `--video-file PATH` selects the launcher's
+lazy Video source; `--loop` restarts natively at EOF, without injected host keys.
+Space/P pauses/resumes, R restarts, arrows seek and the progress bar seeks.
+Frames preserve aspect ratio and show known native duration; errors are visible.
+Distribute `apps/media/NOTICE` with the binary, for example as
+`/data/PL-MPEG-NOTICE`. Audio is unsupported in this frontend revision.
+The separately tested browser DOM/media bridge is not a shipping-browser claim.
+
+Playing frames update only the picture and periodic controls, not all window
+decorations. Per-cycle diagnostics separate decode, scale/span submission,
+composition, presentation and input-poll intervals. CPU framebuffer upload can
+still limit large video/drag responsiveness; this is not a 60FPS or physical-GPU
+claim, and increasing RAM is not a substitute for measuring that cost.
+
+`tools/desktop-launcher.py` verifies native grid/dock input, every frontend,
+actual file copy/Settings persistence/HTTP/video pixels/gameplay/shell,
+state retention, terminal restart and exact reclamation, then creates a new
+stopped image with `/data/desktop-startup`. Run it on private disks with
+`--cpus 2` and `--cpus 4`; a startup-aware init is required to auto-run that file.
+Shell input uses the graphical-terminal proof's paced PS/2 keys and requires
+exact native output glyphs at either scale, not an uninterrupted mirrored
+serial line: repaint/widget diagnostics can interleave with that trace.
+
+## Native game widgets
+
+`minik_apps::graphical_games::{MinesWidget,TetrisWidget}` provide allocation-free
+graphical clients for the existing game rules. Minesweeper shares its exact
+9x9, ten-mine, safe-first-reveal, flag and bounded flood-fill model with the
+`mines` terminal command; Tetris reuses the existing collision/rotation/line-clear
+model without changing the CLI command. Art is original geometric tiles and
+blocks, with no proprietary assets or music.
+
+The desktop host supplies `Painter::fill(Rect,color)` and
+`Painter::text(x,y,text,color,size)` with clipping and the native fonts.
+Construct with `new(monotonic_ms)`, call `tick(now_ms)` for timed updates,
+`key(GameKey,now_ms)` for keyboard actions, and
+`pointer(content_rect,x,y,pressed_buttons,now_ms)` for actual PS/2 press edges.
+Coordinates are logical absolute screen coordinates. The host owns the
+exclusive display lease, focus, minimize/close and repaint lifecycle.
+Widgets own no display or OS resource and retain no draw-command arrays.
+
+Mines uses left click/Enter to reveal, right click/F to flag, and arrows to
+select. Tetris uses arrows to move/rotate/soft-drop and Space to hard-drop.
+Both provide clickable Restart/Pause and R/P keys. Mines time starts on the
+first unflagged reveal, freezes during pause and at win/loss, and resets on
+restart. Tetris gravity accelerates as lines accumulate, uses bounded catch-up,
+and does not burst after pause. Small client areas explicitly request a larger
+window instead of drawing an unplayable clipped board.
+
 MinikWM is an opt-in, disk-only static Rust ELF using the native Minik ABI,
 not Linux, X11, a browser or an embedded RAMFS program. The kernel obtains the
 actual framebuffer from Limine. User space paints CPU-rendered RGB scanline
@@ -8,20 +373,18 @@ Click focuses/raises a window; hold the left mouse button on its title bar
 to drag it. Tab cycles focus, physical arrow keys move the focused window
 by 12 pixels outside fullscreen, and physical Escape exits to the **serial** shell.
 
-The system and `/data` windows are **startup snapshots**, not live monitors
-or an interactive file manager. Six filenames are shown, with a seventh
-`(MORE ENTRIES)` line when applicable. Directory labels have a leading slash.
-Case is preserved, long labels end in `...`, and unsupported/control characters
-appear as `?` in the grayscale ASCII font. Errors reading the directory
-or system information abort visibly; there is no invented file listing.
-The third window documents the actual controls.
+The bounded shared window pool contains real Settings and Files clients plus
+one Welcome/Terminal/Browser/Mail/game client. App identities, focus, dragging,
+minimize, restore and fullscreen share `wm::Desktop`; these are not screenshot
+windows. Files and Settings work in browser/terminal/game sessions too.
+F6 cycles focus and F10 closes the desktop in every mode.
 
 The optional `term` mode below adds a genuine graphical shell and native nano.
 There is **no POSIX PTY, GUI application protocol,
-GPU acceleration, USB input, Unicode font, clipboard,
+USB input, full Unicode shaping/font fallback, system-wide clipboard,
 arbitrary live terminal resizing or display-mode switching**. No signed package artifacts or
 publisher keys are modified, and this executable is not in the existing signed
-package catalog. File snapshots require mounted `/data`; the initial desktop
+package catalog. Files and saved preferences require mounted `/data`; the initial desktop
 requires an actual mode of at least 1024x768 and at most 16384 in either dimension.
 An unsupported mode reports its real dimensions and fails, rather than inventing
 or silently clipping the physical display. The last framebuffer remains visible
@@ -29,7 +392,7 @@ after exit/fault: the original console is serial, not a framebuffer console.
 
 ## Native visual redesign
 
-The desktop now uses an actual NASA Apollo 8 photographic wallpaper, rounded
+The desktop now uses an original native gradient background, rounded
 charcoal windows, layered software shadows, a restrained read-only top bar,
 original geometric dock icons and real grayscale fonts. UI labels use
 proportional Inter 16px; terminal cells use DejaVu Sans Mono 16px at 10x20
@@ -38,21 +401,24 @@ memory. These are independently rasterized font outlines, not scaled 5x7
 diagnostic glyphs. Assets, copyright, licenses, source hashes and the offline
 converter are documented in [the native asset notice](../apps/assets/NOTICE.md).
 
-The red control closes the whole desktop for the third window (including
-native shell cleanup); on snapshot windows it hides the snapshot. Yellow
+Outside launcher mode, the red control closes the whole desktop for the third window (including
+native shell cleanup); on Settings/Files it hides that client. Yellow
 minimizes a window; its dock icon restores and focuses it. Green maximizes to
 the desktop work area and restores the previous rectangle. F11 independently
 toggles the focused window to the **full display**, hiding the menu/dock,
 then restores the prior rectangle. This is not a display-mode change.
 Title dragging remains real PS/2 input. The terminal stays an actual 80x24
 grid in larger/maximized windows: there is no claimed dynamic terminal resize.
-The dock never launches fake apps. The menu bar is informational, not fake menus.
+The dock never launches fake apps. Application menus and real widgets are
+functional as described above, including the separately kernel-gated Trash.
 
 At 1280x800 the terminal starts at (144,124), size 832x548; its first cell is at
 (160,172). Browser chrome starts at (100,96), size 1080x600. Titles are 40px.
-The integrated browser uses the own DOM/CSS/JS engine below in a light client.
-Page text uses the grayscale atlas and the same quantized metrics for layout
-and paint; URL entry and diagnostic chrome retain 6px advance/7px ink.
+This layer preserves the own native HTTP(S)/HTML/CSS/bounded-JavaScript engine.
+Browser chrome uses Inter and a rounded editable URL bar with working Back and
+Reload buttons; page text remains measured monospace. The page rectangle stays
+at title +76, with height `window.h-154`, for layout, painting and click testing.
+It is not Chromium, WebKit or Firefox and does not claim their standards coverage.
 
 `Row::rect` and `Row::small_text` retain their callable contracts.
 `Row::sized_text(x,y,text,color,size)` uses shared
@@ -63,10 +429,11 @@ with `ui_advance(byte)` reporting the actual advance. Printable ASCII only;
 other bytes become `?`. Browser layout must use the same measured size as paint.
 
 Optional `/data/minikwm --wallpaper /data/photo.mwp` loads a real bounded
-320x200-or-smaller RGB565 file from the native filesystem; `term` or `browser`
+RGB565 file from the native filesystem; legacy MWP1 photos and row-RLE MWP2
+artwork are supported. `term` or `browser`
 may accompany it. Missing paths, wrong formats, oversized or truncated files
-fail visibly. The default photograph is embedded; there is no disk dependency
-or silent placeholder fallback. Font/photo assets are deliberately bounded to
+fail visibly. The default gradient needs no disk asset; explicit missing/invalid assets do
+not silently fall back. Font/image assets are deliberately bounded to
 preserve the existing 512-owned-page budget **including TLS BSS and browser
 allocations**. No kernel/ABI/quota change is needed. Software composition is
 not GPU acceleration, true blur, or a guaranteed 60FPS compositor.
@@ -97,7 +464,8 @@ oversize errors, with full recovery after each.
 owned frames through syscall 193**; only the latter measures the WM's quota.
 `tools/wm-budget.py` launches the WM on a private background job and queries
 its exact PID through native `top`, comparing ready/home/link stages with the
-same actual HTTP or TLS workload. At base `2b1947b` the browser owns 351 pages;
+same actual HTTP or TLS workload. The following numbers are historical, not
+the combined-client budget: at base `2b1947b` the browser owns 351 pages;
 the visual redesign owns 409, a **58-page increment**, leaving 103/512.
 The terminal owns 301 pages. Atlas storage totals 96,045 bytes; embedded photo
 storage is 128,008 bytes. A maximal disk override adds 32 owned pages.
@@ -113,7 +481,401 @@ This evidence is not a claim about transient socket/kernel memory or an unlimite
 future browser-engine budget. Combining another engine must remeasure its own
 quota, especially before enabling the additional disk override.
 
-## Isolated build and native proof
+Ordinary HTTP GET and streaming requests retain a 1536-byte request-header
+buffer on the native 64-KiB stack. Authenticated API requests use their separate
+8192-byte specialization, preserving the existing bearer/header limits.
+Using the API-sized buffer for browser navigation exhausted the stack under
+the synchronous link-activation call chain; the native browser proof covers
+that path without increasing the stack or process quota.
+
+Each proof exclusively provisions new `build/gpu/native-*/blank.img` and
+`proof.img`, strips probe/WM copies, stops every guest in `finally`, and writes
+`format.log`, `serial.log`, `evidence.json`. No default/live disk, viewer,
+publisher key or sibling fixture is used. Focused encoder tests:
+
+```sh
+rustc --edition 2021 --test kernel/src/gpu_protocol.rs -o /tmp/gpu-protocol
+/tmp/gpu-protocol
+```
+
+Measured states must be kept distinct:
+
+| State | Evidence |
+|---|---|
+| Virtual 2D transport | Native PCI negotiation/queue replies, explicit no-VirGL error, CPU fallback and exact free-page baselines |
+| Real 3D execution, software host | Native shader draws, scaled red quad, blue clear, `7f8000` alpha overlap, real `TRANSFER_FROM_HOST_3D` readback; not a generated image |
+| Native 2560x1600 scanout | Explicit GPU mode, actual far-corner readback `(2559,1599)`, WM desktop/window/pointer readback and reported physical dimensions |
+| Lifecycle/CPU recovery | Normal/fault/exit/kill/identity/jail cleanup and unchanged free pages; real QMP CPU framebuffer pixels after GPU close |
+| Ownership/FPU preservation | Another root process is denied every leased operation; stale handles remain invalid after reopen; existing native FPU isolation probe passes after GPU teardown |
+| Native Mac renderer | Private signed UTM 5.0.9-2 / QEMU 10.0.12 reports `ANGLE Metal Renderer: Apple M5 Max`; native shader/alpha/2560x1600 resource readback passes |
+| End-to-end GPU display | **Unverified**. The user reported inactive UTM output; active-GL QMP dumps are entirely black CPU shadow surfaces, not valid GPU frame captures |
+
+Final software-host evidence is retained in `build/gpu/native-cdyyapzv` (CPU2)
+and `build/gpu/native-kajeogn3` (CPU4). Both contain actual 2560x1600 pixel
+readback, ownership/FPU/lifecycle results and CPU-restoration captures. The
+2D-only fallback is in `build/gpu/native-o9a8xauk`; unchanged CPU focus/drag
+regression evidence is in `build/gpu/cpu-final/native-foiqsjna`.
+
+QEMU 7.2 GTK GL exposes no CPU surface for QMP `screendump` while 3D is active.
+That limitation is recorded, not replaced with a mock screenshot. Actual
+compositor pixels are read back through the native GPU protocol. CPU screenshots
+after reset are real QMP captures. No measured performance/FPS improvement or
+physical-host acceleration is claimed from this llvmpipe proof.
+
+### Native UTM runtime and usable CPU fallback
+
+The normal signed main app successfully launched the new private
+`build/gpu/MinikGpuNative-de977eb3.utm` package. Direct helper invocation was not
+used: it requires the app's inherited sandbox. No app signature, entitlements,
+global security settings or user VM was changed. `utmctl` AppleEvents were denied
+with OSStatus `-1743`; that permission was not bypassed or modified.
+
+An initial serial `WaitForConnection=true` blocked QEMU before SPICE startup.
+A second start then failed because the first experiment already owned port
+49182. Only the UUID-verified experiment was stopped. Serial wait is now false;
+normal startup was verified **before** any serial client connected.
+
+Native GL logs identify OpenGL ES 3.0 / ANGLE Metal on Apple M5 Max. Real GPU
+shader, alpha and 2560x1600 far-corner readback passed, and SPICE logged GL
+scanout/draw delivery. Nevertheless, the user's inactive-output report was not
+resolved by those facts. Both 2560x1600 QMP dumps contained exactly 12,288,000
+zero RGB bytes and were rejected. Neither a working GPU desktop nor improved
+performance is claimed from that capture.
+
+For a usable display, the **same** experimental UUID
+`D7AA7735-C099-4B63-BA2D-6EA51DCFB3E4` now uses standard VGA, 128 MiB / CPU2,
+and is labeled `MinikGpuNative-de977eb3 (CPU fallback)`. It uses new copies of a
+separately verified native multimedia ISO/disk, not new multimedia code in this
+GPU commit. `/data/mediaprobe /data/clip.mpg --loop` plays a small native MPEG
+test pattern without audio. Actual 1280x800 CPU frames differ by 37,722 RGB
+bytes over one second; native PS/2 Space freezes the frame and resumes motion.
+The SPICE display, input and cursor channels are connected. This is explicitly
+CPU-only video, not GPU decoding.
+
+Runtime evidence remains in that package: `native-metal-debug.log`,
+`native-serial.log`, `native-evidence.json`, `startup-no-serial-client.json`,
+`cpu-visible-evidence.json`, `cpu-visible-serial.log`, and `cpu-video-01.png` /
+`cpu-video-02.png`. The current private serial/QMP listeners are loopback-only
+49212/49213. The original GPU ISO/disk and all software-host proofs are retained;
+no source multimedia disk or live Docker/VNC copy was altered.
+
+### Opt-in desktop autoboot and native input
+
+PID 1 optionally reads `/data/desktop-startup` once per boot. The whole file
+must fit in 256 bytes, including a trailing newline; it must contain one
+nonempty UTF-8 command with an absolute executable path. Existing bounded
+argument parsing and `SPAWN_VECTOR` handle quoting. This is not a shell script:
+there is no command substitution, pipeline, or interpreter added to init.
+No file means the original `/bin/sh` startup/restart loop. Invalid/read/spawn/
+wait errors are explicitly reported; exiting the startup app also returns to
+the console shell, rather than creating an automatic desktop restart loop.
+Remove the file from that recovery shell to disable autostart on the next boot.
+No process quota or kernel resource limit is changed.
+
+For the separately installed modern desktop/video binary, the private demo
+file contains:
+
+```text
+/data/minikwm --desktop-profile --loop --media-credit NASA-12x video /data/earth-fast.mpg
+```
+
+`--desktop-profile` is that app's explicit 2048-page self-quota opt-in, not a
+change to the normal 512-page process default. Its decoder and scanout remain
+CPU-only, with audio unsupported; GPU resource readback is not GPU video
+decoding or a verified GPU GUI.
+
+The focused guest test is `tools/startup.py --iso PRIVATE.iso --source
+STOPPED-v4.img --source-stopped --evidence PRIVATE-DIRECTORY`. It tests absent
+configuration, a quoted executable, oversized/malformed/multiline/non-UTF-8
+input, empty commands, relative paths and missing executables, with a real
+interactive recovery shell in every case.
+`tools/desktop-coldboot.py --iso PRIVATE.iso --source STOPPED-DESKTOP.img
+--source-stopped --command 'EXACT STARTUP COMMAND' --cpus 2
+--evidence PRIVATE-DIRECTORY` copies the stopped source and cold-boots that
+same private copy twice. It checks the exact init command, real 1280x800
+framebuffer capture, F10 shell recovery, retained startup file and equal free
+pages after both exits; repeat with `--cpus 4`. The source hash must stay
+unchanged. This startup proof does not replace application-click or video
+performance proofs.
+
+Two additional private 2-CPU/128-MiB boots automatically displayed the installed
+1280x800 Video desktop without a serial launch command. Actual CPU frames
+changed 672,597 and 674,709 RGB bytes over 0.7 seconds; relative PS/2 moved the
+cursor from (640,400) to (720,424), and F10 returned to the recovery shell.
+Artifacts are under `build/gpu/startup-proof/startup-h2z4c4zf` and
+`build/gpu/desktop-autoboot-bpe9m6j8`. These are software-QEMU boot/input proofs,
+not a claim of smooth native-Mac playback or physical GPU presentation.
+
+The new `MinikDesktopDirect-de977eb3.utm` package, UUID
+`C309D1F3-AE2D-4773-A732-0E765A97F8DE`, received this proved pair only while
+stopped. Its former files are retained as `Data/desktop-before-autoboot.iso`
+and `.img`; the older D7AA7735 experiment was not changed. Native UTM's saved
+`screenshot.png` after deployment shows the real Video desktop at 5440/8000ms
+and the new 90-byte startup file in Files. This is a recorded native frame,
+not current live-state evidence: helper 15041 subsequently exited and its ports
+disappeared. The user subsequently confirmed "La he detenido yo": this was
+an intentional Stop, not evidence of a host crash. The stopped state is
+preserved while playback/input improvements are prepared. No automatic
+relaunch, RAM increase, or security setting change was made.
+This package's loopback serial port is
+49312; 49313 is a standard **HMP** monitor, not QMP.
+
+UTM's native view must capture input for this PS/2-only guest. Its default
+capture/release shortcut is **Control+Option**; the alternate/VoiceOver setting
+uses Command+Option. The toolbar's Capture Input action is another option.
+The official `VMMetalView.swift` sends relative motion only when captured;
+uncaptured motion is absolute. No global UTM setting or macOS permission is
+changed. A guest-injected PS/2 test does not establish real host mouse capture.
+
+### Published wire definitions and notices
+
+Definitions were verified against [Linux v6.12 `virtio_gpu.h`](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/virtio_gpu.h)
+and [UTM virglrenderer revision `9fbc538ac6441fb305d5963e09c70890fec0216b`](https://github.com/utmapp/virglrenderer/tree/9fbc538ac6441fb305d5963e09c70890fec0216b)
+(`virgl_protocol.h`, `virgl_hw.h`, `gallium/include/pipe/p_defines.h`).
+Kernel encoder/shaders are authored here, not a Mesa/renderer implementation port.
+
+VirtIO definitions: Copyright Red Hat, Inc. 2013-2014. Authors Dave Airlie and
+Gerd Hoffmann. Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that source redistributions retain
+this copyright notice, conditions and disclaimer; binary redistributions
+reproduce them in documentation/materials; and neither the name of IBM nor
+contributors' names endorse/promote derived products without prior written
+permission. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL IBM OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+OF THE POSSIBILITY OF SUCH DAMAGE.
+
+VirGL definitions: Copyright 2014, 2015 Red Hat. Gallium definitions:
+Copyright 2007 VMware, Inc. All Rights Reserved. Permission is hereby granted,
+free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify,
+merge, publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to
+the following conditions: The above copyright notice and this permission
+notice shall be included in all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+## Measured CPU span staging
+
+`DISPLAY_SPAN` now stages user pixels page-by-page, after the **same complete
+`UserSpace::prepare` range/permission/demand-page transaction**. Each source
+page is translated independently; physically adjacent pages are not assumed.
+The kernel gate prevents remapping during the copy. Only this syscall's pixel
+copy uses `read_pages`; general user reads/writes and the span header reader
+are unchanged. The existing 4096-byte staging buffer, span validation,
+kernel-only framebuffer and per-pixel volatile stores are unchanged. There
+are no new ABI operations, allocations, quotas, or alpha semantics.
+
+The original pixel-loop assembly already hoisted format shifts, pitch and
+destination row. The demonstrated bottleneck reduction instead removes a
+four-level page-table walk **for every input byte**. A separately measured
+common-RGB mask variant produced no demonstrated additional gain and was
+removed; other formats retain the original conversion.
+
+Identical quiet, sequential software-QEMU runs used the same native
+`mediaprobe`, both 320x180/200-frame/25-fps/8-second clips, 128 MiB, and scale4
+presentation at 1280x720. Times are fenced guest TSC intervals calibrated to
+guest monotonic time, including preemption, not physical CPU cycles.
+
+| CPUs / clip | Presented frames, before -> after | Mean display ms/frame, before -> after | Maximum display ms, before -> after |
+|---|---|---|---|
+| 2 / earth | 46 -> 118 | 157.30 -> 52.53 | 165 -> 61 |
+| 2 / fast | 45 -> 121 | 158.01 -> 52.85 | 174 -> 56 |
+| 4 / earth | 45 -> 117 | 157.94 -> 52.77 | 170 -> 58 |
+| 4 / fast | 45 -> 117 | 159.76 -> 52.45 | 175 -> 54 |
+
+This is about 3x lower mean presentation time, **not full 25-fps scale4 playback**
+or a native-Mac/GPU performance claim. Normalize by presented frames: total
+span time alone is misleading when the improved kernel presents more frames.
+Aggregate owned-page phases remain 251 -> 375 -> 529 -> 251, and each process
+returns to its exact free-page baseline. Normal limits remain 512 owned pages
+per process, 64-KiB user stacks, 16 processes and 32 tasks.
+
+Artifacts: `build/gpu/span-baseline-{2,4}/proof.json`,
+`span-copy-{2,4}/proof.json`, and rejected-mask `span-fast-{2,4}/proof.json`.
+The independent media unit's `tools/media-profile.py` reproduces these paired
+runs with the same binary/clips and distinct private evidence directories.
+The final page-copy-only image is `build/gpu/span-final.iso`.
+
+`tools/minikwm.py` additionally verifies exact real RGB/ignored-alpha pixels
+across physically noncontiguous readonly pages, demand-zero reads, an invalid
+next page without partial framebuffer changes, and the user-address upper
+bound. Existing root/jail denial, lease/fault/kill/identity cleanup, native
+CPU cursor/window movement, reacquisition, IRQ and x87/SSE2 isolation checks
+also pass on 2 and 4 CPUs. Artifacts:
+`build/gpu/span-validation-2/native-t7u8kscn` and
+`build/gpu/span-validation-4/native-fgtyeva7`.
+No source disk, existing UTM guest or global host setting was changed.
+
+## Existing RTC clock API
+
+For subsequent real clock/calendar widgets, the existing `UNIX_TIME` syscall
+64 is exposed as typed `minik_user::unix_time() -> Result<u64>`, returning Unix
+epoch seconds. It does not reserve another syscall after audio 267..271.
+The kernel already validates two matching bounded CMOS snapshots, update
+state, battery validity, BCD/binary and 12/24-hour encoding, complete leap-year
+dates and the supported 2000..2099 century. Invalid/unavailable RTC data
+returns `UNAVAILABLE`; show that state rather than inventing a date.
+QEMU `-rtc base=utc` and native UTM `RTCLocalTime=false` give UTC, not a guessed
+Mac local timezone. This additive user API does not alter the frozen first
+all-app bundle or imply weather, battery or host Wi-Fi APIs.
+
+## Functional Files and Settings
+
+Launch `/data/minikwm files` or `/data/minikwm settings` to focus that client.
+Files lists actual directory entries in bounded 12-entry pages, with type and
+native size, keyboard selection and clickable locations. `/` starts absolute
+path entry; Enter opens the selected directory or a read-only first-1024-byte
+ASCII preview; Backspace goes to the parent; PageUp/PageDown change listing pages.
+Control/binary preview bytes are visibly replaced, not interpreted.
+
+C/Ctrl-C copies the selected path into the app clipboard; X/Ctrl-X selects a
+move. V/Ctrl-V requests an absolute destination, then Enter performs the native
+operation. Copy streams in 4096-byte chunks and rejects an existing destination;
+directory copy is explicitly unsupported. Move uses same-filesystem native
+rename, rejects an already existing destination before calling it, and has no
+concurrent-writer exclusion guarantee. Delete requests permanent removal;
+Enter confirms and Escape cancels. Errors remain visible; a failed copy may
+leave a partial **new** destination. Copy/move/delete flush the native storage.
+There is no Trash, recursive delete or transactional file operation claim.
+
+Settings has a searchable original sidebar, selected General category and
+rounded grouped cards. General/Displays/Network/Storage show actual native mode,
+memory, mounted/read-only filesystem state and available Ethernet IPv4 state.
+Wi-Fi has no native scanning/connection driver; Bluetooth, cloud accounts and
+update service are explicitly unsupported, not fake enabled toggles.
+Enter refreshes actual state. Appearance changes light/dark client surfaces,
+accent color and the visible desktop status bar. Those real preferences persist
+in the validated 8-byte `/data/desktop.prefs` record, with native flush. Saves are
+in-place, not power-failure transactions; a failure restores the previous UI
+and reports the error.
+
+## Physical HiDPI and optional GPU
+
+`--scale 2` means real logical1280x800/physical2560x1600 rendering, not a viewer
+zoom. Text uses newly rasterized Inter32 and monospace16/24/32/48/64 outlines,
+not stretched lower-resolution font bitmaps. Layout and input stay logical;
+physical mouse subpixel remainders survive between events. CPU scanline uploads
+are at most960pixels. The bounded `Content` arena is process-owned rather than
+returned by value, preserving the existing64KiB stack.
+
+Install `apps/assets/mono-large.bin` at `/data/mono-large.bin` and
+`apps/assets/inter-gray-32.bin` at `/data/inter-gray-32.bin`, and optionally
+`apps/assets/dusk-2560.mwp` at `/data/dusk.mwp` on a **private stopped** data disk.
+The latter is original procedural landscape artwork, not a photograph upgrade.
+Its row-indexed RGB565 runs decode one scanline at a time. The old NASA photo
+remains an independently credited optional MWP1 override, not the default.
+
+```sh
+/data/minikwm --scale 2 --desktop-profile --wallpaper /data/dusk.mwp settings
+/data/minikwm --gpu --scale 2 --desktop-profile --wallpaper /data/dusk.mwp files
+```
+
+The explicit `--desktop-profile` asks the existing per-process VM-limit API for
+2048pages before loading optional disk font/image resources; default launches
+retain512pages. No global/kernel quota or stack limit changes. Font resources
+are230850 and76000bytes; the2560x1600 compressed landscape is85836bytes. These disk-only
+assets remain below both legacy2MiB file and1MiB signed-artifact limits; they are
+not added to the signed package catalog. MWP2 accepts at most2560x1600 and1MiB,
+validates exact row lengths/offsets/runs/trailing data, and never allocates a
+full-screen image. No MinikFSv5 requirement is introduced.
+
+CPU mode requires an actual sufficiently large Limine framebuffer. A private
+Limine entry can request `resolution: 2560x1600x32`; the CPU proof uses standard
+VGA with explicit32MiB VRAM, not VirtIO's8MiB legacy VBE limit. An insufficient
+physical mode fails clearly rather than scaling a1280x800 capture.
+
+`--gpu` uses the separately verified root/non-jail Display-borrowing VirGL API.
+`--gpu-mode WIDTHxHEIGHT` selects a real GPU scanout independently of the CPU
+framebuffer; scale2 defaults to2560x1600. This modern frontend rasterizes the
+desktop on CPU, uploads opaque BGRA8 rows into one texture, and presents one
+real fenced GPU quad. It does **not** claim independent per-window GPU layers,
+GPU text rendering, a hardware Mac GPU proof or60FPS. GPU initialization failures
+are logged and fallback uses the **original actual** CPU mode; a too-small
+fallback cannot satisfy scale2. Closing the GPU restores the original CPU
+scanout. Native menu/window/cursor resource readback checks the rendered output.
+
+Focused private proof commands:
+
+```sh
+python3 tools/desktop-apps.py --iso PRIVATE-HIDPI.iso \
+  --binary target/x86_64-unknown-none/release/minikwm \
+  --evidence build/desktop-evidence --scale 2 --cpus 2
+python3 tools/desktop-gpu.py --iso PRIVATE-GPU.iso \
+  --binary target/x86_64-unknown-none/release/minikwm \
+  --evidence build/desktop-gpu-evidence --cpus 2
+```
+
+Repeat with4CPUs at128MiB. Files/Settings proof verifies actual operations,
+delete cancellation, original file retention, saved preferences reloaded after
+a private reboot, exact physical32px Inter glyph coverage pixels and free-page
+baseline restoration. GPU proof uses real native readback and PS/2 input;
+active QEMU GL does not provide a CPU screendump, so it does not fake a GPU
+screenshot. The post-close CPU screenshot is real. Historical pre-client
+snapshot/polish harnesses below are not evidence for these new app interfaces.
+
+## Actual CPU framebuffer resolution
+
+An opt-in `make image FRAMEBUFFER=2560x1600` adds the published Limine v8
+`resolution: 2560x1600x32` entry option plus a separate 1280x800 CPU fallback
+boot entry. `FRAMEBUFFER=1280x800` requests that mode directly; an empty value
+preserves the original boot configuration. Only these two values are
+accepted. Limine automatically chooses another available mode if a requested
+mode is unavailable. No boot-protocol structure or display ABI was changed.
+
+Use separate `ISO` and `ISO_ROOT` paths in the existing private build
+container, for example:
+
+```sh
+make image FRAMEBUFFER=2560x1600 \
+  ISO=build/cpu-hidpi.iso ISO_ROOT=build/cpu-hidpi-iso
+python3 tools/minikwm.py --iso build/cpu-hidpi.iso \
+  --out target/x86_64-unknown-none/release --cpus 2 \
+  --resolution 2560x1600 --vga-ram 32
+```
+
+The proof requires the **actual Limine framebuffer and native WM dimensions**,
+then compares real QEMU pixels and exercises real PS/2 focus/drag/keyboard
+input, page staging, ownership/error cleanup and FPU/IRQ isolation. The
+optional `--vga-ram` provisions only this disposable standard-VGA test
+device; guest RAM remains 128 MiB and all default process limits remain
+unchanged. Default proof invocation retains the original QEMU device setup.
+
+Both 2- and 4-CPU software-QEMU proofs passed at actual 2560x1600, initial
+cursor 1280,800 and complete free-page restoration (28293/28261).
+Explicitly selecting the same ISO's second boot entry also passed the full
+proof at 1280x800 on 2 and 4 CPUs (28292/28260 free pages restored). Artifacts:
+`build/gpu/cpu-hidpi-proof-2/native-644ru3_z`,
+`cpu-hidpi-proof-4/native-7lu38q8u`,
+`cpu-fallback-proof-2/native-aurdwc4z`, and
+`cpu-fallback-proof-4/native-lgfizj9j`.
+`build/gpu/cpu-hidpi-make.iso` contains the byte-identical tested kernel and
+boot configuration; `cpu-fallback-8893445.iso` selects the fallback entry.
+
+This proves genuine CPU framebuffer resolution, **not scale2 typography,
+native UTM high-resolution presentation or physical GPU acceleration**.
+The current stopped C309 UTM guest was not changed. UTM's green fullscreen
+button can enlarge its resizable host window, but aspect-fit viewport scaling
+of the existing 1280x800 guest does not create a 2560x1600 framebuffer or
+HiDPI fonts. A later verified native bundle must combine its own frontend's
+logical/physical scale contract with the requested mode and adequate VGA
+memory; do not replace the first functional all-app release with an
+unverified high-resolution image.
+
+## Isolated build and historical native proof
 
 Use the existing ARM-native `minik-storage-dev` image. From this checkout only:
 
@@ -327,16 +1089,26 @@ DOM/parser, CSS cascade, box layout, paint list and source-parsed JavaScript
 interpreter in `apps/src/engine/`. Head/style/script/comment contents are not
 rendered as text. Inline scripts execute and can change real page pixels.
 The separate serial `browse` text renderer and its escapes remain unchanged.
-Graphical text is printable ASCII (non-ASCII/control bytes become `?`, whitespace
-is safe); it never injects terminal commands. Non-HTTP links are not selectable.
+Graphical page text preserves valid UTF-8 and measures/wraps Unicode scalars.
+ASCII and a bounded DejaVu Latin supplement cover Spanish accents and selected
+punctuation; unsupported scalars draw one `?`, and nonbreaking spaces retain
+their advance without becoming break opportunities. Unsafe control scalars
+become one `?`; invalid UTF-8 fails visibly. Matched runtime fonts can supply
+additional cmap glyphs; full Unicode shaping remains unsupported. Text never
+injects terminal commands. Non-HTTP links are not selectable.
 
 The fixed budgets are **256 KiB buffered HTTP body**, **4 KiB HTTP headers**,
-**512 DOM nodes**, **128 CSS rules**, **2048 paint operations**, **96 KiB shared
+**512 DOM nodes by default**, **128 CSS rules**, **2048 paint operations**, **96 KiB shared
 page/source/string arena**, **64 interactive elements**, **1100-byte URL storage**
 (the existing URL parser additionally limits host to 253 and target to 768
 bytes), and **16 previous pages**. Rendered-line/link overflow displays
 `PAGE ERROR`/`TRUNCATED`; HTTP body/header/budget overflow is an error, not a partial success.
 Full history refuses navigation without silently discarding old entries.
+Only the existing explicit `--desktop-profile` selects a 2048-node DOM arena
+under its existing 2048-page self-quota; normal process quotas and 64 KiB stacks
+are unchanged. Invisible backgrounds do not consume paint records. Contiguous
+same-line/style text with exactly one source space shares a paint without
+rewriting DOM text; wrapping, multiple spaces and element boundaries remain distinct.
 Back and reload fetch real content again; there is no cache or offline history.
 Transport, TLS, malformed/truncated response, unsupported encoding/type and
 invalid URL failures visibly retain the previous page with `ERROR (PAGE
@@ -361,61 +1133,924 @@ HTML supports nested block and inline elements, headings, paragraphs, sections,
 lists, links, buttons, `br`, `pre`, IDs/classes, quoted/unquoted attributes,
 entities, inline style and style blocks. Common repeated `p`/`li` tags close
 implicitly. This is not the HTML5 tree-reconstruction algorithm: no table
-layout, forms, images/media, Unicode shaping, accessibility tree or iframe.
+layout, forms, Unicode shaping, accessibility tree or iframe.
+Parser-only consumers default to scripting disabled and parse `noscript` fallback
+markup. The native Browser explicitly enables scripting before HTML parsing:
+`noscript` is retained as raw text without fallback element children or asset
+requests. A later unsupported script/API never enables that fallback.
+`video`/`source` retain source URLs, `controls`/`muted` and integer width/height.
+Video has a real document-pixel box (320x240 default) for native frame/control
+composition; source/fallback children are not painted as bogus video content.
 
-CSS supports tag/universal/ID/class compound selectors, descendant selectors
-and comma groups. Cascade is per property, specificity then source order;
+`img` and `picture/source` use the native HTTP owner and unchanged TLS policy.
+Only HTTP(S) resources are accepted: a remote page cannot read local files,
+data URLs or execute external SVG content. JPEG and PNG MIME/signatures must
+agree; PNG chunks/CRCs and JPEG termination are checked before decoding.
+JPEG retains viewport-selected IDCT samples rather than full-resolution
+color planes; PNG and progressive JPEG must fit the bounded working arena.
+At most 32 images and 512 KiB of mapped RGBA pixels are cached in total.
+Eviction, navigation and reload unmap retired pixels; there is no stale
+generation handoff because all loads are synchronous. Scratch mappings are
+released after each decode, capped by current owned-frame headroom (16 pages
+reserved) and at most 256 KiB normally or 4 MiB in the existing desktop profile.
+Insufficient headroom is an explicit logged image failure, not a quota increase.
+
+Source selection supports `x`/`w` srcset descriptors, px/vw sizes and
+min/max-width/height picture media conditions using the actual native DPR.
+Replaced-element intrinsic ratios, centered `object-fit` fill/contain/cover/
+none/scale-down, physical row clipping and enclosing-link hitboxes share the
+document's logical geometry. Inline SVG supports viewBox, filled paths
+(`M/L/H/V/C/S/Q/T/A/Z`), rectangles, polygons, fill rules and matrix/translate/scale.
+Elliptical `A/a` commands use SVG endpoint-to-center conversion with rotation,
+large-arc/sweep flags and automatic radii correction. Zero radii become a line;
+coincident endpoints omit the arc. Adaptive chords and f32 point quantization
+share a 0.25 physical-pixel tolerance under the current transform. Flattening
+or numerical precision that cannot fit the unchanged 512-point budget fails
+explicitly. Pinned no-heap `libm` 0.2.16 supplies freestanding arc math.
+Quadratic/cubic curves use bounded de Casteljau subdivision instead of a fixed
+16 samples per command. Bernstein control deviations bound chord error,
+including collinear reversals, within the same physical-pixel tolerance.
+Subdivision uses 16 pending intervals and at most 1024 visits per curve without
+raising the 512-point limit. Source, image decoder and SVG failures retain their
+own reasons in native logs; only actual host/HTTP failures use HTTP diagnostics.
+It rejects strokes, references, filters, gradients, embedded images and
+unsupported attributes explicitly; it is not full SVG or full Apple rendering.
+The SVG subset requires `object-fit:fill`; other SVG fits fail explicitly.
+ICC color management and EXIF orientation are not implemented.
+Site assets are fetched at runtime and never bundled. The MIT codec notice
+is in `apps/image/NOTICE`.
+
+`tools/images-browser-native.py` checks own JPEG/PNG/SVG framebuffer pixels,
+responsive source selection, local-file rejection, navigation reset and
+complete frame restoration after exit using a read-only ISO and private disks.
+
+CSS supports tag/universal/ID/class compound selectors, descendant, child and
+adjacent/general sibling combinators, and comma groups. Static pseudo-classes
+include `:root`, `:empty`, first/last/only-child, positive integer `:nth-child(n)`
+and the bounded structural `:has(:nth-child(n))` subset. Attribute presence,
+equality, token, language-prefix, prefix/suffix/substring tests and `i`/`s` flags
+require an explicitly supplied optional `Attribute` arena through
+`Engine::with_attributes`; legacy callers diagnose attribute selectors instead.
+Attribute storage exhaustion is an error, and `set_attribute` updates stored
+values without changing default arenas. Cascade is per property, specificity then source order;
 inline declarations and `!important` have explicit priority. Color and font
-size inherit. Supported properties: display (`none`, `block`, `inline`), color,
-background(-color), font-size, integer pixel width/height, margin/padding
+size inherit. Supported properties: display (`none`, `block`, `inline`, bounded `flex`/`grid`), color,
+background(-color), font-size, fractional pixel width/height, margin/padding
 shorthands and four edges, solid border/width/color. Colors are #RGB/#RRGGBB
-and a small named palette. Layout is a simplified border-box block flow with
+and a small named palette, plus opaque comma/space `rgb()` with numeric or
+percentage components. Fractional lengths round to the integer native raster.
+Alpha colors remain unsupported. Layout is a simplified border-box block flow with
 word-wrapped inline text and bounded inline decorated boxes, not full CSS
-inline formatting/margin collapsing. No percentages, flex/grid, floats,
-positioning, transforms, media queries, pseudo-selectors, font families or
+inline formatting/margin collapsing. No floats, general affine transforms, dynamic pseudo-selectors,
+font families, alpha colors or rounded corners in this isolated layout unit, or
 animations. Unsupported/invalid CSS declarations are ignored and counted in
-the visible `CSS IGNORED` compatibility diagnostic.
+the visible `CSS IGNORED` compatibility diagnostic. Balanced unsupported
+at-rules are skipped as whole units except supported `@media` groups.
+Nested conjunctions of pixel min/max width/height with optional `screen`/`all`
+are retained with per-rule conditions, preserving source order across inactive
+groups. `layout` supplies width; hosts call `set_viewport` for actual height.
+Fractional media boundaries use ceiling/floor comparisons, not rounded lengths.
+Media OR lists, `not`/`only`, other features and other grouping rules remain
+explicitly diagnosed, never flattened unconditionally.
+The bounded scoped custom-property subset supports inherited ordered values,
+`!important`, `var(--name, fallback)` and at most eight resolution levels.
+Variables resolve in their defining element's scope and honor matching selectors,
+media conditions, inline mutations and per-element `!important`. Cycles, missing
+values without a supported fallback and unsupported value syntax are counted.
+General token-stream substitution inside larger expressions is not implemented.
+The explicit exception is fixed-pixel logical padding: padding-inline/block
+accept one or two px values or bounded additive/subtractive calc expressions,
+including scoped var leaves. Inherited custom values resolve in their defining
+element, not a descendant's overriding scope. Percentages, font-relative padding,
+multiplication/division, cycles and negative padding remain diagnosed.
+
+Grid supports row-major auto-placement in up to eight px, positive decimal-fr
+or min-content columns, fixed `repeat` of one or more tracks, and `minmax` with a
+pixel minimum and pixel/fr maximum. Single-track auto-fill/fit repetition uses the
+actual available width and fixed track minima; auto-fit collapses unused tracks.
+The eight-track bound applies to the remaining tracks, not empty collapsed ones.
+It supports row/column gaps, implicit auto-height rows, `justify-items`,
+`align-items` and `place-items` stretch/start/end/center, plus distributed tracks.
+It measures automatic min-content floors before distributing fractional tracks,
+then lays out actual children and interactive bounds; no paint-only repositioning.
+Min/max-content measurement also handles indefinite fractional tracks, including
+Grid inside a Flex automatic-minimum pass. Shared unsupported Flex direction/wrap
+metadata does not reject an element whose final display is Grid.
+Placement beyond the first-cell layers described below, spans, multi-track
+auto-repeat patterns, nested repeat, unsupported intrinsic tracks/minmax forms,
+explicit rows, explicit auto-flow and excess tracks return
+`unsupported grid sizing or placement`. These errors cannot silently become
+auto-placement. Grid and Flex share the unchanged layout/measurement budgets.
+Natural row measurements retain item bounds instead of repeating subtree passes.
+Auto-height stretch-column Flex uses a direct pass only when bases clamp to
+automatic content minima; definite heights, other alignments and zero explicit
+minima retain the general algorithm. Grid adds only eight-track scratch arrays,
+not per-node/per-depth item arenas.
+Fixed repeat counts are `1..8`, and the fully expanded list still fits the existing
+eight-track arrays. Balanced tokenization retains whitespace inside `minmax`;
+empty patterns, zero counts, nested repeat and excess tracks remain explicit
+errors. `tools/fixtures/grid-repeated-pattern.html` independently checks repeated
+px/fractional pairs, implicit rows, hits and responsive media changes. Browser
+geometry matches all six items at both desktop and 140px viewport widths.
+Mutation also checks surrounding explicit tracks, positive `minmax` floors,
+minimum overflow and the exact eight-track boundary, with cache-on/off parity.
+The retained Apple and EngineerGame sources use only single-track repeat, so this
+general prerequisite adds no claimed new visual correction on those pages.
+Selector backtracking has a 512-step per-match bound with an explicit resource
+error; structural `:has` traversal uses the same numeric bound.
+
+Width/height and positioning insets support fractional px, percentages, em/rem,
+vw/vh and at most eight levels of additive/subtractive `calc()`. Dimensions
+resolve against the real containing block, current font/root font or viewport,
+not guessed page-specific constants. Indefinite percentage block heights remain
+auto. Whole-value custom properties can supply these expressions; token-stream
+`var()` expansion inside `calc`, multiplication/division and other units are
+diagnosed, not treated as supported. Fixed-pixel min-height/max-width/max-height
+constraints, signed pixel margins and block/Flex/Grid auto margins are supported.
+Flex freezes maximum as well as minimum violations; relative item offsets do not
+alter distributed targets.
+Single-line Flex also supports row-reverse/column-reverse without changing DOM
+painting order. Reversed placement preserves physical margins and distributes
+auto margins on the correct main-axis edge; logical start/end remain distinct
+from flex-start/flex-end in the horizontal-LTR subset. Absolute sole-item static
+alignment follows the same reversed axis. `reversed-flex.html` matches all nine
+browser targets, with cached/uncached, mutation and linked-hit checks. No larger
+node, Style, Paint or intrinsic cache is needed. Wrapping remains unsupported.
+With reverse-direction support the unchanged Apple snapshot still completes:
+15,900 operations/10,938 measured bytes/531 paints/449 cache hits. EngineerGame
+remains at8,301 operations/1,163 paints/373 hits. Native text is1,104,221 bytes,
+with unchanged data/BSS and frame sizes;275 page-rounded LOAD pages add one
+page over the translation unit. No QEMU run or complete visual parity is claimed.
+
+The subsequent native stack fix separates non-recursive style/positioned-box
+preparation from recursive traversal. Normal layout retains only the original
+width/height for restoration, not whole Style copies; border painting borrows
+Style. Positioned child traversal retains scalar containing boxes rather than
+the full positioned-layout closure at every ancestor. No stack, depth, operation,
+quota, arena or layout guard is increased.
+The exact faulting native artifact had808/840-byte layout-node/contents frames,
+plus664+1,384 bytes per positioned ancestor. New native frames including saved
+registers are232/664, and168+56+136 for positioned traversal; the1,336-byte
+positioned-box helper is one-shot. Flex/Grid/measurement frames are1,656/1,320/248.
+`tools/test-layout-stack.py` consumes demangled GNU x86-64 objdump output without
+launching QEMU. It rejects the preserved faulting artifact's71,280-byte modeled
+32-level normal chain and accepts47,488 bytes for the new binary, including
+temporary work and16KiB runtime allowance. It checks the existing per-path guards
+separately; this static frame evidence is not a substitute for combined guest proof.
+A deep positioned/normal/Flex host regression preserves geometry, linked hits,
+percentage-size restoration and repeated layout. The unchanged Apple/EngineerGame
+host results remain15,900/8,301 operations. Node/Style/Paint/cache and10,720-byte
+BSS remain unchanged; the native ELF is274 LOAD pages. Combined native rerun
+belongs to the coordinator; this unit launches no QEMU.
+For a locally generated demangled disassembly, run
+`python3 tools/test-layout-stack.py path/to/minikwm-disassembly.txt`.
+
+Inherited white-space normal/nowrap now distinguishes soft wrap opportunities.
+Nowrap keeps whitespace collapsing but makes min-content measurement include the
+whole unbroken label and prevents final scalar splitting; explicit br and the
+existing pre adapter are preserved. Other white-space modes remain unsupported.
+This fixes the authored min-content Grid CTA collapse without special Apple
+selectors or guessed widths. Its actual buttons declare nowrap plus logical
+padding calc(var(--padding) - var(--border)), previously ignored. The independent
+nowrap-grid-ctas fixture checks full labels, padding, links, mutation and
+cached/uncached geometry; its browser JSON records honest font-width differences.
+On unchanged Apple the two first CTA widths grow52/62 to144/154 with padding
+11/21/11/21 and single-line text. Chrome's actual SF Pro Text reference is
+130.71875/140.609375, padding identical; remaining width/height differences are
+not claimed resolved by fallback-font geometry. Apple still completes15,898
+operations/525 paints/451 cache hits; EngineerGame remains8,301/1,163/373.
+The white-space byte fits existing Style padding: Node456/Style276/Paint48 and
+the84-byte cache stay unchanged. Native stack-frame regression remains47,488
+bytes including temporary work and16KiB runtime allowance; no guard is raised.
+
+Relative positioning offsets actual layout origins while preserving flow.
+Absolute/fixed elements are excluded from normal/Flex/Grid flow, then laid out
+against the nearest positioned ancestor's padding box or viewport. Explicit
+insets stretch auto dimensions; the supported block/inline subset supplies real
+shrink-to-fit measurements. Absolute children of single-line row/column Flex
+containers use sole-item static-position alignment in the parent's content box;
+only unspecified axes use that position and siblings keep their normal flow.
+Unsupported intrinsic sizing and unspecified Grid static-position alignment
+remain errors. Nonnegative z-index0..32766
+is supported with explicit stacking contexts and DOM tree order;
+positioned-auto descendants do not incorrectly isolate their positive-z children.
+Static Flex/Grid items also establish a context when z-index is specified.
+The128-bit keys cover the first four context segments; equal truncated keys
+use bounded DOM ancestry comparison for deeper contexts rather than rejecting
+a valid fifth level. Two32-node ID arrays are comparison scratch only, with
+no larger paint keys or per-depth layout arenas. Hit order remains paint order.
+Stack keys are retained once per node rather than enlarging every paint record.
+Painting order and hit order agree.
+
+Translation transforms support translate/X/Y, translate3d with zero Z,
+translateZ(0) and identity-linear matrix translations, with at most eight
+functions. They use actual border-box percentages and existing relative/calc
+lengths. Nonzero unitless translations, scale/rotate, nonzero Z and other
+unsupported functions are ignored and counted, not approximated.
+Transforms move actual descendant boxes and paints without changing normal flow.
+They establish genuine implicit stacking contexts and absolute/fixed containing
+blocks, including identity translations. A relative intermediate ancestor changes
+absolute positioning but not the nearest transformed fixed containing block.
+Ordinary non-replaced inline and display:contents boxes remain untransformed.
+Horizontal-LTR logical inset aliases share physical-inset cascade priorities.
+Original and transformed geometry both contribute to scrollable overflow;
+negative transforms cannot silently shrink scroll extents. Subtree translation
+preflights coordinate extents and operation costs before moving any box or paint.
+`translated-layout.html` and its browser JSON match all nine independent boxes,
+including replaced SVGs, transformed fixed descendants, absolute descendants,
+identity transforms and following-flow preservation. Cached/uncached, mutation,
+implicit stacking, original-overflow and atomic resource errors have tests.
+Translation adds sixteen bytes per node (440 to456), with no larger Paint or
+84-byte intrinsic cache: desktop8192-node mappings add32 pages, default512-node
+mappings add two. The unchanged Apple snapshot completes in15,553 operations,
+with its original1068x570 hero genuinely centered at x=-6 using source CSS;
+EngineerGame completes in8,301. This is geometry evidence, not full visual parity.
+Native translation evidence: text1,103,501/data3,280/BSS10,720 bytes and274
+page-rounded LOAD pages. Measurement/Flex/contents/layout-node/translation frames
+including saved registers are248/1,384/840/808/264 bytes. The original64KiB
+stacks and layout guards remain unchanged; no native QEMU run is claimed here.
+
+The host must render `Paint.fixed` in viewport coordinates and call
+`hit_scrolled(x, viewport_y, scroll)` (retaining image-owner ancestor resolution).
+Fixed paints do not extend document scrolling. This is a required integration
+adapter, not a claim that the isolated branch changed the native browser host.
+Legacy `clip:rect(...)` supports four bounded signed pixel/auto edges on
+absolute/fixed boxes, with normal cascade and invalid-value diagnostics.
+`Engine::paint_clip(paint, scroll)` returns their intersected viewport rectangle
+without shifting text/image origins. The host must scissor the original paint
+to this rectangle; hit testing already uses it. Fixed descendants escape clips
+outside their fixed root. `clip-path` remains unsupported.
+Overflow hidden/clip and independent axes clip actual descendant content to the
+padding box, not the element's own background/border or the glyph/image origin.
+Static intermediate overflow boxes do not clip absolute children whose containing
+block lies above them. Clips also constrain hit testing and painted scroll extents.
+Known-axis flags retain definite clipping while a partial auto-height layout
+keeps its unknown vertical extent open; intrinsic scratch is never a final clip.
+Computed visible/clip axes beside a scrollable axis become auto/hidden.
+Auto overflow works where no scrolling is needed; actual scrollbars or scrolling
+overflow report `unsupported nested scrolling overflow`, including unpainted boxes.
+Nested scrolling controls and root/body overflow propagation are not implemented.
+Scrollable overflow removes automatic Flex/Grid minima; clip retains them.
+`overflow-layout.html` and its browser JSON match fixed boxes and linked hits,
+with separate cached/uncached, partial/error recovery and mutation tests.
+Overflow adds four bytes per node (436 to440): default512-node mappings still use
+55 pages, while desktop8192-node mappings add eight pages. Paint/cache sizes and
+quotas are unchanged. Its native ELF remains271 LOAD pages and10,720 BSS bytes;
+Flex/contents/positioned frames are1,352/824/664 bytes, within unchanged guards.
+Unchanged Apple still completes in15,480 operations with531 paints, and
+EngineerGame completes in8,295. Eight bytes per node retain legacy clip metadata,
+not extra paint storage.
+The independent `absolute-flex-clip.html`/geometry JSON matches browser row and
+column static positions exactly, including padding, border, margins and an
+explicit-inset override. Tests retain zero-area screen-reader geometry and
+partial-glyph origins rather than hiding labels or repositioning text.
+Text-align left/center/right applies to each completed inline line, including
+wrapped text and interactive bounds, within the existing simplified line-box
+model; it is not general inline formatting, shaping or font-baseline equivalence.
+
+`positioned-layout.html` and `positioned-layout-geometry.json` retain independent
+browser measurements at400x200: relative container `(10,25,200,100)`, percent/em
+child `(10,25,100,20)`, absolute calc child `(100,35,40,20)`, fixed header
+`(0,0,400,44)` and unchanged following-flow y120 all match native geometry.
+Shrink-to-fit widths differ by0.015625px. Centered text x differs by less than
+0.003px, but native fixture line boxes are14px versus12px browser glyph bounds
+with a1px baseline offset; this is not identical typography.
+
+Native frame inspection motivated a conservative48KiB shared layout stack-work
+guard, reserving16KiB of the unchanged64KiB stack for host/runtime frames.
+Normal/Flex/Grid entries charge1920/3584/3584 bytes and positioned traversal1536.
+Deep measured Grid returns `layout stack budget exceeded` and can navigate/reset,
+rather than reaching an unsafe native recursion depth. No large recursion arrays,
+arena capacity, process quota or global layout-operation limit were increased.
+Static prologues and host tests are not a full-page native stack/memory proof.
+
+`intrinsic-grid.html` and its geometry JSON retain independent browser boxes for
+Grid-in-Flex, eight tracks, decimal fractions, zero minima, fill/fit repetition,
+mixed fixed minima, item centering and max-content sizing. Native structural
+differences are at most0.5px; shrinking auto-fit width330 to100 produces a real
+second row, not clipped/repositioned paint. A separate padded/bordered auto-height
+column matches browser boxes exactly. Glyph/baseline identity is not asserted.
+
+Single-column Grid also supports fully specified first-cell layers:
+`grid-area:1/1` and equivalent first/second-line start/end declarations.
+All in-flow items must share that cell; mixed automatic/explicit placement and
+other positions still diagnose rather than silently auto-place. Four independent
+start/end cascade ranks preserve important longhands when an area shorthand
+changes other components. Layered image and Flex overlay boxes in
+`layered-grid.html` match browser `(0,0,180,100)` geometry. Zero-height automatic
+rows remain distinct tracks before stretch. Placement metadata adds four bytes
+per node, not an occupancy arena or recursion-sized array.
+
+Image/SVG HTML width/height are low-priority presentation hints, not synthetic
+inline CSS. A four-byte `ImageAttrs.hints` pair remains separate from decoded
+intrinsic dimensions: ordinary CSS can override hints, `auto` can clear them,
+and decoder metadata updates cannot erase unoverridden attributes. Video and
+non-image legacy attribute handling is unchanged.
+
+The manual `retained_snapshot_layout_probe` reads unchanged `page.html`/`site.css`
+from `MINIK_LAYOUT_SNAPSHOT`, admits the full source with test-owned optional
+arenas, reports the first failing node and matched declarations, and checks real
+painting within existing work limits. It is not bundled site-specific fallback
+markup and does not establish identical native Apple rendering.
+
+`Engine::with_intrinsic_cache` accepts an optional borrowed arena of
+`IntrinsicCache::EMPTY` entries, one per admitted node. No arena is allocated by
+legacy/default callers. A profile owner can map8192 entries (672KiB) after its
+explicit quota setup. A too-small enabled arena is an explicit resource error.
+Entries contain exact available-width and specified width/height/maximum/display
+keys and min/max/natural extents, never hashes. Each entry is28 bytes, with three
+entries per node: an8192-node profile maps672KiB rather than the original384KiB.
+Reuse requires zero margins. Percentage widths may reuse the exact available-width
+key, including min/max measurements that ignore percentages. Percentage heights
+may reuse an entry while their containing height is indefinite and layout ignores
+that percentage; a later definite reference cannot use this entry. Other pending
+dimensions and relative vertical insets are excluded because their containing-block
+height is not part of this cache key. Every hit costs a layout
+operation, and every layout clears entries before computing mutated styles.
+Transient Flex percentage dimensions are restored instead of leaking between
+measurements. Focused tests compare cached/uncached fixture geometry and paints,
+resize and font mutation, explicit zero keys and resource recovery.
+
+The three existing 28-byte records now form a fully associative LRU working set,
+with the measurement mode encoded in spare flag bits. Exact noncanonical widths
+can reuse an entry rather than repeating an entire subtree, without growing the
+84-byte node cache or changing any arena or work budget. Pending percentage
+heights retain their exact containing-height reference; equivalent resolved and
+definite heights share a key, while zero and indefinite heights remain distinct.
+No failed measurement is cached.
+
+Intrinsic row Flex min-content passes constrain their children to min-content,
+not the max-content width. Fixed-size non-replaced children avoid a redundant
+intrinsic maximum pass, and definite nonshrinking rows avoid unused automatic
+minimum passes. Actual child layout still runs and reports unsupported
+descendants. `intrinsic-row.html` and its browser geometry JSON show a nested
+min-content row at30.015625px (native30px) and exact40/60px fixed children.
+On the unchanged full Apple snapshot, these changes correct the second promo
+column to x534 and reach node1555 with414 paints; layout still reports the
+20,000-operation limit. Unchanged EngineerGame completes in13,315 operations.
+These host probes use the parser-only scripting-disabled mode and do not claim
+complete Apple rendering or native visual equivalence.
+
+This unit's freestanding ELF has1,088,461 text bytes,3,280 data bytes and10,720
+BSS bytes, with271 page-rounded LOAD pages. Inspected native frames including
+saved registers are248 bytes for measurement,1,048 for Flex,824 for node
+contents and1,288 for positioned traversal; the existing shared48KiB guard
+and64KiB stack are unchanged. These are static measurements, not a full-page
+native memory/stack proof.
+
+With the native scripting-enabled parser, definite-box intrinsic measurements
+skip internal formatting that cannot affect the known extents. The final pass
+still renders all descendants and reports unsupported layouts. Zero flexible
+weight skips empty freeze/distribution scans. A one-byte node flag marks actual
+absolute/fixed ancestry, so the positioned pass does not revisit ordinary
+subtrees. These are semantic work reductions, not a larger operation cap.
+The unchanged Apple HTML and eight successful stylesheets now complete:
+2,506 nodes,2,966 rules,531 paints,15,534 operations,11,501 measured bytes and431
+cache hits, with the actual iPhone JPEG's1068x570 metadata. Unchanged EngineerGame
+completes in8,604 operations. GNU was not refetched after a genuine HTTP429.
+These host proofs retain all admitted markup and visible compatibility errors;
+they do not establish complete CSS support or native visual equivalence.
+The freestanding build has1,087,117 text bytes and the same3,280 data/10,720 BSS
+bytes and271 LOAD pages. Measurement/Flex/contents/positioned frames including
+saved registers are248/1,032/808/648 bytes; existing stack guards remain unchanged.
+
+On the retained full Apple source with original image/font prerequisites,
+cache reuse removes the20k nested-header Flex failure. With genuine absolute-Flex
+static positioning, unchanged source progresses to17101 operations,21047 measured
+bytes,507 cache hits and433 paints. The next diagnosed blocker is Grid sizing at
+`a#media-gallery-item-1-link`, not the header screen-reader label. This is not a
+claim that the complete page rendered successfully or its paint adapter is wired.
+The subsequent genuine first-cell media layering removes that Grid-sizing
+failure; unchanged Apple next reaches the original20000-operation limit while
+measuring gallery `noscript` fallback content (node1234,26363 measured bytes,
+599 cache hits). No fallback content was hidden to avoid this limit.
+Exact width-keyed natural reuse progresses to791 hits,444 paints and24375 measured
+bytes, but still reaches20001 operations at the first gallery Flex overlay,
+node1251. The primary unchanged iPhone JPEG now has an image paint at `(0,94)`
+with570px CSS height; its predecode width300 is provisional intrinsic metadata,
+not proof of a decoded/native displayed hero. Source completeness and appearance
+remain separate from the fixture/cache geometry proof.
+
+`display:contents` suppresses the element's box while preserving DOM selectors,
+style inheritance and descendant links. Flex/Grid iterate flattened formatting
+children; normal flow shares the enclosing flow. Boxless sizing, backgrounds,
+positioning and legacy clips have no effect, and replaced image/SVG/video boxes
+disappear. Tree-pointer traversal charges skipped wrappers without allocating an
+item arena or recursion scratch arrays. Nested `display:inherit` inherits the
+parent's computed display. `display-contents.html` and its browser geometry JSON
+cover nested wrappers, links, Grid/Flex and following normal-flow boxes.
+
+Inherited `visibility:hidden` suppresses painting and hits, not layout; a
+descendant can explicitly restore `visible`. Hidden indexed backgrounds cannot
+overwrite the first visible child's paint. Visibility uses cascade rank59
+(60 slots), adds one Style byte without growing the current428-byte Node, and
+does not add Paint fields. General nested scrolling controls remain unsupported.
+Layout errors retain their original error/node and work bounds, but valid
+partial paints are sorted by stacking and their extent is retained.
+
+With these genuine formatting/visibility semantics, unchanged Apple still
+reaches20001 operations at gallery overlay1251:430 paints,24375 measured bytes
+and787 cache hits. Its primary JPEG has paint geometry, not decoded-image proof.
+Unchanged EngineerGame completes with1182 paints,13018 operations and38278
+measured bytes. The native build has1049989 text bytes,3224 data bytes,535008 BSS
+bytes and389 page-rounded LOAD pages. This isolated binary still includes the
+old TLS pool; the parent's separately owned TLS mapping fix is not included.
+Native frames including saved registers are648 bytes for auto-column,1064 for
+Flex,1336 for Grid,504 for node contents and1272 for positioned traversal.
+Formatting traversal adds at most80 bytes along its helper call chain. Existing
+stack guards and resource limits are unchanged; no native full-page or default
+quota claim follows from these static frames.
+
+The subsequent percentage-key reuse advances unchanged Apple to the second
+gallery overlay1334:438 paints,23972 measured bytes and795 cache hits, still
+20001 operations. Cached/uncached geometry matches six independent fixtures;
+width32/80 and indefinite-to-definite-height transitions have focused checks.
+`MINIK_LAYOUT_IMAGE_INTRINSICS=node,width,height;...` is optional manual-probe
+metadata from a real decoder, not changed markup/styles or substitute assets.
+Using the native-confirmed primary JPEG metadata487,1068,570 produces its actual
+1068-by570 layout box without changing the gallery blocker. EngineerGame remains
+complete at13018 operations. Cache size84, borrowed APIs, arena capacities and
+work limits are unchanged. Native text is now1050245 bytes with the same389 LOAD
+pages, data and BSS; the measurement frame including saved registers is200 bytes,
+and the containing-height helper uses24 bytes before its bounded parent lookup.
+
+`tools/fixtures/responsive-grid.html` is an independent fixture, not rewritten
+Apple markup. Browser measurements at width400 yield column widths
+96.65625/193.34375 and second-column x106.65625; native integer targets are
+96/194 and x106 (less than one pixel apart). Width350 switches to one column
+with item y0/30/70 and following-flow y110, exactly matching the browser.
+Focused tests also cover nesting/media boundaries, mutation, scoped variable
+definition scope, structural matching/backtracking, attributes and resource recovery.
+This unit does not establish full Apple image/font/alpha equivalence or a
+full-page native memory/stack guarantee. No process quota, stack size, page arena
+capacity or global layout-work limit was increased.
+
+The own flex implementation supports single-line row/column containers,
+integer-pixel row/column gaps, integer nonnegative grow/shrink factors, pixel
+or auto bases, the numeric `flex` shorthand (zero-percent basis), explicit
+zero automatic minimums, main-axis auto edge margins, and start/end/center,
+space-between/around/evenly main-axis alignment. Cross-axis alignment supports
+start/end/center/stretch and auto edge margins. It uses the existing simplified
+border-box/text measurement, freezes automatic minimum violations, and stores
+temporary item targets in existing node bounds before emitting real paint and
+interactive bounds. Integer raster targets differ by less than one pixel from
+the independently measured fractional reference fixture.
+
+Wrapping, reverse directions, baseline/safe alignment, fractional factors,
+nonzero percentage bases, general min/max constraints, order, inline-flex,
+aspect-ratio/replaced-element sizing and full CSS intrinsic flex fractions are
+not implemented. In particular, indefinite nested flexible intrinsic sizing
+returns `unsupported intrinsic flex sizing` rather than inventing a size.
+Unsupported container wrap/direction/alignment retains explicitly diagnosed
+legacy block rendering, not a claim that the unsupported flex behavior worked.
+There is no new heap or per-recursion item array. Layout has separate bounded
+20,000 visit/distribution steps, 384 KiB of measured source bytes, and a
+1,000,000-pixel flex extent limit; these do not change the JS operation budget,
+96 KiB page strings, 128 rules, 2048 paints, process quotas or 64 KiB stack.
+Errors preserve explicit page diagnostics and navigation/reset recovery.
+
+`tools/fixtures/flex.html` and `flex-geometry.json` record the independent
+browser reference: row item coordinates `(10,50)`, `(115,45)`, `(240,40)`,
+53.328125/66.671875-pixel shrink widths, and column coordinates `(80,185)` and
+`(80,215)`. `tools/css-browser-native.py --flex` checks actual guest pixels,
+real mouse link navigation, work-limit recovery and normal/pending-CSS-kill
+reclamation. `--flex-baseline` captures the same fixture using the unchanged
+pre-flex ELF. These fixture results are not real-site or Adobe equivalence.
+The unchanged EngineerGame snapshot admits two rules from inline style node22,
+then126 rules from external sheet node30 before exhausting the128-rule arena.
+Its first excluded external selector is `.price.feat` at source byte20202.
+Later inline node95 contributes no admitted rules; node96 needs two more rules
+but fails at the already-full arena. `STYLES OK 0` means no **complete external
+sheet** was admitted, not zero external rules. Partial external styles, including
+matching flex rules, are retained with an explicit error. This unit neither
+enlarges that arena nor drops/reorders rules; captures retain the limitation.
+The release-based flex unit passes native two/four-CPU default1280 and actual
+2560x1600 scale2 cases, plus a full-DOM desktop-profile1280 case. Ready/maximum
+sampled owned frames are444/495 (default512),515/572 (profile1280),
+and591/648 (profile scale2, unchanged2048 cap). Normal exit and pending-CSS kill
+return exactly to each VM's prelaunch free pages. The real profile snapshot
+retains1597 nodes/886 paints/64 links, with6736 layout steps and28407 measured
+source bytes; its external stylesheet remains incomplete. This is
+preserved bounded rendering, not evidence that the real page looks correct.
+Final stripped ELF908912 bytes; SHA256
+`e43bb4e0f34a2005a8f6eab115ade0cb183aed989c035c33238e861ce6595392`.
+Native prologues including saved registers are408 bytes for layout_node,
+728 for layout_flex,72 for flex_measure,696 for compute_node and unchanged200
+for eval_inner; real32-depth JS error/recovery passes both CPU counts.
+
+A read-only probe using the same balanced scanner, selector admission and native
+entity decoder counts657 supported flat rules/677 selector entries across all
+four eligible sheets: inline2, external653, inline0 and inline2. Their selectors
+occupy8917 bytes and declarations49238 bytes;36724 markup-retained string bytes
+plus57677 copied external bytes total94401, within the unchanged98304-byte pool
+with3903 bytes spare. It also counts979 unsupported rules/blocks; complete
+admission of the supported subset would not imply complete CSS compatibility.
+Current partial admission uses48624 string bytes.
+
+An explicit desktop-profile1024-rule arena is a **proposal only**: the additional
+896 rules occupy14336 bytes (about four mapped pages), with no required string
+pool enlargement for this fixed snapshot. Default128 rules/512 pages must stay
+unchanged. Full cascade raises potential rule/node pairs from204416 to1049229;
+the observed full compute took465ms on the host-only probe, not the guest.
+Native work limits, URL-to-final-paint time, input/callback responsiveness,
+mutation recascade, complete source order, capacity errors, peak owned pages and
+kill/recovery must be demonstrated before any such storage change can ship.
+No storage/cascade implementation or deployment is included in this diagnosis.
 
 JavaScript source is lexed and fully parsed into an AST before each script's
 first effect; syntax failures cannot execute a valid prefix. It supports
 integer/string/boolean/null/undefined literals, variables (`let`/`const`/`var`),
 lexical blocks, function declarations/expressions with captured environments,
+ordinary arrow functions with single/parenthesized identifier parameters and
+expression implicit returns or block bodies,
 calls/parameters/return, if/else, while/for, assignments/+=/-=, postfix ++/--,
 arithmetic, comparisons, strict equality, boolean short-circuiting and
-string concatenation. Numbers are checked signed 32-bit integers; overflow,
-division by zero and nonintegral division are errors, not fake JS results.
-No floating point, arrays/objects, prototypes, classes, arrow functions,
-exceptions, async/promises/modules, coercive equality, general automatic
-semicolon insertion, declaration hoisting/TDZ or per-iteration closure bindings.
+string concatenation, object/array literals, alias-preserving property/index
+reads and writes, array `length`/`push`/`pop`, and decimal literals. Integer-only
+arithmetic remains checked signed 32-bit: overflow, division by zero and
+nonintegral integer division are errors. Explicit decimal operands use finite
+floating-point arithmetic within the same numeric range; no NaN/infinity.
+Array numeric indices are nonnegative integers below 256; sparse reads return
+undefined. Arrow functions lower to the existing function/return AST and lexical
+closure machinery; parameters must be unique identifiers. Async arrows,
+destructured/default/rest parameters, and bodies depending on `this`, `arguments`,
+`super`, `await` or `yield` reject during parsing before any script effects.
+Line breaks between the parameter list and `=>` reject; parentheses remain
+required when an arrow is used as a binary operand or called immediately.
+No new VM, AST arena, callback queue or execution budget is introduced.
+A line break after `return` ends that return without evaluating the next line;
+this uses the shared function/block parser, not general automatic semicolon insertion.
+Array length assignment, prototypes, classes,
+exceptions, async/promises, coercive equality, general automatic semicolon
+insertion and per-iteration closure bindings remain unsupported. Classic
+declaration hoisting/TDZ is not claimed; the module subset below has its own
+lexical instantiation, function-declaration hoisting and TDZ.
+UTF-8 string storage uses UTF-16 code-unit counts for JavaScript `length` and
+numeric indexing; indexed BMP characters preserve valid spans. Requests for
+lone surrogate code units explicitly fail as unsupported. Unicode string scans
+consume the existing operation budget; no new string prototype or grammar is added.
 
-The DOM surface is document.body/getElementById/querySelector/createElement,
+The DOM surface is document.body/getElementById/querySelector/querySelectorAll/createElement,
 element textContent/id/className/tagName/style, appendChild, onclick and
-addEventListener('click', function). Style mutation supports the listed
+addEventListener/removeEventListener for click and the media events below.
+Elements expose scoped querySelector/querySelectorAll, matches/closest,
+string getAttribute/setAttribute/hasAttribute/removeAttribute and
+classList.contains/add/remove/toggle (optional toggle force is boolean).
+Static readonly NodeLists preserve document
+order and support numeric indexing/length/forEach in the existing object/property
+arenas. Selectors reuse the own CSS subset, including selector lists; unsupported
+syntax and selector work exhaustion produce explicit errors, not empty matches.
+Reflected id/className writes and case-insensitive attribute reads stay consistent.
+Native default parsing uses 128 entries of the already mapped optional attribute
+arena; desktop keeps its existing 8192-entry slice.
+When a parsed element cannot fit that arena, its complete decoded attributes use
+length-prefixed records in the existing bounded string pool. The tagged existing
+node span adds no Node storage or eager arena. Reads and attribute selectors retain
+empty values, entities and missing-value distinctions; string-pool exhaustion
+remains an explicit parse error. Mutation must materialize those records into the
+existing attribute arena, or fails explicitly before changing attribute values.
+This preserves partial body rendering at the existing 512-node default limit
+instead of truncating an attribute-heavy document in its head.
+Style mutation supports the listed
 properties, including camelCase backgroundColor/fontSize/borderColor.
 Text replacement detaches old children; creation/append and callback execution
 are actual DOM operations followed by recomputation/layout/paint. Callbacks
-receive the target element, not a standard browser Event object. No event
-bubbling, preventDefault, `this`, innerHTML, timers, cookies/storage, fetch/XHR,
+registered through `onclick` retain the legacy target-element argument;
+listeners receive an event with target/type/currentTarget/defaultPrevented,
+preventDefault and stopPropagation (legacy target-property access also remains
+accepted). Native clicks bubble over a frozen bounded ancestor path; cancelling
+the event or returning false from the legacy onclick handler prevents anchor
+navigation. Listeners run in registration order, removed listeners are skipped
+and additions wait until the next dispatch at the current target. Retained events
+and detached event methods root their state in the existing 32-record budget;
+currentTarget becomes null after dispatch, and exhausting live records is an
+explicit error. Media events remain nonbubbling/noncancelable.
+No capture/options/synthetic event constructors, `this`, innerHTML,
+cookies/storage, fetch/XHR,
 network/system/filesystem APIs, canvas/WebGL/WebGPU, modern frameworks or
-Safari/Chromium compatibility. External stylesheet/script URLs are **not
-fetched** and explicitly counted as `EXTERNAL NOT LOADED`; inline source is
-the supported path. TLS/network privileges are never exposed to page scripts.
+Safari/Chromium compatibility. The host loads at most eight HTTP(S)
+`link rel=stylesheet` URLs in document order with inline styles, relative to the
+final redirected page URL. Each response requires 2xx and `text/css`; redirects,
+TLS verification and HTTPS-to-HTTP rejection reuse the existing client.
+Disabled/alternate sheets and unsupported media conditions are not applied;
+empty, `all` and `screen` link/style media are supported. CSS imports
+and unsupported external resources remain `EXTERNAL NOT LOADED`. Supported
+`@font-face` resources use the bounded native TTF/WOFF/WOFF2 path described in
+`apps/README.md` only in the explicit `web-fonts` build launched with
+`--desktop-profile`. Default builds retain 512-page browsing and diagnose
+disabled font loading; the rich browser rejects a launch without that profile.
+Rich GUI installation/distribution must include the build-generated public
+`/data/brotli-dictionary.bin` companion asset; the existing `tools/ui-assets.py
+decoderdata` staging path verifies its exact length/hash. No proprietary font
+is bundled. Missing resources and transport/format/budget failures retain
+explicit fallback diagnostics.
+Face demand excludes hidden text and descendants of `display:none`, and does
+not load faces solely for collapsed ASCII whitespace. Preformatted whitespace
+still requests its real face metrics. The native font corpus checks these
+cases through actual resource requests, including an unused failing source.
+Fonts are admitted from viewport-clipped text paints after a first layout with
+currently available metrics; a newly admitted face triggers a second layout
+before painting. Scrolling refreshes this bounded working set. Desktop intrinsic
+cache storage follows the actual DOM count, grows for DOM mutations, and retires
+on admitted navigation rather than reserving all 8192 entries for every page.
+The DOM capacity and existing page limits are unchanged. Matched font design
+coordinates update the private mapped face in place, avoiding large face clones
+in recursive layout or row painting.
+Image downloads finish before reserving their raster output, so TLS and output
+mappings do not compete simultaneously for the same process reservation quota.
+Font URL resolution and decoded face construction use separate non-inlined
+leaves: their large temporaries are not retained while DNS/TLS runs. Use
+`tools/test-layout-stack.py DISASSEMBLY --font-network` on the rich binary to
+guard the retained desktop/navigation/font/DNS chain as well as recursive
+layout; this static check does not replace native HTTPS and lifecycle proofs.
+TLS/network privileges are never exposed to page scripts.
+Runtime insertion of script/style/link resources and string-valued event-handler
+attributes explicitly fail before attachment/mutation; use supported function
+handlers and listeners. Video setAttribute(src) uses the existing
+generation/action path; empty sources and unsupported source removal fail rather
+than leaving a success-shaped stale decoder state.
+
+Script elements retain executable type, `src` presence, `async`, `defer` and `nomodule`.
+Absent/empty types and JavaScript MIME types select classic execution; JSON,
+LD+JSON, import maps and other data blocks are retained but never fetched or
+evaluated. Duplicate script attributes use their first value. Explicit empty
+`src` is an error, not permission to execute the inline body.
+
+The host fetches at most eight external classic scripts per navigation using the
+existing HTTP(S) response buffer, final page URL resolution, status/redirect/TLS
+checks and HTTPS-to-HTTP rejection. Responses require a JavaScript MIME essence
+and valid UTF-8; bytes are copied unchanged into the existing bounded string
+arena so AST spans and callbacks survive later fetches. Ordinary classics execute
+in document order, then external deferred classics in document order; inline
+`defer`/`async` have no scheduling effect. This remains a DOM-first synchronous
+host, not parser-blocking browser semantics. Each script is parsed before effects.
+Errors are logged with the script node and reported as `JS ERROR` or
+`JS LOAD ERROR`; independent subsequent scripts still run.
+
+Modules support side-effect and named static imports with aliases, named
+let/const/function exports and export lists. A 16-record graph cache admits
+unchanged UTF-8 sources into existing AST/string storage, resolves dependencies,
+instantiates module-local environments and validates the entire reachable graph
+before effects. Imports are readonly live aliases; let/const/function-expression
+bindings enforce TDZ, function declarations are hoisted, cycles can call those
+hoisted exports and evaluated/failed modules are cached without repeating effects.
+Link capacity/duplicate/missing-export errors retire fresh environments; runtime
+failures preserve prior effects and roots. Module var declarations, default or
+namespace imports, default exports, re-export-from and dynamic import remain
+explicitly unsupported.
+
+The native host fetches at most 16 module graph requests per navigation, requires
+2xx/JavaScript MIME and validates requested/final same-origin URLs using the
+existing HTTP/TLS owner. Canonical dot-segment URLs and successful redirect aliases
+share one compilation/evaluation; relative dependencies use the final module URL.
+Requested/final URL validation and normalization run in separate non-inlined
+leaves, so their URL temporaries are not retained during module DNS/TLS requests.
+`tools/test-layout-stack.py DISASSEMBLY --module-network` guards the complete
+desktop/navigation/module-fetch/DNS frame chain without raising the 64 KiB
+stack. The native script corpus also exercises real redirects and origin errors.
+Bare specifiers, URL fragments and cross-origin modules requiring CORS fail
+explicitly. Modules execute in the existing deferred document-order phase;
+nomodule classics are skipped. Asynchronous module/classic scheduling remains
+unsupported, and modules are never executed as classics.
+These capabilities do not execute Apple's complete actual bundles.
+Navigation resets all retained script bindings/callbacks without changing the
+32-depth, 64 KiB stack or default 512-frame quota.
+
+`tools/js-engine-native.py` verifies external/deferred order through framebuffer
+text, a real PS/2 callback from external source after later fetches, navigation
+callback retirement, data/async request exclusion, and MIME/status/UTF-8/
+syntax/string/request-capacity errors without prefix effects. Private native
+128 MiB guests passed the earlier 34-frame fixture sequentially with 2 and 4 CPUs,
+each peaking at 368/512 owned frames without a desktop quota. Free-page counts
+before/after F10 exit were exactly 28361/28361 and 28329/28329 respectively.
+The existing 32-depth recursion test passed on both;
+`eval_inner` still has 152 bytes of local allocation plus 48 saved-register
+bytes (208 including the return address), not a large recursive scratch frame.
+The extended fixture also exercises real static module fetch/cache/order,
+delegated menu opening/closing, live-import gallery next/previous with visible
+64x20 colored slide recascade, cancelled anchors, legacy onclick DOM identity,
+missing-export no-effects linking, cyclic function exports, navigation reset and
+cross-origin/fragment rejection before fetch. Evidence is in
+`build/web-js-evidence/js-2-s5pua68r` and `js-4-ipaewdok`; these are private HTTP
+fixtures, not live Apple/TLS or combined-font fit proofs. The verified native ELF
+has 279 rounded LOAD pages; isolated dispatch/class/DOM/attribute helper frames
+including return are 384/1248/224/1200 bytes, not scratch in every recursive eval.
+The arrow unit extends the runner to 40 frames, including arrow-driven module
+menus/galleries, nested lexical closures, deferred timers, legacy onclick
+cancellation, recursion and navigation reset. Its 160 serial host cases pass;
+the extended native run passed sequentially on 2 and 4 CPUs, both peaking at
+370/512 owned frames and reclaiming exactly 28361/28361 and 28329/28329 free pages.
+Evidence is in `build/web-arrow-evidence/js-2-i542dond` and `js-4-61irxhjf`;
+the captured stripped ELFs are byte-identical with SHA256
+`65b298954ceeab604e1a7e58ce03f909c4fd3748bdf50c29e759737192be6844`.
+These are private HTTP proofs, not live Apple/TLS or combined-font fit evidence.
+The native build has 281 rounded LOAD pages versus 280 after the compact-attribute fix, with unchanged
+RW/BSS and `eval_inner`208-byte frame. Parser arrow/expression/statement frames
+including return are 128/112/96 bytes, without recursive AST scratch.
+
+The native Browser now pumps the existing bounded VM event loop after terminal
+DSR replies are flushed and before repaint. Real monotonic time is synchronized
+before classic/module execution and input callbacks as well as each pump, so
+relative timers do not fire against stale entry time. Only ready callbacks trigger
+recascade/link/image refresh and visible-window invalidation; address editing keeps
+its prompt. Newly scheduled callbacks wait for the next turn. Callback failures
+retain prior effects and roots, repaint partial changes and expose diagnostics;
+clock failures are explicit. The unchanged 32-bit VM millisecond clock rejects
+out-of-range or backward native time instead of wrapping or faking success.
+Navigation resets pending callbacks before the next document executes.
+The native pump/tick frames are 160/2176 bytes including return; the Browser tick
+is not recursive and its URL scratch does not enter each evaluator frame.
+
+The own parser also exposes a non-executing source check with first-rejected byte
+offset and speculative AST count. Successful and failed checks retire their
+temporary AST nodes and preserve existing callback roots. Raw script
+`textContent` reads retain their original source span, including large JSON data,
+without the 1024-byte aggregated-display-text scratch copy; subsequent string
+scans still enforce the existing 20,000-operation budget.
+
+The earlier classic-mode checker produced these **host-only grammar diagnostics**;
+these checks are neither module linking nor guest execution. A 1 MiB host probe
+pool separates grammar failures from the unchanged 98304-byte guest source pool.
+
+| Source | Bytes | First own-grammar rejection |
+| --- | ---: | --- |
+| `head.built.js` | 6740 | `class`, byte 28, 2 speculative AST nodes |
+| `endless-entertainment-gallery.built.js` | 157299 | arrow-function parameter expression, byte 2, 0 AST nodes |
+| `inline-media.built.js` | 7518 | `import`, byte 0, 0 AST nodes |
+| `main.built.js` | 90784 | `import`, byte 0, 0 AST nodes |
+| `homepage.built.js` | 2280 | `import`, byte 0, 0 AST nodes |
+
+The current module-mode host probe parses those named/side-effect imports and
+then stops at actual remaining features in the same unchanged bytes:
+
+| Source | Bytes | Current module-mode rejection |
+| --- | ---: | --- |
+| `endless-entertainment-gallery.built.js` | 157299 | module `var` policy inside the now-parsed arrow, byte 6, 0 AST nodes |
+| `inline-media.built.js` | 7518 | class expression after imports, byte 317, 18 AST nodes |
+| `main.built.js` | 90784 | class declaration after imports, byte 214, 14 AST nodes |
+| `homepage.built.js` | 2280 | regular-expression literal after imports, byte 148, 5 AST nodes |
+
+This is a 1 MiB host-only compile probe, not linking or guest execution. Run the
+existing ignored `javascript_source_fit_probe` with an explicit unchanged
+`MINIK_JS_SOURCE` and `MINIK_JS_MODULE=1`. Classes/inheritance/prototypes, lexical
+`this`-dependent arrows, regular expressions, collections and further DOM/media APIs remain needed;
+module admission alone is not full Apple or framework compatibility.
+
+The first gallery module alone exceeds the default source pool by 58995 bytes.
+Its bundle has no static ES imports, so import/export support alone cannot
+activate it. The other three entry modules import seven distinct same-origin
+dependencies, all captured unchanged with HTTP 200 and hashes: 10503 additional
+bytes, 268384 bytes including the four module entries. All twelve original
+external script entries plus these dependencies total 1126812 bytes, already
+78236 above 1 MiB in cumulative captured/transferred source, **not** a lower bound on
+simultaneous live storage. Newly fetched external classics that fail parsing
+retire their fresh string copy after speculative AST retirement; HTML/raw data,
+previous script roots and parsed sources with runtime errors remain intact.
+Successful parsed sources still remain until navigation under the existing
+conservative lifetime policy. The capture is not a claim that the guest fetched
+or executed every resource. The 466535-byte analytics classic also exceeds the unchanged buffered
+HTTP body limit of 262144 bytes.
+
+The source-retirement follow-up passed the extended 20-case native fixture on
+private sequential 2/4 CPU guests: three 40000-byte malformed sources followed
+by a 20000-byte valid source and real callback pixels, plus runtime-error
+callback retention after failed-source reuse. Both peaked at 484/512 owned frames;
+exact before/after-exit free pages were 28361/28361 and 28329/28329. Evidence is
+under `build/apple-js-retirement-evidence`. Host regression cases additionally
+preserve source on a runtime `Syntax` error and reject AST/UTF-8/storage admission
+failures without disturbing earlier HTML spans or callback roots.
+
+Genuine execution still requires isolated strict module environments, import
+resolution/live bindings/TDZ, class construction/inheritance/prototypes, lexical
+`this`-dependent arrow functions, destructuring/templates/optional chains, exceptions, collections,
+and the actual DOM/event/media APIs. No source is rewritten or treated as classic
+to bypass those barriers; no additional AST/depth/global quotas are introduced.
+The graph/hash/fit artifacts are in the isolated worktree's
+`build/apple-js-graph` and `build/apple-js-evidence/module-fit.json`. Reproduce a
+grammar check explicitly with `MINIK_JS_SOURCE=/path/to/unchanged.js cargo test
+--offline -p minik-apps --lib javascript_source_fit_probe -- --ignored --nocapture`.
+
+External CSS is scanned from the existing bounded response buffer, copying only
+admitted selectors/declarations into the existing shared arena. It is not a new
+unbounded stylesheet heap. Rule/string exhaustion, MIME/status/encoding failures
+and request limits retain admitted rules and display `CSS ERROR` plus
+`STYLES OK ... FAIL ...`; they never claim the whole sheet was loaded.
+Loading remains synchronous, including stylesheet requests.
+The host parses markup without eagerly compiling style blocks, then compiles
+all styles in document order. Invalid/exhausted inline CSS cannot truncate the
+DOM or prevent otherwise supported scripts from running; failures remain visible.
+
+### Shipping CSS/UTF-8 repair evidence
+
+The isolated repair starts from `eb1629f372afc65383cdbd481b9820f23eb1ba37`,
+not the separate later JS/Promise/async branch. Unchanged public
+`https://www.engineergame.com/` reference bytes are 70151-byte HTML
+(SHA256 `d2e48943052d62556fe6ff1d60240834326d9489fc4cc4c1a6272b9c88d6e23d`)
+and 174741-byte `/web/assets/site-BOSYSq0Q.css`
+(`e8ea8097b62a21db1d23d0f21ecb6d0b9590ca0dd07192d7afd4bdaf5876f90a`).
+They were fetched with curl redirects/default user agent and response headers,
+then served unchanged by the private native fixture; these are guest QEMU
+framebuffer captures, not a host browser rendition.
+
+The reference needs exactly 1597 parsed nodes. Default mode still visibly
+truncates at512; desktop-profile mode fits the DOM and uses886 paints without
+enlarging the2048 paint budget. Native before/after captures show real stylesheet
+colors/hidden menus, backgrounds and Spanish glyphs, but the128-rule limit,
+unsupported JS and64-link limit remain explicit. Flex/grid, responsive rules,
+images/gradients and web fonts still prevent full site equivalence; this is
+not an Adobe rendering claim.
+
+`tools/css-browser-native.py` covers native2/4 CPUs,1280x800 and actual
+2560x1600 `--scale 2`, stylesheet order/relative redirects, MIME/404 errors,
+Latin glyph pixels, normal exit and kill during a pending stylesheet followed
+by recovery and exact page reclamation. Physical keys wait for actual repaint
+acknowledgements; this is not an unthrottled keyboard-throughput claim.
+Private evidence belongs in `build/css-evidence`, never a live VM image.
+Both CPU counts admit the final ELF within the unchanged limits:
+
+| Mode | Ready owned pages | Maximum sampled owned pages | Per-process cap |
+| --- | ---: | ---: | ---: |
+| Default1280x800 | 438 | 488 | 512 |
+| Desktop profile1280x800 | 498 | 555 | 2048 |
+| Desktop profile2560x1600, native scale2 | 575 | 631 | 2048 |
+
+These are snapshot maxima, not a measured transient global peak. Native public
+HTTPS also returned200 with the existing trust roots, without rewriting the
+request or bypassing origin policy. The final ELF has888069 text/rodata bytes,
+3016 data bytes and534976 BSS bytes. Page-rounded LOAD ownership is
+116 executable +102 read-only +132 read/write pages, versus112+96+132
+in the release baseline; BSS does not grow.
+Disassembled prologue allocations including callee-saved pushes but excluding
+the caller's return address are424 bytes for `layout_node`,312 for `css_value`,
+552 for `compute_node` and200 for `eval_inner`. Native32-depth JS failures and
+subsequent cleanup/recovery remain tested on2/4 CPUs; no stack limit is raised.
+
+To run the matching profile proof, provide the frozen reference files and
+private ISO there, then use:
+
+```sh
+python3 tools/css-browser-native.py --iso build/css-evidence/proof.iso \
+  --binary target/x86_64-unknown-none/release/minikwm \
+  --snapshot build/css-evidence --evidence build/css-evidence \
+  --cpus 2 --profile --scale 2 --phase after
+```
+
+Deploying requires rebuilding/installing this release-based ELF; scale2
+additionally needs the existing disk `mono-large.bin`/`inter-gray-32.bin` resources
+and explicit desktop profile. No running VM, production disk, website or
+later JS branch is updated by these proofs.
+
+`setTimeout(function, nonnegative_integer_ms)`/`clearTimeout` and
+`requestAnimationFrame`/`cancelAnimationFrame` are actual bounded callback
+queues, not immediate calls. Native code must call `Vm::pump` with monotonic
+milliseconds regularly; each turn shares one operation budget and newly
+scheduled callbacks wait for another turn. RAF callbacks receive the native
+timestamp, with a minimum 16ms scheduling delay, not a guaranteed display rate.
+String timers and extra timer arguments are unsupported. Navigation reset
+cancels pending callbacks and retires document/source generations.
+
+The one-player media bridge provides `src`/`currentSrc`, `load`/`play`/`pause`,
+seek via `currentTime`, volume/mute actions, controls and actual backend
+`duration`/`paused`/`ended`/`readyState`/`error.code`. Time is decimal seconds with
+millisecond precision; submillisecond seeks and volume finer than 1/1000 fail
+explicitly rather than truncate. Unknown duration is undefined. State setters
+enqueue native actions; time/volume/playing state change only on backend
+snapshots. Play requires native user activation. `play()` returns **undefined
+in this subset**, not a Promise: `.then`/await/Promise APIs remain unsupported.
+Native completions queue loadedmetadata/play/pause/timeupdate/ended/error;
+no decoder, sound, network request or successful playback is invented by JS.
+The media backend and browser adapter must dispatch actions and render frames
+for `apps/examples/media.html` (serve beside a supported `clip.mpg`) to play.
+The host must copy/resolve/validate source spans before dispatch; an untrusted
+remote page must never authorize local-file reads. Reset/load/source replacement
+invalidate old completion generations. Native frame/control composition and
+codec/adaptive/audio capabilities are separate from this engine contract.
 
 Each script/event has 20,000 interpreter operations and 32 parser/execution
 nesting levels, with 2048 AST nodes, 128 bindings, 128 persistent scope records
-and 1024-byte intermediate strings. AST/bindings/scopes/string arena persist
+and 1024-byte intermediate strings, plus 64 objects, 256 shared properties,
+16 timers, 32 listeners, 32 queued media events and 16 host media actions.
+Additional arenas are caller-mapped, not large VM stack copies or global BSS.
+AST/objects/properties/string arena persist
 until navigation so closures remain valid; repeated mutations/calls can exhaust
-them and report an error. There is no garbage collector. Parse/runtime/API
+them and report an error. Call-local bindings/scopes are reclaimed only when
+no retained closure or DOM callback references them; escaped closures remain
+valid. There is no general garbage collector. Parse/runtime/API
 errors and exhausted budgets stop execution and appear as `JS ERROR` in the
 actual framebuffer; earlier runtime effects are retained, not rolled back.
+Text-only content replacements reuse the existing leaf node, so ordinary
+timeupdate labels do not allocate a new DOM node on every frame.
 
-`Engine::layout(width, Metrics { advance, height })` accepts shared
-`fn(u16)->i32` font metrics. Paint records expose pixel bounds, color, string
+`Engine::layout(width, Metrics::fixed(advance, height))` accepts legacy shared
+`fn(u16)->i32` metrics; optional `fonts: Some(&dyn TextMetrics)` supplies matched
+Unicode advances and line metrics at 1/64 CSS-pixel font sizes. Paint records expose pixel bounds, color, string
 span, requested font size and interactive node. The adapter derives its viewport
 from `Rect` and clips both horizontal scanline and vertical viewport; scrolling
 and hit testing use the same document-pixel coordinates. The integrated adapter
-uses `ui::text_advance`, `ui::text_height` and `Row::sized_text` together; page
-fonts are quantized monospace, not proportional Inter. `Browser::viewport(Rect)`
+uses the same font catalog for layout and genuine grayscale outline painting.
+Unsupported/unavailable faces use the diagnosed mono/Latin bitmap.
+This does not establish identical shaping, hinting or full site typography.
+`Browser::viewport(Rect)`
 is called before first load and whenever width or height changes, including
 maximize/restore and F11. The title is 40px; URL entry starts at window+48px,
 page content at window+76px, with 78px reserved below the viewport.
@@ -479,6 +2114,10 @@ The current harness dispatches to `tools/native_engine.py` and additionally
 proves nested CSS background/border pixels, per-property specificity, JavaScript
 arithmetic/functions/loops, DOM creation, keyboard and mouse callback text/style
 mutation pixels, malformed-source nonexecution and infinite-loop diagnostics.
+`tools/js-engine-native.py` additionally checks object/array/decimal text pixels,
+real PS/2 array mutation, the unchanged 32-depth error on a 64 KiB native stack,
+malformed object syntax before any effects, and exact process page reclamation,
+on isolated 2/4-CPU disks. This is a JS proof, not a decoder/playback certificate.
 
 At base `2b1947bdfe6b28e91313259744e4532fb074466e`, the completed own-engine
 layer measured **405/512 owned pages, 107 pages headroom**, in both ready and
@@ -618,13 +2257,31 @@ record that optional proof; no Vim binary is silently substituted or downloaded.
 
 ## Next desktop layers
 
-These are follow-up work, not implemented applications: asynchronous browser
-loading and a bounded multi-client desktop protocol would let terminal and
-browser coexist without blocking input. A file manager and graphical text editor
-can then reuse native filesystem operations and the existing editors.
-A mail client needs IMAP/SMTP, MIME and authenticated account handling, not just
-the HTTP browser. An original coding agent needs authenticated HTTPS POST/JSON,
-a chosen model service and explicit approval for filesystem/command tools;
-the current shared HTTP client only implements GET. No mail account, API
-credentials, proprietary agent implementation or automatic command execution
-is supplied by this desktop.
+Hidden windows do not receive application keyboard commands. Global desktop,
+menu, launcher, focus and fullscreen shortcuts remain available; explicitly
+opening an application from the Dock or a menu restores its window before
+dispatch. `tools/desktop-apps.py --hidden-keys` checks that hidden Files cannot
+confirm a Trash move, then exercises visible confirmation, Trash navigation and
+restore after actual Dock reopening, with inode/data and resource checks.
+
+Asynchronous browser loading remains follow-up work: synchronous HTTP/TLS can
+still block desktop input. Files, Settings, Games, Mail drafts and the launcher
+are implemented above; live Mail requires provider configuration and consent.
+No mail account, API credentials, proprietary agent implementation or automatic
+command execution is supplied by this desktop.
+
+## Default Browser memory budget
+
+Browser HTTP, engine, JavaScript and history capacities share one typed
+`VM_RESERVE` arena instead of separately page-rounded allocations. The kernel
+provides zero-filled demand pages for byte buffers; enum-containing arrays are
+initialized individually in place before borrowing them. This avoids both large
+stack temporaries and eagerly charging unused HTTP body capacity. Capacities,
+the default 512-page process quota and the 64 KiB stack are unchanged.
+
+The first frozen launcher/own-engine default-profile HTTP redirect and hyperlink
+proof measured 421, 422 and 422 owned frames through syscall 193/top, with
+90 pages remaining and exact free-page restoration on exit. This is a measured
+fixture workload, not a guarantee that every maximum-capacity document fits.
+The separately requested `--desktop-profile` remains explicit; it is not used
+to make the default-budget proof pass.

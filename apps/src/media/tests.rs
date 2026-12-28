@@ -1,0 +1,220 @@
+extern crate std;
+use crate::media::{
+    container,
+    hls::{Adaptive, Master},
+    Error, Player, State,
+};
+use std::{fs, path::PathBuf, sync::Mutex};
+use std::{vec, vec::Vec};
+static SERIAL: Mutex<()> = Mutex::new(());
+fn fixture(name: &str) -> Vec<u8> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("media/fixtures");
+    fs::read(root.join(name)).expect("read committed original media regression fixture")
+}
+#[test]
+fn reference_play_pause_seek_and_end() {
+    let _serial = SERIAL.lock().unwrap();
+    let clip = fixture("clip.mpg");
+    let reference = fixture("reference.rgb");
+    let mut player = Player::open_bytes(&clip).unwrap();
+    assert_eq!(player.dimensions(), (160, 120));
+    assert_eq!(player.duration_ms(), 2000);
+    player.seek_ms(0, 0).unwrap();
+    let first = player.frame().unwrap().rgb.to_vec();
+    let difference: u64 = first
+        .iter()
+        .zip(&reference)
+        .map(|(a, b)| a.abs_diff(*b) as u64)
+        .sum();
+    assert!(
+        difference as f64 / (first.len() as f64) < 3.0,
+        "independent FFmpeg RGB mean error={}",
+        difference as f64 / first.len() as f64
+    );
+    player.play(0).unwrap();
+    player.tick(200).unwrap();
+    assert_ne!(player.frame().unwrap().rgb, &first);
+    player.pause(200).unwrap();
+    let paused = player.frame().unwrap().rgb.to_vec();
+    player.tick(800).unwrap();
+    assert_eq!(player.frame().unwrap().rgb, &paused);
+    player.play(800).unwrap();
+    player.tick(840).unwrap();
+    assert!(
+        player.current_time_ms() < 400,
+        "paused clock must not advance"
+    );
+    player.seek_ms(1000, 900).unwrap();
+    assert!(player.current_time_ms() >= 1000);
+    for now in (940..=4000).step_by(40) {
+        player.tick(now).unwrap();
+        if player.state() == State::Ended {
+            break;
+        }
+    }
+    assert_eq!(player.state(), State::Ended);
+    assert_eq!(player.current_time_ms(), player.duration_ms());
+    assert!(player.stats().decoded >= 50);
+    assert!(player.duration_ms() >= 1900);
+    assert_eq!(player.play(800), Err(Error::Clock));
+    player.seek_ms(player.duration_ms(), 4000).unwrap();
+    assert_eq!(player.state(), State::Ended);
+    assert_eq!(player.current_time_ms(), player.duration_ms());
+    player.seek_ms(0, 4000).unwrap();
+    assert_eq!(player.frame().unwrap().rgb, &first);
+}
+#[test]
+fn transport_profiles_and_real_decodes() {
+    let _serial = SERIAL.lock().unwrap();
+    for (name, dimensions) in [("low.ts", (160, 120)), ("high.ts", (320, 240))] {
+        let bytes = fixture(name);
+        let mut player = Player::open_bytes(&bytes).unwrap();
+        assert_eq!(player.dimensions(), dimensions);
+        player.play(0).unwrap();
+        for now in (0..2000).step_by(40) {
+            player.tick(now).unwrap();
+            if player.state() == State::Ended {
+                break;
+            }
+        }
+        assert_eq!(player.state(), State::Ended);
+        assert!(player.stats().decoded >= 24);
+    }
+    let mut broken = fixture("low.ts");
+    broken.remove(188);
+    assert!(Player::open_bytes(&broken).is_err());
+    assert!(Player::open_bytes(b"not a video").is_err());
+    let mut out = vec![0; 1024 * 1024];
+    let mut clip = fixture("clip.mpg");
+    clip.truncate(clip.len() / 2 + 1);
+    assert!(container::video(&clip, &mut out).is_err());
+    assert!(Player::open_bytes(&vec![0; 1024 * 1024 + 1]).is_err());
+    let mut elementary = vec![0; 1024 * 1024];
+    let length = container::video(&fixture("clip.mpg"), &mut elementary).unwrap();
+    let mut oversized = elementary[..length].to_vec();
+    oversized[4] = 0x40;
+    oversized[5] = 0;
+    assert!(Player::open_bytes(&oversized).is_err());
+    let mut invalid_rate = elementary[..length].to_vec();
+    invalid_rate[7] &= 0xf0;
+    assert!(Player::open_bytes(&invalid_rate).is_err());
+    let mut odd_width = elementary[..length].to_vec();
+    odd_width[5] |= 0x10;
+    assert!(Player::open_bytes(&odd_width).is_err());
+    let mut bad_slice = elementary[..length].to_vec();
+    let slice = bad_slice
+        .windows(4)
+        .position(|bytes| bytes == [0, 0, 1, 1])
+        .unwrap();
+    bad_slice[slice + 3] = 0xaf;
+    let mut corrupt = Player::open_bytes(&bad_slice).unwrap();
+    corrupt.play(0).unwrap();
+    assert_eq!(corrupt.tick(0), Err(Error::Decoder(-5)));
+    assert_eq!(corrupt.state(), State::Error);
+    assert!(corrupt.frame().is_none());
+    // The actual FFI allocation boundary must fail without dereferencing null.
+    let mut arena = [0u128; 8];
+    let (mut width, mut height, mut rate) = (0, 0, 0.0);
+    let _guard = super::Guard::enter().unwrap();
+    let handle = unsafe {
+        super::minik_media_open(
+            arena.as_mut_ptr().cast(),
+            128,
+            elementary.as_mut_ptr(),
+            length,
+            &mut width,
+            &mut height,
+            &mut rate,
+        )
+    };
+    assert!(handle.is_null());
+}
+#[test]
+fn adaptive_downloads_change_real_resolution() {
+    let _serial = SERIAL.lock().unwrap();
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        thread,
+        time::{Duration, Instant},
+    };
+    fn download(bytes: Vec<u8>, delay: u64) -> (Vec<u8>, u64) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for chunk in bytes.chunks(4096) {
+                thread::sleep(Duration::from_millis(delay));
+                stream.write_all(chunk).unwrap();
+            }
+        });
+        let start = Instant::now();
+        let mut stream = TcpStream::connect(address).unwrap();
+        let mut data = Vec::new();
+        stream.read_to_end(&mut data).unwrap();
+        worker.join().unwrap();
+        (data, start.elapsed().as_millis().max(1) as u64)
+    }
+    let manifest = std::format!("#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={}\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH={}\nhigh.m3u8\n",
+        fixture("low.ts").len()*8, fixture("high.ts").len()*8);
+    let master = Master::parse(&manifest).unwrap();
+    let mut adaptive = Adaptive::new(&master);
+    assert_eq!(adaptive.choose(2000), 0);
+    let (low, time) = download(fixture("low.ts"), 80);
+    assert_eq!(
+        adaptive.downloaded(&low, time, 2000).unwrap().dimensions(),
+        (160, 120)
+    );
+    assert_eq!(adaptive.choose(2000), 0);
+    for _ in 0..4 {
+        let (low, time) = download(fixture("low.ts"), 1);
+        adaptive.downloaded(&low, time, 2000).unwrap();
+    }
+    assert_eq!(adaptive.choose(2000), 1);
+    let (high, time) = download(fixture("high.ts"), 1);
+    assert_eq!(
+        adaptive.downloaded(&high, time, 2000).unwrap().dimensions(),
+        (320, 240)
+    );
+    assert_eq!(adaptive.choose(0), 0);
+    assert_eq!(adaptive.stats().switches, 2);
+    assert!(adaptive.stats().downloaded_bytes > 0);
+}
+
+#[test]
+#[ignore = "requires user-authorized scenic clip and independent RGB reference"]
+fn authorized_footage() {
+    let _serial = SERIAL.lock().unwrap();
+    let clip = fs::read(std::env::var("MINIK_MEDIA_SCENIC").unwrap()).unwrap();
+    let reference = fs::read(std::env::var("MINIK_MEDIA_SCENIC_REFERENCE").unwrap()).unwrap();
+    let mut player = Player::open_bytes(&clip).unwrap();
+    let (width, height) = player.dimensions();
+    let size = width as usize * height as usize * 3;
+    let count = reference.len() / size;
+    assert_eq!(reference.len() % size, 0);
+    player.seek_ms(0, 0).unwrap();
+    player.play(0).unwrap();
+    let mut samples = 0;
+    for now in (0..=player.duration_ms() + 1000).step_by(40) {
+        player.tick(now).unwrap();
+        if player.state() == State::Ended {
+            break;
+        }
+        if now % 400 == 0 {
+            let actual = player.frame().unwrap();
+            let index = player.current_time_ms() / 40;
+            let expected = &reference[index as usize * size..(index as usize + 1) * size];
+            let difference: u64 = actual
+                .rgb
+                .iter()
+                .zip(expected)
+                .map(|(a, b)| a.abs_diff(*b) as u64)
+                .sum();
+            assert!(difference as f64 / (size as f64) < 3.0);
+            samples += 1;
+        }
+    }
+    assert_eq!(player.state(), State::Ended);
+    assert!(player.stats().decoded >= count as u64);
+    assert!(samples >= 5);
+}

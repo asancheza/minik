@@ -1,0 +1,31 @@
+<!doctype html>
+<html><head><style>
+body{margin:0;font-size:10px;font-family:monospace}
+.case{height:60px}
+.item{height:10px}
+#buttons{display:flex;width:120px;gap:10px}
+#button{display:grid;place-items:center;width:38px;height:38px;padding:0;border:0}
+#icon{width:12px;height:10px}
+#after{width:20px;height:20px}
+#eight{display:grid;width:198px;grid-template-columns:repeat(8,1fr);gap:2px}
+#fraction{display:grid;width:205px;grid-template-columns:1.05fr 1fr}
+#zero{display:grid;width:40px;grid-template-columns:minmax(0,1fr)}
+#fill,#fit{display:grid;width:330px;gap:10px}
+#fill{grid-template-columns:repeat(auto-fill,minmax(100px,1fr))}
+#fit{grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}
+#mixed{display:grid;width:330px;gap:10px;grid-template-columns:minmax(120px,2fr) repeat(auto-fit,minmax(70px,1fr))}
+#center{display:grid;width:100px;height:30px;place-items:center}
+#center-item{width:20px;height:10px}
+#content{display:grid;width:100px;justify-items:center}
+#content-item{height:10px;max-width:100px}
+</style></head><body>
+<div class="case"><div id="buttons"><button id="button"><span id="icon">xx</span></button><div id="after"></div></div></div>
+<div class="case"><div id="eight"><div class="item" id="e1"></div><div class="item" id="e2"></div><div class="item"></div><div class="item"></div><div class="item"></div><div class="item"></div><div class="item"></div><div class="item" id="e8"></div><div class="item" id="e9"></div></div></div>
+<div class="case"><div id="fraction"><div class="item" id="f1"></div><div class="item" id="f2"></div></div></div>
+<div class="case"><div id="zero"><div class="item" id="wide">abcdefghijklmnopqrst</div></div></div>
+<div class="case"><div id="fill"><div class="item" id="fill1"></div><div class="item" id="fill2"></div></div></div>
+<div class="case"><div id="fit"><div class="item" id="fit1"></div><div class="item" id="fit2"></div></div></div>
+<div class="case"><div id="mixed"><div class="item" id="m1"></div><div class="item" id="m2"></div><div class="item" id="m3"></div></div></div>
+<div class="case"><div id="center"><div id="center-item"></div></div></div>
+<div class="case"><div id="content"><div id="content-item">xx</div></div></div>
+</body></html>
