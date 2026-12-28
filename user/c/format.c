@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include <errno.h>
+#include <float.h>
+#include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +21,7 @@ static void emit(output *o, char c) {
     ++o->count;
 }
 static void repeat(output *o, char c, int n) { while (n-- > 0 && !o->failed) emit(o, c); }
+#include "format-fp.inc"
 static int number(const char **fmt, int *out) {
     int n = 0;
     while (**fmt >= '0' && **fmt <= '9') {
@@ -54,14 +58,28 @@ static int format(output *o, const char *fmt, va_list args) {
             if (*fmt == '*') { precision = va_arg(args, int); ++fmt; }
             else if (number(&fmt, &precision) < 0) { o->failed = 1; break; }
         }
-        enum { NORMAL, HH, H, L, LL, Z, T, J } length = NORMAL;
+        enum { NORMAL, HH, H, L, LL, Z, T, J, BIGL } length = NORMAL;
         if (*fmt == 'h') { ++fmt; length = H; if (*fmt == 'h') { ++fmt; length = HH; } }
         else if (*fmt == 'l') { ++fmt; length = L; if (*fmt == 'l') { ++fmt; length = LL; } }
         else if (*fmt == 'z') { ++fmt; length = Z; }
         else if (*fmt == 't') { ++fmt; length = T; }
         else if (*fmt == 'j') { ++fmt; length = J; }
+        else if (*fmt == 'L') { ++fmt; length = BIGL; }
         char spec = *fmt;
         if (spec) ++fmt;
+        if (length == BIGL) { errno = ENOTSUP; o->failed = 1; break; }
+        if (spec == 'e' || spec == 'E' || spec == 'f' || spec == 'F' ||
+            spec == 'g' || spec == 'G') {
+            if (length != NORMAL && length != L) {
+                errno = ENOTSUP; o->failed = 1; break;
+            }
+            int flags = (left ? LEFT_ADJ : 0) | (zero && !left ? ZERO_PAD : 0) |
+                (plus ? MARK_POS : 0) | (space ? PAD_POS : 0) | (alt ? ALT_FORM : 0);
+            if (fmt_fp(o, va_arg(args, double), width, precision, flags, spec) < 0) {
+                errno = EOVERFLOW; o->failed = 1;
+            }
+            continue;
+        }
         if (spec == 's' || spec == 'c' || spec == '%') {
             char c = spec == '%' ? '%' : spec == 'c' ? (char)va_arg(args, int) : 0;
             const char *s = spec == 's' ? va_arg(args, const char *) : &c;
@@ -74,7 +92,7 @@ static int format(output *o, const char *fmt, va_list args) {
         }
         if (spec != 'd' && spec != 'i' && spec != 'u' && spec != 'o' &&
             spec != 'x' && spec != 'X' && spec != 'p') {
-            /* Unsupported conversions, including floats and %n, fail explicitly. */
+            /* %n and unsupported conversions fail explicitly. */
             errno = ENOTSUP; o->failed = 1; break;
         }
         unsigned long long value;

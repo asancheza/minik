@@ -18,7 +18,25 @@
 extern size_t test_page_count;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "unit:%d: %s\n", __LINE__, #x); return 1; } } while (0)
 static int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
-int main(void) {
+static int numerical_stream(void) {
+    char text[128];
+    FILE *f = fopen("build/c/host-numeric-stream", "w+"); CHECK(f);
+    CHECK(fprintf(f, "%+010.2f/%.*e/%g\n", -1.25, 2, 1000.0, 0.125) == 26);
+    CHECK(!fseek(f, 0, SEEK_SET));
+    CHECK(fgets(text, sizeof text, f) == text &&
+          !strcmp(text, "-000001.25/1.00e+03/0.125\n"));
+    CHECK(!fclose(f));
+    f = fopen("build/c/host-numeric-stream", "r"); CHECK(f);
+    errno = 0;
+    CHECK(fprintf(f, "%f", 1.25) == -1 && ferror(f) && errno == EBADF);
+    CHECK(!fclose(f));
+    CHECK(fprintf(NULL, "%f", 1.25) == -1 && errno == EINVAL);
+    CHECK(printf("numerical stream: %.2f %.2e %.3g PASS\n", 1.25, 1000.0, 0.125) > 0);
+    CHECK(!unlink("build/c/host-numeric-stream"));
+    return 0;
+}
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--numerical-stream")) return numerical_stream();
     char *a = malloc(31), *b = malloc(80), *c = malloc(64);
     CHECK(a && b && c && !((uintptr_t)a & 15));
     memset(a, 'x', 31);
@@ -59,7 +77,8 @@ int main(void) {
     CHECK(snprintf(NULL, 0, "%lld", (-9223372036854775807LL - 1)) == 20);
     CHECK(snprintf(buf, sizeof(buf), "%+08d|%#x|%.0d|%.*s", -12, 42u, 0, 3, "abcde") == 18);
     CHECK(!strcmp(buf, "-0000012|0x2a||abc"));
-    CHECK(snprintf(buf, sizeof(buf), "%f", 1.0) == -1 && errno == ENOTSUP);
+    CHECK(snprintf(buf, sizeof(buf), "%f", 1.0) == 8 && !strcmp(buf, "1.000000"));
+    CHECK(snprintf(buf, sizeof(buf), "%Lf", 1.0L) == -1 && errno == ENOTSUP);
     CHECK(strtoll("-9223372036854775808!", &end, 10) == (-9223372036854775807LL - 1) && *end == '!');
     errno = 0;
     CHECK(strtoul("18446744073709551616x", &end, 10) == SIZE_MAX && errno == ERANGE && *end == 'x');

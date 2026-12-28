@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
     CHECK(snprintf(buf, sizeof(buf), "%+08d/%zu/%lld", -12, (size_t)42,
                    (-9223372036854775807LL - 1)) == 32);
     CHECK(!strcmp(buf, "-0000012/42/-9223372036854775808"));
-    CHECK(snprintf(buf, sizeof(buf), "%f", 1.0) < 0 && errno == ENOTSUP);
+    CHECK(snprintf(buf, sizeof(buf), "%f", 1.0) == 8 && !strcmp(buf, "1.000000"));
     CHECK(setenv("C_PORT", "actual value", 1) == 0);
     CHECK(!strcmp(getenv("C_PORT"), "actual value"));
     CHECK(unsetenv("C_PORT") == 0 && !getenv("C_PORT"));

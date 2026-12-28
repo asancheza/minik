@@ -10,6 +10,7 @@ import os
 import shlex
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -67,6 +68,15 @@ def build(source, name, extra=()):
 
 
 unit = build("tools/c-runtime-unit.c", "unit")
+if "math" in modules:
+    numerical = OUT / "numerical"
+    run(CC, "-std=c11", "-O2", "-fno-builtin", "tools/c-numerical-host.c",
+        *(str(o) for o in objects), str(shim), "-lm", "-o", str(numerical))
+    run(*RUNNER, str(numerical))
+    if sys.argv[1:] == ["--numerical-only"]:
+        run(*RUNNER, str(unit), "--numerical-stream")
+        raise SystemExit(0)
+
 result = subprocess.run([*RUNNER, unit])
 if result.returncode:
     raise SystemExit(f"runtime unit failed: {result.returncode}")

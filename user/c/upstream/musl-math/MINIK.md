@@ -1,4 +1,4 @@
-# Pinned portable binary64 pow
+# Pinned portable binary64 math
 
 Source: musl 1.2.5, commit `0784374d561435f7c787a555aeab8ede699ed298`.
 Upstream: https://git.musl-libc.org/cgit/musl/
@@ -18,6 +18,19 @@ for finite domain/range errors. The square-root identity avoids the portable
 pow's one-ULP error at sqrt(DBL_MAX); no case-specific expected values are used
 at runtime. There is no FMA/AVX requirement, signaling-NaN or
 full floating-point-environment API claim.
+
+The same exact commit supplies unchanged `sin`, `cos`, `atan`, `atan2`,
+`__sin`, `__cos`, `__rem_pio2` and `__rem_pio2_large`. Their Sun/FreeBSD notices
+are retained. SHA256SUMS records the added originals. The private support header
+adds upstream word extraction, evaluation barriers and reducer declarations;
+the algorithms use Minik's existing `fabs`, `floor` and `scalbn`. Full
+multiword pi/2 reduction handles large binary64 arguments, not x87 `fsin`.
+The build suppresses upstream parenthesis warnings and GCC's false-positive
+`fq[0]` maybe-uninitialized warning only for the large reducer; its supported
+positive term count populates `fq` before compression. Host fixtures compare
+signed zeros, subnormals, pi/2 neighbors, infinities/NaNs, DBL_MAX and large
+arguments against host libm within two ULP, including all atan2 quadrants.
+These are bounded accuracy checks, not universal correctly-rounded claims.
 
 This replaces `exp2(y * log2(x))`, which loses precision through an intermediate
 binary64 logarithm/product. Twelve exact binary64 cases, computed with

@@ -29,4 +29,8 @@ double log2(double);
 double log10(double);
 double exp(double);
 double exp2(double);
+double sin(double);
+double cos(double);
+double atan(double);
+double atan2(double, double);
 #endif

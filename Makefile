@@ -213,13 +213,19 @@ build/c/crt0-legacy.o: user/c/crt0.S
 
 C_RUNTIME := libc memory strings ctype stdio format convert environment time paths getopt math locale
 MUSL_MATH := user/c/upstream/musl-math
-MUSL_MATH_NAMES := pow pow_data exp_data __math_oflow __math_uflow __math_invalid __math_xflow
+MUSL_MATH_NAMES := pow pow_data exp_data __math_oflow __math_uflow __math_invalid __math_xflow \
+	sin cos atan atan2 __sin __cos __rem_pio2 __rem_pio2_large
 MUSL_MATH_OBJECTS := $(addprefix build/c/musl-math/,$(addsuffix .o,$(MUSL_MATH_NAMES)))
 C_OBJECTS := $(addprefix build/c/,$(addsuffix .o,$(C_RUNTIME))) $(MUSL_MATH_OBJECTS)
 
+# GCC cannot prove the pinned reducer's positive-term-count invariant.
+build/c/musl-math/__rem_pio2_large.o: MINIK_CFLAGS += -Wno-maybe-uninitialized
+
 build/c/musl-math/%.o: $(MUSL_MATH)/%.c $(wildcard $(MUSL_MATH)/*.h) user/c/include/math.h
 	mkdir -p $(dir $@)
-	$(MINIK_CC) $(MINIK_CFLAGS) -I$(MUSL_MATH) -Dpow=minik_math_pow -c $< -o $@
+	$(MINIK_CC) $(MINIK_CFLAGS) -Wno-parentheses -I$(MUSL_MATH) -Dpow=minik_math_pow -c $< -o $@
+
+build/c/format.o: user/c/format-fp.inc
 
 build/c/%.o: user/c/%.c $(wildcard user/c/include/*.h user/c/include/sys/*.h)
 	mkdir -p build/c

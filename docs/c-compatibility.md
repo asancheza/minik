@@ -98,7 +98,7 @@ also included in `make check`.
 | `minik_yield`, `exit`, `_exit`, `atexit` | Native yield/exit; 32 exit handlers in reverse registration order; `_exit` bypasses them |
 | Allocation | 16-byte aligned split/coalesce allocator; retains up to 384 native pages (1536 KiB) until process exit, reuses freed blocks; native quota may fail earlier |
 | `FILE`, stdio, `getline` | Unbuffered descriptor streams, independent EOF/error indicators, one-byte pushback, short I/O loops, checked seek and close |
-| Formatting | Integer/string/pointer `printf` family, width/precision and LP64 length modifiers; unsupported conversions including floats and `%n` return `-1`/`ENOTSUP` |
+| Formatting | Integer/string/pointer and binary64 `%e/%E/%f/%F/%g/%G` `printf` family, width/precision/star flags and LP64 integer lengths; floating `%L`, `%a/%A` and `%n` return `-1`/`ENOTSUP` |
 | Strings, ctype, conversion | Byte strings, ASCII C-locale ctype, checked integer conversions, binary64 decimal/hex `strtod` (not correctly rounded), allocation-free heapsort and bsearch |
 | Terminal wrappers | Native mode get/set and timed console reads (198/200/201), bounded sleep (48); requires merged shell checkpoint |
 | Environment | Native eight-entry/16-byte-name/128-byte-value snapshot; setenv/unsetenv update native inheritance (149–151), no pretend TLS |
@@ -158,8 +158,13 @@ libm or a correctly-rounded transcendental implementation.
 `pow` uses the pinned musl 1.2.5 portable binary64 implementation and tables,
 not an intermediate `exp2(y * log2(x))` approximation. Positive square roots
 use native SSE2's correctly-rounded operation. Provenance and exact adaptations
-are recorded in `user/c/upstream/musl-math/MINIK.md`; no other musl libc surface
-is used. Twelve fixed exact-result cases cover adjacent inputs around sqrt(9),
+are recorded in `user/c/upstream/musl-math/MINIK.md`. The same pin supplies
+`sin`, `cos`, `atan` and `atan2` with full large-argument reduction.
+Floating formatting narrowly extracts musl's decimal digit/rounding algorithm
+through the original Minik FILE/count/truncation writer, not musl's FILE ABI;
+see `user/c/upstream/musl-stdio/MINIK.md` for limits and the explicit glibc
+alternate-general-format carry difference.
+Twelve fixed exact-result cases cover adjacent inputs around sqrt(9),
 near-one large powers, large and subnormal inputs/results in both the host-x86
 suite and the native foundation guest. They are not a universal rounding claim.
 Do not assume programs written for a general POSIX libc can be recompiled
@@ -167,7 +172,8 @@ unchanged against this surface.
 
 Native x87/SSE2 arithmetic has eager per-task context isolation.
 `make c-numeric` builds the original disk-only `user/c/examples/numeric.c`
-using SSE2/f64. The C library uses x86-64 SSE2; kernel floating-point computation
+using SSE2/f64, plus real formatting/trig checks across yield/sleep and printf
+and fprintf output. The C library uses x86-64 SSE2; kernel floating-point computation
 remains disabled. `make check-fpu` runs the numeric example on
 private disposable disks with 1/2/4 CPUs. See [the exact state contract](fpu.md).
 
@@ -190,6 +196,12 @@ HOST_CC=x86_64-linux-gnu-gcc HOST_OBJCOPY=x86_64-linux-gnu-objcopy \
   C_RUNTIME_RUNNER='qemu-x86_64 -L /usr/x86_64-linux-gnu' \
   python3 tools/test-c-runtime.py
 ```
+
+Append `--numerical-only` to run just the new binary64 differential and native
+FILE-format/error probes, independently of environment/setup shim coverage.
+It checks 2,144 floating fixtures at six capacities, mixed variadic types,
+explicit unsupported/overflow errors, and trig edges/large arguments within
+two ULP of host libm. It does not boot Minik or validate kernel scheduling.
 
 This mode links the explicitly renamed **test-only shim** against host Linux
 libc; guest `c-library`/`c-tools` builds never do so.
