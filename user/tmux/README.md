@@ -1,0 +1,177 @@
+# Native tmux C port
+
+This is a limited native port of upstream tmux 3.5a, libevent 2.1.12-stable and
+ncurses 6.5. Release archives, licenses and SHA-256 checksums are retained in
+`upstream/` and `sources.json`. Selected musl Unicode sources retain their
+original copyright/license and are pinned separately in `width.json`.
+
+`make c-tmux` builds freestanding x86-64 dependencies and the actual application
+against Minik's C runtime, not Linux libc. Use the ARM development container with
+the dependencies declared in the root Dockerfile; builds use two jobs. Artifacts
+remain disk-only. Existing source markers refuse changed patches or manifests;
+use a fresh generated source tree rather than overwrite unverified edits.
+The native libevent build explicitly runs its upstream
+`include/event2/event-config.h` target before selecting `libevent_core.la`;
+the core-only target otherwise skips Automake's normal built-source pre-pass.
+
+Verified: native `libevent_core.a`, `libtinfow.a` and the actual upstream tmux
+executable build, and `make check-tmux-port` passes portable adapter tests.
+Those tests use host-only native-record fixtures, not a guest kernel.
+`make tmux-host-version` builds the real upstream host application and runs only
+`tmux -V`; it does not start a host server and is not Minik execution evidence.
+The historical `e752b2b` ELF is 925360 bytes, with 196 loaded pages and separate R-X/R/RW segments,
+SHA-256 `d0e23f77a99fa81f334da5e282e9c3e41bdeb4756abb0c3acee4ecd49eab3bee`,
+no unresolved symbols, interpreter or dynamic dependencies. The allocator's
+384-page ceiling remains unchanged; available heap is also constrained by the
+original 512-owned-frame process budget after ELF, stacks and page tables.
+
+The selective modern-baseline build with the numerical C runtime is 929456
+bytes and 197 loaded pages (806912 bytes), SHA-256
+`a5d0ea0e02dd5d6000f74342c59890382e9e0c0c29542c35a8ae8d6f6231ce92`.
+It retains the same upstream sources, patches and native PTY wire records.
+Historical guest results below do not certify a different kernel or this new
+artifact. For a corrected composed candidate, run
+`python3 tools/tmux-session.py --iso PATH_TO_PRIVATE_ISO --cpus 2 --probe-tty --attach-probe`
+and repeat with 4 CPUs. This remains a native PTY oracle, not graphical/PS2 proof.
+
+The frozen `844b2e3` checkpoint in private QEMU guests with 2 and 4 CPUs and
+128 MiB each ran `/data/tmux -V`
+three times, producing `tmux 3.5a`, and rejected an invalid option. Every exit
+recovered the exact initial free-frame count and the original shell remained
+usable. Evidence is in `build/tmux/startup-{2,4}.log`. This establishes native
+startup, not server sessions, panes, detach/attach or a usable tmux demo.
+
+The current adaptation replaces all three nested ncurses entry-reader scratch
+arrays with per-call heap buffers, with cleanup on every parser return. No global
+scratch storage or stack/quota increase is used. `make check-tmux-ncurses` tests
+the actual patched reader against a compiled xterm entry, malformed input and
+both file/parser allocation failures, including descriptor cleanup. Host failure
+injection is not guest evidence. `make tmux-terminfo` compiles six genuine entries
+with the same mixed-case directory layout as native ncurses, instead of using
+the host filesystem's independently detected layout.
+
+Private 2/4-CPU, 128 MiB guests passed valid/missing/malformed terminal lookup,
+real foreground-server IPC, kill-server and exact free-frame recovery. Run
+`python3 tools/tmux-session.py --cpus 2 --terminfo-only` and repeat with 4.
+Evidence is in `build/tmux/session-terminfo-{2,4}.log`. Full session creation,
+two actual PTY panes, byte-exact shell output, successful list/capture commands,
+kill-server and exact free-frame recovery now pass both profiles. Evidence is in
+`build/tmux/attach-checkpoint-panes-{2,4}.log`. That historical pane checkpoint
+alone did not establish successful interactive attachment.
+
+The session harness now waits for a subsequent, genuinely executed native `echo`
+completion command rather than the first `minik> ` in captured pane stdout.
+It strips only its own input echo, including job-notification redraws, and keeps
+application errors and captured prompts. The revised terminfo lifecycle passes
+both CPU profiles with exact frame recovery. Failure transcripts are saved even
+when the shell is blocked; diagnostic commands cannot replace the original error.
+
+An optional disk-only probe reads inherited fd 0 through native TTY_GET 275
+without changing its mode. In the development container, build it with
+`make c-program C_SOURCE=user/tmux/test-tty.c C_OUTPUT=build/tmux/tty-probe CFLAGS=-Iuser/tmux/include`,
+then run `python3 tools/tmux-session.py --cpus 2 --probe-tty`.
+The actual two-pane run reports `NATIVE_TTY flags=48 min=1 time=0`. The isolated
+kernel/shell output-mode fix preserves native OPOST/ONLCR while changing input
+mode through 198; explicit full-state RAW through 276 and physical-console
+behavior remain unchanged. The original exact pane-output oracle passes without
+normalizing captured bytes or rewriting LF globally.
+
+The separate CLI status-1 regression is fixed: upstream duplicates stdout
+and closes its original descriptor for file-stream output, but the native
+adaptation fatally restored blocking on that already-closed descriptor at exit.
+Client cleanup now queries actual flags, skips only EBADF for already-closed
+standard streams and retains fatal errors for other query failures. Actual
+list-sessions, list-panes and capture-pane commands return successfully in both
+CPU profiles. Native fatal diagnostics now reach stderr when the upstream
+verbose log is absent; debug logging remains disabled.
+
+`make check-tmux-attach` builds a separate disk-only PTY driver. It requires
+actual output from both pane shells, real Ctrl-B/d input, a client detach
+acknowledgement and exit status 0, a surviving server, then kill/reclamation.
+It does not fake terminal query replies. Both native 2/4-CPU, 128 MiB profiles
+now pass actual attachment, Ctrl-B/d, client status 0, server survival,
+kill-server, UTC creation-date output and exact frame recovery. Actual inherited
+slave attributes remain `flags=48 min=1 time=0`.
+
+Two independent defects blocked attachment. The verified delegated-terminal
+kernel fix `b948450c90dfa36f548371c221cc283f2d6a05ed` permits reads through an
+already-authorized noncontrolling terminal descriptor while retaining the
+own-controlling-terminal foreground/session restrictions. After that fix,
+tmux's paste heuristic still used coarse one-second UTC timestamps, classifying
+ordinary prefix keys as pasted input. The MINIK-only session interval now uses
+the real monotonic millisecond clock; UTC activity timestamps and upstream's
+paste threshold remain unchanged. The unchanged PTY driver needs no new input
+pacing, disabled paste detection or output normalization.
+
+Default creation dates previously contained uninitialized bytes because the UTC
+ctime adapter called unsupported general `strftime`. It now formats the genuine
+Gregorian UTC result with checked fixed-width output, rejecting unsupported
+years. Portable tests cover the epoch, leap day and range failures; both native
+profiles verify the actual creation-date command. This does not implement local
+timezones or general `strftime`. Attach transcripts remain separate from the
+original pane oracle: `build/tmux/session-attach-{2,4}.log`, SHA-256
+`b480997d95451e4172d7990cbfe2027f821703b02c5013137cfa5f77dd0b5aa5`
+and `c612d973d44a869fa5414f6b4e8b491eb41846848052be5f436f433b8f236f1b`,
+respectively. `build/tmux/verified-attach-native.log` records both PASS results.
+
+Inside the ARM development container, run `make check-tmux-startup` with
+`CARGO_BUILD_JOBS=2`. It builds a separate `build/tmux/minik-tmux.iso`, installs
+the executable only on private MinikFSv4 disks and exercises both CPU counts.
+No live VM or original data disk is accessed.
+
+The application-local headers are declarations, not a promise of full POSIX
+support. Implemented wrappers use the native PTY, poll and local IPC records;
+unsupported terminal settings fail explicitly. UTF-8 conversion and Unicode
+width handling are real portable code, independent of an installed locale.
+The C environment now reads API 297's separate 3088-byte record: at most 16
+entries, 32-byte names and 128-byte values. Updates use 298 and pane spawn uses
+299. The original 149 record remains 1296 bytes; only an unavailable 297 falls
+back to it, never an oversized environment. Portable tests cover long names,
+empty versus absent values, exact bounds and preservation on failure.
+Realtime queries use an explicitly named coarse UTC snapshot with one-second
+CMOS resolution; monotonic queries have one-millisecond resolution. UTC ctime date
+formatting, real licensed Unicode classification/case conversion and pattern
+matching are included. The common C runtime still rejects unsupported
+`gettimeofday` precision and installed timezone/locale assumptions.
+
+Local IPC uses genuine bounded scatter/gather, short stream I/O and ancillary
+descriptor transfer; insufficient receive capacity leaves messages unconsumed.
+Supported native signal notifications dispatch synchronously at poll EINTR
+boundaries, not as POSIX asynchronous handlers. General signal blocking masks,
+CLOEXEC, physical baud/drain settings, fork/exec job helpers, socket metadata,
+regex and glob expansion explicitly fail rather than return fake
+success. Native filesystem nodes are files/directories, so lstat equals stat
+without invented symbolic-link or timestamp fields.
+The kernel foundation includes the verified 300/301 contracts; application
+`shutdown` now uses native endpoint half-close 301 and rejects invalid directions.
+The pane wait adapter still uses legacy known-PID waiting, not typed termination
+causes from 300.
+
+The platform patch uses upstream's foreground `-D` server mode and native
+pathname IPC, with clients connecting to an existing guest server. Pane creation
+uses atomic native argv/environment/cwd/PTY spawn, never fabricated fork/exec
+returns. The verified session/pane/attachment path is not complete POSIX or
+general terminal-application compatibility certification.
+Do not deploy this checkpoint to a live VM.
+
+## Selective modern integration boundary
+
+The independently applicable userspace cut follows the basic/text/compression
+source units without importing their historical kernel ancestry. A clean native
+ARM rebuild produces the same 929456-byte, 197-loaded-page ELF
+`a5d0ea0e02dd5d6000f74342c59890382e9e0c0c29542c35a8ae8d6f6231ce92`;
+the portable adapter and checked extended/legacy environment fixtures pass.
+The shared runtime's corrected null/chmod syscall numbers are 307/308; this
+tmux adapter calls neither those numbers nor the reserved USB 304/305.
+
+Runtime `3fb27d160edae087135cbed6d9b51adfba2fa11c` is not attachment acceptance.
+The unchanged native driver creates a new client session/controlling terminal
+through syscall 299. The server receives its authorized slave descriptor over
+native SCM, but its read syscall 27 returns EACCES (13), drops the client and
+causes IPC EOF before a detach acknowledgement. Both the historical and current
+unmodified ELFs reproduce this failure. A graphical client sharing the server's
+controlling-terminal topology does not establish this independent-session case.
+Final acceptance requires the shared kernel owner's delegated noncontrolling-PTY
+access correction, preserved foreground/access-denial gates, and fresh
+uninstrumented 2/4-CPU attachment/exit-status/reclamation tests on the final
+composed freeze. Private tracing instrumentation is not included in this cut.

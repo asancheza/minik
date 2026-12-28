@@ -52,6 +52,9 @@ static int native_error(long result) {
     case -141: return EDQUOT;
     case -144: return ENOTEMPTY;
     case -145: return EXDEV;
+    case -273: return EPIPE;
+    case -274: return ENOTTY;
+    case -275: return EINTR;
     default: return EIO;
     }
 }

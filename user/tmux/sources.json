@@ -1,0 +1,28 @@
+{
+  "sources": [
+    {
+      "name": "tmux",
+      "version": "3.5a",
+      "root": "tmux-3.5a",
+      "url": "https://github.com/tmux/tmux/releases/download/3.5a/tmux-3.5a.tar.gz",
+      "sha256": "16216bd0877170dfcc64157085ba9013610b12b082548c7c9542cc0103198951",
+      "license": "ISC and BSD, see COPYING and individual source notices"
+    },
+    {
+      "name": "libevent",
+      "version": "2.1.12-stable",
+      "root": "libevent-2.1.12-stable",
+      "url": "https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz",
+      "sha256": "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb",
+      "license": "BSD and individual notices, see LICENSE"
+    },
+    {
+      "name": "ncurses",
+      "version": "6.5",
+      "root": "ncurses-6.5",
+      "url": "https://invisible-mirror.net/archives/ncurses/ncurses-6.5.tar.gz",
+      "sha256": "136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6",
+      "license": "MIT-style ncurses license, see COPYING"
+    }
+  ]
+}

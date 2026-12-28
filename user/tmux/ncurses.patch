@@ -1,0 +1,113 @@
+--- a/ncurses/tinfo/read_entry.c
++++ b/ncurses/tinfo/read_entry.c
+@@ -276,13 +276,20 @@
+ /*
+  * Return TGETENT_YES if read, TGETENT_NO if not found or garbled.
+  */
++#ifdef MINIK
++static int
++read_termtype(TERMTYPE2 *ptr, char *buffer, int limit, char *buf)
++#else
+ NCURSES_EXPORT(int)
+ _nc_read_termtype(TERMTYPE2 *ptr, char *buffer, int limit)
++#endif
+ {
+     int offset = 0;
+     int name_size, bool_count, num_count, str_count, str_size;
+     int i;
++#ifndef MINIK
+     char buf[MAX_ENTRY_SIZE + 2];
++#endif
+     char *string_table;
+     unsigned want, have;
+     size_t (*convert_numbers) (char *, NCURSES_INT2 *, int);
+@@ -570,6 +577,21 @@
+     returnDB(TGETENT_YES);
+ }
+ 
++#ifdef MINIK
++NCURSES_EXPORT(int)
++_nc_read_termtype(TERMTYPE2 *ptr, char *buffer, int limit)
++{
++    char *scratch = malloc(MAX_ENTRY_SIZE + 2);
++    int code;
++
++    if (scratch == 0)
++	return TGETENT_ERR;
++    code = read_termtype(ptr, buffer, limit, scratch);
++    free(scratch);
++    return code;
++}
++#endif
++
+ /*
+  *	int
+  *	_nc_read_file_entry(filename, ptr)
+@@ -591,9 +613,23 @@
+ 	code = TGETENT_NO;
+     } else {
+ 	int limit;
++#ifdef MINIK
++	char *buffer = malloc(MAX_ENTRY_SIZE + 1);
++	if (buffer == 0) {
++	    int error = errno;
++	    fclose(fp);
++	    errno = error;
++	    return TGETENT_ERR;
++	}
++	limit = (int) fread(buffer, sizeof(char), MAX_ENTRY_SIZE + 1, fp);
++	if (ferror(fp)) {
++	    code = TGETENT_ERR;
++	} else
++#else
+ 	char buffer[MAX_ENTRY_SIZE + 1];
+ 
+ 	limit = (int) fread(buffer, sizeof(char), sizeof(buffer), fp);
++#endif
+ 	if (limit > 0) {
+ 	    const char *old_source = _nc_get_source();
+ 
+@@ -607,7 +643,13 @@
+ 	} else {
+ 	    code = TGETENT_NO;
+ 	}
++#ifdef MINIK
++	free(buffer);
++	if (fclose(fp) != 0)
++	    code = TGETENT_ERR;
++#else
+ 	fclose(fp);
++#endif
+     }
+ 
+     return (code);
+@@ -779,7 +821,9 @@
+ #if USE_HASHED_DB
+     DB *capdbp;
+ #endif
++#ifndef MINIK
+     char buffer[MAX_ENTRY_SIZE + 1];
++#endif
+     int used;
+ 
+     TR(TRACE_DATABASE,
+@@ -788,8 +832,19 @@
+ 
+     assert(TGETENT_YES == TRUE);	/* simplify call for _nc_name_match */
+ 
++#ifdef MINIK
++    char *buffer = malloc(MAX_ENTRY_SIZE + 1);
++    if (buffer == 0)
++	returnDB(TGETENT_ERR);
++    used = decode_quickdump(buffer, path);
++    if (used != 0)
++	code = _nc_read_termtype(tp, buffer, used);
++    free(buffer);
++    if (used != 0 && code == TGETENT_YES
++#else
+     if ((used = decode_quickdump(buffer, path)) != 0
+ 	&& (code = _nc_read_termtype(tp, buffer, used)) == TGETENT_YES
++#endif
+ 	&& (code = _nc_name_match(tp->term_names, name, "|")) == TGETENT_YES) {
+ 	TR(TRACE_DATABASE, ("loaded quick-dump for %s", name));
+ 	/* shorten name shown by infocmp */

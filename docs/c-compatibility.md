@@ -104,7 +104,7 @@ also included in `make check`.
 | Formatting | Integer/string/pointer and binary64 `%e/%E/%f/%F/%g/%G` `printf` family, width/precision/star flags and LP64 integer lengths; floating `%L`, `%a/%A` and `%n` return `-1`/`ENOTSUP` |
 | Strings, ctype, conversion | Byte strings, ASCII C-locale ctype, checked integer conversions, binary64 decimal/hex `strtod` (not correctly rounded), allocation-free heapsort and bsearch |
 | Terminal wrappers | Native mode get/set and timed console reads (198/200/201), bounded sleep (48); requires merged shell checkpoint |
-| Environment | Native eight-entry/16-byte-name/128-byte-value snapshot; setenv/unsetenv update native inheritance (149–151), no pretend TLS |
+| Environment | Native 16-entry/32-byte-name/128-byte-value snapshot (297/298), with checked legacy eight-entry/16-byte-name fallback (149–151); updates affect native inheritance, no pretend TLS |
 | Time and entropy | `time` uses native UTC CMOS seconds (64), `getentropy` uses checked hardware entropy (65), at most256 bytes; no fallback randomness |
 | Paths and getopt | Checked native-stat canonical paths (no symlinks), basename/dirname, POSIX-order getopt/long options (no argv permutation) |
 | `ftruncate`, `fsync` | Additive232/233: writable regular descriptor resize with unchanged shared offset and zero-filled growth, persistent resize v4-only with existing undo/flush; real descriptor/backend sync, synchronous-memory RAMFS has no backing persistence |
