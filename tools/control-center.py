@@ -430,6 +430,8 @@ def main():
             reopened_start = len(guest.transcript)
             send(guest, f"/data/minikwm --desktop-profile apps --scale {scale} --trace")
             guest.until("minikwm: ready", timeout=120)
+            # Desktop::new resets the software pointer on every WM launch.
+            pointer[:] = 640, 400
             keys(monitor, "esc")
             guest.until("applications: menu=false", timeout=120)
             panel()
