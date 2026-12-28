@@ -266,14 +266,18 @@ impl Shell {
             os::runtime::console_owner(0)?;
             self.console = true;
         }
-        // Opt-in children inherit cooked input; the shell editor remains raw.
+        // Restore the editor only after its foreground job releases Console input.
         os::terminal::mode(if self.cooked {
             os::TERMINAL_COOKED
         } else {
             os::TERMINAL_RAW
         })?;
         let spawned = os::shell::spawn(expanded.text());
-        let restored = os::terminal::mode(os::TERMINAL_RAW);
+        let restored = if background || spawned.is_err() {
+            os::terminal::mode(os::TERMINAL_RAW)
+        } else {
+            Ok(())
+        };
         let mut pipeline = spawned?;
         if let Err(error) = restored {
             pipeline.cancel()?;
@@ -296,19 +300,34 @@ impl Shell {
             self.next_job = next;
             os::write(notice.bytes())?;
             Ok(0)
-        } else if self.console {
-            match pipeline.foreground() {
-                Ok(status) => i32::try_from(status).map_err(|_| os::INVALID),
-                Err(error) => {
-                    if let Err(cancel) = pipeline.cancel() {
-                        os::println!("sh: foreground cleanup: {}", os::error_message(cancel));
-                    }
-                    pipeline.wait()?;
-                    Err(error)
-                }
-            }
         } else {
-            i32::try_from(pipeline.wait()?).map_err(|_| os::INVALID)
+            let outcome = (|| {
+                if self.console {
+                    match pipeline.foreground() {
+                        Ok(status) => i32::try_from(status).map_err(|_| os::INVALID),
+                        Err(error) => {
+                            if let Err(cancel) = pipeline.cancel() {
+                                os::println!("sh: foreground cleanup: {}", os::error_message(cancel));
+                            }
+                            pipeline.wait()?;
+                            Err(error)
+                        }
+                    }
+                } else {
+                    i32::try_from(pipeline.wait()?).map_err(|_| os::INVALID)
+                }
+            })();
+            let restored = os::terminal::mode(os::TERMINAL_RAW);
+            if let (Err(error), Err(cleanup)) = (&outcome, &restored) {
+                os::eprintln!(
+                    "sh: job {} / terminal restore {}",
+                    os::error_message(*error),
+                    os::error_message(*cleanup)
+                );
+            }
+            let status = outcome?;
+            restored?;
+            Ok(status)
         }
     }
 
@@ -361,6 +380,17 @@ impl Shell {
 }
 
 fn main() -> i32 {
+    let console = match os::pty::get(0).and_then(|_| {
+        os::runtime::console_owner(0)?;
+        os::terminal::mode(os::TERMINAL_RAW)
+    }) {
+        Ok(()) => true,
+        Err(os::NOT_TTY) => false,
+        Err(error) => {
+            os::println!("sh: terminal input: {}", os::error_message(error));
+            return 1;
+        }
+    };
     os::println!(
         "Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot."
     );
@@ -369,7 +399,7 @@ fn main() -> i32 {
         variables: Variables::new(),
         jobs: [None; 4],
         next_job: 1,
-        console: false,
+        console,
         cooked: false,
     };
     loop {

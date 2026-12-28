@@ -35,6 +35,11 @@ enum State {
     Stopping,
 }
 
+fn poll_requested_events(owner: usize, fd: i64, interest: u64) -> u64 {
+    let mask = unsafe { descriptor::poll_mask(&PROCESSES[owner].fds, fd, interest) };
+    poll_events(owner, fd) & mask
+}
+
 struct Process {
     pid: u64,
     parent: u64,
@@ -59,6 +64,9 @@ struct Process {
     identity: Identity,
     job: u64,
     pending_exit: Option<i64>,
+    session: u64,
+    process_group: u64,
+    controlling_tty: u64,
     metrics: RuntimeProcessInfo,
 }
 
@@ -87,6 +95,9 @@ impl Process {
         identity: crate::access::ROOT,
         job: 0,
         pending_exit: None,
+        session: 0,
+        process_group: 0,
+        controlling_tty: 0,
         metrics: RuntimeProcessInfo {
             pid: 0,
             parent: 0,
@@ -183,6 +194,286 @@ static mut CPU_USER: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
 static mut CPU_KERNEL: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
 static mut CONSOLE_PID: u64 = 0;
 static mut CONSOLE_CONTROLLER: u64 = 0;
+static mut CONSOLE_INIT: u64 = 0;
+static mut CONSOLE_PRIMARY: u64 = 0;
+static mut CONSOLE_EPOCH: u64 = 0;
+
+#[derive(Clone, Copy)]
+struct ConsoleLoan {
+    state: u64,
+    issuer: u64,
+    receiver: u64,
+    description: usize,
+    controller: u64,
+    epoch: u64,
+    connection: u64,
+    generation: u64,
+    at: u64,
+    mode: u64,
+    nonblocking: bool,
+    identity: Identity,
+    session: u64,
+    jail: u64,
+}
+impl ConsoleLoan {
+    const EMPTY: Self = Self {
+        state: 0,
+        issuer: 0,
+        receiver: 0,
+        description: 0,
+        controller: 0,
+        epoch: 0,
+        connection: 0,
+        generation: 0,
+        at: 0,
+        mode: 0,
+        nonblocking: false,
+        identity: Identity { uid: 0, gid: 0 },
+        session: 0,
+        jail: 0,
+    };
+    fn matches(self, transfer: descriptor::ConsoleTransfer) -> bool {
+        self.state != 0
+            && self.connection == transfer.connection
+            && self.generation == transfer.generation
+            && self.at == transfer.at
+            && self.description == transfer.description
+            && self.receiver == transfer.receiver
+    }
+}
+static mut CONSOLE_LOAN: ConsoleLoan = ConsoleLoan::EMPTY;
+
+fn console_live(pid: u64) -> bool {
+    unsafe {
+        pid != 0
+            && PROCESSES.iter().any(|p| {
+                p.pid == pid
+                    && !matches!(p.state, State::Free | State::Zombie)
+                    && p.pending_exit.is_none()
+            })
+    }
+}
+
+fn console_credentials(pid: u64) -> Option<(Identity, u64, u64)> {
+    unsafe {
+        PROCESSES
+            .iter()
+            .find(|p| {
+                p.pid == pid
+                    && pid != 0
+                    && !matches!(p.state, State::Free | State::Zombie)
+                    && p.pending_exit.is_none()
+            })
+            .map(|p| (p.identity, p.session, p.jail))
+    }
+}
+
+fn console_context_changing(pid: u64) {
+    unsafe {
+        if CONSOLE_LOAN.state != 0
+            && (CONSOLE_LOAN.issuer == pid
+                || CONSOLE_LOAN.receiver == pid
+                || CONSOLE_LOAN.controller == pid)
+        {
+            console_revoke();
+        }
+    }
+}
+
+fn console_revoke() {
+    unsafe {
+        let loan = CONSOLE_LOAN;
+        CONSOLE_LOAN = ConsoleLoan::EMPTY;
+        if loan.state == 2 {
+            descriptor::restore_console_nonblocking(loan.description, loan.nonblocking);
+            if loan.epoch == CONSOLE_EPOCH && loan.issuer == CONSOLE_PID {
+                if let Some(owner) = PROCESSES.iter_mut().find(|p| {
+                    p.pid == loan.issuer
+                        && !matches!(p.state, State::Free | State::Zombie)
+                        && p.pending_exit.is_none()
+                }) {
+                    owner.terminal_mode = loan.mode;
+                }
+            }
+        }
+    }
+}
+
+fn console_loan_live() -> bool {
+    unsafe {
+        let loan = CONSOLE_LOAN;
+        if loan.state == 0 {
+            return false;
+        }
+        if loan.epoch != CONSOLE_EPOCH
+            || loan.issuer != CONSOLE_PID
+            || loan.controller != CONSOLE_CONTROLLER
+            || !console_live(loan.issuer)
+            || !console_live(loan.receiver)
+            || !console_live(loan.controller)
+            || [loan.issuer, loan.receiver, loan.controller]
+                .into_iter()
+                .any(|pid| {
+                    console_credentials(pid) != Some((loan.identity, loan.session, loan.jail))
+                })
+        {
+            console_revoke();
+            return false;
+        }
+        loan.state == 2
+    }
+}
+
+pub fn console_description(description: usize) -> bool {
+    console_description_for(current(), description)
+}
+
+pub fn console_set_description(description: usize) -> bool {
+    unsafe {
+        if current() != MAX_PROCESSES
+            && !graphical_console()
+            && console_loan_live()
+            && PROCESSES[current()].pid == CONSOLE_LOAN.issuer
+            && description == CONSOLE_LOAN.description
+        {
+            console_revoke();
+        }
+    }
+    console_description(description)
+}
+
+fn console_description_for(index: usize, description: usize) -> bool {
+    if index == MAX_PROCESSES {
+        return false;
+    }
+    unsafe {
+        if PROCESSES[index].graphical_console != 0 {
+            return console_for(index);
+        }
+        if console_loan_live() {
+            return PROCESSES[index].pid == CONSOLE_LOAN.receiver
+                && description == CONSOLE_LOAN.description
+                && PROCESSES[index].pending_exit.is_none();
+        }
+        let selected = if CONSOLE_PID == 0 {
+            CONSOLE_PRIMARY
+        } else {
+            CONSOLE_PID
+        };
+        PROCESSES[index].pid == selected && console_live(selected)
+    }
+}
+
+fn console_fd_for(index: usize, fd: u64) -> bool {
+    if index == MAX_PROCESSES {
+        return false;
+    }
+    unsafe {
+        descriptor::console_id(&PROCESSES[index].fds, fd)
+            .is_ok_and(|id| console_description_for(index, id))
+    }
+}
+
+pub fn console_offer(transfer: descriptor::ConsoleTransfer) {
+    unsafe {
+        if graphical_console()
+            || current() == MAX_PROCESSES
+            || console_loan_live()
+            || PROCESSES[current()].pid != CONSOLE_PID
+            || !console_live(CONSOLE_PID)
+            || !console_live(CONSOLE_CONTROLLER)
+            || !console_live(transfer.receiver)
+        {
+            return;
+        }
+        let Some((identity, session, jail)) = console_credentials(CONSOLE_PID) else {
+            return;
+        };
+        if console_credentials(transfer.receiver) != Some((identity, session, jail))
+            || console_credentials(CONSOLE_CONTROLLER) != Some((identity, session, jail))
+        {
+            return;
+        }
+        CONSOLE_LOAN = ConsoleLoan {
+            state: 1,
+            issuer: CONSOLE_PID,
+            receiver: transfer.receiver,
+            description: transfer.description,
+            controller: CONSOLE_CONTROLLER,
+            epoch: CONSOLE_EPOCH,
+            connection: transfer.connection,
+            generation: transfer.generation,
+            at: transfer.at,
+            identity,
+            session,
+            jail,
+            ..ConsoleLoan::EMPTY
+        };
+    }
+}
+
+pub fn console_received(transfer: descriptor::ConsoleTransfer) {
+    unsafe {
+        if !CONSOLE_LOAN.matches(transfer) || CONSOLE_LOAN.state != 1 {
+            return;
+        }
+        console_loan_live();
+        if CONSOLE_LOAN.state != 1 {
+            return;
+        }
+        if current() == MAX_PROCESSES || PROCESSES[current()].pid != transfer.receiver {
+            console_revoke();
+            return;
+        }
+        let owner = PROCESSES
+            .iter()
+            .find(|p| p.pid == CONSOLE_LOAN.issuer)
+            .expect("live Console issuer");
+        CONSOLE_LOAN.mode = owner.terminal_mode;
+        CONSOLE_LOAN.nonblocking = descriptor::console_nonblocking(transfer.description);
+        CONSOLE_LOAN.state = 2;
+    }
+}
+
+pub fn console_discarded(transfer: descriptor::ConsoleTransfer) {
+    unsafe {
+        if CONSOLE_LOAN.matches(transfer) && CONSOLE_LOAN.state == 1 {
+            console_revoke();
+        }
+    }
+}
+
+pub fn console_connection_closed(index: usize, generation: u64) {
+    unsafe {
+        if CONSOLE_LOAN.state != 0
+            && CONSOLE_LOAN.connection / 2 == index as u64
+            && CONSOLE_LOAN.generation == generation
+        {
+            console_revoke();
+        }
+    }
+}
+
+pub fn console_description_closed(description: usize) {
+    unsafe {
+        if CONSOLE_LOAN.state != 0 && CONSOLE_LOAN.description == description {
+            console_revoke();
+        }
+    }
+}
+
+pub fn console_alias_closed(description: usize) {
+    unsafe {
+        if CONSOLE_LOAN.state == 2
+            && CONSOLE_LOAN.description == description
+            && !PROCESSES
+                .iter()
+                .any(|p| p.pid == CONSOLE_LOAN.receiver && p.fds.contains(&description))
+        {
+            console_revoke();
+        }
+    }
+}
 
 pub fn console_input() -> bool {
     console_for(current())
@@ -222,19 +513,35 @@ fn selected_cooked(selected: u64) -> bool {
 }
 
 fn terminal_mode(mode: u64) -> Result<i64, i64> {
+    terminal_mode_fd(mode, 0)
+}
+
+fn terminal_mode_fd(mode: u64, fd: u64) -> Result<i64, i64> {
     if mode > TERMINAL_COOKED {
         return Err(INVALID);
     }
     unsafe {
-        if !descriptor::console(&PROCESSES[current()].fds, 0)? {
+        if !descriptor::console(&PROCESSES[current()].fds, fd)? {
             return Err(BAD_FD);
+        }
+        if !graphical_console() {
+            let description = descriptor::console_id(&PROCESSES[current()].fds, fd)?;
+            if !console_set_description(description) {
+                return Err(PERMISSION);
+            }
         }
         let (controller, selected) = console_context();
         if mode == TERMINAL_COOKED && controller == 0 {
             return Err(PERMISSION);
         }
-        if console_input() {
-            if mode == TERMINAL_RAW && terminal_cooked() {
+        if console_input() || !graphical_console() {
+            if mode == TERMINAL_RAW
+                && if graphical_console() {
+                    terminal_cooked()
+                } else {
+                    physical_console_cooked()
+                }
+            {
                 descriptor::switch_raw()?;
             }
             PROCESSES[current()].terminal_mode = mode;
@@ -249,7 +556,13 @@ fn terminal_mode(mode: u64) -> Result<i64, i64> {
 }
 
 fn console_for(mut index: usize) -> bool {
+    if index == MAX_PROCESSES {
+        return false;
+    }
     unsafe {
+        if PROCESSES[index].graphical_console == 0 {
+            return console_fd_for(index, 0);
+        }
         let (controller, selected) = if PROCESSES[index].graphical_console != 0 {
             crate::graphical_console::context()
         } else {
@@ -662,6 +975,9 @@ async fn spawn_with(
             process.environment = source.environment;
             process.terminal_mode = source.terminal_mode;
             process.graphical_console = source.graphical_console;
+            process.session = source.session;
+            process.process_group = source.process_group;
+            process.controlling_tty = source.controlling_tty;
             if new_console {
                 process.graphical_console = parent;
             }
@@ -674,6 +990,21 @@ async fn spawn_with(
         } else {
             PROCESSES[current()].jail
         };
+        if parent == 0 {
+            process.session = process.pid;
+            process.process_group = process.pid;
+        }
+        if CONSOLE_INIT != 0 && parent == CONSOLE_INIT && process.graphical_console == 0 {
+            if console_live(CONSOLE_PRIMARY) {
+                process.space.destroy();
+                groups::transfer(group, 0, 0, 1, 1).expect("rollback primary spawn quota");
+                descriptor::release(&mut process.fds);
+                PROCESSES[index] = Process::EMPTY;
+                TASKS[task_index] = Task::EMPTY;
+                return Err(BUSY);
+            }
+            CONSOLE_PRIMARY = process.pid;
+        }
         fs::retain(process.cwd);
         fs::retain(process.root);
         process.state = State::Ready;
@@ -744,6 +1075,10 @@ fn finish_process(owner: usize, code: i64) {
             panic!("init exited with status {}", code);
         }
         account_all();
+        console_context_changing(pid);
+        if CONSOLE_PRIMARY == pid {
+            CONSOLE_PRIMARY = 0;
+        }
         // A parked remote owns no task-stack pointer or user translation.
         // Invalidate its lease before slots, frames or descriptors can be reused.
         for cpu in 0..crate::smp::count() {
@@ -759,10 +1094,12 @@ fn finish_process(owner: usize, code: i64) {
         retire_graphical_console(pid);
         crate::graphical_console::retire(pid);
         if CONSOLE_CONTROLLER == pid {
+            CONSOLE_EPOCH = CONSOLE_EPOCH.checked_add(1).expect("Console epoch exhausted");
             CONSOLE_CONTROLLER = 0;
             CONSOLE_PID = 0;
             descriptor::reset_console();
         } else if CONSOLE_PID == pid {
+            CONSOLE_EPOCH = CONSOLE_EPOCH.checked_add(1).expect("Console epoch exhausted");
             CONSOLE_PID = CONSOLE_CONTROLLER;
             descriptor::reset_console();
         }
@@ -1098,8 +1435,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     if record.events & !(POLL_READ | POLL_WRITE) != 0 {
                         return Err(INVALID);
                     }
-                    record.revents = poll_events(current(), record.fd)
-                        & (record.events | POLL_HUP | POLL_ERROR | POLL_INVALID);
+                    record.revents = poll_requested_events(current(), record.fd, record.events);
                     count += usize::from(record.revents != 0);
                 }
                 let task = &mut TASKS[task_index];
@@ -1123,6 +1459,171 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 task.poll_count = len;
                 Err(WOULD_BLOCK)
             }
+        }
+        LOCAL_PAIR | LOCAL_LISTEN | LOCAL_CONNECT | LOCAL_ACCEPT | LOCAL_PEER => {
+            let peer = unsafe {
+                LocalPeer {
+                    pid: PROCESSES[current()].pid,
+                    uid: identity().uid,
+                    gid: identity().gid,
+                }
+            };
+            let jail = unsafe { PROCESSES[current()].jail };
+            match frame.rax {
+                LOCAL_PAIR => {
+                    if b != 0 || c != 0 || d != 0 {
+                        return Err(INVALID);
+                    }
+                    unsafe {
+                        PROCESSES[current()]
+                            .space
+                            .check_write(a, size_of::<[u64; 2]>())?;
+                    }
+                    let pair =
+                        unsafe { descriptor::local_pair(&mut PROCESSES[current()].fds, peer)? };
+                    write_value(a, &pair)?;
+                    Ok(0)
+                }
+                LOCAL_PEER => {
+                    if c != 0 || d != 0 {
+                        return Err(INVALID);
+                    }
+                    let peer = unsafe { descriptor::local_peer(&PROCESSES[current()].fds, a)? };
+                    write_value(b, &peer)?;
+                    Ok(0)
+                }
+                LOCAL_ACCEPT => {
+                    if b != 0 || c != 0 || d != 0 {
+                        return Err(INVALID);
+                    }
+                    unsafe { descriptor::local_accept(&mut PROCESSES[current()].fds, a) }
+                }
+                _ => {
+                    if d != 0 || frame.rax == LOCAL_CONNECT && c != 0 {
+                        return Err(INVALID);
+                    }
+                    let (path, _lease) = read_path(a, b, &mut path_buffer).await?;
+                    unsafe {
+                        if frame.rax == LOCAL_LISTEN {
+                            descriptor::local_listen(
+                                &mut PROCESSES[current()].fds,
+                                path,
+                                c,
+                                jail,
+                                peer,
+                            )
+                        } else {
+                            descriptor::local_connect(
+                                &mut PROCESSES[current()].fds,
+                                path,
+                                jail,
+                                peer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        LOCAL_SEND | LOCAL_RECV => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let mut request = read_value::<LocalMessage>(b)?;
+            let len = usize::try_from(request.length).map_err(|_| TOO_LARGE)?;
+            if len > 4096 || request.count > LOCAL_RIGHTS as u64 {
+                return Err(TOO_LARGE);
+            }
+            let mut bytes = [0; 4096];
+            if frame.rax == LOCAL_SEND {
+                unsafe {
+                    PROCESSES[current()]
+                        .space
+                        .read(request.buffer, &mut bytes[..len])?;
+                }
+                unsafe {
+                    descriptor::local_send(
+                        &PROCESSES[current()].fds,
+                        a,
+                        &bytes[..len],
+                        &request.rights[..request.count as usize],
+                    )
+                    .map(|n| n as i64)
+                }
+            } else {
+                unsafe {
+                    PROCESSES[current()]
+                        .space
+                        .check_write(b, size_of::<LocalMessage>())?;
+                    PROCESSES[current()]
+                        .space
+                        .check_write(request.buffer, len)?;
+                    let transfer =
+                        descriptor::local_recv_transfer(&PROCESSES[current()].fds, a, len);
+                    let (len, count) = descriptor::local_recv(
+                        &mut PROCESSES[current()].fds,
+                        a,
+                        &mut bytes[..len],
+                        &mut request.rights[..request.count as usize],
+                    )?;
+                    let copied = PROCESSES[current()]
+                        .space
+                        .write(request.buffer, &bytes[..len]);
+                    request.length = len as u64;
+                    request.count = count as u64;
+                    let copied = copied.and_then(|_| write_value(b, &request));
+                    if let Err(error) = copied {
+                        if let Some(transfer) = transfer {
+                            console_discarded(transfer);
+                        }
+                        for &fd in &request.rights[..count] {
+                            descriptor::close(&mut PROCESSES[current()].fds, fd)
+                                .expect("rollback received descriptor");
+                        }
+                        return Err(error);
+                    }
+                    if let Some(transfer) = transfer {
+                        console_received(transfer);
+                    }
+                    Ok(len as i64)
+                }
+            }
+        }
+        PROCESS_SESSION => {
+            if d != 0 {
+                return Err(INVALID);
+            }
+            if a == 1 {
+                write_value(c, &session_info(b)?)?;
+                Ok(0)
+            } else {
+                session_change(a, b, c)
+            }
+        }
+        TTY_GET | TTY_SET => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let fds = unsafe { PROCESSES[current()].fds };
+            if !descriptor::console(&fds, a)? {
+                return Err(NOT_TTY);
+            }
+            if frame.rax == TTY_GET {
+                let value = if terminal_cooked() { Termios::COOKED } else { Termios::RAW };
+                write_value(b, &value)?;
+                Ok(0)
+            } else {
+                let value = read_value::<Termios>(b)?;
+                if value != Termios::RAW && value != Termios::COOKED {
+                    return Err(UNAVAILABLE);
+                }
+                terminal_mode_fd(u64::from(value == Termios::COOKED), a)
+            }
+        }
+        FD_DUP => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            unsafe { descriptor::dup(&mut PROCESSES[current()].fds, a) }
         }
         FD_FLAGS => unsafe {
             if d != 0 || c > 1 {
@@ -1456,6 +1957,13 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 let node = stat.node as usize;
                 fs::retain(node);
                 fs::retain(node);
+                console_context_changing(pid);
+                if CONSOLE_PRIMARY == pid {
+                    CONSOLE_PRIMARY = 0;
+                }
+                if CONSOLE_INIT == pid {
+                    CONSOLE_INIT = 0;
+                }
                 socket::release(pid);
                 crate::display::retire(pid);
                 crate::audio::retire(pid);
@@ -1468,7 +1976,11 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 PROCESSES[index].root = node;
                 PROCESSES[index].identity = next;
                 PROCESSES[index].jail = pid;
+                PROCESSES[index].session = pid;
+                PROCESSES[index].process_group = pid;
+                PROCESSES[index].controlling_tty = 0;
                 if CONSOLE_CONTROLLER == pid {
+                    CONSOLE_EPOCH = CONSOLE_EPOCH.checked_add(1).expect("Console epoch exhausted");
                     CONSOLE_CONTROLLER = 0;
                     CONSOLE_PID = 0;
                     PROCESSES[index].terminal_mode = TERMINAL_RAW;
@@ -1515,6 +2027,12 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 crate::graphical_console::select(caller, pid);
                 return Ok(0);
             }
+            if controller == 0 && (caller != CONSOLE_PRIMARY || !console_live(CONSOLE_PRIMARY)) {
+                return Err(PERMISSION);
+            }
+            let epoch = CONSOLE_EPOCH.checked_add(1).ok_or(TOO_LARGE)?;
+            console_revoke();
+            CONSOLE_EPOCH = epoch;
             CONSOLE_CONTROLLER = caller;
             if selected != pid {
                 descriptor::reset_console();
@@ -1796,6 +2314,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             };
             if identity().uid != 0 && identity() != next {
                 return Err(PERMISSION);
+            }
+            if identity() != next {
+                console_context_changing(unsafe { PROCESSES[current()].pid });
             }
             if next.uid != 0 {
                 crate::display::retire(unsafe { PROCESSES[current()].pid });
@@ -2376,15 +2897,14 @@ fn schedule() -> *const Frame {
                 if task.state == State::Polling
                     && (task.poll_deadline.is_some_and(|end| now >= end)
                         || task.poll_fds[..task.poll_count].iter().any(|p| {
-                            poll_events(task.owner, p.fd)
-                                & (p.events | POLL_HUP | POLL_ERROR | POLL_INVALID) != 0
+                            poll_requested_events(task.owner, p.fd, p.events) != 0
                         }))
                 {
                     task.state = State::Ready;
                 }
                 if task.state == State::Blocked
                     && (task.io_write
-                        || console_for(task.owner)
+                        || console_fd_for(task.owner, task.io_fd)
                         || !descriptor::console(&PROCESSES[task.owner].fds, task.io_fd)
                             .unwrap_or(false))
                     && descriptor::ready(
@@ -2513,7 +3033,9 @@ unsafe fn poll_job(index: usize) {
         TASKS[index].job_started = false;
         let result = result.unwrap_or_else(|error| error);
         let frame = TASKS[index].frame;
-        if result != WOULD_BLOCK || !matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
+        if result != WOULD_BLOCK
+            || !matches!(frame.rax, WRITE | FD_WRITE | FD_READ | LOCAL_SEND | LOCAL_RECV | LOCAL_ACCEPT)
+        {
             if let Some(start) = TASKS[index].io_start.take() {
                 let elapsed = crate::clock::micros().saturating_sub(start);
                 let metrics = &mut PROCESSES[current()].metrics;
@@ -2525,7 +3047,8 @@ unsafe fn poll_job(index: usize) {
         if result == WOULD_BLOCK && frame.rax == FD_POLL {
             TASKS[index].state = State::Polling;
             TASKS[index].frame.rip -= 2;
-        } else if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ)
+        } else if result == WOULD_BLOCK
+            && matches!(frame.rax, WRITE | FD_WRITE | FD_READ | LOCAL_SEND | LOCAL_RECV | LOCAL_ACCEPT)
             && descriptor::blocking(
                 &PROCESSES[current()].fds,
                 if frame.rax == WRITE { 1 } else { frame.rdi },
@@ -2533,7 +3056,7 @@ unsafe fn poll_job(index: usize) {
         {
             TASKS[index].state = State::Blocked;
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
-            TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE);
+            TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE | LOCAL_SEND);
             TASKS[index].frame.rip -= 2;
             TASKS[index].io_pending = Some(crate::clock::micros());
         } else {
@@ -2723,12 +3246,91 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
 
 pub fn start() -> ! {
     let pid = crate::jobs::boot(spawn("/bin/init", 0)).expect("load /bin/init");
+    unsafe { CONSOLE_INIT = pid };
     log!("minik: starting init pid={} in ring 3\n", pid);
     crate::smp::timer_init();
     crate::smp::start_aps();
+    crate::native_console::init();
     unsafe { arch::enter_user(schedule()) }
 }
 
 pub fn secondary_start() -> ! {
     unsafe { arch::enter_user(schedule()) }
+}
+
+
+pub fn physical_console_cooked() -> bool {
+    selected_cooked(unsafe { CONSOLE_PID })
+}
+
+
+fn session_info(target: u64) -> Result<SessionInfo, i64> {
+    unsafe {
+        let p = if target == 0 {
+            &PROCESSES[current()]
+        } else {
+            PROCESSES
+                .iter()
+                .find(|p| p.pid == target && p.state != State::Free && visible(p))
+                .ok_or(NO_PROCESS)?
+        };
+        Ok(SessionInfo {
+            pid: p.pid,
+            parent: visible_parent(p),
+            session: p.session,
+            group: p.process_group,
+            tty: p.controlling_tty,
+        })
+    }
+}
+
+
+fn session_change(action: u64, target: u64, group: u64) -> Result<i64, i64> {
+    unsafe {
+        let caller = current();
+        if action == 0 {
+            if target != 0 || group != 0 {
+                return Err(INVALID);
+            }
+            if PROCESSES[caller].pid == PROCESSES[caller].process_group {
+                return Err(PERMISSION);
+            }
+            console_context_changing(PROCESSES[caller].pid);
+            let p = &mut PROCESSES[caller];
+            p.session = p.pid;
+            p.process_group = p.pid;
+            p.controlling_tty = 0;
+            return Ok(p.pid as i64);
+        }
+        if action != 2 {
+            return Err(INVALID);
+        }
+        let index = if target == 0 {
+            caller
+        } else {
+            PROCESSES
+                .iter()
+                .position(|p| p.pid == target && p.state != State::Free && visible(p))
+                .ok_or(NO_PROCESS)?
+        };
+        let p = &PROCESSES[index];
+        if (index != caller && p.parent != PROCESSES[caller].pid)
+            || p.session != PROCESSES[caller].session
+            || p.pid == p.session
+        {
+            return Err(PERMISSION);
+        }
+        let group = if group == 0 { p.pid } else { group };
+        if group != p.pid
+            && !PROCESSES.iter().any(|other| {
+                other.state != State::Free
+                    && other.session == p.session
+                    && other.process_group == group
+            })
+        {
+            return Err(PERMISSION);
+        }
+        PROCESSES[index].process_group = group;
+        Ok(0)
+    }
 }

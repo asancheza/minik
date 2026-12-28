@@ -4,6 +4,8 @@
 extern crate std;
 mod vector;
 pub use vector::*;
+mod terminal;
+pub use terminal::*;
 mod display;
 pub use display::*;
 pub mod graphics;

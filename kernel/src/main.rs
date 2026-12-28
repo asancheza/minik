@@ -25,6 +25,7 @@ mod io;
 mod irq;
 mod jobs;
 mod memory;
+mod native_console;
 mod net;
 mod process;
 mod ps2_packet;

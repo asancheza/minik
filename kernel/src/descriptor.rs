@@ -12,6 +12,8 @@ enum Kind {
     Console,
     File(usize),
     Pipe(usize, bool),
+    Local(usize, usize),
+    Listener(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +62,90 @@ impl Pipe {
     };
 }
 static mut PIPES: [Pipe; MAX_PIPES] = [const { Pipe::EMPTY }; MAX_PIPES];
+const LOCAL_CAPACITY: usize = 4096;
+const MAX_LOCAL: usize = 16;
+#[derive(Clone, Copy)]
+struct Rights {
+    at: u64,
+    ids: [usize; LOCAL_RIGHTS],
+    count: usize,
+}
+impl Rights {
+    const EMPTY: Self = Self {
+        at: 0,
+        ids: [NONE; LOCAL_RIGHTS],
+        count: 0,
+    };
+}
+struct Channel {
+    bytes: [u8; LOCAL_CAPACITY],
+    start: usize,
+    len: usize,
+    consumed: u64,
+    rights: [Rights; 16],
+    first: usize,
+    count: usize,
+}
+impl Channel {
+    const EMPTY: Self = Self {
+        bytes: [0; LOCAL_CAPACITY],
+        start: 0,
+        len: 0,
+        consumed: 0,
+        rights: [Rights::EMPTY; 16],
+        first: 0,
+        count: 0,
+    };
+}
+struct Local {
+    refs: [usize; 2],
+    read_closed: [bool; 2],
+    write_closed: [bool; 2],
+    channels: [Channel; 2],
+    peers: [LocalPeer; 2],
+}
+impl Local {
+    const EMPTY: Self = Self {
+        refs: [0; 2],
+        read_closed: [false; 2],
+        write_closed: [false; 2],
+        channels: [const { Channel::EMPTY }; 2],
+        peers: [LocalPeer {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        }; 2],
+    };
+}
+struct Listener {
+    used: bool,
+    path: [u8; MAX_PATH],
+    len: usize,
+    jail: u64,
+    peer: LocalPeer,
+    pending: [usize; 8],
+    count: usize,
+    backlog: usize,
+}
+impl Listener {
+    const EMPTY: Self = Self {
+        used: false,
+        path: [0; MAX_PATH],
+        len: 0,
+        jail: 0,
+        peer: LocalPeer {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        },
+        pending: [0; 8],
+        count: 0,
+        backlog: 0,
+    };
+}
+static mut LOCALS: [Local; MAX_LOCAL] = [const { Local::EMPTY }; MAX_LOCAL];
+static mut LOCAL_GENERATIONS: [u64; MAX_LOCAL] = [0; MAX_LOCAL];
+static mut LISTENERS: [Listener; 8] = [const { Listener::EMPTY }; 8];
 static mut KEY: Option<u8> = None;
 static mut INPUT: crate::console::Input = crate::console::Input::EMPTY;
 
@@ -92,8 +178,12 @@ pub fn poll_console() -> bool {
         return crate::graphical_console::cancel();
     }
     unsafe {
-        if crate::process::terminal_cooked() {
-            INPUT.poll(|| KEY.take().or_else(serial::read));
+        if crate::process::physical_console_cooked() {
+            INPUT.poll(|| {
+                KEY.take()
+                    .or_else(serial::read)
+                    .or_else(crate::native_console::read)
+            });
             INPUT.take_cancelled()
         } else {
             false
@@ -103,15 +193,19 @@ pub fn poll_console() -> bool {
 
 fn console_ready() -> bool {
     unsafe {
-        if crate::process::terminal_cooked() {
-            INPUT.poll(|| KEY.take().or_else(serial::read));
+        if crate::process::physical_console_cooked() {
+            INPUT.poll(|| {
+                KEY.take()
+                    .or_else(serial::read)
+                    .or_else(crate::native_console::read)
+            });
             INPUT.ready()
         } else {
             if INPUT.has_bytes() {
                 return true;
             }
             if KEY.is_none() {
-                KEY = serial::read();
+                KEY = serial::read().or_else(crate::native_console::read);
             }
             KEY.is_some()
         }
@@ -155,6 +249,12 @@ pub fn flags(table: &Table, fd: u64, flags: Option<u64>) -> Result<i64, i64> {
             if flags & !FD_NONBLOCK != 0 {
                 return Err(INVALID);
             }
+            if matches!(DESCRIPTIONS[id].kind, Kind::Console)
+                && DESCRIPTIONS[id].flags & OPEN_READ != 0
+                && !crate::process::console_set_description(id)
+            {
+                return Err(PERMISSION);
+            }
             DESCRIPTIONS[id].nonblocking = flags != 0;
         }
         Ok(if DESCRIPTIONS[id].nonblocking {
@@ -183,6 +283,35 @@ pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
     unsafe {
         let d = DESCRIPTIONS[id];
         match d.kind {
+            Kind::Listener(index) => {
+                if LISTENERS[index].count != 0 {
+                    POLL_READ
+                } else {
+                    0
+                }
+            }
+            Kind::Local(index, side) => {
+                let local = &LOCALS[index];
+                let eof = local.read_closed[side]
+                    || local.write_closed[1 - side]
+                    || local.refs[1 - side] == 0;
+                let broken = local.write_closed[side]
+                    || local.read_closed[1 - side]
+                    || local.refs[1 - side] == 0;
+                (if local.channels[side].len != 0 || eof {
+                    POLL_READ
+                } else {
+                    0
+                }) | (if !broken
+                    && local.channels[1 - side].len < LOCAL_CAPACITY
+                    && local.channels[1 - side].count < 16
+                {
+                    POLL_WRITE
+                } else {
+                    0
+                }) | (if eof { POLL_HUP } else { 0 })
+                    | (if broken { POLL_ERROR } else { 0 })
+            }
             Kind::Pipe(index, writing) => {
                 let p = &PIPES[index];
                 if writing {
@@ -194,14 +323,26 @@ pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
                         0
                     }
                 } else {
-                    (if p.len != 0 || p.writers == 0 { POLL_READ } else { 0 })
-                        | if p.writers == 0 { POLL_HUP } else { 0 }
+                    (if p.len != 0 || p.writers == 0 {
+                        POLL_READ
+                    } else {
+                        0
+                    }) | if p.writers == 0 { POLL_HUP } else { 0 }
                 }
             }
             Kind::Console => {
-                let mut events = if d.flags & OPEN_WRITE != 0 { POLL_WRITE } else { 0 };
+                let authorized = crate::process::console_description(id);
+                let mut events = if d.flags & OPEN_WRITE != 0 {
+                    if d.flags & OPEN_READ == 0 || authorized {
+                        POLL_WRITE
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
                 if d.flags & OPEN_READ != 0
-                    && crate::process::console_input()
+                    && authorized
                     && if graphical {
                         crate::graphical_console::ready(false)
                     } else {
@@ -213,8 +354,15 @@ pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
                 events
             }
             Kind::File(_) => {
-                (if d.flags & OPEN_READ != 0 { POLL_READ } else { 0 })
-                    | if d.flags & OPEN_WRITE != 0 { POLL_WRITE } else { 0 }
+                (if d.flags & OPEN_READ != 0 {
+                    POLL_READ
+                } else {
+                    0
+                }) | if d.flags & OPEN_WRITE != 0 {
+                    POLL_WRITE
+                } else {
+                    0
+                }
             }
         }
     }
@@ -222,7 +370,10 @@ pub fn events(table: &Table, fd: i64, graphical: bool) -> u64 {
 
 pub fn initial() -> Result<Table, i64> {
     let mut table = EMPTY;
-    for (fd, flags) in [OPEN_READ, OPEN_WRITE, OPEN_WRITE].into_iter().enumerate() {
+    for (fd, flags) in [OPEN_READ | OPEN_WRITE, OPEN_WRITE, OPEN_WRITE]
+        .into_iter()
+        .enumerate()
+    {
         match allocate(Kind::Console, flags) {
             Ok(id) => table[fd] = id,
             Err(error) => {
@@ -256,26 +407,8 @@ pub fn inherit(source: &Table, stdio: Option<[u64; 3]>) -> Result<Table, i64> {
 pub fn close(table: &mut Table, fd: u64) -> Result<(), i64> {
     let id = id(table, fd)?;
     table[fd as usize] = NONE;
-    unsafe {
-        DESCRIPTIONS[id].refs -= 1;
-        if DESCRIPTIONS[id].refs == 0 {
-            DESCRIPTIONS[id].locked = false;
-            if let Kind::File(node) = DESCRIPTIONS[id].kind {
-                fs::release(node);
-            }
-            if let Kind::Pipe(index, writing) = DESCRIPTIONS[id].kind {
-                let pipe = &mut PIPES[index];
-                if writing {
-                    pipe.writers -= 1;
-                } else {
-                    pipe.readers -= 1;
-                }
-                if pipe.readers == 0 && pipe.writers == 0 {
-                    *pipe = Pipe::EMPTY;
-                }
-            }
-        }
-    }
+    crate::process::console_alias_closed(id);
+    drop_ref(id);
     Ok(())
 }
 
@@ -397,6 +530,16 @@ pub fn ready(table: &Table, fd: u64, writing: bool, graphical: bool) -> bool {
     };
     unsafe {
         match DESCRIPTIONS[id].kind {
+            Kind::Local(..) => {
+                events(table, fd as i64, graphical)
+                    & (if writing {
+                        POLL_WRITE | POLL_ERROR
+                    } else {
+                        POLL_READ | POLL_HUP
+                    })
+                    != 0
+            }
+            Kind::Listener(_) => events(table, fd as i64, graphical) & POLL_READ != 0,
             Kind::Console if graphical => crate::graphical_console::ready(writing),
             Kind::Console if !writing => console_ready(),
             Kind::Pipe(index, _) => {
@@ -424,21 +567,37 @@ pub async fn read(table: Table, fd: u64, output: &mut [u8]) -> Result<usize, i64
             return Ok(0);
         }
         match d.kind {
+            Kind::Listener(_) => Err(INVALID),
+            Kind::Local(index, side) => {
+                let (len, rights) = local_read(index, side, output)?;
+                if let Some(transfer) = console_transfer(index, side, rights) {
+                    crate::process::console_discarded(transfer);
+                }
+                for &id in &rights.ids[..rights.count] {
+                    drop_ref(id);
+                }
+                Ok(len)
+            }
             Kind::Console => {
                 if crate::process::graphical_console() {
                     return crate::graphical_console::read(output);
                 }
-                if !crate::process::console_input() {
+                if !crate::process::console_description(id) {
                     return Err(WOULD_BLOCK);
                 }
-                if crate::process::terminal_cooked() {
-                    INPUT.poll(|| KEY.take().or_else(serial::read));
+                if crate::process::physical_console_cooked() {
+                    INPUT.poll(|| {
+                        KEY.take()
+                            .or_else(serial::read)
+                            .or_else(crate::native_console::read)
+                    });
                     return INPUT.read(output);
                 }
                 let byte = INPUT
                     .raw_byte()
                     .or_else(|| KEY.take())
                     .or_else(serial::read)
+                    .or_else(crate::native_console::read)
                     .ok_or(WOULD_BLOCK)?;
                 output[0] = byte;
                 Ok(1)
@@ -477,9 +636,14 @@ pub async fn write(table: Table, fd: u64, bytes: &[u8]) -> Result<usize, i64> {
             return Ok(0);
         }
         match d.kind {
+            Kind::Listener(_) => Err(INVALID),
+            Kind::Local(index, side) => local_send_ids(index, side, bytes, Rights::EMPTY),
             Kind::Console => {
                 if crate::process::graphical_console() {
                     return crate::graphical_console::write(bytes);
+                }
+                if d.flags & OPEN_READ != 0 && !crate::process::console_description(id) {
+                    return Err(PERMISSION);
                 }
                 serial::write(bytes);
                 Ok(bytes.len())
@@ -565,4 +729,440 @@ pub async fn sync(table: Table, fd: u64) -> Result<(), i64> {
     };
     let _storage = fs::file_lease(node).await;
     fs::sync(node).await
+}
+
+
+fn drop_ref(id: usize) {
+    unsafe {
+        if DESCRIPTIONS[id].refs == 1 && matches!(DESCRIPTIONS[id].kind, Kind::Console) {
+            crate::process::console_description_closed(id);
+        }
+        DESCRIPTIONS[id].refs -= 1;
+        if DESCRIPTIONS[id].refs == 0 {
+            DESCRIPTIONS[id].locked = false;
+            match DESCRIPTIONS[id].kind {
+                Kind::File(node) => fs::release(node),
+                Kind::Local(index, side) => local_close(index, side),
+                Kind::Listener(index) => {
+                    let pending = LISTENERS[index].pending;
+                    let count = LISTENERS[index].count;
+                    LISTENERS[index] = Listener::EMPTY;
+                    for &local in &pending[..count] {
+                        local_close(local, 1);
+                    }
+                }
+                Kind::Console => {}
+                Kind::Pipe(index, writing) => {
+                    let pipe = &mut PIPES[index];
+                    if writing {
+                        pipe.writers -= 1;
+                    } else {
+                        pipe.readers -= 1;
+                    }
+                    if pipe.readers == 0 && pipe.writers == 0 {
+                        *pipe = Pipe::EMPTY;
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+#[derive(Clone, Copy)]
+pub struct ConsoleTransfer {
+    pub connection: u64,
+    pub generation: u64,
+    pub at: u64,
+    pub description: usize,
+    pub receiver: u64,
+}
+
+
+fn local_close(index: usize, side: usize) {
+    unsafe {
+        crate::process::console_connection_closed(index, LOCAL_GENERATIONS[index]);
+        LOCALS[index].refs[side] -= 1;
+        if LOCALS[index].refs[side] == 0 {
+            LOCALS[index].write_closed[side] = true;
+            local_stop_read(index, side);
+        }
+        if LOCALS[index].refs == [0, 0] {
+            LOCALS[index] = Local::EMPTY;
+        }
+    }
+}
+
+fn local_stop_read(index: usize, side: usize) {
+    unsafe {
+        LOCALS[index].read_closed[side] = true;
+        let channel = core::mem::replace(&mut LOCALS[index].channels[side], Channel::EMPTY);
+        for n in 0..channel.count {
+            let rights = channel.rights[(channel.first + n) % 16];
+            for &id in &rights.ids[..rights.count] {
+                drop_ref(id);
+            }
+        }
+    }
+}
+
+pub fn dup(table: &mut Table, fd: u64) -> Result<i64, i64> {
+    let to = slot(table)?;
+    dup2(table, fd, to as u64)
+}
+
+fn local_allocate(peers: [LocalPeer; 2]) -> Result<usize, i64> {
+    unsafe {
+        let index = LOCALS.iter().position(|p| p.refs == [0, 0]).ok_or(NO_FDS)?;
+        LOCAL_GENERATIONS[index] = LOCAL_GENERATIONS[index].checked_add(1).ok_or(TOO_LARGE)?;
+        LOCALS[index] = Local {
+            peers,
+            refs: [1, 1],
+            ..Local::EMPTY
+        };
+        Ok(index)
+    }
+}
+
+pub fn local_pair(table: &mut Table, peer: LocalPeer) -> Result<[u64; 2], i64> {
+    let first_fd = slot(table)?;
+    let mut probe = *table;
+    probe[first_fd] = 0;
+    let second_fd = slot(&probe)?;
+    let first = allocate(Kind::Console, OPEN_READ | OPEN_WRITE)?;
+    let second = match allocate(Kind::Console, OPEN_READ | OPEN_WRITE) {
+        Ok(id) => id,
+        Err(e) => {
+            drop_ref(first);
+            return Err(e);
+        }
+    };
+    let index = match local_allocate([peer; 2]) {
+        Ok(index) => index,
+        Err(e) => {
+            drop_ref(first);
+            drop_ref(second);
+            return Err(e);
+        }
+    };
+    unsafe {
+        DESCRIPTIONS[first].kind = Kind::Local(index, 0);
+        DESCRIPTIONS[second].kind = Kind::Local(index, 1);
+    }
+    table[first_fd] = first;
+    table[second_fd] = second;
+    Ok([first_fd as u64, second_fd as u64])
+}
+
+pub fn local_listen(
+    table: &mut Table,
+    path: &str,
+    backlog: u64,
+    jail: u64,
+    peer: LocalPeer,
+) -> Result<i64, i64> {
+    if path.is_empty() || path.len() > MAX_PATH || !(1..=8).contains(&backlog) {
+        return Err(INVALID);
+    }
+    let fd = slot(table)?;
+    unsafe {
+        if LISTENERS
+            .iter()
+            .any(|l| l.used && l.jail == jail && l.path[..l.len] == *path.as_bytes())
+        {
+            return Err(EXISTS);
+        }
+        let index = LISTENERS.iter().position(|l| !l.used).ok_or(NO_FDS)?;
+        let description = allocate(Kind::Listener(index), OPEN_READ)?;
+        let mut listener = Listener {
+            used: true,
+            len: path.len(),
+            jail,
+            peer,
+            backlog: backlog as usize,
+            ..Listener::EMPTY
+        };
+        listener.path[..path.len()].copy_from_slice(path.as_bytes());
+        LISTENERS[index] = listener;
+        table[fd] = description;
+    }
+    Ok(fd as i64)
+}
+
+pub fn local_connect(
+    table: &mut Table,
+    path: &str,
+    jail: u64,
+    peer: LocalPeer,
+) -> Result<i64, i64> {
+    let fd = slot(table)?;
+    unsafe {
+        let index = LISTENERS
+            .iter()
+            .position(|l| l.used && l.jail == jail && l.path[..l.len] == *path.as_bytes())
+            .ok_or(NOT_FOUND)?;
+        let listener = &LISTENERS[index];
+        if peer.uid != 0 && peer.uid != listener.peer.uid {
+            return Err(PERMISSION);
+        }
+        if listener.count == listener.backlog {
+            return Err(WOULD_BLOCK);
+        }
+        let description = allocate(Kind::Console, OPEN_READ | OPEN_WRITE)?;
+        let local = match local_allocate([peer, listener.peer]) {
+            Ok(local) => local,
+            Err(e) => {
+                drop_ref(description);
+                return Err(e);
+            }
+        };
+        DESCRIPTIONS[description].kind = Kind::Local(local, 0);
+        let listener = &mut LISTENERS[index];
+        listener.pending[listener.count] = local;
+        listener.count += 1;
+        table[fd] = description;
+    }
+    Ok(fd as i64)
+}
+
+pub fn local_accept(table: &mut Table, fd: u64) -> Result<i64, i64> {
+    let to = slot(table)?;
+    unsafe {
+        let Kind::Listener(index) = DESCRIPTIONS[id(table, fd)?].kind else {
+            return Err(INVALID);
+        };
+        let l = &mut LISTENERS[index];
+        if l.count == 0 {
+            return Err(WOULD_BLOCK);
+        }
+        let description = allocate(Kind::Local(l.pending[0], 1), OPEN_READ | OPEN_WRITE)?;
+        l.pending.copy_within(1..l.count, 0);
+        l.count -= 1;
+        table[to] = description;
+    }
+    Ok(to as i64)
+}
+
+pub fn local_peer(table: &Table, fd: u64) -> Result<LocalPeer, i64> {
+    unsafe {
+        match DESCRIPTIONS[id(table, fd)?].kind {
+            Kind::Local(index, side) => Ok(LOCALS[index].peers[1 - side]),
+            _ => Err(INVALID),
+        }
+    }
+}
+
+fn local_send_ids(index: usize, side: usize, bytes: &[u8], rights: Rights) -> Result<usize, i64> {
+    if bytes.is_empty() {
+        return if rights.count == 0 {
+            Ok(0)
+        } else {
+            Err(INVALID)
+        };
+    }
+    unsafe {
+        if LOCALS[index].write_closed[side]
+            || LOCALS[index].read_closed[1 - side]
+            || LOCALS[index].refs[1 - side] == 0
+        {
+            return Err(BROKEN_PIPE);
+        }
+        let channel = &mut LOCALS[index].channels[1 - side];
+        let len = bytes.len().min(LOCAL_CAPACITY - channel.len);
+        if len == 0 || rights.count != 0 && channel.count == 16 {
+            return Err(WOULD_BLOCK);
+        }
+        if rights.count != 0 {
+            channel.rights[(channel.first + channel.count) % 16] = Rights {
+                at: channel
+                    .consumed
+                    .checked_add(channel.len as u64)
+                    .ok_or(TOO_LARGE)?,
+                ..rights
+            };
+            channel.count += 1;
+            for &id in &rights.ids[..rights.count] {
+                DESCRIPTIONS[id].refs += 1;
+            }
+        }
+        for &byte in &bytes[..len] {
+            channel.bytes[(channel.start + channel.len) % LOCAL_CAPACITY] = byte;
+            channel.len += 1;
+        }
+        Ok(len)
+    }
+}
+
+pub fn local_send(table: &Table, fd: u64, bytes: &[u8], fds: &[u64]) -> Result<usize, i64> {
+    let mut rights = Rights::EMPTY;
+    if fds.len() > LOCAL_RIGHTS {
+        return Err(TOO_LARGE);
+    }
+    unsafe {
+        let Kind::Local(index, side) = DESCRIPTIONS[id(table, fd)?].kind else {
+            return Err(INVALID);
+        };
+        for (n, &fd) in fds.iter().enumerate() {
+            let description = id(table, fd)?;
+            if matches!(
+                DESCRIPTIONS[description].kind,
+                Kind::Local(..) | Kind::Listener(_)
+            ) {
+                return Err(UNAVAILABLE);
+            }
+            rights.ids[n] = description;
+        }
+        rights.count = fds.len();
+        rights.at = LOCALS[index].channels[1 - side]
+            .consumed
+            .checked_add(LOCALS[index].channels[1 - side].len as u64)
+            .ok_or(TOO_LARGE)?;
+        let len = local_send_ids(index, side, bytes, rights)?;
+        if let Some(transfer) = console_transfer(index, 1 - side, rights) {
+            crate::process::console_offer(transfer);
+        }
+        Ok(len)
+    }
+}
+
+fn console_transfer(index: usize, side: usize, rights: Rights) -> Option<ConsoleTransfer> {
+    unsafe {
+        let mut description = None;
+        for &id in &rights.ids[..rights.count] {
+            let d = DESCRIPTIONS[id];
+            if matches!(d.kind, Kind::Console)
+                && d.flags & (OPEN_READ | OPEN_WRITE) == OPEN_READ | OPEN_WRITE
+            {
+                if description.is_some_and(|other| other != id) {
+                    return None;
+                }
+                description = Some(id);
+            }
+        }
+        description.map(|description| ConsoleTransfer {
+            connection: (index * 2 + side) as u64,
+            generation: LOCAL_GENERATIONS[index],
+            at: rights.at,
+            description,
+            receiver: LOCALS[index].peers[side].pid,
+        })
+    }
+}
+
+pub fn local_recv_transfer(table: &Table, fd: u64, len: usize) -> Option<ConsoleTransfer> {
+    unsafe {
+        let Kind::Local(index, side) = DESCRIPTIONS[id(table, fd).ok()?].kind else {
+            return None;
+        };
+        let ch = &LOCALS[index].channels[side];
+        if len == 0 || ch.count == 0 || ch.rights[ch.first].at != ch.consumed {
+            return None;
+        }
+        console_transfer(index, side, ch.rights[ch.first])
+    }
+}
+
+pub fn console_id(table: &Table, fd: u64) -> Result<usize, i64> {
+    let id = id(table, fd)?;
+    if unsafe { matches!(DESCRIPTIONS[id].kind, Kind::Console) } {
+        Ok(id)
+    } else {
+        Err(NOT_TTY)
+    }
+}
+
+pub fn console_nonblocking(id: usize) -> bool {
+    unsafe {
+        assert!(DESCRIPTIONS[id].refs != 0 && matches!(DESCRIPTIONS[id].kind, Kind::Console));
+        DESCRIPTIONS[id].nonblocking
+    }
+}
+
+pub fn restore_console_nonblocking(id: usize, nonblocking: bool) {
+    unsafe {
+        assert!(matches!(DESCRIPTIONS[id].kind, Kind::Console));
+        DESCRIPTIONS[id].nonblocking = nonblocking;
+    }
+}
+
+fn local_read(index: usize, side: usize, out: &mut [u8]) -> Result<(usize, Rights), i64> {
+    if out.is_empty() {
+        return Ok((0, Rights::EMPTY));
+    }
+    unsafe {
+        let local = &mut LOCALS[index];
+        if local.read_closed[side] {
+            return Ok((0, Rights::EMPTY));
+        }
+        let ch = &mut local.channels[side];
+        if ch.len == 0 && !local.write_closed[1 - side] && local.refs[1 - side] != 0 {
+            return Err(WOULD_BLOCK);
+        }
+        let mut rights = Rights::EMPTY;
+        if ch.count != 0 && ch.rights[ch.first].at == ch.consumed {
+            rights = ch.rights[ch.first];
+            ch.first = (ch.first + 1) % 16;
+            ch.count -= 1;
+        }
+        let mut len = out.len().min(ch.len);
+        if ch.count != 0 {
+            len = len.min((ch.rights[ch.first].at - ch.consumed) as usize);
+        }
+        for byte in &mut out[..len] {
+            *byte = ch.bytes[ch.start];
+            ch.start = (ch.start + 1) % LOCAL_CAPACITY;
+        }
+        ch.len -= len;
+        ch.consumed += len as u64;
+        Ok((len, rights))
+    }
+}
+
+pub fn local_recv(
+    table: &mut Table,
+    fd: u64,
+    out: &mut [u8],
+    fds: &mut [u64],
+) -> Result<(usize, usize), i64> {
+    unsafe {
+        let Kind::Local(index, side) = DESCRIPTIONS[id(table, fd)?].kind else {
+            return Err(INVALID);
+        };
+        let ch = &LOCALS[index].channels[side];
+        let needed = if !out.is_empty() && ch.count != 0 && ch.rights[ch.first].at == ch.consumed {
+            ch.rights[ch.first].count
+        } else {
+            0
+        };
+        if needed > fds.len() || table.iter().filter(|&&id| id == NONE).count() < needed {
+            return Err(NO_FDS);
+        }
+        let (len, rights) = local_read(index, side, out)?;
+        for (n, &id) in rights.ids[..rights.count].iter().enumerate() {
+            let fd = slot(table).expect("preflighted received descriptor");
+            table[fd] = id;
+            fds[n] = fd as u64;
+        }
+        Ok((len, rights.count))
+    }
+}
+
+pub fn poll_mask(table: &Table, fd: i64, interest: u64) -> u64 {
+    if let Ok(id) = id(table, fd as u64) {
+        if unsafe { matches!(DESCRIPTIONS[id].kind, Kind::Local(..)) } {
+            return interest
+                | POLL_INVALID
+                | if interest & POLL_READ != 0 {
+                    POLL_HUP
+                } else {
+                    0
+                }
+                | if interest & POLL_WRITE != 0 {
+                    POLL_ERROR
+                } else {
+                    0
+                };
+        }
+    }
+    interest | POLL_HUP | POLL_ERROR | POLL_INVALID
 }
