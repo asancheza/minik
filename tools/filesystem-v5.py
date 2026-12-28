@@ -312,6 +312,19 @@ def main():
         if args.crash:
             crash(directory, args.iso)
         else:
+            for cpus in (2, 4):
+                collision = directory / f"no-replace-{cpus}.img"
+                provision(collision)
+                boot(directory, f"no-replace-{cpus}", collision, args.iso,
+                     [("probe fs-disk", "atomic no-replace collision/move/restore/contenders OK"),
+                      ("write /data/ack retained", "minik> ")],
+                     cpus=cpus)
+                before = collision.read_bytes()
+                boot(directory, f"no-replace-readonly-{cpus}", collision, args.iso,
+                     [("probe fs-no-replace-unsupported readonly",
+                       "no-replace unsupported/readonly unchanged OK")],
+                     cpus=cpus, readonly=True)
+                assert collision.read_bytes() == before, "readonly no-replace modified disk"
             disk = directory / "capacity.img"
             provision(disk)
             boot(directory, "namespace", disk, args.iso, [
@@ -356,7 +369,8 @@ def main():
             provision(boundary, size=(18 + 69 + 4097 * 8) * 512, nodes=69)
             boot(directory, "bitmap-alignment", boundary, args.iso, [("disk", "nodes=1/69")])
             print("v5: >32 nodes, 2110348 exact bytes, 1/2/4-CPU readonly reboots, "
-                  "streaming resource baseline, namespace/OFD/DAC, grow/shrink/delete/physical reuse, v4 copy compatibility OK")
+                  "streaming resource baseline, namespace/OFD/DAC, atomic no-replace 2/4 CPUs, "
+                  "grow/shrink/delete/physical reuse, v4 copy compatibility OK")
         report = ROOT / ("build/v5-crash-proof.log" if args.crash else "build/v5-native-proof.log")
         with report.open("wb") as output:
             for path in sorted(directory.glob("*.log")):

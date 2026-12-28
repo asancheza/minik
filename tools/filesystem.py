@@ -66,7 +66,7 @@ def main():
         finally:
             guest.close()
         assert readonly.read_bytes() == original, "readonly rejection modified disk"
-        for version in (3, 5):
+        for version in (3,):
             unsupported = Path(directory) / f"unsupported-v{version}.img"
             provision(unsupported, version=version)
             guest = Minik(network=False, disk=unsupported)

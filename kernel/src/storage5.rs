@@ -1,7 +1,7 @@
 //! Disk-resident MinikFS v5. One bounded redo transaction per data block.
 use crate::block;
 use minik_abi::{
-    DirectoryEntry, FileStat, Identity, StorageInfo, BUSY, DISK_FULL, FS_CORRUPT, INVALID, IS_DIR,
+    DirectoryEntry, FileStat, Identity, StorageInfo, BUSY, DISK_FULL, EXISTS, FS_CORRUPT, INVALID, IS_DIR,
     MAX_PATH, NOT_DIR, NOT_EMPTY, NOT_FOUND, READ_ONLY, TOO_LARGE,
 };
 
@@ -1006,7 +1006,7 @@ pub async fn unlink(path: &str) -> Result<(), i64> {
     }
     reclaim().await
 }
-pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
+pub async fn rename(old: &str, new: &str, no_replace: bool) -> Result<(), i64> {
     let source = lookup(old).await?;
     if source == 0 {
         return Err(BUSY);
@@ -1055,6 +1055,9 @@ pub async fn rename(old: &str, new: &str) -> Result<(), i64> {
         Err(NOT_FOUND) => None,
         Err(e) => return Err(e),
     };
+    if no_replace && target.is_some() {
+        return Err(EXISTS);
+    }
     if target == Some(source) {
         return Ok(());
     }

@@ -813,10 +813,7 @@ pub async fn rename_no_replace(old: &str, new: &str) -> Result<(), i64> {
 async fn rename_impl(old: &str, new: &str, no_replace: bool) -> Result<(), i64> {
     let _lease = lease().await;
     if crate::storage5::active() {
-        if no_replace {
-            return Err(FS_VERSION);
-        }
-        return crate::storage5::rename(old, new).await;
+        return crate::storage5::rename(old, new, no_replace).await;
     }
     let source = lookup(old).await?;
     writable().await?;

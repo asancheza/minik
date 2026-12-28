@@ -36,6 +36,7 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--cpus", type=int, choices=(2, 4), default=2)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--format", type=int, choices=(4, 5), default=4)
     parser.add_argument("--extended", action="store_true")
     parser.add_argument("--source-revision")
     args = parser.parse_args()
@@ -87,8 +88,9 @@ def main():
         legacy = root / "legacy.mdoc"
         legacy.write_bytes(header + struct.pack("<I", checksum) + payload)
         additions.append(f"/data/legacy.mdoc={legacy}")
-    upgrade(blank, disk, version=4, additions=additions)
+    upgrade(blank, disk, version=args.format, additions=additions)
     results = {"cpus": args.cpus, "scale": args.scale, "ram_mib": 128,
+               "disk_format": args.format,
                "iso_sha256": digest(args.iso), "host_sha256": digest(args.host),
                "client_sha256": digest(args.client), "client_bytes": args.client.stat().st_size,
                "harness_sha256": digest(Path(__file__)),

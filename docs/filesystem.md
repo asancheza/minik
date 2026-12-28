@@ -25,11 +25,12 @@ It preserves the existing path bounds, DAC/jail/mount rules and normal
 145 `RENAME` replacement behavior. An existing destination, including the
 same source name, returns `EXISTS` (-7) without detaching either node or
 changing their data, identity or permissions. Destination checking and the
-successful move share the same MinikFS lease and v4 metadata transaction;
+successful move share the same MinikFS lease and metadata transaction
+(v4 whole-image journal or v5 bounded redo);
 there is no application-level stat/rename race. RAMFS uses its existing
 kernel-gate namespace serialization. On supported filesystems, missing
-sources and other errors propagate unchanged; readonly v4 returns `READ_ONLY`, v2/v3 and v5
-return `FS_VERSION` (v5 no-replace is not implemented). No copy fallback,
+sources and other errors propagate unchanged; readonly v4/v5 returns `READ_ONLY`,
+and v2/v3 return `FS_VERSION`. No copy fallback,
 quota, stack, process-wide lease or original-image changes are introduced.
 Trash metadata/recovery/UI are separate consumers of this primitive.
 `tools/filesystem.py` covers collisions, file/directory move and restore,
@@ -39,6 +40,10 @@ can be passed to `tools/filesystem-crash.py --iso <private.iso>
 --operation rename-no-replace` to restrict mutation cuts to this operation
 while retaining exact rollback, interrupted metadata recovery and negative
 controls. Both runners honor `CPUS=2|4` without changing memory budgets.
+`tools/filesystem-v5.py` also runs the collision, identity, directory and
+two-contender no-replace cases on private 2/4-CPU v5 guests.
+`tools/office-native.py --format 5 --extended` exercises real Office saves,
+reboot persistence and readonly errors on v5; its default remains v4.
 
 Unlink and replacement rename immediately remove the old name. Open shared
 descriptions retain their original node, offset, attributes, contents and
