@@ -2377,10 +2377,13 @@ input/output and exit before launching the desktop, then starts the real
 Terminal through PS/2 Meta+8. All tmux commands and Ctrl-B/detach interactions
 use actual PS/2 input. It checks hidden-terminal keyboard isolation with Meta+D
 and actual command output after Meta+8 reopening, and requires pixel-exact output
-in both genuine panes,
+from interactive cooked `cat`, Ctrl-D exit and Ctrl-C cancellation, bounded
+40-line output with PageUp/PageDown history, and both genuine tmux panes,
 the guest tmux client's measured 80x24 PTY geometry, two detach cycles,
 reattachment to the surviving server, explicit server shutdown and shell exit,
 and exact original free-page/process recovery. Input hashes, private disk
 hashes, unsupported-ANSI count, serial logs and real QEMU PPM/PNG screenshots
 are recorded; `results.json` is written only after every check succeeds.
+Native titlebar dragging must preserve actual shell output at its translated
+framebuffer origin.
 No existing disk, user VM, publisher key or authentication setting is modified.

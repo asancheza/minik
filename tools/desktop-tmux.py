@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from smoke import Minik, ROOT, contains, free_pages
-from minikwm import Monitor, key, provision, screenshot, send, upgrade
+from minikwm import Monitor, key, mouse, move, provision, screenshot, send, upgrade
 
 terminal = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))
 read_for = runpy.run_path(str(ROOT / "tools/boot-choice.py"))["read_for"]
@@ -112,6 +112,9 @@ def main():
     environment.write_text("export PATH=/bin:/data\nexport TERM=xterm\n"
                            "export TERMINFO=/data/terminfo\nexport SHELL=/bin/sh\n")
     additions.append(f"/data/tmux-env={environment}")
+    scroll = root / "scroll.sh"
+    scroll.write_text("".join(f"echo scroll-{index:02d}\n" for index in range(40)))
+    additions.append(f"/data/scroll.sh={scroll}")
     if args.scale == 2:
         for name in ("mono-large.bin", "inter-gray-32.bin"):
             additions.append(f"/data/{name}={ROOT / 'apps/assets' / name}")
@@ -147,6 +150,41 @@ def main():
         keys(monitor, "meta_l", "8")
         read_for(guest, 1)
         contains(command(guest, monitor, "echo visible-focus-ok"), "\nvisible-focus-ok")
+        glyphs = terminal["native_font"](16 * args.scale)
+        command(guest, monitor, "terminal cooked")
+        guest.pending.clear()
+        text(monitor, "cat -\r")
+        read_for(guest, 1)
+        text(monitor, "interactive-line\r")
+        read_for(guest, 1)
+        interactive = screenshot(monitor, root / "00-interactive-child.ppm")
+        assert len(terminal["framebuffer_rows"](
+            interactive, "interactive-line", glyphs, scale=args.scale)) == 2, \
+            "cooked input echo and genuine cat output must both reach the framebuffer"
+        guest.pending.clear()
+        keys(monitor, "ctrl", "d")
+        guest.until("minik> ", timeout=120)
+        contains(command(guest, monitor, "echo child-eof-$?"), "\nchild-eof-0")
+        guest.pending.clear()
+        text(monitor, "cat -\r")
+        read_for(guest, 1)
+        keys(monitor, "ctrl", "c")
+        guest.until("minik> ", timeout=120)
+        cancelled = command(guest, monitor, "echo cancel-status-$?")
+        cancel_status = int(re.search(r"\ncancel-status-(-?\d+)", cancelled)[1])
+        assert cancel_status != 0, "cancelled native child reported success"
+        command(guest, monitor, "terminal raw")
+        contains(command(guest, monitor, "source /data/scroll.sh"), "scroll-39\n")
+        read_for(guest, 1)
+        scrolled = screenshot(monitor, root / "00-bounded-scroll.ppm")
+        assert terminal["framebuffer_rows"](scrolled, "scroll-39", glyphs, scale=args.scale)
+        assert not terminal["framebuffer_rows"](scrolled, "scroll-00", glyphs, scale=args.scale)
+        keys(monitor, "pgup")
+        read_for(guest, 1)
+        history = screenshot(monitor, root / "00-scrollback.ppm")
+        assert terminal["framebuffer_rows"](history, "scroll-00", glyphs, scale=args.scale)
+        keys(monitor, "pgdn")
+        read_for(guest, 1)
         command(guest, monitor, "source /data/tmux-env")
         contains(command(guest, monitor, "/data/tmux -V"), "\ntmux 3.5a")
         base = "/data/tmux -S /data/tmux.sock"
@@ -190,6 +228,15 @@ def main():
         contains(command(guest, monitor, "echo server-killed-$?"), "\nserver-killed-0")
         read_for(guest, 1)
         screenshot(monitor, root / "04-recovered-shell.ppm")
+        move(monitor, (240 - 640) * args.scale, (134 - 400) * args.scale)
+        mouse(monitor, button=True)
+        mouse(monitor, dx=30 * args.scale, dy=-20 * args.scale)
+        mouse(monitor, button=False)
+        contains(command(guest, monitor, "echo moved-shell-ready"), "\nmoved-shell-ready")
+        read_for(guest, 1)
+        moved = screenshot(monitor, root / "05-moved-shell.ppm")
+        assert terminal["framebuffer_rows"](
+            moved, "moved-shell-ready", glyphs, left=190, top=152, scale=args.scale)
         guest.pending.clear()
         text(monitor, "exit\r")
         exited = guest.until("terminal: shell exited status=0 unsupported=", timeout=120)
@@ -209,6 +256,10 @@ def main():
             "final_private_disk_sha256": digest(disk),
             "native_ps2_ctrl_b_d_statuses": statuses, "server_survives_detach": True,
             "hidden_keyboard_isolation": "Meta+D blocks command; Meta+8 restores actual shell input",
+            "interactive_child": "cooked cat input+output pixels, Ctrl-D exit0, Ctrl-C and shell recovery",
+            "cancelled_child_status": cancel_status,
+            "bounded_scroll_and_history": "40 real output lines, PageUp history, PageDown live return",
+            "terminal_drag": "actual PS2 titlebar movement and child output at translated framebuffer origin",
             "physical_nested_identity_shell": "uid/gid1000 actual input/output/exit and root recovery",
             "client_geometry": "80x24 from actual tmux native PTY",
             "shell_exit_status": 0, "observed_unsupported_ansi_count": unsupported,
