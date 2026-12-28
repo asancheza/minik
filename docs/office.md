@@ -188,6 +188,19 @@ save/reboot and read-only rejection. It never touches existing UTM disks.
 Historical owner evidence below describes earlier private hosts and launch
 hooks, not current build instructions or the identity of the composed release.
 
+## Composed desktop acceptance
+
+The complete extended runner passed at 1280x800 with two CPUs and 128 MiB using
+host `04c50800aa78d0be08704db34b447807c80f4fdb187249bb8251ba8792f47448`,
+Office `104533b5d7a19e4f76ee864c99b2c6944eff5763c37f561099134dc9823b3a60`
+and ISO `46074fc29a05e67776936a3a43e2e6717fd137757b8f0a5c57bc11ccc0c35199`.
+Real input exercised rich Docs editing, styled clipboard/replace/legacy files,
+Sheets ranges/formulas/undo/CSV, invalid-data retention, resize/close guarding,
+two cold boots and read-only rejection with production F7 reopening. Each boot
+and the read-only run recovered exactly 28,306 free pages; the read-only disk
+checksum stayed unchanged. This identifies the composed QEMU proof, not an
+Office-format compatibility or UTM hardware claim.
+
 ## Historical compact-window native evidence
 
 The original compact-window executable source is

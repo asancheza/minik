@@ -30,14 +30,18 @@ VirGL presentation uploads the CPU-rasterized desktop as a real fenced GPU
 quad, with explicit original-mode CPU fallback; no hardware Mac acceleration
 is claimed. See the desktop guide for bounded disk resources and opt-in quota.
 `/data/minikwm --desktop-profile apps` opens the real application grid and
-bottom dock, including Video, Mail and a genuine shell. Models survive
-hide/reopen; F1 opens Applications and F10 closes the desktop. This is a
+bottom dock, including Video, Mail and a genuine shell. Minimizing retains
+state; red-closing Browser, Video or Music releases its resources. F1 opens
+Applications and F10 closes the desktop. This is a
 launcher for existing native frontends, not an app store.
 The retained Browser model uses the same bounded mapped-model ownership as
 Calendar and Activity Monitor. Its constructor is isolated from the application
 dispatcher so opening Browser from Applications does not place large return
 values on the existing 64KiB event-loop stack. The mapping is charged to the
-unchanged explicit profile and released with the desktop.
+unchanged explicit profile and released on red close or desktop exit.
+Browser also owns its image/font cache mappings and backing DOM/JS/HTTP arenas.
+Borrowers and cached resources drop before the final arena owner, including
+failed construction; reopening does not accumulate abandoned mappings.
 `tools/js-engine-native.py --desktop-depth-only` checks ordinary/arrow depth-32
 errors and exact reclamation against the rich build without applying the
 default profile's smaller script-source limits to it.

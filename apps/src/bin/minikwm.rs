@@ -676,6 +676,13 @@ struct NativeModel<T> {
     pointer: core::ptr::NonNull<T>,
 }
 impl<T> NativeModel<T> {
+    // The caller transfers an initialized, exclusive VM_RESERVE mapping of T.
+    unsafe fn from_reserved(value: &'static mut T) -> Self {
+        Self {
+            pointer: core::ptr::NonNull::from(value),
+        }
+    }
+
     #[inline(never)]
     fn new(value: T) -> os::Result<Self> {
         let pages = core::mem::size_of::<T>().div_ceil(os::PAGE_SIZE);
@@ -1715,7 +1722,7 @@ fn switch_workspace(c: &mut Content, d: &mut Desktop, target: u8) {
     } else {
         d.next_window();
     }
-    if d.apps[2] == App::Browser {
+    if d.apps[2] == App::Browser && d.visible(2) {
         c.browser
             .as_mut()
             .expect("retained browser")
@@ -1731,7 +1738,7 @@ fn move_workspace(c: &mut Content, d: &mut Desktop, target: u8) {
         c.workspace_apps[old as usize] = None;
         save_shared(c, d);
     }
-    if d.apps[2] == App::Browser {
+    if d.apps[2] == App::Browser && d.visible(2) {
         c.browser
             .as_mut()
             .expect("retained browser")
@@ -2125,7 +2132,10 @@ fn menu_action(
         }
         Action::Cancel | Action::ConfirmQuit => (),
     }
-    if d.apps[2] == App::Browser && (before.w != d.windows[2].w || before.h != d.windows[2].h) {
+    if d.apps[2] == App::Browser
+        && d.visible(2)
+        && (before.w != d.windows[2].w || before.h != d.windows[2].h)
+    {
         c.browser
             .as_mut()
             .ok_or(os::UNAVAILABLE)?
@@ -2711,7 +2721,7 @@ fn run() -> os::Result<()> {
                     manager = true;
                     if d.fullscreen.is_some() {
                         d.toggle_fullscreen();
-                        if d.apps[2] == App::Browser {
+                        if d.apps[2] == App::Browser && d.visible(2) {
                             c.browser
                                 .as_mut()
                                 .ok_or(os::UNAVAILABLE)?
@@ -2917,7 +2927,7 @@ fn run() -> os::Result<()> {
                         }
                         dirty = Some(d.windows[2]);
                     }
-                } else if d.apps[2] == App::Browser && d.order[2] == 2 {
+                } else if d.apps[2] == App::Browser && d.order[2] == 2 && d.visible(2) {
                     let bytes = &bytes[..count];
                     let loading = event.key & 128 == 0
                         && c.browser.as_ref().expect("browser").will_load(bytes);
@@ -3302,6 +3312,16 @@ fn run() -> os::Result<()> {
                                         return Ok(());
                                     }
                                 }
+                                0 if manager && id == 2 && d.apps[2] == App::Browser => {
+                                    c.browser = None;
+                                    d.minimize(id);
+                                    os::println!("browser-ui: closed; browser resources released");
+                                }
+                                0 if manager && id == 2 && d.apps[2] == App::Video => {
+                                    c.video = None;
+                                    d.minimize(id);
+                                    os::println!("video-ui: closed; decoder resources released");
+                                }
                                 0 if manager && id == 2 && d.apps[2] == App::Photos => {
                                     c.photos = None;
                                     d.minimize(id);
@@ -3461,6 +3481,7 @@ fn run() -> os::Result<()> {
                 );
             }
             if d.apps[2] == App::Browser
+                && d.visible(2)
                 && (old[2].w != d.windows[2].w || old[2].h != d.windows[2].h)
             {
                 c.browser.as_mut().expect("browser").viewport(d.windows[2]);

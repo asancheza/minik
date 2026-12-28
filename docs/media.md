@@ -30,6 +30,22 @@ from a WM paint/tick callback. No worker or concurrent TLS context is created
 by this module. Drop releases player mappings; kernel process exit/kill also
 reclaims mappings and the existing exclusive Display lease.
 
+## Desktop resource lifetime
+
+The composed desktop's red close control releases Browser and Video resources,
+rather than retaining their large arenas behind an invisible window. Reopening
+constructs a fresh instance. Browser requires its owning arena lifetime guard;
+dropping only the outer window wrapper is not sufficient. Video's synchronous
+player has no decoding worker: its drop closes any audio output before its
+decoder mapping is released. Yellow minimize still retains app state.
+
+This distinction lets subsequent Music playback use the existing explicit
+2048-page desktop profile without increasing any kernel/global quota or the
+64-KiB stack. `tools/finished-apps.py --gallery --indices 2 3 8 2 3 8 2 3 8`
+exercises repeated Browser/Video close followed by actual Music playback.
+The same runner preserves native framebuffer captures, source-disk checksums,
+exact staged-payload identities and final resource recovery.
+
 The standalone optional `mediaprobe /data/clip.mpg [--loop]` uses the existing
 native Display/PS2 interface: Space pauses/resumes, R seeks to zero and Escape
 closes. `--scale4` adds a centered nearest-neighbor view (up to 4x, bounded

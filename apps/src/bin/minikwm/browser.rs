@@ -1,4 +1,4 @@
-use super::{Rect, Row};
+use super::{NativeModel, Rect, Row};
 use core::fmt::Write;
 use minik_apps::{
     browser::{HISTORY, LINKS, URL},
@@ -114,13 +114,30 @@ struct Arenas<const DOM: usize, const RULES: usize, const STRINGS: usize, const 
     attributes: [engine::Attribute; DESKTOP_ATTRIBUTES],
     nodes: [engine::Node; DOM],
 }
+struct ArenaAllocation {
+    address: u64,
+    pages: usize,
+}
+impl Drop for ArenaAllocation {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, self.pages) {
+            os::eprintln!(
+                "browser: arena unmap: {} ({})",
+                os::error_message(error),
+                error
+            );
+        }
+    }
+}
 impl<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usize>
     Arenas<DOM, RULES, STRINGS, BODY>
 {
     #[inline(never)]
-    fn new() -> Result<&'static mut Self, os::http::Error> {
+    fn new() -> Result<(&'static mut Self, ArenaAllocation), os::http::Error> {
+        const { assert!(!core::mem::needs_drop::<Self>()) };
         let bytes = core::mem::size_of::<Self>();
-        let pointer = os::memory::reserve(bytes.div_ceil(os::PAGE_SIZE), os::VM_READ | os::VM_WRITE)
+        let pages = bytes.div_ceil(os::PAGE_SIZE);
+        let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)
             .map_err(|error| {
                 os::eprintln!(
                     "browser: arenas ({} bytes): {} ({})",
@@ -129,7 +146,9 @@ impl<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usi
                     error
                 );
                 error
-            })? as *mut Self;
+            })?;
+        let allocation = ArenaAllocation { address, pages };
+        let pointer = address as *mut Self;
         // VM_RESERVE supplies zero-filled demand pages. Zero-valid, count-bounded
         // record arenas stay lazy; storage whose inactive sentinel is consulted
         // is initialized before creating references.
@@ -162,7 +181,7 @@ impl<const DOM: usize, const RULES: usize, const STRINGS: usize, const BODY: usi
                 core::ptr::addr_of_mut!((*pointer).actions),
                 engine::media::MediaAction::EMPTY,
             );
-            Ok(&mut *pointer)
+            Ok((&mut *pointer, allocation))
         }
     }
 }
@@ -285,12 +304,14 @@ pub struct Browser {
     module_fetches: [(engine::Span, u16); engine::js::MODULES],
     module_requests: usize,
     frame_limit: u64,
-    images: &'static mut images::Cache,
+    images: NativeModel<images::Cache>,
     image_limited: bool,
     device_scale: u32,
-    fonts: core::cell::RefCell<&'static mut fonts::Cache>,
+    fonts: core::cell::RefCell<NativeModel<fonts::Cache>>,
     intrinsic: Option<IntrinsicStore>,
     referrer_allowed: bool,
+    // Borrowing fields and their caches must drop before their backing arenas.
+    _arenas: ArenaAllocation,
 }
 impl Browser {
     pub fn new(profile: bool, device_scale: i32) -> Result<Self, os::http::Error> {
@@ -299,19 +320,21 @@ impl Browser {
             return Err(os::http::Error::System(os::INVALID));
         }
         let mut browser = if profile {
-            Self::from_arenas(Arenas::<
+            let (arenas, allocation) = Arenas::<
                 DESKTOP_DOM,
                 DESKTOP_RULES,
                 DESKTOP_STRINGS,
                 { os::http::BODY_LIMIT },
-            >::new()?)
+            >::new()?;
+            Self::from_arenas(arenas, allocation)
         } else {
-            Self::from_arenas(Arenas::<
+            let (arenas, allocation) = Arenas::<
                 { engine::NODES },
                 { engine::RULES },
                 { engine::STRINGS },
                 BASIC_BODY,
-            >::new()?)
+            >::new()?;
+            Self::from_arenas(arenas, allocation)
         }?;
         if profile {
             browser.client.preallocate_tls_workspace()?;
@@ -327,6 +350,7 @@ impl Browser {
         const BODY: usize,
     >(
         arenas: &'static mut Arenas<DOM, RULES, STRINGS, BODY>,
+        allocation: ArenaAllocation,
     ) -> Result<Self, os::http::Error> {
         let link_capacity = if DOM > engine::NODES {
             DESKTOP_LINKS
@@ -392,12 +416,17 @@ impl Browser {
             module_fetches: [(engine::Span::default(), NONE); engine::js::MODULES],
             module_requests: 0,
             frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
-            images: images::Cache::new(DOM > engine::NODES)?,
-            fonts: core::cell::RefCell::new(fonts::Cache::new(DOM > engine::NODES, 1)?),
+            images: unsafe {
+                NativeModel::from_reserved(images::Cache::new(DOM > engine::NODES)?)
+            },
+            fonts: core::cell::RefCell::new(unsafe {
+                NativeModel::from_reserved(fonts::Cache::new(DOM > engine::NODES, 1)?)
+            }),
             intrinsic: None,
             referrer_allowed: true,
             image_limited: false,
             device_scale: 1,
+            _arenas: allocation,
         };
         b.status
             .write_str("TYPE HTTP[S] URL THEN ENTER; CTRL-L: NEW URL")?;
