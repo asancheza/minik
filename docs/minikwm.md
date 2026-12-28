@@ -158,12 +158,12 @@ It retains the unchanged-document render assertion and existing memory limits.
 
 ## Application launcher and dock
 
-`/data/minikwm --desktop-profile apps` opens a native four-column application
-grid: Files, Settings, Browser, Video, Minesweeper, Tetris, Mail and Terminal.
+`/data/minikwm --desktop-profile apps` opens the native application grid. The
+current 22-entry `wm::APPS` registry uses five columns.
 F1 or the Applications menu opens it; arrows select, Enter opens and Escape
-dismisses. The bottom dock has nine shortcuts: Applications, Files, Browser,
-Video, Settings, Mines, Tetris, Mail and Terminal, with labels and focused/visible
-indicators. It retains actual game/mail models and restarts an exited shell.
+dismisses. The bottom dock provides native application shortcuts, with labels
+and focused/visible indicators. It retains actual game/mail models and restarts
+an exited shell.
 Its centered width adapts to smaller displays; narrow slots use compact labels
 without allocating a framebuffer cache.
 These open the actual frontend, not a store, installer or mock application.
@@ -182,6 +182,47 @@ per-process API; normal launches retain 512 pages and 64KiB stacks. Large mail
 pages initialize in caller storage, not large stack temporaries. Cursor-only
 movement repaints the old/new cursor regions. The compositor splits spans at
 opaque window boundaries and avoids painting covered clients during drags.
+
+### Recovered cursor and complete registered artwork
+
+The high-contrast cursor restores the existing implementation from
+`5e07420bda997e37d4363f2b6370f4c813c02018` and
+`693282c909b7e078abaad2b6359365e6c3445006`, rather than introducing another
+cursor design. It has a black fill, white antialiased outline and shadow,
+18x28 logical damage bounds, scale-one/two rendering and the original hotspot.
+The GPU startup probe samples an opaque cursor interior pixel, not its
+antialiased tip. This recovery was needed because the historical commits and
+their implementation were absent from the composed `2ad6e7d` source.
+
+Calculator restores the artwork from `7a8ee5148dd68743ad9863ec2c682a9a9032e972`.
+Office, Messages, Text Editor, Disk Utility, App Monitor and Preview now have
+their own vector artwork and material gradients. Both icon matches cover the
+complete `App` enum: a newly registered variant cannot silently become another
+white question-mark fallback.
+
+`tools/desktop-visual-recovery.py` compares actual before/after QEMU pixels,
+using private v5 disks, PS/2 input and a network-disabled empty Browser. It
+checks the seven formerly identical fallback icons, distinctive artwork pixels,
+cursor contrast on dark/white backgrounds, all four clipped corners, old-cursor
+damage removal, real window dragging, keyboard launch and exact free-page
+recovery before HALT. Opaque cursor samples prevent a white page from being
+mistaken for an arrived pointer. Reproduce each mode with its matching ISO:
+
+```sh
+python3 tools/desktop-visual-recovery.py --iso build/visual-recovery.iso \
+  --baseline build/visual-recovery-dist/baseline \
+  --binary build/visual-recovery-dist/minikwm --cpus 2 --scale 1
+python3 tools/desktop-visual-recovery.py --iso build/visual-recovery-hidpi.iso \
+  --baseline build/visual-recovery-dist/baseline \
+  --binary build/visual-recovery-dist/minikwm --cpus 4 --scale 2
+```
+
+Both native runs passed: real 1280x800/2 CPUs and 2560x1600/4 CPUs.
+The restored black fill covers 94 versus 38 pixels at scale one, and 375 versus
+147 pixels at scale two, on each tested background. The stripped frontend is
+1,626,416 bytes, within the unchanged 2MiB admission limit. These are CPU
+framebuffer proofs, not a UTM/SPICE or retained-GPU validation; no running user
+VM, kernel ABI or process budget was changed.
 
 ## Context menus and translucent dock
 

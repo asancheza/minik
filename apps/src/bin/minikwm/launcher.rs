@@ -319,7 +319,14 @@ pub fn icon_plate(row: &mut Row<'_>, app: Option<App>, r: Rect) {
         Some(App::Mail) => (0x58bfff, 0x0877eb),
         Some(App::Terminal) => (0x373b40, 0x101216),
         Some(App::Arcade) => (0x80e4cf, 0x239c94),
-        _ => (0xfcfdff, 0xe1e8f2),
+        Some(App::Calculator) => (0xeba557, 0xbf6c25),
+        Some(App::Office) => (0xffa773, 0xd94e36),
+        Some(App::Messages) => (0x6ddfa3, 0x228d72),
+        Some(App::TextEditor) => (0xb9c7e9, 0x6c80b0),
+        Some(App::DiskUtility) => (0xb9c9d8, 0x5b7188),
+        Some(App::AppMonitor) => (0x99a6da, 0x56669d),
+        Some(App::Preview) => (0x9fcdec, 0x587ca3),
+        None | Some(App::Welcome) => (0xfcfdff, 0xe1e8f2),
     };
     let t = ((row.physical_y - r.y * row.scale) * 255 / (r.h * row.scale)).clamp(0, 255) as u8;
     row.icon_round(
@@ -372,6 +379,80 @@ pub fn icon_draw(row: &mut Row<'_>, app: App, icon: Rect) {
     let x = icon.x + (icon.w - 30) / 2;
     let y = icon.y + (icon.h - 30) / 2;
     match app {
+        App::Calculator => {
+            row.icon_round(Rect { x: x + 4, y: y + 1, w: 22, h: 29 }, 3, 0x353740, 255);
+            row.rect(Rect { x: x + 7, y: y + 5, w: 16, h: 6 }, 0xdce5df);
+            for index in 0..9 {
+                row.rect(Rect {
+                    x: x + 7 + index % 3 * 6,
+                    y: y + 14 + index / 3 * 5,
+                    w: 4,
+                    h: 3,
+                }, if index % 3 == 2 { 0xf3ab55 } else { 0xf1f1f5 });
+            }
+        }
+        App::Office => {
+            for (dx, dy, color) in [(0, 0, 0x619fee), (9, 4, 0x59bb91), (3, 12, 0xffcf68)] {
+                row.icon_round(Rect { x: x + dx, y: y + dy, w: 18, h: 18 }, 3, color, 255);
+                for line in 0..3 {
+                    row.rect(Rect {
+                        x: x + dx + 4,
+                        y: y + dy + 5 + line * 3,
+                        w: 10,
+                        h: 1,
+                    }, 0xfbfdff);
+                }
+            }
+        }
+        App::Messages => {
+            row.icon_round(Rect { x: x + 1, y: y + 3, w: 28, h: 20 }, 6, 0xf5fffb, 255);
+            for dy in 0..6 {
+                row.rect(Rect { x: x + 6, y: y + 21 + dy, w: 6 - dy, h: 1 }, 0xf5fffb);
+            }
+            for dx in [7, 14, 21] {
+                row.icon_round(Rect { x: x + dx, y: y + 12, w: 3, h: 3 }, 1, 0x237966, 255);
+            }
+        }
+        App::TextEditor => {
+            row.icon_round(Rect { x: x + 3, y: y + 1, w: 23, h: 28 }, 3, 0xfbfdff, 255);
+            for dy in [7, 12, 17] {
+                row.rect(Rect { x: x + 7, y: y + dy, w: 14, h: 1 }, 0x6c80b0);
+            }
+            for dx in 0..3 {
+                row.line((x + 15 + dx, y + 27), (x + 26 + dx, y + 10), 0xffcd6b);
+            }
+            row.line((x + 14, y + 28), (x + 16, y + 25), 0x394b65);
+        }
+        App::DiskUtility => {
+            row.icon_round(Rect { x: x + 2, y: y + 2, w: 26, h: 26 }, 4, 0xe5eaf2, 255);
+            row.icon_round(Rect { x: x + 7, y: y + 6, w: 16, h: 16 }, 8, 0x7d91a9, 255);
+            row.icon_round(Rect { x: x + 13, y: y + 12, w: 4, h: 4 }, 2, 0xeaf0f6, 255);
+            row.rect(Rect { x: x + 5, y: y + 24, w: 15, h: 1 }, 0x5b7188);
+            row.rect(Rect { x: x + 22, y: y + 24, w: 3, h: 1 }, 0x2dbe88);
+        }
+        App::AppMonitor => {
+            row.icon_round(Rect { x: x + 1, y: y + 3, w: 28, h: 20 }, 3, 0x172b3b, 255);
+            for (start, end) in [
+                ((3, 15), (8, 15)), ((8, 15), (11, 8)), ((11, 8), (15, 19)),
+                ((15, 19), (19, 12)), ((19, 12), (26, 12)),
+            ] {
+                row.line((x + start.0, y + start.1), (x + end.0, y + end.1), 0x76e9be);
+            }
+            row.rect(Rect { x: x + 13, y: y + 23, w: 4, h: 4 }, 0xe9efff);
+            row.rect(Rect { x: x + 7, y: y + 27, w: 16, h: 2 }, 0xe9efff);
+        }
+        App::Preview => {
+            row.icon_round(Rect { x: x + 5, y: y + 1, w: 24, h: 23 }, 2, 0xc3d7e8, 255);
+            row.icon_round(Rect { x: x + 1, y: y + 4, w: 25, h: 23 }, 2, 0xfbfdff, 255);
+            row.rect(Rect { x: x + 3, y: y + 6, w: 21, h: 17 }, 0x9acde5);
+            for line in 0..10 {
+                row.rect(Rect { x: x + 4 + line / 2, y: y + 21 - line, w: 17 - line, h: 1 }, 0x467c79);
+            }
+            row.icon_round(Rect { x: x + 17, y: y + 14, w: 10, h: 10 }, 5, 0xfbfdff, 255);
+            row.icon_round(Rect { x: x + 19, y: y + 16, w: 6, h: 6 }, 3, 0x5c82a6, 255);
+            row.line((x + 24, y + 22), (x + 29, y + 28), 0xfbfdff);
+            row.line((x + 23, y + 23), (x + 28, y + 29), 0xfbfdff);
+        }
         App::Calendar => {
             row.icon_round(
                 Rect {
@@ -885,15 +966,7 @@ pub fn icon_draw(row: &mut Row<'_>, app: App, icon: Rect) {
             row.line((x + 13, y + 15), (x + 5, y + 22), 0xf3f7fb);
             row.line((x + 17, y + 22), (x + 27, y + 22), 0xf3f7fb);
         }
-        _ => row.text(
-            x + 7,
-            y + 5,
-            match app {
-                App::Terminal => ">_",
-                _ => "?",
-            },
-            0xe5e6ef,
-        ),
+        App::Welcome => row.text(x + 7, y + 5, "M", 0x46586b),
     }
 }
 pub fn grid_icon(row: &mut Row<'_>, icon: Rect) {
