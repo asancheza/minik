@@ -74,6 +74,23 @@ remain offline. Neither an older kernel lacking operations6/7 nor historical
 three-slot UI evidence
 qualifies as acceptance of this combined desktop.
 
+## Video sources
+
+Video's Open URL button, File menu, Ctrl-L and Meta-L focus a bounded HTTPS
+address field. Enter opens; Escape cancels editing/loading. Existing trusted
+local-file launches remain supported. Loading uses an owned cancellable task;
+HTTPS jobs have a thirty-second whole-request budget. The GUI owns the decoder and actual
+audio lease. New submissions retire the previous source rather than leaving
+an old clip visible beneath a new URL's error.
+
+Direct supported URLs download completely (1 MiB maximum) before playback;
+this is not incremental/live streaming. The default MPEG-1/MP2 player keeps
+pause/restart/seek. An optional `modern-media` build also accepts the narrow
+complete-file VP9/Opus WebM profile in [media.md](media.md), with reload instead
+of seek. Official YouTube URL forms are recognized but currently produce
+**YouTube todavia no disponible**, without fetching or substituting a demo.
+No Browser/YouTube playable-source resolver is supplied by this UI.
+
 ## Bounded browser document profiles
 
 The explicit `--desktop-profile` still requests 2048 process-owned pages after

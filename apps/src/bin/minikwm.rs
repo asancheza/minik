@@ -2531,7 +2531,7 @@ fn run() -> os::Result<()> {
         c.video.as_mut().expect("video").load();
         render(&display, &d, &c, d.windows[d.focused()])?;
         if trace {
-            report_memory("video-loaded")?;
+            report_memory("video-requested")?;
         }
     }
     os::println!(
@@ -2938,12 +2938,15 @@ fn run() -> os::Result<()> {
                         },
                     );
                 } else if d.apps[d.focused()] == App::Video && d.focused() >= 2 {
-                    if c.video.as_mut().expect("video").key(
+                    let video = c.video.as_mut().expect("video");
+                    let address_only = video.address_only(&bytes[..count]);
+                    if video.key(
                         event.key,
                         &bytes[..count],
                         os::monotonic_ms()?,
                     ) {
-                        dirty = Some(d.windows[d.focused()]);
+                        let r = d.windows[d.focused()];
+                        dirty = Some(if address_only { video::Video::address_damage(r) } else { r });
                     }
                 } else if d.apps[d.focused()] == App::Notes && d.focused() >= 2 && !d.hidden[d.focused()] {
                     if event.key & 128 == 0 {
@@ -3417,7 +3420,7 @@ fn run() -> os::Result<()> {
                                 0 if manager && id >= 2 && d.apps[d.focused()] == App::Video => {
                                     c.video = None;
                                     d.minimize(id);
-                                    os::println!("video-ui: closed; decoder resources released");
+                                    os::println!("video-ui: closed; decoder released, loader retires with last owner");
                                 }
                                 0 if manager && id >= 2 && d.apps[d.focused()] == App::Photos => {
                                     c.photos = None;

@@ -82,7 +82,12 @@ fn local_shortcuts(app: App) -> &'static [(u16, &'static str, Action)] {
             (19, "Meta+R   Repeat", Action::Key(0, b"r")),
             (31, "Meta+S   Stop", Action::Key(0, b"s")),
         ],
-        App::Video | App::Arcade => &[
+        App::Video => &[
+            (38, "Meta+L   Open video URL", Action::Key(0, b"\x0c")),
+            (25, "Meta+P   Play / pause", Action::Key(0, b"p")),
+            (19, "Meta+R   Restart / reload", Action::Key(0, b"r")),
+        ],
+        App::Arcade => &[
             (25, "Meta+P   Play / pause", Action::Key(0, b"p")),
             (19, "Meta+R   Restart", Action::Key(0, b"r")),
         ],
@@ -203,6 +208,10 @@ impl Menu {
                     ("Reload current page", Action::Key(0, b"r")),
                     ("Close window (keep state)", Action::Hide),
                 ],
+                App::Video => &[
+                    ("Open URL...", Action::Key(0, b"\x0c")),
+                    ("Close window (keep state)", Action::Hide),
+                ],
                 App::Mail => &[
                     ("Compose message", Action::Compose),
                     ("Close window (keep state)", Action::Hide),
@@ -221,8 +230,9 @@ impl Menu {
                 ],
                 App::Browser => &[("Focus address", Action::Key(0, b"\x0c"))],
                 App::Video => &[
+                    ("Open URL...", Action::Key(0, b"\x0c")),
                     ("Play / pause", Action::Key(0, b"p")),
-                    ("Restart", Action::Key(0, b"r")),
+                    ("Restart / reload", Action::Key(0, b"r")),
                 ],
                 App::Mines | App::Tetris => &[("Restart game", Action::Key(0, b"r"))],
                 App::Arcade => &[

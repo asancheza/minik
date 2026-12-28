@@ -37,8 +37,17 @@ impl Drop for Input {
         }
     }
 }
+pub struct Loaded {
+    memory: Input,
+    length: usize,
+}
+impl Loaded {
+    pub fn bytes(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.memory.0 as *const u8, self.length) }
+    }
+}
 /// Blocking bounded load. The caller must use its network owner, not a WM render tick.
-pub fn open(source: Source<'_>) -> Result<Player, LoadError> {
+pub fn load(source: Source<'_>) -> Result<Loaded, LoadError> {
     let input = Input(
         os::memory::reserve(INPUT_LIMIT / 4096, os::VM_READ | os::VM_WRITE)
             .map_err(LoadError::System)?,
@@ -75,7 +84,10 @@ pub fn open(source: Source<'_>) -> Result<Player, LoadError> {
             length
         }
         Source::Https(url) => {
-            if !url.starts_with("https://") {
+            if !url
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+            {
                 return Err(LoadError::Authorization);
             }
             http::Url::parse(url).map_err(LoadError::Http)?;
@@ -92,7 +104,16 @@ pub fn open(source: Source<'_>) -> Result<Player, LoadError> {
             .map_err(LoadError::Http)?
         }
     };
-    let mut player = Player::open_bytes(&bytes[..length]).map_err(LoadError::Media)?;
+    Ok(Loaded {
+        memory: input,
+        length,
+    })
+}
+/// Legacy MPEG entry point; all source I/O is shared with the async session.
+pub fn open(source: Source<'_>) -> Result<Player, LoadError> {
+    let input = load(source)?;
+    let mut player = Player::open_bytes(input.bytes()).map_err(LoadError::Media)?;
+    drop(input);
     if let Err(error) = player.enable_audio() {
         os::eprintln!("media audio unavailable: {error:?}; video-only playback");
     }

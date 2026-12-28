@@ -8,6 +8,9 @@ use core::{
 pub mod audio;
 pub mod container;
 pub mod hls;
+pub mod source;
+#[cfg(target_os = "none")]
+pub mod session;
 #[cfg(target_os = "none")]
 pub mod native;
 #[cfg(test)]
