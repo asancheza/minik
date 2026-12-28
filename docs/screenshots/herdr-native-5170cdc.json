@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "captured_on": "2026-12-28",
+  "guest": {
+    "architecture": "x86_64",
+    "cpus": 2,
+    "memory_mib": 128,
+    "emulator": "Private QEMU guest",
+    "disk": "Private MinikFSv4 copy; original seed preserved",
+    "source_revision": "5170cdcb1410e52806fcaaee5fb85dfe989166de",
+    "iso_sha256": "d69682fa47a9e89ba23cb4c1cddd8d381f38d2225918c324c2b509c16ce7d6de",
+    "kernel_sha256": "ef034c43efb005a3c4ac2d27452fff4388a182fa0569bf4e3368204c1743df11",
+    "minikwm_sha256": "bc177f19243a87454d878284c1725f249a73ec2a0335a2b2926017f3d4d5a1fb",
+    "herdr_tui_sha256": "3d3a60709642e2f613f249a2f5e7ee3caadcbfc119837983397c390ceea1d297",
+    "herdr_launcher_sha256": "f45418140c701876389c698ee9ca4c3a68eb1ca7de17a6c6e25ec2859536c841",
+    "original_seed_sha256": "77645b38b1ef3fbb1ee7ef36ad0d1c837b58cb3361dbd771d94f5a5712a9998b"
+  },
+  "rendering": {
+    "source": "Original native Minik graphical framebuffer, without cropping or retouching",
+    "image_width": 1280,
+    "image_height": 800,
+    "device_scale_factor": 1,
+    "composition": "Native software RGB",
+    "input": "Genuine PS/2"
+  },
+  "screenshots": [
+    {
+      "name": "Herdr TUI",
+      "file": "terminal-herdr-native-5170cdc.png",
+      "sha256": "087995b36decabcfb97885d097926294ba1363da98c142f22c19f45a8d6baf2c",
+      "upstream": "https://github.com/herdrdev/herdr",
+      "version": "0.9.5",
+      "verified": [
+        "Original Herdr TUI and its daemon execute inside Minik, not through a host-backed remote client",
+        "Live shell output GUI_HERDR_LIVE_0 and GUI_HERDR_LIVE_1 passes through the native controlling PTY",
+        "Two real attachments reconnect to the same daemon, PID 11 with PPID 1",
+        "Stop completes with exit status zero and exact free-page and process-count reclamation",
+        "Original seed disk and all frozen executable/source inputs remain unchanged"
+      ],
+      "limitations": [
+        "This is the upstream terminal interface, not the unported GPUI application",
+        "ANSI compatibility remains incomplete; the original unsupported-ANSI counter is visible",
+        "Private QEMU capture, not a screenshot of the live UTM installation",
+        "No installed AI model, external AI-agent execution, GPU acceleration or performance claim"
+      ]
+    }
+  ]
+}
