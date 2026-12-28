@@ -200,5 +200,10 @@ This is not full original compatibility acceptance: the unchanged
 `tools/c-compat.py` separately exposes `probe io` failing its read-only standard
 input write-denial assertion on both CPU profiles (the byte is actually written).
 Its preceding original C/file-persistence and filesystem-resource checks pass.
-The shared kernel owner must resolve that descriptor regression; neither the
-probe nor its expected denial is changed by this userspace port.
+The shared runtime's explicit PTY stdio is legitimately duplex; its descriptor
+flags must not be silently upgraded or downgraded to satisfy an old assertion
+about descriptor numbers. The integration owner approved retaining the outer C
+compatibility oracle while moving the probe's permission checks to genuinely
+read-only/write-only file and pipe descriptors, including byte/offset/reclamation
+checks. That shared fixture correction and its final composed run are still
+pending; this userspace cut changes neither the probe nor its expected denials.
