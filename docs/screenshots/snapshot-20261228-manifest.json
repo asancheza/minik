@@ -1,0 +1,464 @@
+{
+  "schema": 1,
+  "date": "2026-12-28",
+  "scope": "Native integrated-app development snapshots, not a final OS release.",
+  "application_source_revision": "f94877ce30ea009b1fd0c7be1fabf7a17ab941f5",
+  "source_notes": [
+    "Preview source 4036fa4701288347f9a8154f134625eba246aa03 is unchanged in the relevant GUI, PDF, Preview and desktop sources at f94877ce.",
+    "Kernel ISOs include the preserved USB/static-loader working-tree overlay; ISO hashes identify the actual compiled inputs, not a clean full-release source claim.",
+    "Both V5 groups use the additional V5 atomic no-replace kernel repair. Failed captures from the preceding kernel are excluded.",
+    "Groups are separate private native QEMU runs and disks, not one guest or one combined release."
+  ],
+  "capture_method": "Untouched QMP framebuffer PPM, losslessly encoded to PNG. Decoded PNG RGB bytes verified identical to the original PPM; no resizing, redrawing or compositing.",
+  "profile": {
+    "width": 1280,
+    "height": 800,
+    "scale": 1,
+    "ram_mib": 128,
+    "host_owned_page_profile": 2048,
+    "default_client_owned_pages": 512,
+    "dispatch_stack_bytes": 65536,
+    "user_vm_used": false
+  },
+  "limits": [
+    "No final Core, PTY, Herdr or Node integration is asserted.",
+    "No Slides, DOCX/XLSX compatibility, GPU acceleration or smooth-frame-rate claim.",
+    "Music verifies nonzero guest PCM, not UTM or physical-speaker output.",
+    "Launcher registration does not establish completion of every backend."
+  ],
+  "groups": {
+    "preview": {
+      "cpus": 2,
+      "iso_sha256": "36c052f39528f3aea685e27166c632c3f23d1635977b29e1e1486055bc05f1fe",
+      "results_sha256": "d09d0a317906c91039e0c747aaff12846426fa8cb60d39277ba95cd8287e7794",
+      "serial_log_sha256": "edc58f9cac26e04354eef1395ed45e043f4768577b779d624a0caf5073362e27",
+      "clean_halt": true,
+      "exact_global_page_recovery": true,
+      "filesystem_version": 4,
+      "disk_final_sha256": "32a0f23388de18eb6458a0d8e1f30649c430d3ef34ef05c480d67325d36cbf8a",
+      "driver_sha256": "67b455d1a9916ebf1642b582794afa2aba6bc54b640b1b603315cf187636c01a",
+      "host_sha256": "dde10f7493abe286cdac21fb90d1965bed3e92a110427370bd9b7fbb6a03ef92",
+      "client_sha256": "e94aca552a6c454d37f683503320b9793d2908117c59f8c23d0cb14ab612dfca",
+      "pdf_sha256": "add0de227761d34fd9acd5331323322245983165feba27179ad8db437618aa68",
+      "native_checks": [
+        "page navigation",
+        "JPEG quadrant pixels",
+        "zoom/scroll/Fit",
+        "close/reopen",
+        "F7",
+        "Applications",
+        "Files PDF dispatch",
+        "exact live PID/FD/page recovery"
+      ]
+    },
+    "utilities": {
+      "cpus": 4,
+      "iso_sha256": "dd871e654a8a35edfd9cdceaa2c66ee0dd931415f24bd43b7ff589bbccf759c9",
+      "results_sha256": "71c12ad68376d607e84d83db6f9e00ae57a66a5e7a7fb7f82c9f421696512bdf",
+      "serial_log_sha256": "a84e1de79b3d1e98788595ae4f4e4db5040442bb4de26cfe338e019fb5ff3ece",
+      "clean_halt": true,
+      "exact_global_page_recovery": true,
+      "filesystem_version": 5,
+      "source_disk_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
+      "disk_initial_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
+      "disk_final_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
+      "driver_sha256": "93257d0f66a68bec2e02e883d08b1f1b8eb51d91d7aa9314e7d828396e17c3c1",
+      "prepared_sha256": "510fa707bf860012022f09f8f7b1818327d267dd16a2bb626e6e2c19437c6e79",
+      "payloads": [
+        {
+          "destination": "/data/minikwm",
+          "bytes": 1622320,
+          "sha256": "dde10f7493abe286cdac21fb90d1965bed3e92a110427370bd9b7fbb6a03ef92"
+        },
+        {
+          "destination": "/data/calculator",
+          "bytes": 42040,
+          "sha256": "44dc40e122c6d4e67e1ba7f89caffa72e984d5d6b1ead4356695293f3d6f0a98"
+        },
+        {
+          "destination": "/data/office",
+          "bytes": 136960,
+          "sha256": "4b016395daa7b9c7918b45a28c84f04403fc6ac6b873771d10eee328e56485be"
+        },
+        {
+          "destination": "/data/messages",
+          "bytes": 78968,
+          "sha256": "bb667e5fad475dbf24c4a8dc9586b34129b7997f69e8f7074f832c6dd7db47d8"
+        },
+        {
+          "destination": "/data/text-editor",
+          "bytes": 91728,
+          "sha256": "8a77c450560cb784ffb6b1d2cf4bbc6841173a7815b30427690479a5a4734044"
+        },
+        {
+          "destination": "/data/disk-utility",
+          "bytes": 91728,
+          "sha256": "2211bf13d6d674809c53745e95f2130fab94406647a5a6e79057eabec9771758"
+        },
+        {
+          "destination": "/data/app-monitor",
+          "bytes": 91728,
+          "sha256": "bcd8137dcd398465ac787ac44d2e3eb35200820890124c9c6cafcd90b2331a72"
+        },
+        {
+          "destination": "/data/preview",
+          "bytes": 1024224,
+          "sha256": "e94aca552a6c454d37f683503320b9793d2908117c59f8c23d0cb14ab612dfca"
+        },
+        {
+          "destination": "/data/mono-large.bin",
+          "bytes": 230850,
+          "sha256": "e678a49b363d1bd5368e32ed16fa7b82822f42ba774c96afab19c6bd5bdaa94c"
+        },
+        {
+          "destination": "/data/inter-gray-32.bin",
+          "bytes": 76000,
+          "sha256": "14b48478fd00a3adc895708cb11052905bdc14fc7b381ffeed5021d40be644ad"
+        },
+        {
+          "destination": "/data/browser-sans.ttf",
+          "bytes": 218104,
+          "sha256": "c6a97a952f5aef0aa459e341559a1ef7779f8e75858c6a7b239db52dd9913fc7"
+        },
+        {
+          "destination": "/data/browser-sans-bold.ttf",
+          "bytes": 193768,
+          "sha256": "96dba7a87afb21eace21a56f6d5b653fe93e806cc886fa82f7914a2d27c4868e"
+        },
+        {
+          "destination": "/data/browser-serif.ttf",
+          "bytes": 154800,
+          "sha256": "8209817febc081d8ab16353cce9a7474fdbfb216687eee035445b13cf9c8be69"
+        },
+        {
+          "destination": "/data/browser-serif-bold.ttf",
+          "bytes": 139336,
+          "sha256": "7a80667c6c2fc735d70746b2a4d321c56031bda7e948d75a78a2edd15ac33d97"
+        },
+        {
+          "destination": "/data/THIRD-PARTY-NOTICES",
+          "bytes": 38641,
+          "sha256": "69fcdf1beed3a6f2885261325b04963f9711156bbf797d30b4c59ff16b525303"
+        },
+        {
+          "destination": "/data/PL-MPEG-NOTICE",
+          "bytes": 1460,
+          "sha256": "2d7338ba2e746e3c4ded0aeb3d8d24c52e3dbb96cc16b34daf911244e6a598a6"
+        },
+        {
+          "destination": "/data/earth.mpg",
+          "bytes": 497664,
+          "sha256": "e3e8c1ef7c026c53efc80fa44121a6e59d48358821e3c70e3a74b75fdb727d10"
+        },
+        {
+          "destination": "/data/brotli-dictionary.bin",
+          "bytes": 122784,
+          "sha256": "20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70"
+        },
+        {
+          "destination": "/data/music/final-bell.mp2",
+          "bytes": 433344,
+          "sha256": "b9a9cb04c54be4d94b638e0740dfa3c3c88d7a899572028fbfa0addf4eac38af"
+        },
+        {
+          "destination": "/data/music/night.mp2",
+          "bytes": 348096,
+          "sha256": "974779efa9ead4deaee1be9d507a64d50a1187780f47ccadc5c700f2b53b620e"
+        },
+        {
+          "destination": "/data/music/inspiration.mp2",
+          "bytes": 1025088,
+          "sha256": "a09c4431492991a1db66d577c010b32724f6feba5ca616a2a0ac6c7231482473"
+        },
+        {
+          "destination": "/data/preview-proof.pdf",
+          "bytes": 11922,
+          "sha256": "add0de227761d34fd9acd5331323322245983165feba27179ad8db437618aa68"
+        }
+      ],
+      "native_checks": [
+        "real PS2 launcher clicks",
+        "app close and recovery",
+        "unchanged source disk",
+        "all CPU 64-KiB stack guards",
+        "exact global page recovery",
+        "native HALT exit 33"
+      ],
+      "music_pcm": {
+        "rate": 48000,
+        "channels": 2,
+        "frames": 66466,
+        "peak": 4578
+      }
+    },
+    "saves": {
+      "cpus": 4,
+      "iso_sha256": "dd871e654a8a35edfd9cdceaa2c66ee0dd931415f24bd43b7ff589bbccf759c9",
+      "results_sha256": "7f3dfd637313238c84a3308d610b26571ebf1f89c2d57eae3d92b61b21781ba2",
+      "serial_log_sha256": "74ae083a112b55eebf936a03860a3865cbafa272a81f526d4397e01c61c918eb",
+      "clean_halt": true,
+      "exact_global_page_recovery": true,
+      "filesystem_version": 5,
+      "source_disk_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
+      "disk_initial_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
+      "disk_final_sha256": "3a9f87a991591a3e09cc2176dd0b362dca07bb74853d0c11ef9874cdd6e56942",
+      "driver_sha256": "1f4826cee5486dc1351ba4e288393452950e599bace0affc57833b79ed5691e8",
+      "prepared_sha256": "4a3c7f537dfc9ed5972dae2a926f1e5898f9e996d2153faaa57634d15cf1defa",
+      "payloads": [
+        {
+          "destination": "/data/minikwm",
+          "bytes": 1622320,
+          "sha256": "dde10f7493abe286cdac21fb90d1965bed3e92a110427370bd9b7fbb6a03ef92"
+        },
+        {
+          "destination": "/data/calculator",
+          "bytes": 42040,
+          "sha256": "44dc40e122c6d4e67e1ba7f89caffa72e984d5d6b1ead4356695293f3d6f0a98"
+        },
+        {
+          "destination": "/data/office",
+          "bytes": 136960,
+          "sha256": "4b016395daa7b9c7918b45a28c84f04403fc6ac6b873771d10eee328e56485be"
+        },
+        {
+          "destination": "/data/messages",
+          "bytes": 78968,
+          "sha256": "bb667e5fad475dbf24c4a8dc9586b34129b7997f69e8f7074f832c6dd7db47d8"
+        },
+        {
+          "destination": "/data/text-editor",
+          "bytes": 91728,
+          "sha256": "8a77c450560cb784ffb6b1d2cf4bbc6841173a7815b30427690479a5a4734044"
+        },
+        {
+          "destination": "/data/disk-utility",
+          "bytes": 91728,
+          "sha256": "2211bf13d6d674809c53745e95f2130fab94406647a5a6e79057eabec9771758"
+        },
+        {
+          "destination": "/data/app-monitor",
+          "bytes": 91728,
+          "sha256": "bcd8137dcd398465ac787ac44d2e3eb35200820890124c9c6cafcd90b2331a72"
+        },
+        {
+          "destination": "/data/preview",
+          "bytes": 1024224,
+          "sha256": "e94aca552a6c454d37f683503320b9793d2908117c59f8c23d0cb14ab612dfca"
+        },
+        {
+          "destination": "/data/mono-large.bin",
+          "bytes": 230850,
+          "sha256": "e678a49b363d1bd5368e32ed16fa7b82822f42ba774c96afab19c6bd5bdaa94c"
+        },
+        {
+          "destination": "/data/inter-gray-32.bin",
+          "bytes": 76000,
+          "sha256": "14b48478fd00a3adc895708cb11052905bdc14fc7b381ffeed5021d40be644ad"
+        },
+        {
+          "destination": "/data/browser-sans.ttf",
+          "bytes": 218104,
+          "sha256": "c6a97a952f5aef0aa459e341559a1ef7779f8e75858c6a7b239db52dd9913fc7"
+        },
+        {
+          "destination": "/data/browser-sans-bold.ttf",
+          "bytes": 193768,
+          "sha256": "96dba7a87afb21eace21a56f6d5b653fe93e806cc886fa82f7914a2d27c4868e"
+        },
+        {
+          "destination": "/data/browser-serif.ttf",
+          "bytes": 154800,
+          "sha256": "8209817febc081d8ab16353cce9a7474fdbfb216687eee035445b13cf9c8be69"
+        },
+        {
+          "destination": "/data/browser-serif-bold.ttf",
+          "bytes": 139336,
+          "sha256": "7a80667c6c2fc735d70746b2a4d321c56031bda7e948d75a78a2edd15ac33d97"
+        },
+        {
+          "destination": "/data/THIRD-PARTY-NOTICES",
+          "bytes": 38641,
+          "sha256": "69fcdf1beed3a6f2885261325b04963f9711156bbf797d30b4c59ff16b525303"
+        },
+        {
+          "destination": "/data/PL-MPEG-NOTICE",
+          "bytes": 1460,
+          "sha256": "2d7338ba2e746e3c4ded0aeb3d8d24c52e3dbb96cc16b34daf911244e6a598a6"
+        },
+        {
+          "destination": "/data/earth.mpg",
+          "bytes": 497664,
+          "sha256": "e3e8c1ef7c026c53efc80fa44121a6e59d48358821e3c70e3a74b75fdb727d10"
+        },
+        {
+          "destination": "/data/brotli-dictionary.bin",
+          "bytes": 122784,
+          "sha256": "20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70"
+        },
+        {
+          "destination": "/data/music/final-bell.mp2",
+          "bytes": 433344,
+          "sha256": "b9a9cb04c54be4d94b638e0740dfa3c3c88d7a899572028fbfa0addf4eac38af"
+        },
+        {
+          "destination": "/data/music/night.mp2",
+          "bytes": 348096,
+          "sha256": "974779efa9ead4deaee1be9d507a64d50a1187780f47ccadc5c700f2b53b620e"
+        },
+        {
+          "destination": "/data/music/inspiration.mp2",
+          "bytes": 1025088,
+          "sha256": "a09c4431492991a1db66d577c010b32724f6feba5ca616a2a0ac6c7231482473"
+        },
+        {
+          "destination": "/data/preview-proof.pdf",
+          "bytes": 11922,
+          "sha256": "add0de227761d34fd9acd5331323322245983165feba27179ad8db437618aa68"
+        }
+      ],
+      "native_checks": [
+        "real PS2 launcher clicks",
+        "app close and recovery",
+        "unchanged source disk",
+        "all CPU 64-KiB stack guards",
+        "exact global page recovery",
+        "native HALT exit 33",
+        "Docs saved native file",
+        "Sheets A1=10; B1=A1+2=12 saved",
+        "Text Editor typed and saved 81-byte local file"
+      ]
+    }
+  },
+  "images": [
+    {
+      "file": "snapshot-20261228-office-docs.png",
+      "group": "saves",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "36b14134415b8c9f2061b8541dfc09647ace16b503cd98d227a9ab89e1b50b26",
+      "original_ppm_sha256": "36a165b136828a1124ec696dacdf757ad980624e5d9fdc2afcfa6489670f1b9e",
+      "native_action": "Keyboard-entered Minik Office text saved to /data/document.mdoc on MinikFSv5.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-office-sheets.png",
+      "group": "saves",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "a4c5ea5f2ded66602150e28dbdc66a87e7a469c083c050472616f37fdaa21538",
+      "original_ppm_sha256": "2dc79a044a439f19c06d6897bdfe93ff26b179591a0affb13de5a5cf90cc43d6",
+      "native_action": "A1=10 and B1=A1+2=12 entered and saved to the native spreadsheet.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-preview-page1.png",
+      "group": "preview",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "df21452e8d884247a42e7694c9a27c3e42f574bafeb4bd796975a4a84771daf7",
+      "original_ppm_sha256": "3d263e20b209fc17dd9c8acf328a27d2ac2d5b61d6f976c77703c65b603e1b60",
+      "native_action": "Actual PDF page one: text, rectangle and line.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-preview-page2.png",
+      "group": "preview",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "bbfaf7a19f12b1f056c42142ea4e4bf037697c9fc87fb7a2893c863ae98cfbe4",
+      "original_ppm_sha256": "234b645d4c7a1ed72c45a77b3227f885eccf9ee935b6ea56bf1a947f48789cca",
+      "native_action": "Native next-page input; PDF glyphs, vectors and decoded four-color JPEG.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-preview-files.png",
+      "group": "preview",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "a23d8360c70117ed219b20e1f690b2fdcb1a5cbafef5e0749697b24544599f3e",
+      "original_ppm_sha256": "1193e44f5bd1c84c8b089db24223a3907c64194833b6aa0aaeb9404e4e1daa65",
+      "native_action": "Files opens /data/pdfs/document.PDF in native read-only Preview.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-calculator.png",
+      "group": "utilities",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "7de3bf2a7b66db80c34449bb2a6a10af3e6c683a787240a53ecce9a51d91fc72",
+      "original_ppm_sha256": "d90a646386ddc73d7c98afae8031c3f8b93f15f1ae9191ef2bd293668c7b0fd9",
+      "native_action": "Real keyboard input evaluates 12/3=4; client reports display=4 error=None.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-arcade-menu.png",
+      "group": "utilities",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "9ee1caed458a1ccd58aaa7c19d7d9094b5e99c61cf60f2904cd69671d81221c7",
+      "original_ppm_sha256": "898aa6661fde6033edfa80190d2fdd2771f989f9954121ab278c3fe617b0609c",
+      "native_action": "Actual native Arcade selection menu opened from Applications.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-arcade-2048.png",
+      "group": "utilities",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "c333bad4e7f9dc48b2d9a5dfc18f4fee6eccdf62d766cdaa421dfd270942d066",
+      "original_ppm_sha256": "4b36e026162c2db889d2a291b03b6d0e66ac791ca9e3913d752cf12245894638",
+      "native_action": "Native 2048 selected with keyboard and played with left/up input.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-text-editor.png",
+      "group": "saves",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "e0ad6a554d92b720b1a7bf2f24a12aa4c468016a9f5461e8e41c9814e169df28",
+      "original_ppm_sha256": "edc0b2e69050ea1552e427236926fa8e1bbac0ee11180fd480acaf02beed3c42",
+      "native_action": "81 bytes typed through PS2 keyboard events and saved to /data/document.txt.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-disk-utility.png",
+      "group": "utilities",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "45c8e5d9a37e20c917d886e6746003e0c82388f2460de6f6474f14b6ac41a8ea",
+      "original_ppm_sha256": "090c25d3ea5d878bd62c4c1321b0a4d2872a2f420506872aa40416299ddc7668",
+      "native_action": "Actual mounted private MinikFS volume counters.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-app-monitor.png",
+      "group": "utilities",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "b8bcbe49a9606300ec9946dd5fd7eb53e6b669c4c4e4405a7a73fd8c3ddac559",
+      "original_ppm_sha256": "e84e1ae5dbd476dfb172a3464190d2414670e6232552b5a60107d40058286cc1",
+      "native_action": "Actual guest process and owned-memory counters.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-applications.png",
+      "group": "utilities",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "f2f6e30a3a3afcd18c84c3474bceec858dfd4f52590978e316e904e1b1d39e0b",
+      "original_ppm_sha256": "db8c7f1e64667844050c039e60b45125026b8dceb997dcd09dda603acc4abcd1",
+      "native_action": "Private disk persistent startup opens the actual 22-entry launcher.",
+      "png_rgb_equals_original_ppm": true
+    },
+    {
+      "file": "snapshot-20261228-music.png",
+      "group": "utilities",
+      "width": 1280,
+      "height": 800,
+      "png_sha256": "f8a80041e361f521e8892e172e13a3ae087db9ee64cbaa0736499f1aee3f2266",
+      "original_ppm_sha256": "9a7edcf22262d7a2693bdb7af860221d514fed61260c1e0a65b282ef02f34a79",
+      "native_action": "Native Play input; MP2/AC97 output verified as nonzero 48-kHz stereo guest PCM.",
+      "png_rgb_equals_original_ppm": true
+    }
+  ]
+}
