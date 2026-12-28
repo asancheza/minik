@@ -75,6 +75,21 @@ The modern desktop host itself uses its existing explicit desktop profile in
 the integration proofs; no claim that the full modern host fits 512 pages is
 made. Neither kernel quotas nor ELF loader limits are raised by this port.
 
+### Page dimensions and the viewport budget
+
+The viewport-aware display-list entry point checks the bytes of the actual
+viewport allocation, not an imaginary full-page bitmap. This allows ordinary
+612x792-point page geometry without raising the 256 KiB raster budget. The
+legacy full-page display-list entry points retain their original full-page
+size guard. Stream, image, operation and process limits remain unchanged.
+
+A genuine native capture of an original, short Letter-size technical note
+exercises text, two columns and vector bars with the default 512-page client
+quota. This is not evidence that arbitrary dense papers fit that quota: a longer
+original article exhausted the process budget, and a second exceeded a checked
+allocation limit. Those failed attempts are retained separately. The viewport
+correction does not remove either limit or silently replace document content.
+
 ## Build and staging
 
 `make pdf-preview` builds the separate native package; `make optional-apps`

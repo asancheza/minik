@@ -482,6 +482,26 @@ pub fn display_list(
     )
 }
 
+/// Builds unscaled page geometry for a renderer that allocates only this viewport.
+pub fn display_list_for_viewport(
+    resolver: &mut Resolver<'_>,
+    page: &Page,
+    options: &RenderOptions,
+    viewport: (u32, u32),
+) -> Result<DisplayList, DocError> {
+    let mut image_budget =
+        ImageDecodeBudget::new(resolver.document().limits().max_total_decoded_bytes);
+    display_list_cached_with_budget(
+        resolver,
+        page,
+        options,
+        &mut FontCache::default(),
+        &mut GlyphSourceCache::default(),
+        &mut image_budget,
+        Some(viewport),
+    )
+}
+
 /// Reuse both caches across pages. Glyph programs also depend on fallback_font,
 /// so that cache automatically invalidates when its allocation changes.
 pub fn display_list_cached(
@@ -500,6 +520,7 @@ pub fn display_list_cached(
         cache,
         glyph_cache,
         &mut image_budget,
+        None,
     )
 }
 
@@ -517,6 +538,7 @@ pub fn display_list_with_budget(
         &mut FontCache::default(),
         &mut GlyphSourceCache::default(),
         image_budget,
+        None,
     )
 }
 
@@ -527,6 +549,7 @@ fn display_list_cached_with_budget(
     cache: &mut FontCache,
     glyph_cache: &mut GlyphSourceCache,
     image_budget: &mut ImageDecodeBudget,
+    viewport: Option<(u32, u32)>,
 ) -> Result<DisplayList, DocError> {
     if !resolver.document().decryptable() {
         return Err(DocError::Encrypted);
@@ -544,8 +567,9 @@ fn display_list_cached_with_budget(
             missing_fonts: 0,
         });
     }
-    let pixels = u64::from(width)
-        .checked_mul(u64::from(height))
+    let (raster_width, raster_height) = viewport.unwrap_or((width, height));
+    let pixels = u64::from(raster_width)
+        .checked_mul(u64::from(raster_height))
         .and_then(|count| count.checked_mul(4))
         .ok_or_else(|| refusal(LimitKind::DecodedBytes, u64::MAX, limits.max_decoded_bytes))?;
     check(LimitKind::DecodedBytes, pixels, limits.max_decoded_bytes)?;

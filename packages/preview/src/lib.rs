@@ -131,7 +131,8 @@ impl Preview {
         };
         let options = RenderOptions { scale: 1.0, fallback_font: Some(self.font.clone()),
             fallback_fonts: Default::default() };
-        let display = pdf_render::display_list(&mut resolver, &page, &options)?;
+        let display = pdf_render::display::display_list_for_viewport(
+            &mut resolver, &page, &options, (viewport.width, viewport.height))?;
         reject_warnings(&mut resolver)?;
         if display.missing_fonts != 0 { return Err(Error::Unsupported("missing glyph/font")); }
         if display.width == 0 || display.height == 0 || display.width > 16384
@@ -371,6 +372,31 @@ mod tests {
         assert!(red[0]>200&&red[1]<50&&red[2]<50,"JPEG top-left: {red:?}");
         assert!(green[1]>180&&green[0]<50&&green[2]<50,"JPEG top-right: {green:?}");
         assert!(blue[2]>200&&blue[0]<50&&blue[1]<50,"JPEG bottom-left: {blue:?}");
+    }
+    #[test]
+    fn letter_page_uses_viewport_budget_not_full_page_bitmap() {
+        let mut bytes=PDF.to_vec();
+        for at in 0..bytes.len()-6 {
+            if &bytes[at..at+7]==b"256 256" {
+                bytes[at..at+7].copy_from_slice(b"612 792");
+            }
+        }
+        let doc=Preview::open(Arc::from(bytes),Arc::from(FONT)).unwrap();
+        let mut view=viewport();
+        view.zoom=0.3;
+        let fit=doc.render(0,view).unwrap();
+        assert_eq!((fit.page_width,fit.page_height),(612,792));
+        assert_eq!(fit.rgba.data().len(),256*256*4);
+        assert_eq!(pixel(&fit,10,180),[255,0,0,255]);
+        view.zoom=1.0;view.scroll_y=536.0;
+        assert_eq!(pixel(&doc.render(0,view).unwrap(),32,50),[255,0,0,255]);
+        view.width=257;
+        assert!(matches!(doc.render(0,view),Err(Error::Geometry)));
+        let mut resolver=doc.document.resolver();
+        let page=pdf_core::pages::PageWalk::new(&mut resolver).unwrap().next().unwrap().unwrap();
+        let options=RenderOptions{scale:1.0,fallback_font:Some(Arc::from(FONT)),
+            fallback_fonts:Default::default()};
+        assert!(pdf_render::display_list(&mut resolver,&page,&options).is_err());
     }
     #[test]
     fn zoom_scroll_fit_and_page_bounds_change_real_pixels() {
