@@ -85,14 +85,23 @@ impl Music {
         }
         let empty = self.player.borrow().is_none();
         if empty {
+            if let Err(error) = super::report_memory("music-load-before") {
+                os::eprintln!("Music memory accounting failed ({})", error);
+            }
             let mut player = Player::open(self.selected.get())?;
             player.set_volume(self.volume.get(), self.muted.get())?;
             player.set_repeat(self.repeating.get());
             *self.player.borrow_mut() = Some(player);
+            if let Err(error) = super::report_memory("music-load-after") {
+                os::eprintln!("Music memory accounting failed ({})", error);
+            }
         }
         Ok(())
     }
     fn fail(&self, error: Error) {
+        if let Err(error) = super::report_memory("music-load-error") {
+            os::eprintln!("Music memory accounting failed ({})", error);
+        }
         let mut status = self.status.borrow_mut();
         status.set("").expect("empty");
         match error {

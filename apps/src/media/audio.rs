@@ -25,7 +25,7 @@ struct Memory {
 }
 impl Memory {
     fn new(input_limit: usize) -> Result<Self, Error> {
-        let pages = (input_limit + ARENA + 8192) / 4096;
+        let pages = (input_limit + ARENA + SAMPLES * core::mem::size_of::<i16>()).div_ceil(4096);
         #[cfg(target_os = "none")]
         let pointer = minik_user::memory::reserve(pages, minik_user::VM_READ | minik_user::VM_WRITE)
             .map_err(Error::System)? as *mut u8;
@@ -116,7 +116,22 @@ impl Decoder {
     }
     /// Explicit full-song profile; the short-video mapping and limits stay unchanged.
     pub fn open_music(bytes: &[u8]) -> Result<Self, Error> {
-        Self::open_profile(bytes, MUSIC_INPUT_LIMIT, 18000)
+        Self::open_music_reader(bytes.len(), |input| {
+            input.copy_from_slice(bytes);
+            Ok(())
+        })
+    }
+    /// Fill the decoder-owned input directly, reserving only the bounded file size.
+    pub fn open_music_reader(
+        length: usize,
+        read: impl FnOnce(&mut [u8]) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        if length == 0 || length > MUSIC_INPUT_LIMIT {
+            return Err(Error::Limit);
+        }
+        let memory = Memory::new(length.div_ceil(16) * 16)?;
+        read(unsafe { core::slice::from_raw_parts_mut(memory.at(0), length) })?;
+        Self::finish(memory, length, 18000)
     }
     fn open_profile(bytes: &[u8], input_limit: usize, max_frames: usize) -> Result<Self, Error> {
         if bytes.is_empty() || bytes.len() > input_limit {

@@ -71,6 +71,42 @@ fn full_cc0_music_profile_preserves_short_video_limits() {
     assert!(super::audio::Decoder::open_music(&oversized).is_err());
 }
 #[test]
+fn music_reader_matches_pcm_and_rejects_failed_or_invalid_input() {
+    let _serial = SERIAL.lock().unwrap();
+    let bytes = fixture("tone.mp2");
+    let mut direct = super::audio::Decoder::open_music_reader(bytes.len(), |input| {
+        input.copy_from_slice(&bytes);
+        Ok(())
+    }).unwrap();
+    let mut copied = super::audio::Decoder::open_music(&bytes).unwrap();
+    while direct.decode().unwrap() {
+        assert!(copied.decode().unwrap());
+        assert_eq!(direct.samples(), copied.samples());
+    }
+    assert!(!copied.decode().unwrap());
+    direct.rewind().unwrap();
+    assert!(direct.decode().unwrap());
+    for length in [0, super::audio::MUSIC_INPUT_LIMIT + 1] {
+        assert!(matches!(
+            super::audio::Decoder::open_music_reader(length, |_| panic!("invalid size admitted")),
+            Err(Error::Limit)
+        ));
+    }
+    assert!(matches!(
+        super::audio::Decoder::open_music_reader(bytes.len(), |_| Err(Error::System(-141))),
+        Err(Error::System(-141))
+    ));
+    assert!(super::audio::Decoder::open_music_reader(bytes.len(), |input| {
+        input.fill(0);
+        Ok(())
+    }).is_err());
+    assert!(super::audio::Decoder::open_music_reader(bytes.len() - 1, |input| {
+        input.copy_from_slice(&bytes[..bytes.len() - 1]);
+        Ok(())
+    }).is_err());
+    assert!(super::audio::Decoder::open_music(&bytes).unwrap().decode().unwrap());
+}
+#[test]
 fn mp2_pcm_matches_reference_and_rewind() {
     let _serial = SERIAL.lock().unwrap();
     let bytes = fixture("tone.mp2");

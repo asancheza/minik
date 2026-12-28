@@ -261,47 +261,35 @@ mod tests {
 mod native {
     use super::TRACKS;
     use crate::media::{
-        audio::{Decoder, Playback, MUSIC_INPUT_LIMIT},
+        audio::{Decoder, Playback},
         Error, State,
     };
     use minik_user as os;
-    struct Input(u64);
-    impl Drop for Input {
-        fn drop(&mut self) {
-            if let Err(error) = os::memory::unmap(self.0, MUSIC_INPUT_LIMIT / 4096) {
-                os::eprintln!("music input unmap: {error}");
-            }
-        }
-    }
     fn load(index: usize) -> Result<Playback, Error> {
         let track = TRACKS.get(index).ok_or(Error::Limit)?;
-        let input = Input(
-            os::memory::reserve(MUSIC_INPUT_LIMIT / 4096, os::VM_READ | os::VM_WRITE)
-                .map_err(Error::System)?,
-        );
-        let bytes =
-            unsafe { core::slice::from_raw_parts_mut(input.0 as *mut u8, MUSIC_INPUT_LIMIT) };
         let fd = os::open(track.path, os::OPEN_READ).map_err(Error::System)?;
-        let read = (|| {
-            let mut used = 0;
-            while used < bytes.len() {
-                let count = os::read(fd, &mut bytes[used..])?;
-                if count == 0 {
-                    return Ok(used);
+        let loaded = (|| {
+            let length = usize::try_from(os::control::fstat(fd).map_err(Error::System)?.size)
+                .map_err(|_| Error::Limit)?;
+            Decoder::open_music_reader(length, |bytes| {
+                let mut used = 0;
+                while used < bytes.len() {
+                    let count = os::read(fd, &mut bytes[used..]).map_err(Error::System)?;
+                    if count == 0 {
+                        return Err(Error::Format);
+                    }
+                    used += count;
                 }
-                used += count;
-            }
-            let mut extra = [0];
-            if os::read(fd, &mut extra)? != 0 {
-                return Err(os::TOO_LARGE);
-            }
-            Ok(used)
+                let mut extra = [0];
+                if os::read(fd, &mut extra).map_err(Error::System)? != 0 {
+                    return Err(Error::System(os::TOO_LARGE));
+                }
+                Ok(())
+            })
         })();
         let closed = os::close(fd);
-        let length = read.map_err(Error::System)?;
+        let decoder = loaded?;
         closed.map_err(Error::System)?;
-        let decoder = Decoder::open_music(&bytes[..length])?;
-        drop(input);
         let mut playback = Playback::new(decoder);
         playback.attach()?;
         Ok(playback)

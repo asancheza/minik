@@ -605,7 +605,19 @@ valid disk wallpaper and explicit invalid-format/missing-argument/truncation/
 oversize errors, with full recovery after each.
 
 `--trace` reports aggregate owned frames through syscall 195 **and per-process
-owned frames through syscall 193**; only the latter measures the WM's quota.
+owned frames through syscall 193**. These measure resident ownership, not unused
+virtual reservations: lazy browser arenas also consume the process reservation
+quota. The VM trace reports the actual self limit and explicit user reservations
+separately; the latter does not include ELF mappings.
+
+Music reads an opened file's bounded `fstat` size directly into its decoder-owned
+mapping, with a 16-byte-aligned decoder arena and page-rounded input/arena/PCM
+storage. It no longer reserves a temporary 1 MiB input plus a second full-size
+decoder input. The existing 1 MiB/18,000-frame music limits and short-video
+profile remain unchanged. Premature EOF, file growth, invalid MP2 and decoder or
+allocation failures close the descriptor and release the owned mapping rather
+than reporting playback success. This keeps Music and the browser within the
+existing desktop quota; it does not reserve headroom for arbitrarily many apps.
 `tools/wm-budget.py` launches the WM on a private background job and queries
 its exact PID through native `top`, comparing ready/home/link stages with the
 same actual HTTP or TLS workload. The following numbers are historical, not

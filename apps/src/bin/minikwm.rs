@@ -1677,6 +1677,13 @@ fn flush_input(
 fn report_memory(stage: &str) -> os::Result<()> {
     let memory = os::runtime::memory_info()?;
     os::println!(
+        "minikwm: vm stage={} limit={} reserved={} content-pages={}",
+        stage,
+        os::memory::page_limit()?,
+        os::memory::reserved_pages(),
+        core::mem::size_of::<Content>().div_ceil(os::PAGE_SIZE)
+    );
+    os::println!(
         "minikwm: memory stage={} aggregate-owned={} (syscall195)",
         stage,
         memory.process_owned_frames
