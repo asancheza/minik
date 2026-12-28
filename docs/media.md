@@ -300,6 +300,46 @@ legacy file cap but exceed the separate 1 MiB signed/store cap. These gates
 do not establish YouTube playback; the unavailable/retired-frame checks remain
 negative tests.
 
+### Isolated 878 integration qualification
+
+The later integration based on accepted Music revision `878f5c3` uses runtime
+`49538f5` and the accepted ABI-239 boot image, not the historical kernel5170 cut
+above. Four new 128 MiB gates completed: default and `modern-media`, each with
+2 and 4 CPUs, totaling 78 cases. The default 2-CPU gate uses fail-fast controller
+`9191bd3`; the other three use source-derived launcher controller `08e7b1c`.
+The former checks all five opened-app records immediately against the expected
+name; both launcher and Video dock positions derive their indices from native
+source. Fresh desktop lifecycles reset the tracked pointer to the actual
+1280x800 desktop center.
+
+All four preserve exact same-WM close/reopen, retained-client Video-close and
+global exit free-page baselines. Global free pages return to 27395 on 2 CPUs
+and 27363 on 4 CPUs. Production-trust executables retain all 113 pinned roots,
+without the fixture CA; private fixture executables add only that CA. The modern
+production-trust runs decode the pinned public 320x240 WebM, verify paused
+decoded RGB points against scanout, and reach EOF with 130048 played PCM frames.
+Both public runs report 77 native audio underruns: this is not evidence of
+real-time fluency or gap-free sound. Default builds explicitly reject the
+modern codec. These four gates do not repeat the older no-audio-device profile.
+
+The retained Browser genuinely receives Apple HTTP 200 with 2506 nodes, but
+hits the explicit 30-second text-fallback deadline with zero paints and
+unsupported font-face/CSS/JS diagnostics. This is not Apple rendering
+equivalence. With Browser and Music retained, both Video profiles honestly
+reject admission with quota error -141 at 1699/2048 reserved pages. Closing
+Video restores the exact held baseline, and Music still pauses/resumes and
+produces nonzero captured PCM. No simultaneous three-app playback is claimed.
+
+The original native stack fault and subsequent wrong-Arcade controller attempt
+remain preserved as failed/incomplete evidence, not successful retries.
+Actual ELF prologues show a 59328-byte visible Browser-opening chain in all four
+binaries; this is static frame analysis, not a measured native stack watermark.
+The exact binaries remain built from `49538f5`; later controller/documentation
+changes do not rebuild them. The local final record is
+`build/video-review/qualification-v2/final-review.json`. Qualification applies
+only to this isolated 878 composition, not a combined Widgets/PDF/editor release,
+a promoted ROOT binary, a new UTM image or the separate signed/store size cap.
+
 ## Opt-in modern backend
 
 The separate opt-in `modern-media` dependency cut adds a bounded complete-file
