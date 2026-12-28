@@ -6,7 +6,7 @@
   "source_notes": [
     "Preview source 4036fa4701288347f9a8154f134625eba246aa03 is unchanged in the relevant GUI, PDF, Preview and desktop sources at f94877ce.",
     "Kernel ISOs include the preserved USB/static-loader working-tree overlay; ISO hashes identify the actual compiled inputs, not a clean full-release source claim.",
-    "Both V5 groups use the additional V5 atomic no-replace kernel repair. Failed captures from the preceding kernel are excluded.",
+    "Both V5 groups use kernel source 0c3fa01475bf417d28ee57261c142cb9709849f3 with the atomic no-replace repair; application ELFs are unchanged. Failed captures from the preceding kernel are excluded.",
     "Groups are separate private native QEMU runs and disks, not one guest or one combined release."
   ],
   "capture_method": "Untouched QMP framebuffer PPM, losslessly encoded to PNG. Decoded PNG RGB bytes verified identical to the original PPM; no resizing, redrawing or compositing.",
@@ -59,6 +59,9 @@
       "clean_halt": true,
       "exact_global_page_recovery": true,
       "filesystem_version": 5,
+      "kernel_source_revision": "0c3fa01475bf417d28ee57261c142cb9709849f3",
+      "integration_manifest_sha256": "31e0cb49ed94649a8f484f1983010f343bbea3d2c61d78488ded02beafcb929a",
+      "preserved_overlay_sha256": "8b508ffaa119efb7227fa36315e0087d786e71854d475b3a660474043f2ee31e",
       "source_disk_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
       "disk_initial_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
       "disk_final_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
@@ -199,6 +202,9 @@
       "clean_halt": true,
       "exact_global_page_recovery": true,
       "filesystem_version": 5,
+      "kernel_source_revision": "0c3fa01475bf417d28ee57261c142cb9709849f3",
+      "integration_manifest_sha256": "31e0cb49ed94649a8f484f1983010f343bbea3d2c61d78488ded02beafcb929a",
+      "preserved_overlay_sha256": "8b508ffaa119efb7227fa36315e0087d786e71854d475b3a660474043f2ee31e",
       "source_disk_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
       "disk_initial_sha256": "ea22831818017f9a30b812058c2acce386e863b2f540bc06da9decb04b411eb2",
       "disk_final_sha256": "3a9f87a991591a3e09cc2176dd0b362dca07bb74853d0c11ef9874cdd6e56942",
