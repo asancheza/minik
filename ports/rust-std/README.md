@@ -1,7 +1,7 @@
 # Experimental Minik Rust std prerequisite
 
-This is a native Rust standard-library PAL prerequisite for Herdr, **not a
-working Herdr port**. The CPU target is `target_os = "minik"`, without Unix or
+This is the native Rust standard-library PAL used by the original Herdr TUI.
+It is not the still-unported GPUI backend. The CPU target is `target_os = "minik"`, without Unix or
 Linux cfgs, libc startup, an interpreter, or a host-backed service. The kernel
 consumes the shared PTY/process foundation without adding kernel or linker-script
 changes of its own.
@@ -16,9 +16,11 @@ with private symbols and serialized with native futexes. It reuses freed blocks
 and retains its reserved pages until process exit, as it does for C programs.
 Blocks larger than `ALLOC_PAGES`' 64-page per-call limit use Minik's real VM
 reservation syscall; a 300 KiB contiguous allocation is exercised.
-The 384-page allocator cap, 512-owned-page process budget, 64 KiB thread stacks,
-and 128 MiB guest configuration are unchanged. Larger requested stacks fail
-explicitly; they are not truncated.
+The default allocator cap remains 384 pages and LIGHT retains its 512-owned-page
+process budget. Only the explicitly authorized PRIVATE profile, confirmed by
+quota syscall239 returning4096, permits512 allocator pages. Thread stacks remain
+64 KiB and guests retain128 MiB. Larger requested stacks fail explicitly;
+they are not truncated.
 
 `prepare.py` copies rust-src into a private sysroot and adds Minik-specific
 selection branches and implementations. It verifies Rust commit
@@ -100,10 +102,11 @@ not argv0 or a truncated process label; rename/unlink errors remain observable.
 Minik-only `minik_process` conversions transfer owned child stdio into `OwnedFd`
 without dup entries, allowing genuine native async pipe registration.
 
-Null stdin/stdout/stderr use real FD_NULL304: EOF/discard without a parent-side
+Null stdin/stdout/stderr use real FD_NULL307: EOF/discard without a parent-side
 drain or pipe. Atomic `create_new` uses OPEN26's EXCLUSIVE bit and ignores
-truncate as required by std. `File::set_permissions` uses FD_CHMOD305 on the
+truncate as required by std. `File::set_permissions` uses FD_CHMOD308 on the
 retained node, including after rename/unlink, without rebuilding a pathname.
+USB retains304/305 and Linux spawn retains306; those numbers must not be reused.
 Timestamps, shared/blocking locks and uncached nonblocking wait remain
 explicitly Unsupported. File capacity and descriptor limits remain unchanged.
 These primitives support the original-shaped native detached-service helper,
