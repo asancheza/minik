@@ -205,5 +205,20 @@ flags must not be silently upgraded or downgraded to satisfy an old assertion
 about descriptor numbers. The integration owner approved retaining the outer C
 compatibility oracle while moving the probe's permission checks to genuinely
 read-only/write-only file and pipe descriptors, including byte/offset/reclamation
-checks. That shared fixture correction and its final composed run are still
-pending; this userspace cut changes neither the probe nor its expected denials.
+checks. This userspace cut changes neither the probe nor its expected denials.
+
+The shared fixture correction is frozen separately as
+`c1889c00ef34a38e0866e20b2a2266103284a590`, atop `c6ce4ab`, with no new
+descriptor permissions or tmux adapter changes. Rebuilding the actual probe
+and private kernel produces ISO
+`6551a887febeb8612f1b2dff5ab09079d744fc940cb06269e40663fbfdb92bf5`.
+The unchanged outer `tools/c-compat.py`, C foundation and genuine tmux
+attachment/detach/client-status-zero/reclamation gates pass with 2/4 CPUs and
+128 MiB. All sixteen command oracles, exact codec bound and full numerical/FPU
+state/reuse checks pass both profiles on that same ISO. Logs
+`build/ports-integration/c188-original-compat-tmux.log` and
+`build/ports-integration/c188-all-command-numeric.log` have SHA-256
+`46459991e4a674e9ac63e0e39e81cfa7ed263d73b0a65931a0822db736bb59b1`
+and `68b510bf7db89930d4ed120d6e8801ff6c0efb748a13f1cb2b32bd4205d44b43`.
+This closes the isolated native compatibility gate, not final ROOT physical
+Console/USB/Linux integration.
