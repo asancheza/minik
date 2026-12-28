@@ -1,8 +1,5 @@
 use super::{engine, os, ui, Buffer, Rect, Row, URL};
-use core::{
-    cell::{Cell, RefCell},
-    fmt::Write,
-};
+use core::{cell::{Cell, RefCell}, fmt::Write};
 use minik_apps::font::{self, container, web, Edge, Font, GlyphMetrics};
 
 #[derive(Clone, Copy)]
@@ -229,11 +226,7 @@ impl Bands {
         let length = engine::PAINTS * core::mem::size_of::<Band>();
         let pages = length.div_ceil(os::PAGE_SIZE);
         let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
-        let mut bands = Self(Mapping {
-            address,
-            pages,
-            length,
-        });
+        let mut bands = Self(Mapping { address, pages, length });
         bands.clear();
         Ok(bands)
     }
@@ -340,10 +333,8 @@ impl Cache {
                 if info.pid == pid as u64 {
                     return Ok((if self.profile { 2048u64 } else { 512u64 })
                         .saturating_sub(info.owned_frames)
-                        .min(
-                            (if self.profile { 2048u64 } else { 512u64 })
-                                .saturating_sub(os::memory::reserved_pages() as u64),
-                        )
+                        .min((if self.profile { 2048u64 } else { 512u64 })
+                            .saturating_sub(os::memory::reserved_pages() as u64))
                         .saturating_sub(if self.profile { 208 } else { 168 })
                         as usize
                         * os::PAGE_SIZE);
@@ -403,8 +394,9 @@ impl Cache {
                 match result {
                     Ok(value) => break value,
                     Err(font::Error::Storage) if capacity < maximum => {
-                        capacity =
-                            (capacity + capacity / 2).min(maximum) / os::PAGE_SIZE * os::PAGE_SIZE;
+                        capacity = (capacity + capacity / 2).min(maximum)
+                            / os::PAGE_SIZE
+                            * os::PAGE_SIZE;
                     }
                     Err(error) => return Err(Error::Font(error)),
                 }
@@ -417,22 +409,11 @@ impl Cache {
         };
         self.peak_scratch = self.peak_scratch.max(peak);
         let slot = self.face_slot(
-            mapping,
-            length,
-            family,
-            engine.text(descriptor.ranges),
-            [descriptor.weight, descriptor.weight_end],
-            index,
+            mapping, length, family, engine.text(descriptor.ranges),
+            [descriptor.weight, descriptor.weight_end], index,
         )?;
-        os::println!(
-            "browser: font loaded family={} weight={}-{} bytes={} decoded={} arena_peak={}",
-            family,
-            descriptor.weight,
-            descriptor.weight_end,
-            bytes.len(),
-            length,
-            peak
-        );
+        os::println!("browser: font loaded family={} weight={}-{} bytes={} decoded={} arena_peak={}",
+            family, descriptor.weight, descriptor.weight_end, bytes.len(), length, peak);
         Ok(slot)
     }
     #[inline(never)]
@@ -446,7 +427,8 @@ impl Cache {
         descriptor: usize,
     ) -> Result<Slot, Error> {
         // Parser handles remain private and are retired before their backing mappings.
-        let data = unsafe { core::slice::from_raw_parts(mapping.address as *const u8, length) };
+        let data =
+            unsafe { core::slice::from_raw_parts(mapping.address as *const u8, length) };
         let font = Font::parse_web(data).map_err(Error::Font)?;
         let mut name = Buffer::<128>::default();
         name.write_str(family)?;
@@ -475,10 +457,8 @@ impl Cache {
     #[inline(never)]
     fn load_builtin(&mut self, index: usize) -> Result<Slot, Error> {
         let path = [
-            "/data/browser-sans.ttf",
-            "/data/browser-sans-bold.ttf",
-            "/data/browser-serif.ttf",
-            "/data/browser-serif-bold.ttf",
+            "/data/browser-sans.ttf", "/data/browser-sans-bold.ttf",
+            "/data/browser-serif.ttf", "/data/browser-serif-bold.ttf",
         ][index];
         let length = usize::try_from(os::control::stat(path).map_err(Error::Resource)?.size)
             .map_err(|_| Error::Budget)?;
@@ -487,23 +467,10 @@ impl Cache {
         }
         let mapping = Mapping::resource(path, length, length + 1)?;
         let weight = if index % 2 == 0 { 400 } else { 700 };
-        let slot = self.face_slot(
-            mapping,
-            length,
-            if index < 2 {
-                "Minik Sans"
-            } else {
-                "Minik Serif"
-            },
-            "",
-            [weight, weight],
-            usize::MAX,
-        )?;
-        os::println!(
-            "browser: licensed DejaVu fallback loaded={} bytes={}",
-            path,
-            length
-        );
+        let slot = self.face_slot(mapping, length,
+            if index < 2 { "Minik Sans" } else { "Minik Serif" },
+            "", [weight, weight], usize::MAX)?;
+        os::println!("browser: licensed DejaVu fallback loaded={} bytes={}", path, length);
         Ok(slot)
     }
     pub fn revision(&self) -> usize {
@@ -572,7 +539,9 @@ impl Cache {
         let bytes = response.body();
         let format = match source.format {
             web::Format::Unspecified => true,
-            web::Format::TrueType => bytes.starts_with(b"\0\x01\0\0") || bytes.starts_with(b"true"),
+            web::Format::TrueType => {
+                bytes.starts_with(b"\0\x01\0\0") || bytes.starts_with(b"true")
+            }
             web::Format::Woff => bytes.starts_with(b"wOFF"),
             web::Format::Woff2 => bytes.starts_with(b"wOF2"),
         };
@@ -595,10 +564,9 @@ impl Cache {
     ) {
         for entry in self.entries.iter_mut().flatten() {
             let entry = entry.entry_mut();
-            entry.active = entry.descriptor == usize::MAX
-                || engine.font_faces.get(entry.descriptor).is_some_and(|face| {
-                    entry.descriptor < engine.font_face_count && face.active(width, height)
-                });
+            entry.active = entry.descriptor == usize::MAX || engine.font_faces.get(entry.descriptor).is_some_and(|face| {
+                entry.descriptor < engine.font_face_count && face.active(width, height)
+            });
         }
         for _ in 0..web::DESCRIPTORS {
             let before = self.attempted;
@@ -661,17 +629,10 @@ impl Cache {
                 let needed = engine.paints[..engine.paint_count].iter().any(|paint| {
                     super::visible_font_paint(engine, paint, width, height, scroll)
                         && needed_text(paint.text_node, paint.text)
-                }) || engine.nodes[..engine.count].iter().enumerate().any(
-                    |(index, node)| {
-                        super::visible_preformatted_space(
-                            engine,
-                            index as u16,
-                            width,
-                            height,
-                            scroll,
-                        ) && needed_text(index as u16, node.text)
-                    },
-                );
+                }) || engine.nodes[..engine.count].iter().enumerate().any(|(index, node)| {
+                    super::visible_preformatted_space(engine, index as u16, width, height, scroll)
+                        && needed_text(index as u16, node.text)
+                });
                 if !needed {
                     continue;
                 }
@@ -688,7 +649,8 @@ impl Cache {
                         failure = Error::Budget;
                         break;
                     };
-                    let result = self.load_source(engine, index, client, current, value, referrer);
+                    let result =
+                        self.load_source(engine, index, client, current, value, referrer);
                     match result {
                         Ok(entry) => {
                             self.entries[slot_index] = Some(entry);
@@ -717,25 +679,19 @@ impl Cache {
     fn load_builtins(&mut self, engine: &engine::Engine<'_>, width: i32, height: i32, scroll: i32) {
         for (index, node) in engine.nodes[..engine.count].iter().enumerate() {
             let text_node = index as u16;
-            let visible =
-                super::visible_preformatted_space(engine, text_node, width, height, scroll)
-                    || engine.paints[..engine.paint_count].iter().any(|paint| {
-                        paint.text_node == text_node
-                            && super::visible_font_paint(engine, paint, width, height, scroll)
-                    });
+            let visible = super::visible_preformatted_space(engine, text_node, width, height, scroll)
+                || engine.paints[..engine.paint_count].iter().any(|paint| {
+                    paint.text_node == text_node && super::visible_font_paint(engine, paint, width, height, scroll)
+                });
             if !visible {
                 continue;
             }
             let family = engine.text(node.style.font_family);
-            let generic = web::List::new(family)
-                .find_map(web::generic_family)
+            let generic = web::List::new(family).find_map(web::generic_family)
                 .unwrap_or(web::GenericFamily::Serif);
-            if generic == web::GenericFamily::Mono
-                || !engine.text(node.text).chars().any(|character| {
-                    self.select(family, node.style.font_weight, Some(character))
-                        .is_none()
-                })
-            {
+            if generic == web::GenericFamily::Mono || !engine.text(node.text).chars().any(|character| {
+                self.select(family, node.style.font_weight, Some(character)).is_none()
+            }) {
                 continue;
             }
             let index = usize::from(generic == web::GenericFamily::Serif) * 2
@@ -744,10 +700,7 @@ impl Cache {
                 continue;
             }
             self.builtin_attempted[index] = true;
-            let result = self
-                .entries
-                .iter()
-                .position(Option::is_none)
+            let result = self.entries.iter().position(Option::is_none)
                 .ok_or(Error::Budget)
                 .and_then(|slot| self.load_builtin(index).map(|entry| (slot, entry)));
             match result {
@@ -755,10 +708,7 @@ impl Cache {
                     self.entries[slot] = Some(entry);
                     self.builtin_loaded += 1;
                 }
-                Err(error) => os::eprintln!(
-                    "browser: bundled font unavailable; atlas fallback: {}",
-                    error
-                ),
+                Err(error) => os::eprintln!("browser: bundled font unavailable; atlas fallback: {}", error),
             }
         }
     }
@@ -780,32 +730,24 @@ impl Cache {
                 return best;
             }
             if let Some(generic) = web::generic_family(raw) {
-                return self.select_named(
-                    match generic {
-                        web::GenericFamily::Sans => "Minik Sans",
-                        web::GenericFamily::Serif => "Minik Serif",
-                        web::GenericFamily::Mono => return None,
-                    },
-                    weight,
-                    character,
-                );
+                return self.select_named(match generic {
+                    web::GenericFamily::Sans => "Minik Sans",
+                    web::GenericFamily::Serif => "Minik Serif",
+                    web::GenericFamily::Mono => return None,
+                }, weight, character);
             }
         }
         self.select_named("Minik Serif", weight, character)
     }
-    fn select_named(
-        &self,
-        name: &str,
-        weight: u16,
-        character: Option<char>,
-    ) -> Option<(usize, &Entry, u16)> {
+    fn select_named(&self, name: &str, weight: u16, character: Option<char>)
+        -> Option<(usize, &Entry, u16)>
+    {
         let mut best = None;
         let mut rank = u32::MAX;
         for (index, entry) in self.entries.iter().enumerate() {
             let Some(entry) = entry else { continue };
             let entry = entry.entry();
-            if !entry.active
-                || !entry.family.text().eq_ignore_ascii_case(name)
+            if !entry.active || !entry.family.text().eq_ignore_ascii_case(name)
                 || character.is_some_and(|c| !web::in_ranges(entry.ranges.text(), c))
             {
                 continue;
@@ -842,17 +784,12 @@ impl Cache {
         };
         let logical_size = f32::from(style.font_size_fixed()) / 64.;
         for character in text.chars() {
-            let Some((_, entry, weight)) = self.select(family, style.font_weight, Some(character))
-            else {
+            let Some((_, entry, weight)) = self.select(family, style.font_weight, Some(character)) else {
                 continue;
             };
             let mut font = entry.font.borrow_mut();
             let bounds = font.set_design_at(weight, logical_size).and_then(|()| {
-                font.ink_bounds_at(
-                    character,
-                    logical_size * f32::from(self.scale),
-                    height * scale,
-                )
+                font.ink_bounds_at(character, logical_size * f32::from(self.scale), height * scale)
             });
             match bounds {
                 Ok((top, bottom)) => {
@@ -935,27 +872,13 @@ impl Cache {
                     if length > pixels.length {
                         return Err(font::Error::Storage);
                     }
-                    let mut slot = records
-                        .items()
-                        .iter()
-                        .position(|g| !g.valid)
-                        .unwrap_or_else(|| {
-                            records
-                                .items()
-                                .iter()
-                                .enumerate()
-                                .min_by_key(|(_, glyph)| {
-                                    (
-                                        usize::from(glyph.hits)
-                                            * (usize::from(glyph.metrics.width)
-                                                * usize::from(glyph.metrics.height))
-                                            .max(1),
-                                        usize::from(glyph.length < length),
-                                    )
-                                })
-                                .expect("nonempty bounded glyph cache")
-                                .0
-                        });
+                    let mut slot = records.items().iter().position(|g| !g.valid).unwrap_or_else(|| {
+                        records.items().iter().enumerate().min_by_key(|(_, glyph)| (
+                            usize::from(glyph.hits) * (usize::from(glyph.metrics.width)
+                                * usize::from(glyph.metrics.height)).max(1),
+                            usize::from(glyph.length < length),
+                        )).expect("nonempty bounded glyph cache").0
+                    });
                     let previous = records.items()[slot];
                     let reuse = previous.valid && previous.length >= length;
                     if !reuse && self.used + length > pixels.length {
@@ -1081,7 +1004,9 @@ impl engine::TextMetrics for Cache {
         let mut font = entry.font.borrow_mut();
         font.set_design_at(matched, size)?;
         Ok(Some(
-            (font.advance_at(character, size)? * 64.0 + 0.5) as i32,
+            (font.advance_at(character, size)?
+                * 64.0
+                + 0.5) as i32,
         ))
     }
     fn height(&self, family: &str, weight: u16, size: u16) -> Result<Option<i32>, font::Error> {

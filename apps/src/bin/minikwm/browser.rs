@@ -193,18 +193,17 @@ impl StylesheetStore {
     }
     fn bytes(&mut self) -> &mut [u8] {
         unsafe {
-            core::slice::from_raw_parts_mut(self.address as *mut u8, self.pages * os::PAGE_SIZE)
+            core::slice::from_raw_parts_mut(
+                self.address as *mut u8,
+                self.pages * os::PAGE_SIZE,
+            )
         }
     }
 }
 impl Drop for StylesheetStore {
     fn drop(&mut self) {
         if let Err(error) = os::memory::unmap(self.address, self.pages) {
-            os::eprintln!(
-                "browser: stylesheet unmap: {} ({})",
-                os::error_message(error),
-                error
-            );
+            os::eprintln!("browser: stylesheet unmap: {} ({})", os::error_message(error), error);
         }
     }
 }
@@ -221,11 +220,7 @@ impl IntrinsicStore {
                     .write(engine::IntrinsicCache::EMPTY);
             }
         }
-        Ok(Self {
-            address,
-            pages,
-            capacity,
-        })
+        Ok(Self { address, pages, capacity })
     }
     fn entries(&mut self) -> &'static mut [engine::IntrinsicCache] {
         // The browser replaces the engine view before retiring this owned mapping.
@@ -240,11 +235,7 @@ impl IntrinsicStore {
 impl Drop for IntrinsicStore {
     fn drop(&mut self) {
         if let Err(error) = os::memory::unmap(self.address, self.pages) {
-            os::eprintln!(
-                "browser: intrinsic cache unmap: {} ({})",
-                os::error_message(error),
-                error
-            );
+            os::eprintln!("browser: intrinsic cache unmap: {} ({})", os::error_message(error), error);
         }
     }
 }
@@ -480,17 +471,10 @@ impl Browser {
     fn layout_content(&mut self) -> Result<(), engine::Error> {
         if self.frame_limit > 512
             && self.engine.count != 0
-            && self
-                .intrinsic
-                .as_ref()
-                .is_none_or(|cache| cache.capacity < self.engine.count)
+            && self.intrinsic.as_ref().is_none_or(|cache| cache.capacity < self.engine.count)
         {
             let mut next = IntrinsicStore::new(self.engine.count).map_err(|error| {
-                os::eprintln!(
-                    "browser: intrinsic cache admission: {} ({})",
-                    os::error_message(error),
-                    error
-                );
+                os::eprintln!("browser: intrinsic cache admission: {} ({})", os::error_message(error), error);
                 engine::Error::IntrinsicCache
             })?;
             self.engine.set_intrinsic_cache(next.entries());
@@ -542,19 +526,10 @@ impl Browser {
             self.engine.layout_error_node,
             self.engine.intrinsic_cache_hits
         );
-        if let Some(node) = self
-            .engine
-            .nodes
-            .get(self.engine.layout_error_node as usize)
-        {
-            os::eprintln!(
-                "browser: layout error tag={} parent={} overflow={:?} position={} display={}",
-                self.engine.text(node.tag),
-                node.parent,
-                node.style.overflow,
-                node.style.position,
-                node.style.display
-            );
+        if let Some(node) = self.engine.nodes.get(self.engine.layout_error_node as usize) {
+            os::eprintln!("browser: layout error tag={} parent={} overflow={:?} position={} display={}",
+                self.engine.text(node.tag), node.parent, node.style.overflow,
+                node.style.position, node.style.display);
         }
         if self.fonts.borrow().has_text_metrics() {
             for paint in self.engine.paints[..self.engine.paint_count]
@@ -737,16 +712,11 @@ impl Browser {
                 }
             }
         }
-        let encoding =
-            minik_apps::web::document_encoding(response.headers(), response.body(), plain)?;
-        response.rewrite_body::<Error>(|storage, length| {
-            minik_apps::web::decode_document(storage, length, encoding).map_err(Error::from)
-        })?;
+        let encoding = minik_apps::web::document_encoding(response.headers(), response.body(), plain)?;
+        response.rewrite_body::<Error>(|storage, length|
+            minik_apps::web::decode_document(storage, length, encoding).map_err(Error::from))?;
         if encoding == minik_apps::web::TextEncoding::Windows1252 {
-            os::println!(
-                "browser: document decoded=windows-1252 bytes={}",
-                response.body().len()
-            );
+            os::println!("browser: document decoded=windows-1252 bytes={}", response.body().len());
         }
         self.images.reset();
         self.engine.set_intrinsic_cache(&mut []);
@@ -939,7 +909,8 @@ impl Browser {
             .and_then(|base| base.resolve(specifier))
             .and_then(|url| url.normalized())
             .map_err(ScriptLoadError::Http)?;
-        write!(address, "{}", target).map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
+        write!(address, "{}", target)
+            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
     }
     #[inline(never)]
     fn module_origin(current: &str, address: &str) -> Result<(), ScriptLoadError> {
@@ -961,7 +932,8 @@ impl Browser {
         if !page.same_origin(&target) {
             return Err(ScriptLoadError::Origin);
         }
-        write!(address, "{}", target).map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
+        write!(address, "{}", target)
+            .map_err(|_| ScriptLoadError::Http(os::http::Error::Limit))
     }
     #[inline(never)]
     fn fetch_module(&mut self, address: &str) -> Result<u16, ScriptLoadError> {
@@ -1175,9 +1147,7 @@ impl Browser {
                 self.images.failed = self.images.failed.saturating_add(1);
                 match result {
                     Ok(_) => os::eprintln!("browser: visible image raster memory budget exceeded"),
-                    Err(error) => {
-                        os::eprintln!("browser: visible image raster admission: {}", error)
-                    }
+                    Err(error) => os::eprintln!("browser: visible image raster admission: {}", error),
                 }
                 return;
             }
@@ -1197,10 +1167,7 @@ impl Browser {
                 precise_svg[i] = raster_pages[i] == required;
             }
         }
-        let total_area: i64 = (0..count)
-            .filter(|&i| !precise_svg[i])
-            .map(|i| areas[i])
-            .sum();
+        let total_area: i64 = (0..count).filter(|&i| !precise_svg[i]).map(|i| areas[i]).sum();
         if total_area > 0 {
             let mut assigned = 0;
             for i in 0..count {
@@ -1325,9 +1292,10 @@ impl Browser {
                         allowed.then(|| self.current.text()),
                         staging.bytes(),
                     )?,
-                    None => self
-                        .client
-                        .get_resource(address.text(), allowed.then(|| self.current.text()))?,
+                    None => self.client.get_resource(
+                        address.text(),
+                        allowed.then(|| self.current.text()),
+                    )?,
                 };
                 if !(200..300).contains(&response.status) {
                     return Err(os::http::Error::Status(response.status));
@@ -1550,9 +1518,7 @@ impl Browser {
         if code & 128 != 0 {
             return false;
         }
-        if bytes.is_empty()
-            && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151 | 0x14b | 0x14d))
-        {
+        if bytes.is_empty() && (self.editing || !matches!(code, 0x148 | 0x150 | 0x149 | 0x151 | 0x14b | 0x14d)) {
             return false;
         }
         let old_scroll = (self.scroll, self.engine.scroll_x);
@@ -1607,16 +1573,14 @@ impl Browser {
             match code {
                 0x148 | 0x150 => self.select(code == 0x150),
                 0x149 | 0x151 => self.scroll_by(code == 0x151, self.viewport_height),
-                0x14b | 0x14d => self
-                    .engine
-                    .set_scroll_x(self.engine.scroll_x + if code == 0x14d { 18 } else { -18 }),
+                0x14b | 0x14d => self.engine.set_scroll_x(
+                    self.engine.scroll_x + if code == 0x14d { 18 } else { -18 }),
                 _ => match bytes {
                     [9] => self.select(true),
                     [b'j'] | [b'k'] => self.select(bytes == b"j"),
                     [b'd'] | [b'u'] => self.scroll_by(bytes == b"d", 18),
-                    [b'h'] | [b'l'] => self
-                        .engine
-                        .set_scroll_x(self.engine.scroll_x + if bytes == b"l" { 18 } else { -18 }),
+                    [b'h'] | [b'l'] => self.engine.set_scroll_x(
+                        self.engine.scroll_x + if bytes == b"l" { 18 } else { -18 }),
                     [13] if self.links > 0 => return self.activate(self.link_nodes[self.selected]),
                     [b'b'] | [8] | [127] => {
                         if self.depth == 0 {
@@ -1767,10 +1731,7 @@ impl Browser {
                     inter2: row.inter2,
                     pixels: &mut row.pixels[begin..end],
                 };
-                for (paint_index, p) in self.engine.paints[..self.engine.paint_count]
-                    .iter()
-                    .enumerate()
-                {
+                for (paint_index, p) in self.engine.paints[..self.engine.paint_count].iter().enumerate() {
                     let mut left = clipped.x;
                     let mut right = clipped.x + clipped.pixels.len() as i32;
                     if let Some(clip) = self.engine.paint_clip(p, self.scroll) {

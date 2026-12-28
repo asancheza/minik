@@ -11,9 +11,9 @@ pub mod media;
 mod parser;
 mod position;
 mod transform;
-pub use css::screen_media_matches;
 pub use layout::{Metrics, TextMetrics};
 pub use parser::attributes;
+pub use css::screen_media_matches;
 #[cfg(test)]
 mod tests;
 
@@ -892,14 +892,9 @@ impl<'a> Engine<'a> {
             .rev()
             .filter(|p| {
                 p.node != NONE
-                    && p.rect.contains(
-                        if p.fixed {
-                            x
-                        } else {
-                            x.saturating_add(self.scroll_x)
-                        },
-                        if p.fixed { y } else { y.saturating_add(scroll) },
-                    )
+                    && p.rect
+                        .contains(if p.fixed { x } else { x.saturating_add(self.scroll_x) },
+                            if p.fixed { y } else { y.saturating_add(scroll) })
                     && self
                         .paint_clip(p, scroll)
                         .is_none_or(|clip| clip.contains(x, y))

@@ -5,72 +5,17 @@ use std::{vec, vec::Vec};
 #[test]
 fn scanline_coverage_matches_independent_winding_samples_at_holes_and_boundaries() {
     let edges = [
-        Edge {
-            x0: -1.25,
-            y0: -0.5,
-            x1: 12.125,
-            y1: -0.5,
-        },
-        Edge {
-            x0: 12.125,
-            y0: -0.5,
-            x1: 12.125,
-            y1: 10.875,
-        },
-        Edge {
-            x0: 12.125,
-            y0: 10.875,
-            x1: -1.25,
-            y1: 10.875,
-        },
-        Edge {
-            x0: -1.25,
-            y0: 10.875,
-            x1: -1.25,
-            y1: -0.5,
-        },
-        Edge {
-            x0: 2.5,
-            y0: 2.5,
-            x1: 2.5,
-            y1: 8.5,
-        },
-        Edge {
-            x0: 2.5,
-            y0: 8.5,
-            x1: 8.5,
-            y1: 8.5,
-        },
-        Edge {
-            x0: 8.5,
-            y0: 8.5,
-            x1: 8.5,
-            y1: 2.5,
-        },
-        Edge {
-            x0: 8.5,
-            y0: 2.5,
-            x1: 2.5,
-            y1: 2.5,
-        },
-        Edge {
-            x0: 1.25,
-            y0: 1.125,
-            x1: 6.5,
-            y1: 9.75,
-        },
-        Edge {
-            x0: 6.5,
-            y0: 9.75,
-            x1: 11.75,
-            y1: 1.125,
-        },
-        Edge {
-            x0: 11.75,
-            y0: 1.125,
-            x1: 1.25,
-            y1: 1.125,
-        },
+        Edge { x0: -1.25, y0: -0.5, x1: 12.125, y1: -0.5 },
+        Edge { x0: 12.125, y0: -0.5, x1: 12.125, y1: 10.875 },
+        Edge { x0: 12.125, y0: 10.875, x1: -1.25, y1: 10.875 },
+        Edge { x0: -1.25, y0: 10.875, x1: -1.25, y1: -0.5 },
+        Edge { x0: 2.5, y0: 2.5, x1: 2.5, y1: 8.5 },
+        Edge { x0: 2.5, y0: 8.5, x1: 8.5, y1: 8.5 },
+        Edge { x0: 8.5, y0: 8.5, x1: 8.5, y1: 2.5 },
+        Edge { x0: 8.5, y0: 2.5, x1: 2.5, y1: 2.5 },
+        Edge { x0: 1.25, y0: 1.125, x1: 6.5, y1: 9.75 },
+        Edge { x0: 6.5, y0: 9.75, x1: 11.75, y1: 1.125 },
+        Edge { x0: 11.75, y0: 1.125, x1: 1.25, y1: 1.125 },
     ];
     for y in 0..12 {
         let mut actual = [0; 14];
@@ -86,8 +31,7 @@ fn scanline_coverage_matches_independent_winding_samples_at_holes_and_boundaries
                         if edge.y0 <= sample_y && edge.y1 > sample_y
                             || edge.y1 <= sample_y && edge.y0 > sample_y
                         {
-                            let intersection = edge.x0
-                                + (sample_y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0);
+                            let intersection = edge.x0 + (sample_y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0);
                             if intersection > sample_x {
                                 winding += if edge.y1 > edge.y0 { 1 } else { -1 };
                             }
@@ -111,19 +55,14 @@ fn text_ink_bands_preserve_raster_overhang_with_short_and_fractional_lines() {
             for character in ['A', 'g', 'Ä', 'Ω', 'Ж'] {
                 let metrics = font.metrics_at(character, size).unwrap();
                 let mut pixels = vec![0; usize::from(metrics.width) * usize::from(metrics.height)];
-                font.rasterize_at(character, size, &mut pixels, &mut edges)
-                    .unwrap();
+                font.rasterize_at(character, size, &mut pixels, &mut edges).unwrap();
                 let (top, bottom) = font.ink_bounds_at(character, size, height).unwrap();
                 let (asc, desc, gap) = font.line_metrics_at(size).unwrap();
                 let baseline = (height as f32 - (asc - desc + gap)) * 0.5 + asc;
                 for (index, _) in pixels.iter().enumerate().filter(|(_, alpha)| **alpha != 0) {
-                    let y = (baseline + 0.5) as i32
-                        + i32::from(metrics.top)
+                    let y = (baseline + 0.5) as i32 + i32::from(metrics.top)
                         + (index / usize::from(metrics.width)) as i32;
-                    assert!(
-                        y >= top && y < bottom,
-                        "{character}: ink {y}, band {top}..{bottom}"
-                    );
+                    assert!(y >= top && y < bottom, "{character}: ink {y}, band {top}..{bottom}");
                     overhang |= y < 0 || y >= height;
                 }
             }
@@ -148,8 +87,7 @@ fn licensed_fallback_faces_render_real_proportional_greek_and_cyrillic_glyphs() 
         for character in ['é', 'Ω', 'Ж'] {
             let metrics = font.metrics_at(character, 17.0).unwrap();
             let mut pixels = vec![0; usize::from(metrics.width) * usize::from(metrics.height)];
-            font.rasterize_at(character, 17.0, &mut pixels, &mut edges)
-                .unwrap();
+            font.rasterize_at(character, 17.0, &mut pixels, &mut edges).unwrap();
             assert!(pixels.iter().any(|&pixel| pixel != 0));
             if character == 'Ж' {
                 shapes.push(pixels);
@@ -447,15 +385,11 @@ fn runtime_woff2_variable_resource_changes_metrics_and_pixels() {
             independent.metrics_at('W', 40.128).unwrap()
         );
         let mut reused_pixels = vec![0; GLYPH_PIXELS];
-        let metrics = reused
-            .rasterize_at('W', 40.128, &mut reused_pixels, &mut edges)
-            .unwrap();
+        let metrics = reused.rasterize_at('W', 40.128, &mut reused_pixels, &mut edges).unwrap();
         let mut independent_pixels = vec![0; GLYPH_PIXELS];
         assert_eq!(
             metrics,
-            independent
-                .rasterize_at('W', 40.128, &mut independent_pixels, &mut edges)
-                .unwrap()
+            independent.rasterize_at('W', 40.128, &mut independent_pixels, &mut edges).unwrap()
         );
         assert_eq!(reused_pixels, independent_pixels);
     }

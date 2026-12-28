@@ -425,11 +425,7 @@ fn background_color(value: &str) -> Option<(Option<u32>, Option<u8>)> {
     }
     color(value).map(|color| (Some(color), None))
 }
-fn edges(
-    value: &str,
-    margin: bool,
-    mut length: impl FnMut(&str) -> Option<i32>,
-) -> Option<([i32; 4], u8)> {
+fn edges(value: &str, margin: bool, mut length: impl FnMut(&str) -> Option<i32>) -> Option<([i32; 4], u8)> {
     let mut vals = [0; 4];
     let mut auto = [false; 4];
     let mut count = 0;
@@ -469,10 +465,7 @@ fn media_query(query: &str, mut media: Media) -> Option<Media> {
     let mut query = query.trim();
     query = query.strip_prefix("only ").unwrap_or(query).trim_start();
     if let Some(rest) = query.strip_prefix("not ") {
-        if matches!(
-            rest.trim(),
-            "print" | "braille" | "embossed" | "speech" | "tty"
-        ) {
+        if matches!(rest.trim(), "print" | "braille" | "embossed" | "speech" | "tty") {
             return Some(media);
         }
         return None;
@@ -498,18 +491,17 @@ fn media_query(query: &str, mut media: Media) -> Option<Media> {
         let (feature, value, strict) = if let Some((feature, value)) = condition.split_once(':') {
             (feature.trim(), value.trim(), false)
         } else {
-            let (feature, operator, value) =
-                if let Some((feature, value)) = condition.split_once(">=") {
-                    (feature.trim(), ">=", value.trim())
-                } else if let Some((feature, value)) = condition.split_once("<=") {
-                    (feature.trim(), "<=", value.trim())
-                } else if let Some((feature, value)) = condition.split_once('>') {
-                    (feature.trim(), ">", value.trim())
-                } else if let Some((feature, value)) = condition.split_once('<') {
-                    (feature.trim(), "<", value.trim())
-                } else {
-                    return None;
-                };
+            let (feature, operator, value) = if let Some((feature, value)) = condition.split_once(">=") {
+                (feature.trim(), ">=", value.trim())
+            } else if let Some((feature, value)) = condition.split_once("<=") {
+                (feature.trim(), "<=", value.trim())
+            } else if let Some((feature, value)) = condition.split_once('>') {
+                (feature.trim(), ">", value.trim())
+            } else if let Some((feature, value)) = condition.split_once('<') {
+                (feature.trim(), "<", value.trim())
+            } else {
+                return None;
+            };
             let feature = match (feature, operator) {
                 ("width", ">" | ">=") => "min-width",
                 ("width", "<" | "<=") => "max-width",
@@ -533,17 +525,9 @@ fn media_query(query: &str, mut media: Media) -> Option<Media> {
             return None;
         }
         let value = if feature.starts_with("min-") {
-            if strict {
-                value / 1000 + 1
-            } else {
-                (value + 999) / 1000
-            }
+            if strict { value / 1000 + 1 } else { (value + 999) / 1000 }
         } else {
-            if strict {
-                (value + 999) / 1000 - 1
-            } else {
-                value / 1000
-            }
+            if strict { (value + 999) / 1000 - 1 } else { value / 1000 }
         };
         match feature {
             "min-width" => media.min_width = media.min_width.max(value),
@@ -576,11 +560,7 @@ pub fn screen_media_matches(query: &str, width: i32, height: i32) -> Option<bool
             None => unsupported = true,
         }
     }
-    if unsupported {
-        None
-    } else {
-        Some(false)
-    }
+    if unsupported { None } else { Some(false) }
 }
 
 fn selector_tail(selector: &str) -> Option<(&str, &str, u8)> {
@@ -1578,9 +1558,7 @@ impl Engine<'_> {
                     }
                     "font-size" => {
                         let parent = self.nodes[node as usize].parent;
-                        let inherited = if parent == NONE
-                            || self.text(self.nodes[node as usize].tag) == "html"
-                        {
+                        let inherited = if parent == NONE || self.text(self.nodes[node as usize].tag) == "html" {
                             16 * 64
                         } else {
                             self.nodes[parent as usize].style.font_size_fixed()
@@ -1588,8 +1566,7 @@ impl Engine<'_> {
                         let size = match value {
                             "inherit" | "unset" => Some((
                                 i32::from(inherited + 32) / 64,
-                                (i32::from(inherited) - (i32::from(inherited + 32) / 64) * 64)
-                                    as i16,
+                                (i32::from(inherited) - (i32::from(inherited + 32) / 64) * 64) as i16,
                             )),
                             "initial" | "medium" => Some((16, 0)),
                             _ => fonts::relative_size(
@@ -1995,13 +1972,12 @@ impl Engine<'_> {
                         }
                     }
                     "margin" | "padding" => {
-                        if let Some((e, auto)) = edges(value, key.trim() == "margin", |value| {
-                            if key.trim() == "margin" {
+                        if let Some((e, auto)) = edges(value, key.trim() == "margin",
+                            |value| if key.trim() == "margin" {
                                 self.box_length(value, node, style.font_size_fixed())
                             } else {
                                 self.padding_length(value, node, style.font_size_fixed())
-                            }
-                        }) {
+                            }) {
                             let base = if key.trim() == "margin" { 6 } else { 10 };
                             let spans = self.relative_box_spans(value);
                             for j in 0..4 {
@@ -2042,12 +2018,7 @@ impl Engine<'_> {
                         set!(6 + side, style.margin[side], n);
                     }
                     "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
-                        let side = match key.trim() {
-                            "padding-top" => 0,
-                            "padding-right" => 1,
-                            "padding-bottom" => 2,
-                            _ => 3,
-                        };
+                        let side = match key.trim() { "padding-top" => 0, "padding-right" => 1, "padding-bottom" => 2, _ => 3 };
                         let pixels = self.padding_length(value, node, style.font_size_fixed());
                         if rank >= ranks[10 + side] && pixels.is_some() {
                             box_values[4 + side] = self.relative_box_span(value);
@@ -2272,14 +2243,9 @@ impl Engine<'_> {
         }
         for (side, span) in box_values.into_iter().enumerate() {
             if span.len != 0 {
-                if let Some(pixels) =
-                    self.box_length(self.text(span), node, style.font_size_fixed())
-                {
-                    if side < 4 {
-                        style.margin[side] = pixels;
-                    } else {
-                        style.padding[side - 4] = pixels.max(0);
-                    }
+                if let Some(pixels) = self.box_length(self.text(span), node, style.font_size_fixed()) {
+                    if side < 4 { style.margin[side] = pixels; }
+                    else { style.padding[side - 4] = pixels.max(0); }
                 } else {
                     self.css_ignored += 1;
                 }

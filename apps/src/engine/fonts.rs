@@ -99,20 +99,14 @@ pub fn size_fixed(value: &str) -> Option<(i32, i16)> {
 }
 pub fn relative_size(value: &str, parent: u16, root: u16) -> Option<(i32, i16)> {
     let fixed = if let Some(number) = value.strip_suffix("rem") {
-        LetterSpacing::decimal_micro(number)?
-            .checked_mul(u64::from(root))?
-            .checked_add(500_000)?
-            / 1_000_000
+        LetterSpacing::decimal_micro(number)?.checked_mul(u64::from(root))?
+            .checked_add(500_000)? / 1_000_000
     } else if let Some(number) = value.strip_suffix("em") {
-        LetterSpacing::decimal_micro(number)?
-            .checked_mul(u64::from(parent))?
-            .checked_add(500_000)?
-            / 1_000_000
+        LetterSpacing::decimal_micro(number)?.checked_mul(u64::from(parent))?
+            .checked_add(500_000)? / 1_000_000
     } else if let Some(number) = value.strip_suffix('%') {
-        LetterSpacing::decimal_micro(number)?
-            .checked_mul(u64::from(parent))?
-            .checked_add(50_000_000)?
-            / 100_000_000
+        LetterSpacing::decimal_micro(number)?.checked_mul(u64::from(parent))?
+            .checked_add(50_000_000)? / 100_000_000
     } else {
         return size_fixed(value);
     };

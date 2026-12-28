@@ -139,13 +139,8 @@ impl Cache {
         for i in 0..16 {
             if let Some(info) = os::runtime::process_info(i)? {
                 if info.pid == pid as u64 {
-                    return Ok(self
-                        .frame_limit
-                        .saturating_sub(info.owned_frames)
-                        .min(
-                            self.frame_limit
-                                .saturating_sub(os::memory::reserved_pages() as u64),
-                        )
+                    return Ok(self.frame_limit.saturating_sub(info.owned_frames)
+                        .min(self.frame_limit.saturating_sub(os::memory::reserved_pages() as u64))
                         .saturating_sub(16) as usize
                         * os::PAGE_SIZE);
                 }
@@ -154,10 +149,7 @@ impl Cache {
         Err(os::http::Error::System(os::UNAVAILABLE))
     }
     pub fn raster_pages(&self) -> Result<usize, Error> {
-        let reclaimable: usize = self
-            .entries
-            .iter()
-            .flatten()
+        let reclaimable: usize = self.entries.iter().flatten()
             .filter_map(|entry| entry.pixels.as_ref())
             .map(|mapping| mapping.pages * os::PAGE_SIZE)
             .sum();
@@ -167,7 +159,8 @@ impl Cache {
         } else {
             available.saturating_sub(64 * 1024) / 2
         };
-        Ok((raster / os::PAGE_SIZE).min(image::PIXELS * 4 / os::PAGE_SIZE))
+        Ok((raster / os::PAGE_SIZE)
+            .min(image::PIXELS * 4 / os::PAGE_SIZE))
     }
     fn source<'a>(
         engine: &'a engine::Engine<'_>,
@@ -186,10 +179,7 @@ impl Cache {
                 if engine.text(candidate.tag) == "source" {
                     let mime = engine.text(candidate.image.mime);
                     if (mime.is_empty()
-                        || matches!(
-                            mime,
-                            "image/jpeg" | "image/png" | "image/gif" | "image/svg+xml"
-                        ))
+                        || matches!(mime, "image/jpeg" | "image/png" | "image/gif" | "image/svg+xml"))
                         && image::media_matches_size(
                             engine.text(candidate.image.media),
                             viewport.width,
@@ -212,11 +202,7 @@ impl Cache {
         let slot = image::slot_width(engine.text(sizes), viewport.width, viewport.width)?;
         image::select_candidate(
             engine.text(source.image.srcset),
-            if picture_source {
-                ""
-            } else {
-                engine.text(n.href)
-            },
+            if picture_source { "" } else { engine.text(n.href) },
             slot,
             dpr,
         )
@@ -282,18 +268,11 @@ impl Cache {
             return Ok(false);
         }
         // Keep a compatible raster charged to the budget until its replacement succeeds.
-        let fallback = self.entries.iter().position(|entry| {
-            entry.as_ref().is_some_and(|e| {
-                e.node == node
-                    && e.generation == self.generation
-                    && e.source_digest == source_digest
-                    && e.density == density
-                    && e.color == n.style.color
-                    && e.fit == n.style.object_fit
-                    && e.pixels.is_some()
-                    && e.decoded.is_some()
-            })
-        });
+        let fallback = self.entries.iter().position(|entry| entry.as_ref().is_some_and(|e| {
+            e.node == node && e.generation == self.generation && e.source_digest == source_digest
+                && e.density == density && e.color == n.style.color && e.fit == n.style.object_fit
+                && e.pixels.is_some() && e.decoded.is_some()
+        }));
         for (index, entry) in self.entries.iter_mut().enumerate() {
             if Some(index) != fallback && entry.as_ref().is_some_and(|e| e.node == node) {
                 *entry = None;
@@ -413,8 +392,8 @@ impl Cache {
                     let available = self
                         .available()?
                         .saturating_sub(bytes.div_ceil(os::PAGE_SIZE) * os::PAGE_SIZE);
-                    let reusable =
-                        os::http::Client::with_idle_tls_workspace(0, |_| 512 * 1024)?.unwrap_or(0);
+                    let reusable = os::http::Client::with_idle_tls_workspace(0, |_| 512 * 1024)?
+                        .unwrap_or(0);
                     let capacity = self.scratch.min(available.max(reusable));
                     if capacity < 16 * 1024 {
                         return Err(Error::Budget);
@@ -428,12 +407,7 @@ impl Cache {
                                 Some(result) => result,
                                 None => {
                                     let mut scratch = Mapping::new(attempt)?;
-                                    image::decode(
-                                        body,
-                                        scratch.bytes_mut(),
-                                        output.bytes_mut(),
-                                        size,
-                                    )
+                                    image::decode(body, scratch.bytes_mut(), output.bytes_mut(), size)
                                 }
                             }
                         };
@@ -444,8 +418,7 @@ impl Cache {
                                     attempt * 2
                                 } else {
                                     attempt + 64 * 1024
-                                }
-                                .min(capacity);
+                                }.min(capacity);
                             }
                             result => break result.map_err(Error::Decode)?,
                         }
@@ -490,10 +463,7 @@ impl Cache {
                     let previous = self.entries[index].take().expect("retained raster");
                     entry.pixels = previous.pixels;
                     entry.decoded = previous.decoded;
-                    os::eprintln!(
-                        "browser: image node {} retained prior decoded raster after resize failure",
-                        node
-                    );
+                    os::eprintln!("browser: image node {} retained prior decoded raster after resize failure", node);
                 }
                 false
             }
