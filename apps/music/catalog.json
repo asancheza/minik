@@ -1,0 +1,44 @@
+[
+  {
+    "title": "Final Bell",
+    "artist": "pauliuw",
+    "license": "CC0-1.0",
+    "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "source": "https://opengameart.org/content/instrumental-music3",
+    "original_url": "https://opengameart.org/sites/default/files/final_bell.mp3",
+    "original_sha256": "6e4e59bb7b3e308010b0fec0fe69c36485729bb7749f8580f82395e95aa7adf0",
+    "file": "final-bell.mp2",
+    "sha256": "b9a9cb04c54be4d94b638e0740dfa3c3c88d7a899572028fbfa0addf4eac38af",
+    "bytes": 433344,
+    "duration_ms": 54168,
+    "conversion": "Complete song, stereo MP2 64kbps/48kHz; no trimming"
+  },
+  {
+    "title": "Night",
+    "artist": "pauliuw",
+    "license": "CC0-1.0",
+    "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "source": "https://opengameart.org/content/instrumental-music3",
+    "original_url": "https://opengameart.org/sites/default/files/night.mp3",
+    "original_sha256": "35aff5bb74452b3c43259bc6bfaf6ce3909fac815ad7e5e1b5edd16e498bf86a",
+    "file": "night.mp2",
+    "sha256": "974779efa9ead4deaee1be9d507a64d50a1187780f47ccadc5c700f2b53b620e",
+    "bytes": 348096,
+    "duration_ms": 43512,
+    "conversion": "Complete song, stereo MP2 64kbps/48kHz; no trimming"
+  },
+  {
+    "title": "Inspiration",
+    "artist": "pauliuw",
+    "license": "CC0-1.0",
+    "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "source": "https://opengameart.org/content/instrumental-music3",
+    "original_url": "https://opengameart.org/sites/default/files/inspiration.mp3",
+    "original_sha256": "30082ed9fe27e1df007d0d152ac3b2931518b7135e0556a346580ebec4cea0e5",
+    "file": "inspiration.mp2",
+    "sha256": "a09c4431492991a1db66d577c010b32724f6feba5ca616a2a0ac6c7231482473",
+    "bytes": 1025088,
+    "duration_ms": 128136,
+    "conversion": "Complete song, stereo MP2 64kbps/48kHz; no trimming"
+  }
+]

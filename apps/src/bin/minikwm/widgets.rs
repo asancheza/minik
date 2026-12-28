@@ -56,7 +56,7 @@ impl Widgets {
     }
 
     pub fn sample(&mut self, now: u64, trace: bool) -> os::Result<bool> {
-        if (!self.visible && self.last_sample == u64::MAX) || self.last_sample == now / 1000 {
+        if self.last_sample == now / 1000 {
             return Ok(false);
         }
         self.last_sample = now / 1000;
@@ -80,10 +80,12 @@ impl Widgets {
                 .map_err(|_| os::TOO_LARGE)?;
                 write!(
                     self.header,
-                    "{} {:02} {} UTC",
+                    "{} {} {:02} {:02}:{:02} UTC",
+                    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.weekday as usize],
                     &MONTHS[date.month as usize - 1][..3],
                     date.day,
-                    self.time.as_str()
+                    date.hour,
+                    date.minute
                 )
                 .map_err(|_| os::TOO_LARGE)?;
                 write!(
@@ -240,7 +242,25 @@ impl Widgets {
         if self.last_sample == u64::MAX {
             return false;
         }
-        row.sized_text(width - 240, 11, self.header.as_str(), 0xc3cce1, 12);
+        if width >= 900 {
+            row.sized_text(width - 240, 11, self.header.as_str(), 0xc3cce1, 12);
+        } else {
+            row.sized_text(
+                width - 108,
+                11,
+                if self.clock_error.is_some() {
+                    "No RTC"
+                } else {
+                    self.time.as_str()
+                },
+                0xc3cce1,
+                12,
+            );
+            row.sized_text(width - 36, 11, "UTC", 0xc3cce1, 12);
+        }
         true
+    }
+    pub fn summary(&self) -> (&str, &str) {
+        (self.cpu.as_str(), self.memory.as_str())
     }
 }

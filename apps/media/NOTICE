@@ -5,7 +5,7 @@ Dominic Szablewski - https://phoboslab.org
 Upstream: https://github.com/phoboslab/pl_mpeg
 Pinned revision: c871f2be022ece7ef4f64230b4fb8e1fb9eb6023
 The identifiers and author credit above are retained from the upstream header.
-Minik's bounded video wrapper and local modifications are described in docs/media.md.
+Minik's bounded video/audio wrappers and local modifications are described in docs/media.md.
 
 MIT license terms:
 

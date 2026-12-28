@@ -74,9 +74,15 @@ impl Size {
         }
         let other = (u64::from(low) * u64::from(short)).div_ceil(u64::from(long)) as u32;
         Ok(if landscape {
-            Self { width: low, height: other }
+            Self {
+                width: low,
+                height: other,
+            }
         } else {
-            Self { width: other, height: low }
+            Self {
+                width: other,
+                height: low,
+            }
         })
     }
 }
@@ -432,7 +438,10 @@ pub fn select_candidate<'a>(
         }
     }
     if mode == 2 && !explicit_one && network_source(fallback) {
-        let candidate = Candidate { url: fallback, density: 1. };
+        let candidate = Candidate {
+            url: fallback,
+            density: 1.,
+        };
         if largest.is_none_or(|(_, n)| 1000 > n) {
             largest = Some((candidate, 1000));
         }
@@ -560,41 +569,105 @@ mod tests {
     fn gif_first_frame_has_real_color_and_rejects_truncation_and_tiny_scratch() {
         let _decoder = DECODE_LOCK.lock().unwrap();
         let input = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
-        let size = Size { width: 2, height: 2 };
+        let size = Size {
+            width: 2,
+            height: 2,
+        };
         let mut scratch = std::vec![0; 64 * 1024];
         let mut output = [0; 16];
         let decoded = decode(input, &mut scratch, &mut output, size).unwrap();
-        assert_eq!(decoded.natural, Size { width: 1, height: 1 });
+        assert_eq!(
+            decoded.natural,
+            Size {
+                width: 1,
+                height: 1
+            }
+        );
         assert_eq!(output.as_slice(), [255, 0, 0, 255].repeat(4).as_slice());
-        assert_eq!(decode(&input[..input.len() - 1], &mut scratch, &mut output, size), Err(Error::Format));
-        assert_eq!(decode(input, &mut scratch[..16], &mut output, size), Err(Error::Capacity));
+        assert_eq!(
+            decode(&input[..input.len() - 1], &mut scratch, &mut output, size),
+            Err(Error::Format)
+        );
+        assert_eq!(
+            decode(input, &mut scratch[..16], &mut output, size),
+            Err(Error::Capacity)
+        );
     }
     #[test]
     fn proportional_rasters_use_the_budget_without_power_of_two_waste() {
-        let source = Size { width: 1068, height: 570 };
+        let source = Size {
+            width: 1068,
+            height: 570,
+        };
         let raster = source.bounded().unwrap();
-        assert_eq!(raster, Size { width: 494, height: 264 });
+        assert_eq!(
+            raster,
+            Size {
+                width: 494,
+                height: 264
+            }
+        );
         assert!(raster.pixels().unwrap() > PIXELS * 99 / 100);
         let weighted = source.bounded_to(121 * 1024).unwrap();
         assert!(weighted.pixels().unwrap() <= 121 * 1024);
         assert!(weighted.width > 470);
-        let portrait = Size { width: 570, height: 1068 }.bounded().unwrap();
-        assert_eq!(portrait, Size { width: raster.height, height: raster.width });
-        assert_eq!(Size { width: 16, height: 16 }.bounded_to(1024).unwrap(), Size { width: 16, height: 16 });
+        let portrait = Size {
+            width: 570,
+            height: 1068,
+        }
+        .bounded()
+        .unwrap();
+        assert_eq!(
+            portrait,
+            Size {
+                width: raster.height,
+                height: raster.width
+            }
+        );
+        assert_eq!(
+            Size {
+                width: 16,
+                height: 16
+            }
+            .bounded_to(1024)
+            .unwrap(),
+            Size {
+                width: 16,
+                height: 16
+            }
+        );
         assert_eq!(source.bounded_to(0), Err(Error::Capacity));
         assert_eq!(source.bounded_to(PIXELS + 1), Err(Error::Capacity));
     }
     #[test]
     fn bilinear_raster_sampling_preserves_alpha_and_object_fit_edges() {
-        let size = Size { width: 2, height: 1 };
-        let source = Size { width: 4, height: 1 };
+        let size = Size {
+            width: 2,
+            height: 1,
+        };
+        let source = Size {
+            width: 4,
+            height: 1,
+        };
         let raster = Rgba::new(&[255, 0, 0, 255, 0, 0, 255, 255], size).unwrap();
-        assert_eq!(raster.sample(source, source, 0, 0, Fit::Fill), Some([255, 0, 0, 255]));
-        assert_eq!(raster.sample(source, source, 1, 0, Fit::Fill), Some([191, 0, 64, 255]));
-        assert_eq!(raster.sample(source, source, 3, 0, Fit::Fill), Some([0, 0, 255, 255]));
+        assert_eq!(
+            raster.sample(source, source, 0, 0, Fit::Fill),
+            Some([255, 0, 0, 255])
+        );
+        assert_eq!(
+            raster.sample(source, source, 1, 0, Fit::Fill),
+            Some([191, 0, 64, 255])
+        );
+        assert_eq!(
+            raster.sample(source, source, 3, 0, Fit::Fill),
+            Some([0, 0, 255, 255])
+        );
         assert_eq!(raster.sample(source, source, 4, 0, Fit::Fill), None);
         let transparent = Rgba::new(&[255, 0, 0, 255, 0, 0, 0, 0], size).unwrap();
-        assert_eq!(transparent.sample(source, source, 1, 0, Fit::Fill), Some([255, 0, 0, 191]));
+        assert_eq!(
+            transparent.sample(source, source, 1, 0, Fit::Fill),
+            Some([255, 0, 0, 191])
+        );
         assert_eq!(Rgba::new(&[0; 4], size).err(), Some(Error::Capacity));
     }
     #[test]

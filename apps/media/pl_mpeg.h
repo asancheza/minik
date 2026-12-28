@@ -3922,6 +3922,7 @@ void plm_audio_idct36(int s[32][3], int ss, float *d, int dp);
 
 plm_audio_t *plm_audio_create_with_buffer(plm_buffer_t *buffer, int destroy_when_done) {
 	plm_audio_t *self = (plm_audio_t *)PLM_MALLOC(sizeof(plm_audio_t));
+	if (!self) { return NULL; }
 	memset(self, 0, sizeof(plm_audio_t));
 
 	self->samples.count = PLM_AUDIO_SAMPLES_PER_FRAME;
@@ -3975,6 +3976,8 @@ void plm_audio_rewind(plm_audio_t *self) {
 	self->time = 0;
 	self->samples_decoded = 0;
 	self->next_frame_data_size = 0;
+	self->v_pos = 0;
+	memset(self->V, 0, sizeof(self->V));
 }
 
 int plm_audio_has_ended(plm_audio_t *self) {
@@ -4056,7 +4059,7 @@ int plm_audio_decode_header(plm_audio_t *self) {
 	}
 
 	int bitrate_index = plm_buffer_read(self->buffer, 4) - 1;
-	if (bitrate_index > 13) {
+	if (bitrate_index < 0 || bitrate_index > 13) {
 		return 0;
 	}
 

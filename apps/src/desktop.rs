@@ -193,6 +193,7 @@ pub struct Preferences {
     pub light: bool,
     pub accent: u8,
     pub footer: bool,
+    pub background: u8,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -200,16 +201,17 @@ impl Default for Preferences {
             light: false,
             accent: 0,
             footer: true,
+            background: 0,
         }
     }
 }
 impl Preferences {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != 8
-            || &bytes[..4] != b"MDP1"
+            || (&bytes[..4] != b"MDP1" && &bytes[..4] != b"MDP2")
             || bytes[4] > 1
             || bytes[5] > 2
-            || bytes[6] > 1
+            || bytes[6] > if &bytes[..4] == b"MDP1" { 1 } else { 5 }
             || bytes[7] != b'\n'
         {
             return None;
@@ -217,7 +219,8 @@ impl Preferences {
         Some(Self {
             light: bytes[4] != 0,
             accent: bytes[5],
-            footer: bytes[6] != 0,
+            footer: bytes[6] & 1 != 0,
+            background: bytes[6] >> 1,
         })
     }
     pub fn encode(self) -> [u8; 8] {
@@ -225,15 +228,15 @@ impl Preferences {
             b'M',
             b'D',
             b'P',
-            b'1',
+            b'2',
             u8::from(self.light),
             self.accent,
-            u8::from(self.footer),
+            u8::from(self.footer) | self.background << 1,
             b'\n',
         ]
     }
     pub fn accent_color(self) -> u32 {
-        [0x537de8, 0x8c65d8, 0x208c80][self.accent as usize]
+        [0x1958b7, 0x693db5, 0x14796f][self.accent as usize]
     }
 }
 
@@ -313,10 +316,29 @@ mod tests {
             light: true,
             accent: 2,
             footer: false,
+            background: 2,
         };
         assert_eq!(Preferences::decode(&p.encode()), Some(p));
         assert_eq!(Preferences::decode(b"MDP1\x01\x03\x01\n"), None);
         assert_eq!(Preferences::decode(b"MDP1"), None);
         assert_eq!(Preferences::decode(b"MDP1\x01\x02\x01\nx"), None);
+        assert_eq!(
+            Preferences::decode(b"MDP1\x01\x02\x01\n")
+                .unwrap()
+                .background,
+            0
+        );
+        assert_eq!(Preferences::decode(b"MDP2\x01\x02\x06\n"), None);
+        assert_eq!(Preferences::decode(b"MDP1\x01\x02\x02\n"), None);
+        for background in 0..3 {
+            for footer in [false, true] {
+                let value = Preferences {
+                    background,
+                    footer,
+                    ..p
+                };
+                assert_eq!(Preferences::decode(&value.encode()), Some(value));
+            }
+        }
     }
 }

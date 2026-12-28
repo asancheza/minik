@@ -800,8 +800,16 @@ mod tests {
     #[test]
     fn transparent_css_current_color_does_not_turn_into_opaque_black() {
         let mut pixels = [255; 4 * 4 * 4];
-        rasterize("<svg viewBox='0 0 4 4'><path fill='currentColor' d='M0 0h4v4H0z'/></svg>",
-            Size { width: 4, height: 4 }, &mut pixels, 1 << 24).unwrap();
+        rasterize(
+            "<svg viewBox='0 0 4 4'><path fill='currentColor' d='M0 0h4v4H0z'/></svg>",
+            Size {
+                width: 4,
+                height: 4,
+            },
+            &mut pixels,
+            1 << 24,
+        )
+        .unwrap();
         assert!(pixels.iter().all(|&pixel| pixel == 0));
     }
     #[test]

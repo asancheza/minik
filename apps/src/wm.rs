@@ -18,7 +18,43 @@ pub enum App {
     Mines,
     Tetris,
     Video,
+    Music,
+    Arcade,
+    Notes,
+    Calendar,
+    Activity,
+    Photos,
+    Store,
+    Calculator,
+    Office,
+    Messages,
+    TextEditor,
+    DiskUtility,
+    AppMonitor,
 }
+pub const APPS: [App; 21] = [
+    App::Files,
+    App::Settings,
+    App::Browser,
+    App::Video,
+    App::Mines,
+    App::Tetris,
+    App::Mail,
+    App::Terminal,
+    App::Music,
+    App::Arcade,
+    App::Notes,
+    App::Calendar,
+    App::Activity,
+    App::Photos,
+    App::Store,
+    App::Calculator,
+    App::Office,
+    App::Messages,
+    App::TextEditor,
+    App::DiskUtility,
+    App::AppMonitor,
+];
 impl App {
     pub fn title(self) -> &'static str {
         match self {
@@ -31,6 +67,19 @@ impl App {
             Self::Mines => "Minesweeper",
             Self::Tetris => "Tetris",
             Self::Video => "Video",
+            Self::Music => "Music",
+            Self::Arcade => "Arcade",
+            Self::Notes => "Notes",
+            Self::Calendar => "Calendar",
+            Self::Activity => "Activity Monitor",
+            Self::Photos => "Photos",
+            Self::Store => "App Store",
+            Self::Calculator => "Calculator",
+            Self::Office => "Office",
+            Self::Messages => "Messages",
+            Self::TextEditor => "Text Editor",
+            Self::DiskUtility => "Disk Utility",
+            Self::AppMonitor => "App Monitor",
         }
     }
 }
@@ -61,6 +110,9 @@ pub struct Desktop {
     pub drag: Option<usize>,
     pub hidden: [bool; 3],
     pub fullscreen: Option<usize>,
+    pub workspace: u8,
+    pub spaces: [u8; 3],
+    space_orders: [[usize; 3]; 4],
     fullscreen_restore: Option<Rect>,
     restored: [Option<Rect>; 3],
     width: i32,
@@ -98,6 +150,9 @@ impl Desktop {
             drag: None,
             hidden: [false; 3],
             fullscreen: None,
+            workspace: 0,
+            spaces: [0; 3],
+            space_orders: [[0, 1, 2]; 4],
             fullscreen_restore: None,
             restored: [None; 3],
             width,
@@ -105,6 +160,9 @@ impl Desktop {
         }
     }
     pub fn focus(&mut self, id: usize) {
+        if self.spaces[id] != self.workspace {
+            self.switch_workspace(self.spaces[id]);
+        }
         if self.fullscreen.is_some_and(|current| current != id) {
             self.leave_fullscreen();
         }
@@ -128,7 +186,7 @@ impl Desktop {
         self.leave_fullscreen();
         self.hidden[id] = true;
         self.drag = None;
-        if let Some(next) = self.order.iter().rev().copied().find(|i| !self.hidden[*i]) {
+        if let Some(next) = self.order.iter().rev().copied().find(|i| self.visible(*i)) {
             self.focus(next);
         }
     }
@@ -153,6 +211,9 @@ impl Desktop {
         }
     }
     pub fn toggle_fullscreen(&mut self) {
+        if !self.visible(self.order[2]) {
+            return;
+        }
         if self.fullscreen.is_some() {
             self.leave_fullscreen();
         } else {
@@ -183,7 +244,7 @@ impl Desktop {
                 .iter()
                 .rev()
                 .copied()
-                .find(|id| !self.hidden[*id] && self.windows[*id].contains(self.x, self.y))
+                .find(|id| self.visible(*id) && self.windows[*id].contains(self.x, self.y))
             {
                 self.focus(id);
                 if self.fullscreen.is_none()
@@ -209,6 +270,52 @@ impl Desktop {
             y: self.y,
             w: 12,
             h: 18,
+        }
+    }
+    pub fn visible(&self, id: usize) -> bool {
+        !self.hidden[id] && self.spaces[id] == self.workspace
+    }
+    pub fn switch_workspace(&mut self, target: u8) {
+        assert!(target < 4);
+        if target == self.workspace {
+            return;
+        }
+        self.leave_fullscreen();
+        self.drag = None;
+        self.space_orders[self.workspace as usize] = self.order;
+        self.workspace = target;
+        self.order = self.space_orders[target as usize];
+        if let Some(id) = self
+            .order
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.visible(*id))
+        {
+            self.focus(id);
+        }
+    }
+    pub fn move_to_workspace(&mut self, id: usize, target: u8) {
+        assert!(target < 4);
+        if !self.visible(id) || self.spaces[id] == target {
+            return;
+        }
+        self.leave_fullscreen();
+        self.drag = None;
+        self.spaces[id] = target;
+        if let Some(next) = self
+            .order
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.visible(*id))
+        {
+            self.focus(next);
+        }
+    }
+    pub fn next_window(&mut self) {
+        if let Some(id) = self.order.iter().copied().find(|id| self.visible(*id)) {
+            self.focus(id);
         }
     }
 }
@@ -318,6 +425,48 @@ pub fn glyph(c: u8) -> [u8; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_visibility_focus_and_preserved_geometry() {
+        let mut d = Desktop::new(1280, 800);
+        let windows = d.windows;
+        d.move_to_workspace(2, 1);
+        assert!(!d.visible(2));
+        d.focus(0);
+        d.switch_workspace(1);
+        assert_eq!(d.order[2], 2);
+        assert!(d.visible(2));
+        d.switch_workspace(0);
+        assert_eq!(d.order[2], 0);
+        assert_eq!(d.windows, windows);
+        d.switch_workspace(3);
+        assert!((0..3).all(|id| !d.visible(id)));
+        let order = d.order;
+        d.x = windows[0].x + 20;
+        d.y = windows[0].y + 80;
+        d.pointer(0, 0, 1);
+        assert_eq!(d.order, order);
+        assert_eq!(d.drag, None);
+        d.focus(2);
+        assert_eq!(d.workspace, 1);
+    }
+    #[test]
+    fn workspace_move_cancels_drag_and_restores_fullscreen() {
+        let mut d = Desktop::new(1280, 800);
+        let original = d.windows[2];
+        d.toggle_fullscreen();
+        d.drag = Some(2);
+        d.move_to_workspace(2, 2);
+        assert_eq!(d.fullscreen, None);
+        assert_eq!(d.windows[2], original);
+        assert_eq!(d.drag, None);
+        assert_eq!(d.workspace, 0);
+        d.switch_workspace(2);
+        assert!(d.visible(2));
+        d.minimize(2);
+        d.switch_workspace(0);
+        d.switch_workspace(2);
+        assert!(!d.visible(2));
+    }
     #[test]
     fn hit_focus_and_drag() {
         let mut d = Desktop::new(800, 600);

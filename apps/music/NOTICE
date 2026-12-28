@@ -1,0 +1,18 @@
+Minik free music library
+
+Final Bell, Night, Inspiration
+Artist: pauliuw
+Collection: Instrumental music (3)
+Author publication: https://opengameart.org/content/instrumental-music3
+License declared by the author: CC0-1.0 (public domain dedication)
+License: https://creativecommons.org/publicdomain/zero/1.0/
+
+These are complete musical works, not generated test tones. Converted from
+the author's MP3 downloads to stereo MPEG-1 Layer-II, 48 kHz / 64 kbps for the
+native decoder. No excerpts, synthetic additions or NASA audio are used.
+The conversion is lossy. catalog.json records original and converted hashes.
+Reproduce with: python3 tools/music-assets.py
+
+CC0 permits copying, modification, redistribution and performance, including
+commercial use. Credit is retained even though attribution is not required.
+The audio recording's license does not imply an endorsement by its author.

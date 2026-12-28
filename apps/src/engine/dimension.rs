@@ -124,8 +124,13 @@ fn evaluate<'a>(
 impl Engine<'_> {
     pub(super) fn relative_box_span(&self, value: &str) -> Span {
         if value.contains("em") {
-            Span { start: (value.as_ptr() as usize - self.strings.as_ptr() as usize) as u32, len: value.len() as u32 }
-        } else { Span::default() }
+            Span {
+                start: (value.as_ptr() as usize - self.strings.as_ptr() as usize) as u32,
+                len: value.len() as u32,
+            }
+        } else {
+            Span::default()
+        }
     }
     pub(super) fn relative_box_spans(&self, value: &str) -> [Span; 4] {
         let mut spans = [Span::default(); 4];
@@ -145,25 +150,38 @@ impl Engine<'_> {
         if value.contains('%') || value.contains("vw") || value.contains("vh") {
             return None;
         }
-        let milli = evaluate(value, LengthContext {
-            basis: 0, font: i32::from(font), root: i32::from(self.root_font_fixed),
-            width: 0, height: 0,
-        }, 0, node, false, &|_, _, _| None)?;
+        let milli = evaluate(
+            value,
+            LengthContext {
+                basis: 0,
+                font: i32::from(font),
+                root: i32::from(self.root_font_fixed),
+                width: 0,
+                height: 0,
+            },
+            0,
+            node,
+            false,
+            &|_, _, _| None,
+        )?;
         let pixels = (milli + milli.signum() * 500) / 1000;
         (-4096..=4096).contains(&pixels).then_some(pixels as i32)
     }
     pub(super) fn padding_length(&self, value: &str, node: u16, font: u16) -> Option<i32> {
         if !value.starts_with("calc(") {
-            let numeric = value.strip_suffix("rem")
+            let numeric = value
+                .strip_suffix("rem")
                 .or_else(|| value.strip_suffix("em"))
                 .or_else(|| value.strip_suffix("px"))
                 .unwrap_or(value);
             number(numeric)?;
-            if numeric.starts_with('-') && numeric.bytes().any(|digit| matches!(digit, b'1'..=b'9')) {
+            if numeric.starts_with('-') && numeric.bytes().any(|digit| matches!(digit, b'1'..=b'9'))
+            {
                 return None;
             }
         }
-        self.box_length(value, node, font).map(|pixels| pixels.max(0))
+        self.box_length(value, node, font)
+            .map(|pixels| pixels.max(0))
     }
     pub(super) fn fixed_css_length(&self, value: &str, node: u16) -> Option<i32> {
         let milli = evaluate(

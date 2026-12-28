@@ -1,0 +1,15 @@
+[package]
+name = "minik-gui"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+native = ["dep:minik-user"]
+probe-default-guard = []
+
+[dependencies]
+minik-user = { path = "../../user", optional = true }
+
+[[bin]]
+name = "gui-probe"
+required-features = ["native"]

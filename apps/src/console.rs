@@ -1,6 +1,7 @@
 //! Bounded ASCII ANSI grid and PS/2 set-1 keyboard translation.
 pub const COLS: usize = 80;
 pub const ROWS: usize = 24;
+pub const HISTORY_ROWS: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
     pub byte: u8,
@@ -12,6 +13,22 @@ const BLANK: Cell = Cell {
     fg: 7,
     bg: 0,
 };
+pub struct Scrollback {
+    cells: [Cell; COLS * HISTORY_ROWS],
+    head: usize,
+    count: usize,
+    offset: usize,
+}
+impl Default for Scrollback {
+    fn default() -> Self {
+        Self {
+            cells: [BLANK; COLS * HISTORY_ROWS],
+            head: 0,
+            count: 0,
+            offset: 0,
+        }
+    }
+}
 pub const COLORS: [u32; 16] = [
     0x091b29, 0xb84040, 0x50aa70, 0xc8ae50, 0x648ccc, 0xac78bb, 0x60b8bb, 0xdce6eb, 0x607680,
     0xff7070, 0x80dd90, 0xffdc80, 0x90b8ff, 0xe4a0ff, 0x90eeee, 0xffffff,
@@ -39,6 +56,7 @@ pub struct Grid {
     alt: bool,
     wrap: bool,
     pending_wrap: bool,
+    history: Option<&'static mut Scrollback>,
 }
 impl Default for Grid {
     fn default() -> Self {
@@ -65,10 +83,61 @@ impl Default for Grid {
             alt: false,
             wrap: true,
             pending_wrap: false,
+            history: None,
         }
     }
 }
 impl Grid {
+    pub fn attach_history(&mut self, history: &'static mut Scrollback) {
+        self.history = Some(history);
+    }
+    pub fn history_available(&self) -> bool {
+        self.history.is_some() && !self.alt
+    }
+    pub fn view_offset(&self) -> usize {
+        if self.alt {
+            0
+        } else {
+            self.history.as_ref().map_or(0, |history| history.offset)
+        }
+    }
+    pub fn scroll_view(&mut self, rows: i32) -> bool {
+        if self.alt {
+            return false;
+        }
+        let Some(history) = self.history.as_mut() else {
+            return false;
+        };
+        let before = history.offset;
+        history.offset = if rows >= 0 {
+            history
+                .offset
+                .saturating_add(rows as usize)
+                .min(history.count)
+        } else {
+            history.offset.saturating_sub(rows.unsigned_abs() as usize)
+        };
+        before != history.offset
+    }
+    pub fn display_cell(&self, index: usize) -> Cell {
+        let Some(history) = self.history.as_ref().filter(|_| !self.alt) else {
+            return self.cells[index];
+        };
+        let line = history.count - history.offset + index / COLS;
+        if line < history.count {
+            let oldest = (history.head + HISTORY_ROWS - history.count) % HISTORY_ROWS;
+            history.cells[(oldest + line) % HISTORY_ROWS * COLS + index % COLS]
+        } else {
+            self.cells[(line - history.count) * COLS + index % COLS]
+        }
+    }
+    pub fn plain_echo(&self, bytes: &[u8]) -> bool {
+        self.state == 0
+            && self.view_offset() == 0
+            && !self.pending_wrap
+            && self.x + bytes.len() < COLS
+            && bytes.iter().all(|byte| (32..127).contains(byte))
+    }
     fn blank(&self) -> Cell {
         let fg = self.fg | if self.bold { 8 } else { 0 };
         Cell {
@@ -82,6 +151,20 @@ impl Grid {
         let begin = self.top * COLS;
         let end = (self.bottom + 1) * COLS;
         let blank = self.blank();
+        if !down && !self.alt && self.top == 0 && self.bottom == ROWS - 1 {
+            if let Some(history) = self.history.as_mut() {
+                for line in 0..count {
+                    let at = history.head * COLS;
+                    history.cells[at..at + COLS]
+                        .copy_from_slice(&self.cells[line * COLS..(line + 1) * COLS]);
+                    history.head = (history.head + 1) % HISTORY_ROWS;
+                    history.count = (history.count + 1).min(HISTORY_ROWS);
+                    if history.offset != 0 {
+                        history.offset = (history.offset + 1).min(history.count);
+                    }
+                }
+            }
+        }
         if down {
             self.cells
                 .copy_within(begin..end - count * COLS, begin + count * COLS);
@@ -454,11 +537,53 @@ impl Keyboard {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
     fn feed(grid: &mut Grid, bytes: &[u8]) {
         for &b in bytes {
             grid.feed(b, |_| {});
         }
+    }
+    #[test]
+    fn bounded_history_eviction_and_live_return() {
+        let history = std::boxed::Box::leak(std::boxed::Box::new(Scrollback::default()));
+        let mut grid = Grid::default();
+        grid.attach_history(history);
+        for index in 0..100 {
+            feed(&mut grid, std::format!("line-{:03}\r\n", index).as_bytes());
+        }
+        assert!(grid.scroll_view(i32::MAX));
+        assert_eq!(grid.view_offset(), HISTORY_ROWS);
+        let shown: std::vec::Vec<_> = (0..8).map(|index| grid.display_cell(index).byte).collect();
+        assert_eq!(shown, b"line-013");
+        grid.scroll_view(-23);
+        let anchor = grid.display_cell(7);
+        feed(&mut grid, b"next\r\n");
+        assert_eq!(grid.display_cell(7), anchor);
+        grid.scroll_view(i32::MIN);
+        assert_eq!(grid.view_offset(), 0);
+        assert_eq!(grid.display_cell(0), grid.cells[0]);
+    }
+    #[test]
+    fn alternate_screen_does_not_capture_or_navigate_history() {
+        let history = std::boxed::Box::leak(std::boxed::Box::new(Scrollback::default()));
+        let mut grid = Grid::default();
+        grid.attach_history(history);
+        for _ in 0..40 {
+            feed(&mut grid, b"primary\r\n");
+        }
+        grid.scroll_view(5);
+        let before = grid.display_cell(0);
+        let count = grid.history.as_ref().unwrap().count;
+        feed(&mut grid, b"\x1b[?1049h");
+        for _ in 0..100 {
+            feed(&mut grid, b"alternate\r\n");
+        }
+        assert!(!grid.history_available());
+        assert!(!grid.scroll_view(23));
+        assert_eq!(grid.history.as_ref().unwrap().count, count);
+        feed(&mut grid, b"\x1b[?1049l");
+        assert_eq!(grid.display_cell(0), before);
     }
     #[test]
     fn wrapping_scrolling_and_bounds() {

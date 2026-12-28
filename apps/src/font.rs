@@ -211,7 +211,8 @@ impl<'a> Font<'a> {
             (Tag::from_bytes(b"wght"), f32::from(weight)),
             (Tag::from_bytes(b"opsz"), size),
         ] {
-            if self.face
+            if self
+                .face
                 .variation_axes()
                 .into_iter()
                 .any(|axis| axis.tag == tag)
@@ -476,8 +477,11 @@ impl<'a> Font<'a> {
         for y in 0..usize::from(metrics.height) {
             for sy in 0..4 {
                 let sample_y = y as f32 + (sy as f32 + 0.5) * 0.25;
-                raster_sample(&outline.edges[..outline.used], sample_y,
-                    &mut pixels[y * width..(y + 1) * width]);
+                raster_sample(
+                    &outline.edges[..outline.used],
+                    sample_y,
+                    &mut pixels[y * width..(y + 1) * width],
+                );
             }
         }
         for pixel in &mut pixels[..length] {
@@ -500,9 +504,7 @@ fn raster_sample(edges: &[Edge], sample_y: f32, row: &mut [u8]) {
     let mut count = 0;
     let mut winding = 0;
     for edge in edges {
-        if edge.y0 <= sample_y && edge.y1 > sample_y
-            || edge.y1 <= sample_y && edge.y0 > sample_y
-        {
+        if edge.y0 <= sample_y && edge.y1 > sample_y || edge.y1 <= sample_y && edge.y0 > sample_y {
             let direction = if edge.y1 > edge.y0 { 1 } else { -1 };
             crossings[count] = Crossing {
                 x: edge.x0 + (sample_y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0),

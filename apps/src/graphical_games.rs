@@ -9,6 +9,10 @@ use crate::{
 pub trait Painter {
     fn fill(&mut self, rect: Rect, color: u32);
     fn text(&mut self, x: i32, y: i32, text: &str, color: u32, size: u16);
+    /// Global logical scanline, or None for a painter that draws whole shapes.
+    fn scanline(&self) -> Option<i32> {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -22,21 +26,27 @@ pub enum GameKey {
     Drop,
     Pause,
     Restart,
+    Undo,
+    Next,
+    Notes,
+    Digit(u8),
+    Erase,
+    Menu,
 }
 
-const INK: u32 = 0xe8edf8;
-const BACK: u32 = 0x171d2b;
-const ACCENT: u32 = 0x57d8c3;
+pub(crate) const INK: u32 = 0xe8edf8;
+pub(crate) const BACK: u32 = 0x171d2b;
+pub(crate) const ACCENT: u32 = 0x57d8c3;
 
-fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+pub(crate) fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect { x, y, w, h }
 }
 
-fn number(p: &mut impl Painter, x: i32, y: i32, value: u64) {
+pub(crate) fn number(p: &mut impl Painter, x: i32, y: i32, value: u64) {
     number_size(p, x, y, value, 12);
 }
 
-fn number_size(p: &mut impl Painter, x: i32, y: i32, mut value: u64, size: u16) {
+pub(crate) fn number_size(p: &mut impl Painter, x: i32, y: i32, mut value: u64, size: u16) {
     let mut bytes = [b'0'; 20];
     let mut start = 19;
     while value >= 10 {
@@ -50,14 +60,14 @@ fn number_size(p: &mut impl Painter, x: i32, y: i32, mut value: u64, size: u16) 
     }
 }
 
-fn toolbar(p: &mut impl Painter, r: Rect, state: &str) {
+pub(crate) fn toolbar(p: &mut impl Painter, r: Rect, state: &str) {
     p.fill(r, BACK);
     p.text(r.x + 8, r.y + 8, "Restart", ACCENT, 12);
     p.text(r.x + 94, r.y + 8, "Pause", ACCENT, 12);
     p.text(r.x + 172, r.y + 8, state, INK, 12);
 }
 
-fn toolbar_key(r: Rect, x: i32, y: i32, buttons: u64) -> Option<GameKey> {
+pub(crate) fn toolbar_key(r: Rect, x: i32, y: i32, buttons: u64) -> Option<GameKey> {
     if buttons & 1 == 0 || !rect(r.x, r.y, r.w, 32).contains(x, y) {
         return None;
     }

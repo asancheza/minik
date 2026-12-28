@@ -137,12 +137,7 @@ impl Engine<'_> {
     }
 
     #[inline(never)]
-    fn static_anchor(
-        &self,
-        id: u16,
-        flow: &Flow,
-        metrics: Metrics,
-    ) -> Result<BoxRect, Error> {
+    fn static_anchor(&self, id: u16, flow: &Flow, metrics: Metrics) -> Result<BoxRect, Error> {
         let style = self.nodes[id as usize].style;
         let inline = matches!(style.display, 1 | 6);
         let space = if inline && flow.space {
@@ -686,38 +681,49 @@ impl Engine<'_> {
         }
         match self.text(n.tag) {
             "html" => n.parent == 0,
-            "body" => id == 0 || n.parent == 0 || n.parent != NONE
-                && self.text(self.nodes[n.parent as usize].tag) == "html"
-                && self.nodes[n.parent as usize].style.overflow == [0, 0],
+            "body" => {
+                id == 0
+                    || n.parent == 0
+                    || n.parent != NONE
+                        && self.text(self.nodes[n.parent as usize].tag) == "html"
+                        && self.nodes[n.parent as usize].style.overflow == [0, 0]
+            }
             _ => false,
         }
     }
     pub fn paint_clip(&self, paint: &Paint, scroll: i32) -> Option<BoxRect> {
-        self.paint_clip_inner(paint, scroll, true, false).map(|mut rect| {
-            if !paint.fixed {
-                rect.x -= self.scroll_x;
-            }
-            rect
-        })
+        self.paint_clip_inner(paint, scroll, true, false)
+            .map(|mut rect| {
+                if !paint.fixed {
+                    rect.x -= self.scroll_x;
+                }
+                rect
+            })
     }
 
     #[inline(never)]
     pub(super) fn horizontal_extent(&self) -> i32 {
         let right = |paint: &Paint| {
             let clip = self.paint_clip_inner(paint, 0, true, false);
-            clip.map_or(paint.rect.x + paint.rect.w, |r|
-                (paint.rect.x + paint.rect.w).min(r.x + r.w))
+            clip.map_or(paint.rect.x + paint.rect.w, |r| {
+                (paint.rect.x + paint.rect.w).min(r.x + r.w)
+            })
         };
         let mut width = self.viewport_width;
         for (index, node) in self.nodes[..self.count].iter().enumerate() {
-            if node.bounds_ready & 1 == 0 || node.bounds_ready & 8 != 0
-                || node.style.display == 0 || node.style.display == 5
+            if node.bounds_ready & 1 == 0
+                || node.bounds_ready & 8 != 0
+                || node.style.display == 0
+                || node.style.display == 5
             {
                 continue;
             }
             width = width.max(right(&Paint {
                 owner: index as u16,
-                rect: BoxRect { w: node.bounds.w + node.style.margin[1].max(0), ..node.bounds },
+                rect: BoxRect {
+                    w: node.bounds.w + node.style.margin[1].max(0),
+                    ..node.bounds
+                },
                 ..Paint::EMPTY
             }));
         }

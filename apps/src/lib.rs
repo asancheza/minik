@@ -1,8 +1,17 @@
 #![no_std]
 
+pub mod arcade;
+pub mod arcade_menu;
+pub mod board_games;
+pub mod breakout;
 pub mod browser;
 pub mod calculator;
+pub mod calculator_client;
+pub mod calculator_frontend;
+pub mod calculator_ui;
+pub mod calendar;
 pub mod console;
+pub mod defense;
 pub mod desktop;
 pub mod document;
 pub mod engine;
@@ -11,12 +20,31 @@ pub mod game2048;
 pub mod graphical_games;
 pub mod image;
 pub mod json;
+pub mod mail_view;
 pub mod markdown;
+pub mod match3;
 pub mod media;
+pub mod messages;
+#[cfg(target_os = "none")]
+pub mod messages_native;
+pub mod messages_view;
 pub mod mines;
+pub mod music;
+pub mod notes;
+pub mod office_client;
+pub mod office_decimal;
+pub mod office_docs;
+pub mod office_sheets;
+pub mod office_storage;
+pub mod office_ui;
+pub mod photos;
+pub mod quick_search;
+pub mod sokoban;
+pub mod store;
 pub mod sudoku;
 pub mod tetris;
 pub mod ui;
+pub mod utilities;
 pub mod web;
 pub mod wm;
 

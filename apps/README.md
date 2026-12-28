@@ -14,6 +14,10 @@ disk-only `minikwm` binary in this crate, outside the existing signed catalog.
 It uses the actual Limine framebuffer and PS/2 devices, not the serial ANSI
 application model below. Its native proof fixture is the `display-probe`
 example; neither executable is embedded in RAMFS.
+The independent [Minik Office client](../docs/office.md) builds as `office`,
+with actual Docs/Sheets models, native files and TXT/CSV interchange. It is
+outside the signed catalog and uses a private launch hook for development.
+Its staged-save policy differs from the legacy console editors described below.
 `/data/minikwm browser` adds an own native HTTP(S) graphical text browser with
 PS/2 URL/link navigation, back/reload and scrolling, reusing the original
 verified network/HTML code. Its bounded synchronous loading and unsupported

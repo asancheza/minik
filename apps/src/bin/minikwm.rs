@@ -7,16 +7,34 @@ use minik_apps::ui;
 use minik_apps::wm::{glyph, App, Desktop, Rect};
 use minik_user::{self as os, buffer::Buffer, display::Display};
 minik_user::entry!(main);
+#[path = "minikwm/activity_view.rs"]
+mod activity_view;
+#[path = "minikwm/arcade_client.rs"]
+mod arcade_client;
 #[path = "minikwm/browser.rs"]
 mod browser;
+#[path = "minikwm/calendar_view.rs"]
+mod calendar_view;
+#[path = "minikwm/controls.rs"]
+mod controls;
 #[path = "minikwm/desktop_apps.rs"]
 mod desktop_apps;
+#[path = "minikwm/external.rs"]
+mod external;
 #[path = "minikwm/launcher.rs"]
 mod launcher;
 #[path = "minikwm/mail.rs"]
 mod mail;
 #[path = "minikwm/menu.rs"]
 mod menu;
+#[path = "minikwm/music_view.rs"]
+mod music_view;
+#[path = "minikwm/notes_view.rs"]
+mod notes_view;
+#[path = "minikwm/photos_view.rs"]
+mod photos_view;
+#[path = "minikwm/store_view.rs"]
+mod store_view;
 #[path = "minikwm/trash.rs"]
 mod trash;
 #[path = "minikwm/video.rs"]
@@ -28,6 +46,12 @@ struct Output<'a> {
     lease: &'a Display,
     info: os::DisplayInfo,
     gpu: Option<(os::graphics::Compositor<'a>, os::GpuTexture)>,
+    pending: core::cell::RefCell<PendingInput>,
+}
+struct PendingInput {
+    events: [os::DisplayInput; 64],
+    head: usize,
+    len: usize,
 }
 impl<'a> Output<'a> {
     fn open(lease: &'a Display, args: &str, scale: i32) -> os::Result<Self> {
@@ -35,6 +59,11 @@ impl<'a> Output<'a> {
             lease,
             info: lease.info,
             gpu: None,
+            pending: core::cell::RefCell::new(PendingInput {
+                events: [os::DisplayInput::default(); 64],
+                head: 0,
+                len: 0,
+            }),
         };
         if !args.split_whitespace().any(|arg| arg == "--gpu") {
             return Ok(output);
@@ -89,7 +118,28 @@ impl<'a> Output<'a> {
         Ok(output)
     }
     fn input(&self) -> os::Result<Option<os::DisplayInput>> {
+        let mut pending = self.pending.borrow_mut();
+        if pending.len != 0 {
+            let event = pending.events[pending.head];
+            pending.head = (pending.head + 1) % pending.events.len();
+            pending.len -= 1;
+            return Ok(Some(event));
+        }
         self.lease.input()
+    }
+    fn capture_input(&self) -> os::Result<()> {
+        let mut pending = self.pending.borrow_mut();
+        // Preserve PS/2 press/release order while a large CPU repaint is in progress.
+        // When full, leave further events in the device rather than discarding them.
+        while pending.len < pending.events.len() {
+            let Some(event) = self.lease.input()? else {
+                break;
+            };
+            let index = (pending.head + pending.len) % pending.events.len();
+            pending.events[index] = event;
+            pending.len += 1;
+        }
+        Ok(())
     }
     fn span(&self, x: u64, y: u64, pixels: &mut [u32]) -> os::Result<()> {
         if let Some((gpu, texture)) = &self.gpu {
@@ -117,19 +167,53 @@ impl<'a> Output<'a> {
         }
         Ok(())
     }
-    fn verify(&self, desktop: &Desktop, scale: i32) -> os::Result<()> {
+    fn verify(&self, desktop: &Desktop, content: &Content) -> os::Result<()> {
         let Some((gpu, _)) = &self.gpu else {
             return Ok(());
         };
+        let scale = content.scale;
+        let mut menu_pixel = [0u32];
+        if content.wallpaper.is_empty() {
+            let mut row = Row {
+                x: 8,
+                y: 8 / scale,
+                physical_y: 8,
+                scale,
+                large_font: content.large_font,
+                inter2: content.inter2,
+                pixels: &mut menu_pixel,
+            };
+            launcher::backdrop(
+                &mut row,
+                self.info.width as i32 / scale,
+                self.info.height as i32 / scale,
+                content.settings.prefs.background,
+            );
+        } else {
+            let (pw, ph) = content.wallpaper_dimensions;
+            let mut wallpaper_row = [0u16; 2560];
+            ui::wallpaper_row(
+                content.wallpaper,
+                pw,
+                8 * ph / self.info.height as usize,
+                &mut wallpaper_row,
+            );
+            menu_pixel[0] = ui::rgb565(wallpaper_row[8 * pw / self.info.width as usize]);
+        }
+        let menu_color = ui::blend(menu_pixel[0], 0x202127, 145);
         let r = desktop.windows[desktop.order[2]];
         for (x, y, expected) in [
-            Some((8, 8, 0x202127)),
-            (!desktop.hidden[desktop.order[2]]).then_some((
+            desktop.fullscreen.is_none().then_some((8, 8, menu_color)),
+            desktop.visible(desktop.order[2]).then_some((
                 (r.x + 100) * scale,
                 (r.y + 4) * scale,
-                0x363740,
+                if desktop.order[2] == 1 && !content.settings.prefs.light {
+                    0x242b2d
+                } else {
+                    0x363740
+                },
             )),
-            Some((desktop.x * scale, desktop.y * scale, 0x04121b)),
+            Some((desktop.x * scale, desktop.y * scale, 0xf4f8ff)),
         ]
         .into_iter()
         .flatten()
@@ -147,7 +231,7 @@ impl<'a> Output<'a> {
                 return Err(os::INVALID);
             }
         }
-        if desktop.hidden[desktop.order[2]] {
+        if !desktop.visible(desktop.order[2]) {
             os::println!("minikwm: native GPU menu/cursor pixels verified (no client visible)");
         } else {
             os::println!("minikwm: native GPU menu/window/cursor pixels verified");
@@ -162,6 +246,9 @@ impl Painter for Row<'_> {
     }
     fn text(&mut self, x: i32, y: i32, text: &str, color: u32, size: u16) {
         self.sized_text(x, y, text, color, size);
+    }
+    fn scanline(&self) -> Option<i32> {
+        Some(self.y)
     }
 }
 fn game_rect(r: Rect) -> Rect {
@@ -181,12 +268,18 @@ fn game_key(code: u64, bytes: &[u8]) -> Option<GameKey> {
         0x14d => Some(GameKey::Right),
         0x148 => Some(GameKey::Up),
         0x150 => Some(GameKey::Down),
+        0x153 => Some(GameKey::Erase),
         _ => match bytes {
             b"r" => Some(GameKey::Restart),
             b"p" => Some(GameKey::Pause),
             b"f" => Some(GameKey::Flag),
             b" " => Some(GameKey::Drop),
             b"\r" => Some(GameKey::Reveal),
+            b"u" => Some(GameKey::Undo),
+            b"n" => Some(GameKey::Notes),
+            b"g" => Some(GameKey::Menu),
+            b"x" | b"\x08" | b"\x7f" => Some(GameKey::Erase),
+            [digit @ b'1'..=b'9'] => Some(GameKey::Digit(digit - b'0')),
             _ => None,
         },
     }
@@ -247,6 +340,13 @@ impl Row<'_> {
                     );
                 }
             }
+        }
+    }
+    fn physical_fill(&mut self, left: i32, right: i32, color: u32) {
+        let start = left.max(self.x);
+        let end = right.min(self.x + self.pixels.len() as i32);
+        if start < end {
+            self.pixels[(start - self.x) as usize..(end - self.x) as usize].fill(color);
         }
     }
     fn rect(&mut self, r: Rect, color: u32) {
@@ -407,12 +507,111 @@ impl Row<'_> {
             }
         }
     }
+    fn line(&mut self, a: (i32, i32), b: (i32, i32), color: u32) {
+        let scale = self.scale;
+        let y = self.physical_y - a.1 * scale;
+        if self.physical_y < a.1.min(b.1) * scale - scale
+            || self.physical_y > a.1.max(b.1) * scale + scale
+        {
+            return;
+        }
+        let dx = i64::from((b.0 - a.0) * scale * 4);
+        let dy = i64::from((b.1 - a.1) * scale * 4);
+        let length = (dx * dx + dy * dy).max(1);
+        let radius = i64::from(scale * scale * 16);
+        let left = (a.0.min(b.0) * scale - scale).max(self.x);
+        let right = (a.0.max(b.0) * scale + scale + 1).min(self.x + self.pixels.len() as i32);
+        for x in left..right {
+            let mut covered = 0u16;
+            for sy in [1, 3] {
+                for sx in [1, 3] {
+                    let xx = i64::from((x - a.0 * scale) * 4 + sx);
+                    let yy = i64::from(y * 4 + sy);
+                    let dot = xx * dx + yy * dy;
+                    let inside = if dot <= 0 {
+                        xx * xx + yy * yy <= radius
+                    } else if dot >= length {
+                        (xx - dx).pow(2) + (yy - dy).pow(2) <= radius
+                    } else {
+                        (xx * dy - yy * dx).pow(2) <= radius * length
+                    };
+                    covered += u16::from(inside);
+                }
+            }
+            if covered != 0 {
+                self.physical_alpha(x, color, (covered * 255 / 4) as u8);
+            }
+        }
+    }
+    fn icon_round(&mut self, r: Rect, radius: i32, color: u32, alpha: u8) {
+        let top = r.y * self.scale;
+        let bottom = (r.y + r.h) * self.scale;
+        if self.physical_y < top || self.physical_y >= bottom {
+            return;
+        }
+        let left = r.x * self.scale;
+        let right = (r.x + r.w) * self.scale;
+        let radius = radius.min(r.w / 2).min(r.h / 2) * self.scale;
+        for x in left.max(self.x)..right.min(self.x + self.pixels.len() as i32) {
+            let coverage = if (x >= left + radius && x < right - radius)
+                || (self.physical_y >= top + radius && self.physical_y < bottom - radius)
+            {
+                4
+            } else {
+                let mut covered = 0u16;
+                for sy in [1, 3] {
+                    for sx in [1, 3] {
+                        let xx = (x - left) * 4 + sx;
+                        let yy = (self.physical_y - top) * 4 + sy;
+                        let dx = xx - xx.clamp(radius * 4, (right - left - radius) * 4);
+                        let dy = yy - yy.clamp(radius * 4, (bottom - top - radius) * 4);
+                        covered += u16::from(dx * dx + dy * dy <= radius * radius * 16);
+                    }
+                }
+                covered
+            };
+            if coverage != 0 {
+                self.physical_alpha(x, color, (coverage * u16::from(alpha) / 4) as u8);
+            }
+        }
+    }
+    fn icon_triangle(&mut self, points: [(i32, i32); 3], color: u32) {
+        let points = points.map(|(x, y)| (x * self.scale * 4, y * self.scale * 4));
+        let top = points[0].1.min(points[1].1).min(points[2].1) / 4;
+        let bottom = points[0].1.max(points[1].1).max(points[2].1) / 4;
+        if self.physical_y < top || self.physical_y > bottom {
+            return;
+        }
+        let left = (points[0].0.min(points[1].0).min(points[2].0) / 4).max(self.x);
+        let right = (points[0].0.max(points[1].0).max(points[2].0) / 4 + 1)
+            .min(self.x + self.pixels.len() as i32);
+        for x in left..right {
+            let mut covered = 0u16;
+            for sy in [1, 3] {
+                for sx in [1, 3] {
+                    let crosses = [0, 1, 2].map(|i| {
+                        let a = points[i];
+                        let b = points[(i + 1) % 3];
+                        (b.0 - a.0) * (self.physical_y * 4 + sy - a.1)
+                            - (b.1 - a.1) * (x * 4 + sx - a.0)
+                    });
+                    covered += u16::from(
+                        crosses.iter().all(|v| *v <= 0) || crosses.iter().all(|v| *v >= 0),
+                    );
+                }
+            }
+            if covered != 0 {
+                self.physical_alpha(x, color, (covered * 255 / 4) as u8);
+            }
+        }
+    }
 }
 
 struct Content {
     terminal: Option<Grid>,
     terminal_status: Buffer<64>,
     terminal_exited: bool,
+    terminal_history: u64,
     browser: Option<browser::Browser>,
     wallpaper: &'static [u8],
     scale: i32,
@@ -421,17 +620,108 @@ struct Content {
     wallpaper_dimensions: (usize, usize),
     mines: Option<MinesWidget>,
     tetris: Option<TetrisWidget>,
+    arcade: Option<arcade_client::Games>,
     large_font: &'static [u8],
     inter2: &'static [u8],
     mail: Option<&'static mut mail::Mail>,
     video: Option<video::Video>,
+    music: Option<music_view::Music>,
+    notes: Option<notes_view::Notes>,
+    calendar: Option<NativeModel<calendar_view::CalendarView>>,
+    activity: Option<NativeModel<activity_view::Activity>>,
+    photos: Option<photos_view::Photos>,
+    store: Option<&'static mut store_view::Store>,
     launcher: launcher::Launcher,
     menu: menu::Menu,
     widgets: widgets::Widgets,
-    app_rects: [Rect; 8],
+    app_rects: [Rect; launcher::APPS.len()],
+    search: minik_apps::quick_search::Search,
+    app_spaces: [u8; launcher::APPS.len()],
+    app_hidden: [bool; launcher::APPS.len()],
+    workspace_apps: [Option<App>; 4],
+    workspace_focus: [usize; 4],
+    external: external::Host,
+}
+fn menu_context(desktop: &Desktop, content: &Content, width: i32) -> menu::Context {
+    let id = desktop.order[2];
+    menu::Context {
+        app: desktop.apps[id],
+        visible: desktop.visible(id),
+        music: content.music.is_some(),
+        width,
+    }
+}
+impl Content {
+    fn arcade_key(&mut self, key: GameKey, now: u64) -> bool {
+        self.arcade
+            .as_mut()
+            .expect("arcade")
+            .key(key, now, &mut self.mines, &mut self.tetris)
+    }
+    fn arcade_pointer(&mut self, r: Rect, x: i32, y: i32, pressed: u64, now: u64) -> bool {
+        self.arcade.as_mut().expect("arcade").pointer(
+            r,
+            x,
+            y,
+            pressed,
+            now,
+            &mut self.mines,
+            &mut self.tetris,
+        )
+    }
+}
+// Keep bounded client models off the existing 64KiB desktop stack, and retire
+// their mappings on close rather than leaking one arena per reopen.
+struct NativeModel<T> {
+    pointer: core::ptr::NonNull<T>,
+}
+impl<T> NativeModel<T> {
+    #[inline(never)]
+    fn new(value: T) -> os::Result<Self> {
+        let pages = core::mem::size_of::<T>().div_ceil(os::PAGE_SIZE);
+        let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
+        let pointer = core::ptr::NonNull::new(address as *mut T).ok_or(os::NO_MEMORY)?;
+        unsafe {
+            pointer.as_ptr().write(value);
+        }
+        Ok(Self { pointer })
+    }
+}
+impl<T> core::ops::Deref for NativeModel<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        unsafe { self.pointer.as_ref() }
+    }
+}
+impl<T> core::ops::DerefMut for NativeModel<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { self.pointer.as_mut() }
+    }
+}
+impl<T> Drop for NativeModel<T> {
+    fn drop(&mut self) {
+        unsafe {
+            core::ptr::drop_in_place(self.pointer.as_ptr());
+        }
+        if let Err(error) = os::memory::unmap(
+            self.pointer.as_ptr() as u64,
+            core::mem::size_of::<T>().div_ceil(os::PAGE_SIZE),
+        ) {
+            os::eprintln!(
+                "desktop model unmap: {} ({})",
+                os::error_message(error),
+                error
+            );
+        }
+    }
 }
 impl Drop for Content {
     fn drop(&mut self) {
+        if let Some(store) = &mut self.store {
+            unsafe {
+                core::ptr::drop_in_place(&mut **store);
+            }
+        }
         if let Some(mail) = &mut self.mail {
             unsafe {
                 core::ptr::drop_in_place(&mut **mail);
@@ -485,6 +775,12 @@ fn render(
     let (pw, ph) = content.wallpaper_dimensions;
     let mut wallpaper_row = [0u16; 2560];
     for physical_y in dirty.y.max(0) * scale..(dirty.y + dirty.h).min(height) * scale {
+        if physical_y % (32 * scale) == 0 {
+            display.capture_input()?;
+            if let Some(music) = &content.music {
+                music.service();
+            }
+        }
         let y = physical_y / scale;
         if !content.wallpaper.is_empty() {
             ui::wallpaper_row(
@@ -504,7 +800,7 @@ fn render(
             let mut end = (x + 960).min(right);
             // Opaque coverage boundaries avoid rasterizing obscured clients while dragging.
             for id in desktop.order.into_iter().rev() {
-                if desktop.hidden[id] || desktop.fullscreen.is_some_and(|current| current != id) {
+                if !desktop.visible(id) || desktop.fullscreen.is_some_and(|current| current != id) {
                     continue;
                 }
                 if let Some((a, b)) = opaque_window_span(desktop.windows[id], y, scale) {
@@ -534,9 +830,19 @@ fn render(
                     ui::rgb565(wallpaper_row[(x as usize + i) * pw / display.info.width as usize])
                 };
             }
+            if content.wallpaper.is_empty()
+                && !desktop.order.iter().any(|id| {
+                    desktop.visible(*id)
+                        && !desktop.fullscreen.is_some_and(|current| current != *id)
+                        && opaque_window_span(desktop.windows[*id], y, scale)
+                            .is_some_and(|(a, b)| x >= a && end <= b)
+                })
+            {
+                launcher::backdrop(&mut row, width, height, content.settings.prefs.background);
+            }
             if desktop.fullscreen.is_none() {
                 if !desktop.order.iter().any(|id| {
-                    !desktop.hidden[*id]
+                    desktop.visible(*id)
                         && opaque_window_span(desktop.windows[*id], y, scale)
                             .is_some_and(|(a, b)| x >= a && end <= b)
                 }) {
@@ -544,37 +850,31 @@ fn render(
                         .widgets
                         .draw(&mut row, width, content.settings.prefs.accent_color());
                 }
-                row.rect(
+                row.rounded(
                     Rect {
                         x: 0,
                         y: 0,
                         w: width,
-                        h: 40,
+                        h: 32,
                     },
+                    1,
                     0x202127,
+                    145,
                 );
                 if !content.widgets.draw_header(&mut row, width) {
-                    row.sized_text(
-                        width - 250,
-                        11,
-                        if display.gpu.is_some() {
-                            "PS/2  |  VirGL scanout"
-                        } else {
-                            "PS/2  |  Software RGB"
-                        },
-                        0xb5b7c5,
-                        12,
-                    );
+                    row.sized_text(width - 150, 9, "Minik desktop", 0xb5b7c5, 12);
                 }
                 if content.settings.prefs.footer {
-                    row.rect(
+                    row.rounded(
                         Rect {
                             x: 0,
                             y: height - 28,
                             w: width,
                             h: 28,
                         },
+                        1,
                         0x202127,
+                        125,
                     );
                     row.sized_text(
                         16,
@@ -592,11 +892,11 @@ fn render(
                 }
             }
             for (position, id) in desktop.order.into_iter().enumerate() {
-                if desktop.hidden[id] || desktop.fullscreen.is_some_and(|current| current != id) {
+                if !desktop.visible(id) || desktop.fullscreen.is_some_and(|current| current != id) {
                     continue;
                 }
                 if desktop.order[position + 1..].iter().any(|next| {
-                    !desktop.hidden[*next]
+                    desktop.visible(*next)
                         && !desktop.fullscreen.is_some_and(|current| current != *next)
                         && opaque_window_span(desktop.windows[*next], y, scale)
                             .is_some_and(|(a, b)| x >= a && end <= b)
@@ -651,7 +951,13 @@ fn render(
                             h: r.h - 2,
                         },
                         11,
-                        if active { 0x363740 } else { 0x292a32 },
+                        if id == 1 && !content.settings.prefs.light {
+                            0x242b2d
+                        } else if active {
+                            0x363740
+                        } else {
+                            0x292a32
+                        },
                         255,
                     );
                 }
@@ -665,15 +971,31 @@ fn render(
                     0x434550,
                 );
                 for (index, color) in [0xff665d, 0xeeb94b, 0x52c783].into_iter().enumerate() {
-                    row.circle(r.x + 20 + index as i32 * 22, r.y + 20, 6, color);
+                    row.icon_round(
+                        Rect {
+                            x: r.x + 14 + index as i32 * 22,
+                            y: r.y + 14,
+                            w: 12,
+                            h: 12,
+                        },
+                        6,
+                        color,
+                        255,
+                    );
                 }
-                row.sized_text(r.x + 16, r.y + 12, "x", 0x612825, 8);
-                row.sized_text(r.x + 38, r.y + 12, "-", 0x6c5120, 8);
-                row.sized_text(r.x + 60, r.y + 12, "+", 0x235936, 8);
+                if (r.x + 8..r.x + 78).contains(&desktop.x)
+                    && (r.y + 4..r.y + 36).contains(&desktop.y)
+                {
+                    row.sized_text(r.x + 16, r.y + 12, "x", 0x612825, 8);
+                    row.sized_text(r.x + 38, r.y + 12, "-", 0x6c5120, 8);
+                    row.sized_text(r.x + 60, r.y + 12, "+", 0x235936, 8);
+                }
+                let title = desktop.apps[id].title();
+                let title_width: i32 = title.bytes().map(ui::ui_advance).sum();
                 row.text(
-                    r.x + 96,
+                    r.x + ((r.w - title_width) / 2).max(90),
                     r.y + 9,
-                    desktop.apps[id].title(),
+                    title,
                     if active { 0xf1f1f5 } else { 0xb2b3bd },
                 );
                 if id == 0 {
@@ -682,11 +1004,79 @@ fn render(
                 }
                 if id == 1 {
                     row.client(r, |row| {
-                        content.files_app.draw(row, r, content.settings.prefs)
+                        content.files_app.draw(
+                            row,
+                            r,
+                            content.settings.prefs,
+                            (desktop.x, desktop.y),
+                        )
                     });
                     continue;
                 }
                 if id == 2 {
+                    if let Some(game) = content
+                        .arcade
+                        .as_ref()
+                        .filter(|_| desktop.apps[id] == App::Arcade)
+                    {
+                        row.client(r, |row| {
+                            game.draw(
+                                row,
+                                game_rect(r),
+                                content.mines.as_ref(),
+                                content.tetris.as_ref(),
+                            )
+                        });
+                        continue;
+                    }
+                    if let Some(notes) = content
+                        .notes
+                        .as_ref()
+                        .filter(|_| desktop.apps[id] == App::Notes)
+                    {
+                        row.client(r, |row| notes.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(calendar) = content
+                        .calendar
+                        .as_ref()
+                        .filter(|_| desktop.apps[id] == App::Calendar)
+                    {
+                        row.client(r, |row| calendar.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(activity) = content
+                        .activity
+                        .as_ref()
+                        .filter(|_| desktop.apps[id] == App::Activity)
+                    {
+                        row.client(r, |row| activity.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(photos) = content
+                        .photos
+                        .as_ref()
+                        .filter(|_| desktop.apps[id] == App::Photos)
+                    {
+                        row.client(r, |row| photos.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(store) = content
+                        .store
+                        .as_ref()
+                        .filter(|_| desktop.apps[id] == App::Store)
+                    {
+                        row.client(r, |row| store.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(music) = content
+                        .music
+                        .as_ref()
+                        .filter(|_| desktop.apps[id] == App::Music)
+                    {
+                        row.client(r, |row| music.draw(row, r));
+                        continue;
+                    }
                     if let Some(video) = content
                         .video
                         .as_ref()
@@ -736,7 +1126,7 @@ fn render(
                         if (0..ROWS as i32 * 20).contains(&cy) {
                             let line = cy as usize / 20;
                             for col in 0..COLS {
-                                let cell = grid.cells[line * COLS + col];
+                                let cell = grid.display_cell(line * COLS + col);
                                 let cx = r.x + 16 + col as i32 * 10;
                                 row.rect(
                                     Rect {
@@ -764,6 +1154,7 @@ fn render(
                                 }
                                 if active
                                     && grid.visible
+                                    && grid.view_offset() == 0
                                     && grid.x == col
                                     && grid.y == line
                                     && cy % 20 >= 18
@@ -813,55 +1204,102 @@ fn render(
             }
             if desktop.fullscreen.is_none() {
                 let dock = launcher::dock(width, height);
-                row.rounded(
+                row.icon_round(
+                    Rect {
+                        x: dock.x - 6,
+                        y: dock.y + 6,
+                        w: dock.w + 12,
+                        h: dock.h + 6,
+                    },
+                    22,
+                    0,
+                    36,
+                );
+                row.icon_round(
                     Rect {
                         x: dock.x - 1,
                         y: dock.y - 1,
                         w: dock.w + 2,
                         h: dock.h + 2,
                     },
-                    17,
-                    0x8a8b9a,
-                    180,
+                    21,
+                    0x70869a,
+                    100,
                 );
-                row.rounded(dock, 16, 0x242630, 178);
-                for (index, app) in launcher::DOCK.iter().enumerate() {
+                row.icon_round(dock, 20, 0x182530, 200);
+                let hovered = launcher::hovered(width, height, desktop.x, desktop.y);
+                for (index, kind) in launcher::DOCK.iter().enumerate() {
+                    let app = kind.app();
                     let item = launcher::dock_item(width, height, index);
                     let icon = Rect {
-                        x: item.x + (item.w - 44) / 2,
-                        y: item.y,
-                        w: 44,
-                        h: 44,
+                        x: item.x + (item.w - 48) / 2,
+                        y: item.y + if hovered == Some(index) { -3 } else { 0 },
+                        w: 48,
+                        h: 48,
                     };
-                    row.rounded(icon, 10, 0x394150, 255);
+                    if hovered == Some(index) {
+                        row.rounded(
+                            Rect {
+                                x: icon.x - 3,
+                                y: icon.y - 3,
+                                w: icon.w + 6,
+                                h: icon.h + 6,
+                            },
+                            14,
+                            0xe1ecff,
+                            112,
+                        );
+                    }
+                    launcher::icon_plate(&mut row, app, icon);
                     let label = if let Some(app) = app {
-                        launcher::icon_draw(&mut row, *app, icon);
-                        if *app == App::Mines {
+                        launcher::icon_draw(&mut row, app, icon);
+                        if app == App::Mines {
                             "Mines"
                         } else {
                             app.title()
                         }
                     } else {
-                        launcher::grid_icon(&mut row, icon);
-                        "Apps"
+                        if matches!(kind, launcher::DockItem::Trash) {
+                            launcher::trash_icon(&mut row, icon);
+                            "Trash"
+                        } else {
+                            launcher::grid_icon(&mut row, icon);
+                            "Apps"
+                        }
                     };
-                    let label_size = if item.w < 64 { 8 } else { 12 };
-                    let label_width = label.len() as i32 * ui::text_advance(label_size);
-                    row.sized_text(
-                        item.x + (item.w - label_width) / 2,
-                        item.y + 46,
-                        label,
-                        0xe5e6ef,
-                        label_size,
-                    );
+                    if hovered == Some(index)
+                        && !content.launcher.open
+                        && content.menu.open.is_none()
+                    {
+                        let label_width: i32 = label.bytes().map(ui::ui_advance).sum();
+                        let tooltip = Rect {
+                            x: item.x + (item.w - label_width - 24) / 2,
+                            y: dock.y - 34,
+                            w: label_width + 24,
+                            h: 28,
+                        };
+                        row.rounded(tooltip, 8, 0x8290ab, 160);
+                        row.rounded(
+                            Rect {
+                                x: tooltip.x + 1,
+                                y: tooltip.y + 1,
+                                w: tooltip.w - 2,
+                                h: tooltip.h - 2,
+                            },
+                            7,
+                            0x202430,
+                            246,
+                        );
+                        row.text(tooltip.x + 12, tooltip.y + 4, label, 0xf5f7ff);
+                    }
                     if let Some(id) =
                         app.and_then(|app| desktop.apps.iter().position(|current| *current == app))
                     {
-                        if !desktop.hidden[id] {
+                        if desktop.visible(id) {
                             row.circle(
                                 item.x + item.w / 2,
                                 item.y + 64,
-                                2,
+                                if desktop.order[2] == id { 3 } else { 2 },
                                 if desktop.order[2] == id {
                                     0xc8baff
                                 } else {
@@ -869,18 +1307,121 @@ fn render(
                                 },
                             );
                         }
-                    } else if app.is_none() && content.launcher.open {
+                    } else if matches!(kind, launcher::DockItem::Applications)
+                        && content.launcher.open
+                    {
                         row.circle(item.x + item.w / 2, item.y + 64, 2, 0xc8baff);
+                    } else if matches!(kind, launcher::DockItem::Trash)
+                        && desktop.visible(1)
+                        && content.files_app.is_trash()
+                    {
+                        row.circle(
+                            item.x + item.w / 2,
+                            item.y + 64,
+                            2,
+                            content.settings.prefs.accent_color(),
+                        );
                     }
                 }
             }
-            content.launcher.draw(&mut row);
             if desktop.fullscreen.is_none() {
-                let id = desktop.order[2];
-                content
-                    .menu
-                    .draw(&mut row, desktop.apps[id], !desktop.hidden[id]);
+                content.external.draw(&mut row, width);
             }
+            content
+                .launcher
+                .draw(&mut row, content.settings.prefs.accent_color());
+            if desktop.fullscreen.is_none() {
+                let (cpu, memory) = content.widgets.summary();
+                content.menu.draw(
+                    &mut row,
+                    menu_context(desktop, content, width),
+                    controls::State {
+                        light: content.settings.prefs.light,
+                        accent: content.settings.prefs.accent_color(),
+                        widgets: content.widgets.visible,
+                        cpu,
+                        memory,
+                        music: content.music.as_ref().map(music_view::Music::playback),
+                    },
+                    content.settings.prefs.accent_color(),
+                );
+                for index in 0..4 {
+                    let button = launcher::workspace_button(width, height, index);
+                    row.icon_round(
+                        button,
+                        6,
+                        if desktop.workspace as i32 == index {
+                            content.settings.prefs.accent_color()
+                        } else {
+                            0x303d4b
+                        },
+                        if desktop.workspace as i32 == index {
+                            255
+                        } else {
+                            220
+                        },
+                    );
+                    let selected = desktop.workspace as i32 == index;
+                    let foreground = if selected { 0xf3f7fb } else { 0xa9b6c3 };
+                    let background = if selected {
+                        content.settings.prefs.accent_color()
+                    } else {
+                        0x303d4b
+                    };
+                    row.icon_round(
+                        Rect {
+                            x: button.x + 6,
+                            y: button.y + 4,
+                            w: 16,
+                            h: 12,
+                        },
+                        2,
+                        foreground,
+                        255,
+                    );
+                    row.rect(
+                        Rect {
+                            x: button.x + 7,
+                            y: button.y + 5,
+                            w: 14,
+                            h: 10,
+                        },
+                        background,
+                    );
+                    row.rect(
+                        Rect {
+                            x: button.x + 8 + index % 2 * 5,
+                            y: button.y + 7 + index / 2 * 3,
+                            w: 5,
+                            h: 4,
+                        },
+                        foreground,
+                    );
+                    row.rect(
+                        Rect {
+                            x: button.x + 12,
+                            y: button.y + 16,
+                            w: 4,
+                            h: 2,
+                        },
+                        foreground,
+                    );
+                    row.rect(
+                        Rect {
+                            x: button.x + 9,
+                            y: button.y + 18,
+                            w: 10,
+                            h: 1,
+                        },
+                        foreground,
+                    );
+                }
+            }
+            launcher::search_draw(
+                &mut row,
+                &content.search,
+                content.settings.prefs.accent_color(),
+            );
             draw_cursor(&mut row, desktop);
             display.span(x as u64, physical_y as u64, row.pixels)?;
             x += count as i32;
@@ -902,25 +1443,28 @@ struct VideoPerformance {
 }
 fn draw_cursor(row: &mut Row<'_>, desktop: &Desktop) {
     let c = desktop.cursor();
-    for dy in 0..18 {
-        row.rect(
-            Rect {
-                x: c.x,
-                y: c.y + dy,
-                w: (dy / 2 + 1).min(11),
-                h: 1,
-            },
-            0x04121b,
-        );
-        if dy > 1 {
-            row.rect(
-                Rect {
-                    x: c.x + 1,
-                    y: c.y + dy,
-                    w: (dy / 2 - 1).clamp(0, 8),
-                    h: 1,
-                },
-                0xffffff,
+    let scale = row.scale;
+    let y = row.physical_y - c.y * scale;
+    if !(0..18 * scale).contains(&y) {
+        return;
+    }
+    let inside = |x: i32, y: i32| {
+        if x < 0 || y < 0 || x >= 12 * scale || y >= 18 * scale {
+            return false;
+        }
+        let stem = 2 * scale + (y - 12 * scale) / 2;
+        (y < 12 * scale && x <= y * 2 / 3) || (y >= 11 * scale && x >= stem && x < stem + 4 * scale)
+    };
+    for x in 0..12 * scale {
+        if inside(x, y) {
+            let interior = inside(x - scale, y)
+                && inside(x + scale, y)
+                && inside(x, y - scale)
+                && inside(x, y + scale);
+            row.physical_alpha(
+                c.x * scale + x,
+                if interior { 0x14202a } else { 0xf4f8ff },
+                255,
             );
         }
     }
@@ -940,6 +1484,9 @@ fn render_video_frame(
     let mut pixels = [0u32; 960];
     for y in (image.y * scale).max(0)..((image.y + image.h) * scale).min(display.info.height as i32)
     {
+        if y % (32 * scale) == 0 {
+            display.capture_input()?;
+        }
         let mut x = left;
         while x < right {
             let count = (right - x).min(960) as usize;
@@ -953,6 +1500,11 @@ fn render_video_frame(
                 pixels: &mut pixels[..count],
             };
             video.draw_frame(&mut row, window);
+            if desktop.fullscreen.is_none() {
+                content
+                    .external
+                    .draw(&mut row, display.info.width as i32 / scale);
+            }
             draw_cursor(&mut row, desktop);
             display.span(x as u64, y as u64, row.pixels)?;
             x += count as i32;
@@ -966,16 +1518,18 @@ fn render_video_frame(
     ))
 }
 
-// Keep large grid initialization temporaries off the live HTTP/TLS call stack.
+// Initialize directly in the arena: constructing and copying Content exceeds
+// the existing 64 KiB stack once the bounded desktop clients are combined.
 #[inline(never)]
 fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
     let pages = core::mem::size_of::<Content>().div_ceil(os::PAGE_SIZE);
     let pointer = os::allocate_pages(pages)?.cast::<Content>();
-    // Initialize in place: even None's Browser payload otherwise retains a large stack temporary.
+    // Initialize every field before making a reference, without a Content-sized stack temporary.
     unsafe {
         core::ptr::addr_of_mut!((*pointer).terminal).write(None);
         core::ptr::addr_of_mut!((*pointer).terminal_status).write(Buffer::default());
         core::ptr::addr_of_mut!((*pointer).terminal_exited).write(false);
+        core::ptr::addr_of_mut!((*pointer).terminal_history).write(0);
         core::ptr::addr_of_mut!((*pointer).browser).write(None);
         core::ptr::addr_of_mut!((*pointer).wallpaper).write(&[]);
         core::ptr::addr_of_mut!((*pointer).scale).write(scale);
@@ -985,13 +1539,28 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
             display.info.height,
             scale,
         ));
+        core::ptr::addr_of_mut!((*pointer).search).write(minik_apps::quick_search::Search::new(
+            display.info.width as i32 / scale,
+            display.info.height as i32 / scale,
+        ));
+        core::ptr::addr_of_mut!((*pointer).app_spaces).write([0; launcher::APPS.len()]);
+        core::ptr::addr_of_mut!((*pointer).app_hidden).write([false; launcher::APPS.len()]);
+        core::ptr::addr_of_mut!((*pointer).workspace_apps).write([None; 4]);
+        core::ptr::addr_of_mut!((*pointer).workspace_focus).write([2; 4]);
         core::ptr::addr_of_mut!((*pointer).wallpaper_dimensions).write((0, 0));
         core::ptr::addr_of_mut!((*pointer).mines).write(None);
         core::ptr::addr_of_mut!((*pointer).tetris).write(None);
+        core::ptr::addr_of_mut!((*pointer).arcade).write(None);
         core::ptr::addr_of_mut!((*pointer).large_font).write(&[]);
         core::ptr::addr_of_mut!((*pointer).inter2).write(&[]);
         core::ptr::addr_of_mut!((*pointer).mail).write(None);
         core::ptr::addr_of_mut!((*pointer).video).write(None);
+        core::ptr::addr_of_mut!((*pointer).music).write(None);
+        core::ptr::addr_of_mut!((*pointer).notes).write(None);
+        core::ptr::addr_of_mut!((*pointer).calendar).write(None);
+        core::ptr::addr_of_mut!((*pointer).activity).write(None);
+        core::ptr::addr_of_mut!((*pointer).photos).write(None);
+        core::ptr::addr_of_mut!((*pointer).store).write(None);
         core::ptr::addr_of_mut!((*pointer).launcher).write(launcher::Launcher::new(
             false,
             display.info.width as i32 / scale,
@@ -1005,19 +1574,34 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
                 y: 0,
                 w: 0,
                 h: 0,
-            }; 8],
+            }; launcher::APPS.len()],
         );
+        core::ptr::addr_of_mut!((*pointer).external).write(external::Host::new());
         Ok(ContentArena(&mut *pointer))
     }
 }
 
 #[inline(never)]
 fn prepare_terminal(c: &mut Content, d: &mut Desktop) -> os::Result<()> {
+    c.terminal = None;
+    let pages = core::mem::size_of::<minik_apps::console::Scrollback>().div_ceil(os::PAGE_SIZE);
+    if c.terminal_history != 0 {
+        os::memory::unmap(c.terminal_history, pages)?;
+        c.terminal_history = 0;
+    }
+    let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
     c.terminal = Some(Grid::default());
+    // Zero-filled, page-aligned process-owned mapping; Cell and counters admit all-zero values.
+    let history = unsafe { &mut *(address as *mut minik_apps::console::Scrollback) };
+    c.terminal
+        .as_mut()
+        .expect("terminal grid")
+        .attach_history(history);
+    c.terminal_history = address;
     c.terminal_status = Buffer::default();
     write!(
         c.terminal_status,
-        "F6 focus / F10 close / F11 fullscreen / 80x24 ASCII"
+        "PgUp/PgDn history / typing returns live / F10 close"
     )
     .map_err(|_| os::TOO_LARGE)?;
     d.windows[2] = Rect {
@@ -1100,6 +1684,71 @@ struct AppOptions<'a> {
     mail_client: &'a str,
 }
 #[inline(never)]
+fn save_shared(c: &mut Content, d: &Desktop) {
+    if let Some(index) = launcher::APPS.iter().position(|app| *app == d.apps[2]) {
+        c.app_rects[index] = d.windows[2];
+        c.app_spaces[index] = d.spaces[2];
+        c.app_hidden[index] = d.hidden[2];
+        c.workspace_apps[d.spaces[2] as usize] = Some(d.apps[2]);
+    }
+}
+
+fn switch_workspace(c: &mut Content, d: &mut Desktop, target: u8) {
+    save_shared(c, d);
+    if d.visible(d.order[2]) {
+        c.workspace_focus[d.workspace as usize] = d.order[2];
+    }
+    d.switch_workspace(target);
+    if let Some(app) = c.workspace_apps[target as usize] {
+        let index = launcher::APPS
+            .iter()
+            .position(|value| *value == app)
+            .expect("cached native app");
+        d.apps[2] = app;
+        d.windows[2] = c.app_rects[index];
+        d.spaces[2] = target;
+        d.hidden[2] = c.app_hidden[index];
+    }
+    let focus = c.workspace_focus[target as usize];
+    if d.visible(focus) {
+        d.focus(focus);
+    } else {
+        d.next_window();
+    }
+    if d.apps[2] == App::Browser {
+        c.browser
+            .as_mut()
+            .expect("retained browser")
+            .viewport(d.windows[2]);
+    }
+}
+
+fn move_workspace(c: &mut Content, d: &mut Desktop, target: u8) {
+    let id = d.order[2];
+    let old = d.spaces[id];
+    d.move_to_workspace(id, target);
+    if id == 2 && old != d.spaces[id] {
+        c.workspace_apps[old as usize] = None;
+        save_shared(c, d);
+    }
+    if d.apps[2] == App::Browser {
+        c.browser
+            .as_mut()
+            .expect("retained browser")
+            .viewport(d.windows[2]);
+    }
+}
+
+fn create_calendar() -> os::Result<NativeModel<calendar_view::CalendarView>> {
+    NativeModel::new(calendar_view::CalendarView::new()?)
+}
+
+#[inline(never)]
+fn create_activity() -> os::Result<NativeModel<activity_view::Activity>> {
+    NativeModel::new(activity_view::Activity::new())
+}
+
+#[inline(never)]
 fn open_application(
     app: App,
     c: &mut Content,
@@ -1108,6 +1757,26 @@ fn open_application(
     options: &AppOptions<'_>,
     display: &Output<'_>,
 ) -> os::Result<()> {
+    let client = match app {
+        App::Calculator => Some(0),
+        App::Office => Some(3),
+        App::Messages => Some(4),
+        App::TextEditor => Some(5),
+        App::DiskUtility => Some(6),
+        App::AppMonitor => Some(7),
+        _ => None,
+    };
+    if let Some(index) = client {
+        c.external.launch(index, c.scale, c.settings.prefs.light)?;
+        c.launcher.open = false;
+        c.search.open = false;
+        c.menu.close();
+        os::println!(
+            "applications: opened {} independent-client=true",
+            app.title()
+        );
+        return Ok(());
+    }
     let old_rect = d.windows[2];
     if app == App::Terminal && c.terminal_exited {
         *console = None;
@@ -1120,9 +1789,17 @@ fn open_application(
         App::Video => c.video.is_some(),
         App::Mines => c.mines.is_some(),
         App::Tetris => c.tetris.is_some(),
+        App::Arcade => c.arcade.is_some(),
         App::Mail => c.mail.is_some(),
+        App::Music => c.music.is_some(),
+        App::Notes => c.notes.is_some(),
+        App::Calendar => c.calendar.is_some(),
+        App::Activity => c.activity.is_some(),
+        App::Photos => c.photos.is_some(),
+        App::Store => c.store.is_some(),
         App::Terminal => console.is_some(),
         App::Welcome => return Err(os::INVALID),
+        _ => return Err(os::INVALID),
     };
     if !existing {
         match app {
@@ -1150,7 +1827,18 @@ fn open_application(
             }
             App::Mines => c.mines = Some(MinesWidget::new(os::monotonic_ms()?)),
             App::Tetris => c.tetris = Some(TetrisWidget::new(os::monotonic_ms()?)),
+            App::Arcade => c.arcade = Some(arcade_client::Games::new(None, os::monotonic_ms()?)?),
             App::Mail => c.mail = Some(mail::Mail::new(options.mail_client)?),
+            App::Music => c.music = Some(music_view::Music::new(options.profile)),
+            App::Notes => c.notes = Some(notes_view::Notes::new()?),
+            App::Calendar => {
+                let mut model = create_calendar()?;
+                model.load();
+                c.calendar = Some(model);
+            }
+            App::Activity => c.activity = Some(create_activity()?),
+            App::Photos => c.photos = Some(photos_view::Photos::new(options.profile)),
+            App::Store => c.store = Some(store_view::Store::new()?),
             App::Terminal => {
                 prepare_terminal(c, d)?;
                 d.windows[2] = old_rect;
@@ -1163,19 +1851,22 @@ fn open_application(
             _ => {}
         }
     }
+    if app == App::Store && existing {
+        c.store.as_mut().expect("store").reopen();
+    }
     if let Some(fullscreen) = d.fullscreen {
         d.zoom(fullscreen);
     }
-    if let Some(index) = launcher::APPS.iter().position(|app| *app == d.apps[2]) {
-        c.app_rects[index] = d.windows[2];
-    }
+    save_shared(c, d);
     if app == App::Settings {
+        switch_workspace(c, d, d.spaces[0]);
         d.open_app(0, app);
     } else if app == App::Files {
+        switch_workspace(c, d, d.spaces[1]);
         d.open_app(1, app);
     } else {
         let default = match app {
-            App::Mines | App::Tetris => Rect {
+            App::Mines | App::Tetris | App::Arcade => Rect {
                 x: 100,
                 y: 96,
                 w: 600,
@@ -1186,6 +1877,36 @@ fn open_application(
                 y: 96,
                 w: 840,
                 h: 600,
+            },
+            App::Store => Rect {
+                x: 100,
+                y: 96,
+                w: 880,
+                h: 560,
+            },
+            App::Music => Rect {
+                x: 100,
+                y: 96,
+                w: 780,
+                h: 520,
+            },
+            App::Notes => Rect {
+                x: 100,
+                y: 64,
+                w: 980,
+                h: 600,
+            },
+            App::Calendar | App::Activity => Rect {
+                x: 100,
+                y: 96,
+                w: 800,
+                h: 600,
+            },
+            App::Photos => Rect {
+                x: 100,
+                y: 96,
+                w: 900,
+                h: 560,
             },
             App::Terminal => Rect {
                 x: 144,
@@ -1210,12 +1931,21 @@ fn open_application(
             .iter()
             .position(|value| *value == app)
             .expect("implemented app");
+        let target = if c.app_rects[index].w != 0 {
+            c.app_spaces[index]
+        } else {
+            d.workspace
+        };
+        switch_workspace(c, d, target);
+        save_shared(c, d);
+        d.spaces[2] = target;
         d.windows[2] = if c.app_rects[index].w != 0 {
             c.app_rects[index]
         } else {
             default
         };
         d.open_app(2, app);
+        c.workspace_apps[d.workspace as usize] = Some(app);
         if app == App::Browser {
             c.browser.as_mut().expect("browser").viewport(d.windows[2]);
         }
@@ -1226,6 +1956,16 @@ fn open_application(
     }
     c.launcher.clear();
     os::println!("applications: opened {} existing={}", app.title(), existing);
+    if app == App::Music {
+        c.music.as_ref().expect("music").trace();
+    }
+    if app == App::Notes {
+        c.notes.as_mut().expect("notes").layout(d.windows[2]);
+        c.notes.as_ref().expect("notes").trace();
+    }
+    if app == App::Photos {
+        c.photos.as_ref().expect("photos").trace();
+    }
     Ok(())
 }
 
@@ -1240,6 +1980,19 @@ fn menu_action(
     use menu::Action;
     let id = d.order[2];
     let before = d.windows[2];
+    if !d.visible(id)
+        && matches!(
+            action,
+            Action::Hide
+                | Action::Zoom
+                | Action::Fullscreen
+                | Action::Compose
+                | Action::Key(_, _)
+                | Action::MoveWorkspace(_)
+        )
+    {
+        return Err(os::UNAVAILABLE);
+    }
     match action {
         Action::Applications => {
             c.launcher.open = !c.launcher.open;
@@ -1266,13 +2019,21 @@ fn menu_action(
             );
         }
         Action::Fullscreen => d.toggle_fullscreen(),
-        Action::Next => d.focus(d.order[0]),
+        Action::Next => d.next_window(),
         Action::Desktop => {
             for id in 0..3 {
-                d.minimize(id);
+                if d.visible(id) {
+                    d.minimize(id);
+                }
             }
         }
+        Action::Workspace(target) => switch_workspace(c, d, target),
+        Action::MoveWorkspace(target) => move_workspace(c, d, target),
         Action::Widgets => c.widgets.visible = !c.widgets.visible,
+        Action::Theme => c.settings.toggle_appearance(),
+        Action::OpenMusic => open_application(App::Music, c, d, console, options, display)?,
+        Action::Music(bytes) => c.music.as_ref().ok_or(os::UNAVAILABLE)?.key(0, bytes),
+        Action::Volume(value) => c.music.as_ref().ok_or(os::UNAVAILABLE)?.set_volume(value),
         Action::Compose => {
             d.focus(id);
             c.mail.as_mut().ok_or(os::UNAVAILABLE)?.compose_message();
@@ -1285,6 +2046,12 @@ fn menu_action(
                 c.files_app.key(key, bytes);
             } else {
                 match d.apps[id] {
+                    App::Calendar => c.calendar.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
+                    App::Activity => c.activity.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
+                    App::Store => c.store.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
+                    App::Music => c.music.as_ref().ok_or(os::UNAVAILABLE)?.key(key, bytes),
+                    App::Notes => c.notes.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
+                    App::Photos => c.photos.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Browser => {
                         let browser = c.browser.as_mut().ok_or(os::UNAVAILABLE)?;
                         if browser.will_load(bytes) {
@@ -1322,11 +2089,34 @@ fn menu_action(
                             c.tetris.as_mut().ok_or(os::UNAVAILABLE)?.key(key, now);
                         }
                     }
+                    App::Arcade => {
+                        let key = game_key(u64::from(key), bytes).ok_or(os::INVALID)?;
+                        c.arcade.as_mut().ok_or(os::UNAVAILABLE)?.key(
+                            key,
+                            os::monotonic_ms()?,
+                            &mut c.mines,
+                            &mut c.tetris,
+                        );
+                    }
                     _ => return Err(os::UNAVAILABLE),
                 }
             }
+            os::println!(
+                "menu: invoked {} key={} bytes={:?}",
+                d.apps[id].title(),
+                key,
+                bytes
+            );
         }
-        Action::Quit => return Ok(true),
+        Action::Quit => {
+            if let Some(notes) = &mut c.notes {
+                if !notes.close() {
+                    open_application(App::Notes, c, d, console, options, display)?;
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         Action::Cancel | Action::ConfirmQuit => (),
     }
     if d.apps[2] == App::Browser && (before.w != d.windows[2].w || before.h != d.windows[2].h) {
@@ -1428,6 +2218,8 @@ fn run() -> os::Result<()> {
         c.large_font = load_resource(path, ui::LARGE_FONT_BYTES)?;
         c.inter2 = load_resource("/data/inter-gray-32.bin", 76000)?;
     }
+    let light = c.settings.prefs.light;
+    c.external.startup(args, scale, light);
     if let Some(path) = args
         .split_whitespace()
         .skip_while(|arg| *arg != "--wallpaper")
@@ -1503,6 +2295,13 @@ fn run() -> os::Result<()> {
     let files_mode = args.split_whitespace().any(|arg| arg == "files");
     let mines_mode = args.split_whitespace().any(|arg| arg == "mines");
     let tetris_mode = args.split_whitespace().any(|arg| arg == "tetris");
+    let arcade_kind = args
+        .split_whitespace()
+        .find_map(minik_apps::arcade::Kind::parse);
+    let arcade_mode = arcade_kind.is_some()
+        || args
+            .split_whitespace()
+            .any(|arg| matches!(arg, "games" | "arcade"));
     let mail_mode = args.split_whitespace().any(|arg| arg == "mail");
     let mut manager = apps_mode;
     let video_mode = args
@@ -1515,6 +2314,7 @@ fn run() -> os::Result<()> {
         tetris_mode,
         mail_mode,
         video_mode,
+        arcade_mode,
     ]
     .into_iter()
     .filter(|v| *v)
@@ -1539,6 +2339,16 @@ fn run() -> os::Result<()> {
             h: 580,
         };
         d.open_app(2, if mines_mode { App::Mines } else { App::Tetris });
+    }
+    if arcade_mode {
+        c.arcade = Some(arcade_client::Games::new(arcade_kind, os::monotonic_ms()?)?);
+        d.windows[2] = Rect {
+            x: 100,
+            y: 96,
+            w: 600,
+            h: 580,
+        };
+        d.open_app(2, App::Arcade);
     }
     if mail_mode {
         let id = args
@@ -1616,6 +2426,7 @@ fn run() -> os::Result<()> {
         c.browser.as_mut().expect("browser").viewport(d.windows[2]);
     }
     let mut keyboard = Keyboard::default();
+    let mut hotkeys = minik_apps::quick_search::Hotkeys::default();
     let mut pending = [0u8; 4096];
     let mut pending_len = 0;
     let mut pointer_remainder = (0i64, 0i64);
@@ -1634,7 +2445,7 @@ fn run() -> os::Result<()> {
     if trace {
         report_memory("ready")?;
     }
-    display.verify(&d, scale)?;
+    display.verify(&d, &c)?;
     os::println!(
         "minikwm: scale={} logical={}x{} native-font={}px",
         scale,
@@ -1653,6 +2464,24 @@ fn run() -> os::Result<()> {
             r.h,
             scale
         );
+    }
+    if arcade_mode {
+        let r = game_rect(d.windows[2]);
+        os::println!(
+            "arcade: ready kind={} content={},{},{},{} scale={}",
+            c.arcade.as_ref().expect("arcade").kind(),
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            scale
+        );
+        if trace {
+            c.arcade
+                .as_ref()
+                .expect("arcade")
+                .trace(c.mines.as_ref(), c.tetris.as_ref());
+        }
     }
     if mail_mode {
         os::println!("mail: ready; no account connected; native provider configuration required");
@@ -1685,7 +2514,10 @@ fn run() -> os::Result<()> {
         );
     }
     if apps_mode {
-        os::println!("applications: ready F1/menu; 8 actual native frontends; state retained");
+        os::println!(
+            "applications: ready F1/menu; {} actual native frontends; state retained",
+            launcher::APPS.len()
+        );
     }
     if browser_mode {
         os::println!("browser: ready Ctrl-L URL / F6 focus / F10 exit");
@@ -1704,6 +2536,7 @@ fn run() -> os::Result<()> {
     let mut video_controls = 0u64;
     let mut performance = VideoPerformance::default();
     let mut last_poll = os::monotonic_ms()?;
+    let mut external_pending_damage: Option<Rect> = None;
     loop {
         let poll = os::monotonic_ms()?;
         let interval = poll.saturating_sub(last_poll);
@@ -1714,11 +2547,14 @@ fn run() -> os::Result<()> {
             performance.poll_paused_ms = performance.poll_paused_ms.max(interval);
         }
         let previous_fullscreen = d.fullscreen;
-        let mut dirty: Option<Rect> = None;
+        let mut dirty = external_pending_damage.take();
         let cursor_start = d.cursor();
-        let mut only_cursor = true;
+        let mut only_cursor = dirty.is_none();
         let mut pointer_event = false;
         for _ in 0..32 {
+            if !c.external.input_ready() {
+                break;
+            }
             let Some(event) = display.input()? else {
                 break;
             };
@@ -1727,12 +2563,138 @@ fn run() -> os::Result<()> {
             let focus = d.order[2];
             let buttons = d.buttons;
             let preferences_before = c.settings.prefs;
+            c.files_app.layout(d.windows[1]);
             if event.kind == 1 {
                 only_cursor = false;
                 let mut bytes = [0; 8];
                 let count = keyboard.key(event.key, &mut bytes);
                 if event.key == 68 {
-                    return Ok(());
+                    if let Some(notes) = &mut c.notes {
+                        if !notes.close() {
+                            open_application(
+                                App::Notes,
+                                &mut c,
+                                &mut d,
+                                &mut console,
+                                &options,
+                                &display,
+                            )?;
+                            dirty = Some(d.windows[2]);
+                            continue;
+                        }
+                    }
+                    if c.external.request_quit() {
+                        return Ok(());
+                    }
+                    dirty = Some(c.external.damage(width));
+                    continue;
+                }
+                let shortcut = hotkeys.key(event.key);
+                if let minik_apps::quick_search::Shortcut::Workspace { delta, moving } = shortcut {
+                    let target = (i32::from(d.workspace) + delta).rem_euclid(4) as u8;
+                    if moving {
+                        move_workspace(&mut c, &mut d, target);
+                    } else {
+                        switch_workspace(&mut c, &mut d, target);
+                    }
+                    c.search.open = false;
+                    c.launcher.open = false;
+                    c.menu.close();
+                    d.drag = None;
+                    dirty = Some(Rect {
+                        x: 0,
+                        y: 0,
+                        w: width,
+                        h: height,
+                    });
+                    if trace {
+                        os::println!(
+                            "workspace: current={} moving={} target={} tags={:?}",
+                            d.workspace + 1,
+                            moving,
+                            target + 1,
+                            d.spaces
+                        );
+                    }
+                    continue;
+                }
+                if shortcut == minik_apps::quick_search::Shortcut::Search {
+                    let full = c.launcher.open || c.menu.open.is_some();
+                    c.search.toggle();
+                    c.launcher.open = false;
+                    c.menu.close();
+                    d.drag = None;
+                    let area = if full {
+                        Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: height,
+                        }
+                    } else {
+                        c.search.damage()
+                    };
+                    dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                    if trace {
+                        os::println!(
+                            "search: open={} query={} results={} selected={}",
+                            c.search.open,
+                            c.search.query(),
+                            c.search.count,
+                            c.search.selected
+                        );
+                    }
+                    continue;
+                }
+                if shortcut == minik_apps::quick_search::Shortcut::Consume {
+                    continue;
+                }
+                if shortcut == minik_apps::quick_search::Shortcut::Modal && !c.search.open {
+                    continue;
+                }
+                if c.search.open {
+                    hotkeys.reserve(event.key);
+                    let area = c.search.damage();
+                    let app = c.search.key(event.key, &bytes[..count]);
+                    if let Some(app) = app {
+                        if let Err(error) =
+                            open_application(app, &mut c, &mut d, &mut console, &options, &display)
+                        {
+                            c.launcher.error(app, error);
+                        }
+                        dirty = Some(Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: height,
+                        });
+                    } else {
+                        dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                    }
+                    if trace && event.key & 128 == 0 {
+                        os::println!(
+                            "search: open={} query={} results={} selected={}",
+                            c.search.open,
+                            c.search.query(),
+                            c.search.count,
+                            c.search.selected
+                        );
+                    }
+                    continue;
+                }
+                let external_damage = c.external.damage(width);
+                let external_state = c.external.visual_state();
+                if d.fullscreen.is_none()
+                    && !c.launcher.open
+                    && c.menu.open.is_none()
+                    && c.external
+                        .key(event.key, &bytes[..count], scale, preferences_before.light)
+                {
+                    if external_state != c.external.visual_state() {
+                        let area = external_damage.union(c.external.damage(width));
+                        dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                    }
+                    continue;
                 }
                 if event.key == 59 {
                     c.menu.close();
@@ -1751,10 +2713,12 @@ fn run() -> os::Result<()> {
                         }
                     }
                     let app = d.apps[d.order[2]];
-                    if let Some(action) = c.menu.key(event.key, app) {
+                    let context = menu_context(&d, &c, width);
+                    if let Some(action) = c.menu.key(event.key, context) {
                         match menu_action(action, &mut c, &mut d, &mut console, &options, &display)
                         {
-                            Ok(true) => return Ok(()),
+                            Ok(true) if c.external.request_quit() => return Ok(()),
+                            Ok(true) => (),
                             Ok(false) => (),
                             Err(error) => c.launcher.error(app, error),
                         }
@@ -1836,13 +2800,15 @@ fn run() -> os::Result<()> {
                         App::Welcome | App::Files | App::Settings
                     ) && event.key == 15)
                 {
-                    let next = d.order[0];
-                    d.focus(next);
-                } else if d.hidden[d.order[2]] {
+                    d.next_window();
+                } else if !d.visible(d.order[2]) {
                     continue;
                 } else if d.order[2] == 0 {
                     if event.key == 1 && !manager {
-                        return Ok(());
+                        if c.external.request_quit() {
+                            return Ok(());
+                        }
+                        continue;
                     }
                     c.settings.key(event.key as u16, &bytes[..count]);
                     dirty = Some(Rect {
@@ -1852,8 +2818,25 @@ fn run() -> os::Result<()> {
                         h: height,
                     });
                 } else if d.order[2] == 1 {
+                    let editing = c.files_app.path_entry();
+                    let status = c.files_app.status.clone();
                     c.files_app.key(event.key as u16, &bytes[..count]);
-                    dirty = Some(d.windows[1]);
+                    let r = d.windows[1];
+                    dirty = Some(
+                        if (editing || c.files_app.path_entry())
+                            && !matches!(&bytes[..count], b"\r" | b"\n")
+                            && status.as_str() == c.files_app.status.as_str()
+                        {
+                            Rect {
+                                x: r.x + 100,
+                                y: r.y + 48,
+                                w: r.w - 114,
+                                h: 32,
+                            }
+                        } else {
+                            r
+                        },
+                    );
                 } else if d.apps[2] == App::Video && d.order[2] == 2 {
                     if c.video.as_mut().expect("video").key(
                         event.key,
@@ -1862,6 +2845,45 @@ fn run() -> os::Result<()> {
                     ) {
                         dirty = Some(d.windows[2]);
                     }
+                } else if d.apps[2] == App::Notes && d.order[2] == 2 && !d.hidden[2] {
+                    if event.key & 128 == 0 {
+                        let notes = c.notes.as_mut().expect("notes");
+                        notes.layout(d.windows[2]);
+                        notes.key(event.key as u16, &bytes[..count]);
+                        if notes.take_dirty() {
+                            dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                        }
+                    }
+                } else if d.apps[2] == App::Calendar && d.order[2] == 2 && !d.hidden[2] {
+                    c.calendar
+                        .as_mut()
+                        .expect("calendar")
+                        .key(event.key as u16, &bytes[..count]);
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                } else if d.apps[2] == App::Activity && d.order[2] == 2 && !d.hidden[2] {
+                    c.activity
+                        .as_mut()
+                        .expect("activity")
+                        .key(event.key as u16, &bytes[..count]);
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                } else if d.apps[2] == App::Photos && d.order[2] == 2 && !d.hidden[2] {
+                    c.photos
+                        .as_mut()
+                        .expect("photos")
+                        .key(event.key as u16, &bytes[..count]);
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                } else if d.apps[2] == App::Store && d.order[2] == 2 && !d.hidden[2] {
+                    c.store
+                        .as_mut()
+                        .expect("store")
+                        .key(event.key as u16, &bytes[..count]);
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                } else if d.apps[2] == App::Music && d.order[2] == 2 && d.visible(2) {
+                    c.music
+                        .as_ref()
+                        .expect("music")
+                        .key(event.key as u16, &bytes[..count]);
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
                 } else if d.apps[2] == App::Mail && d.order[2] == 2 {
                     if c.mail.as_ref().expect("mail").will_load(&bytes[..count]) {
                         c.mail.as_mut().expect("mail").loading();
@@ -1872,6 +2894,12 @@ fn run() -> os::Result<()> {
                         .expect("mail")
                         .key(event.key, &bytes[..count]);
                     dirty = Some(d.windows[2]);
+                } else if d.apps[2] == App::Arcade && d.order[2] == 2 && d.visible(2) {
+                    if let Some(key) = game_key(event.key, &bytes[..count]) {
+                        if c.arcade_key(key, os::monotonic_ms()?) {
+                            dirty = Some(d.windows[2]);
+                        }
+                    }
                 } else if matches!(d.apps[2], App::Mines | App::Tetris) && d.order[2] == 2 {
                     if let Some(key) = game_key(event.key, &bytes[..count]) {
                         let now = os::monotonic_ms()?;
@@ -1909,7 +2937,18 @@ fn run() -> os::Result<()> {
                         report_memory("after-fetch")?;
                     }
                 } else if d.apps[2] == App::Terminal && d.order[2] == 2 {
-                    if !c.terminal_exited && count != 0 {
+                    let exited = c.terminal_exited;
+                    let grid = c.terminal.as_mut().expect("terminal grid");
+                    if matches!(event.key, 0x149 | 0x151) && grid.history_available() {
+                        grid.scroll_view(if event.key == 0x149 { 23 } else { -23 });
+                        dirty = Some(d.windows[2]);
+                        if trace {
+                            os::println!("terminal: history offset={}", grid.view_offset());
+                        }
+                    } else if !exited && count != 0 {
+                        if grid.scroll_view(i32::MIN) {
+                            dirty = Some(d.windows[2]);
+                        }
                         if pending_len + count > pending.len() {
                             return Err(os::TOO_LARGE);
                         }
@@ -1918,10 +2957,13 @@ fn run() -> os::Result<()> {
                     }
                 } else {
                     match event.key {
-                        1 if !manager => return Ok(()),
+                        1 if !manager => {
+                            if c.external.request_quit() {
+                                return Ok(());
+                            }
+                        }
                         15 => {
-                            let next = d.order[0];
-                            d.focus(next);
+                            d.next_window();
                         }
                         0x14b => d.move_window(d.order[2], -12, 0),
                         0x14d => d.move_window(d.order[2], 12, 0),
@@ -1935,13 +2977,101 @@ fn run() -> os::Result<()> {
                 let dx = event.dx + pointer_remainder.0;
                 let dy = event.dy + pointer_remainder.1;
                 pointer_remainder = (dx % i64::from(scale), dy % i64::from(scale));
+                if c.search.open {
+                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
+                    d.buttons = event.buttons;
+                    let changed = cursor.union(d.cursor());
+                    if d.buttons & !buttons != 0 {
+                        only_cursor = false;
+                        let area = c.search.damage().union(changed);
+                        let app = c.search.click(d.x, d.y);
+                        if let Some(app) = app {
+                            if let Err(error) = open_application(
+                                app,
+                                &mut c,
+                                &mut d,
+                                &mut console,
+                                &options,
+                                &display,
+                            ) {
+                                c.launcher.error(app, error);
+                            }
+                            dirty = Some(Rect {
+                                x: 0,
+                                y: 0,
+                                w: width,
+                                h: height,
+                            });
+                        } else {
+                            dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                        }
+                        if trace {
+                            os::println!(
+                                "search: open={} query={} results={} selected={}",
+                                c.search.open,
+                                c.search.query(),
+                                c.search.count,
+                                c.search.selected
+                            );
+                        }
+                    } else if cursor != d.cursor() {
+                        dirty = Some(dirty.map_or(changed, |r| r.union(changed)));
+                    }
+                    continue;
+                }
+                let gx = (d.x + (dx / i64::from(scale)) as i32).clamp(0, width - 1);
+                let gy = (d.y + (dy / i64::from(scale)) as i32).clamp(0, height - 1);
+                if d.fullscreen.is_none()
+                    && c.menu.open.is_none()
+                    && !c.launcher.open
+                    && c.external.captures(gx, gy)
+                {
+                    let external_damage = c.external.damage(width);
+                    let external_state = c.external.visual_state();
+                    d.drag = None;
+                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
+                    d.buttons = event.buttons;
+                    c.external.pointer(
+                        d.x,
+                        d.y,
+                        (dx / i64::from(scale)) as i32,
+                        (dy / i64::from(scale)) as i32,
+                        event.buttons,
+                        buttons,
+                        width,
+                        height,
+                        scale,
+                        preferences_before.light,
+                    );
+                    let changed = external_state != c.external.visual_state();
+                    only_cursor &= !changed;
+                    let area = if changed {
+                        external_damage
+                            .union(c.external.damage(width))
+                            .union(cursor)
+                            .union(d.cursor())
+                    } else {
+                        cursor.union(d.cursor())
+                    };
+                    dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                    continue;
+                }
+                if event.buttons & 1 != 0 && buttons & 1 == 0 {
+                    c.external.unfocus();
+                }
                 let menu_capture = d.fullscreen.is_none()
                     && (c.menu.open.is_some()
                         || menu::Menu::bar(
                             d.x + (dx / i64::from(scale)) as i32,
                             d.y + (dy / i64::from(scale)) as i32,
                         ));
-                if menu_capture {
+                let space_x = d.x + (dx / i64::from(scale)) as i32;
+                let space_y = d.y + (dy / i64::from(scale)) as i32;
+                let space_target = (0..4).find(|index| {
+                    launcher::workspace_button(width, height, *index).contains(space_x, space_y)
+                });
+                let space_capture = d.fullscreen.is_none() && space_target.is_some();
+                if menu_capture || space_capture {
                     // Popups own the press; do not focus or drag the window beneath them.
                     d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
                     d.buttons = event.buttons;
@@ -1951,11 +3081,76 @@ fn run() -> os::Result<()> {
                 if buttons != d.buttons || old != d.windows || focus != d.order[2] {
                     only_cursor = false;
                 }
+                let context = menu_context(&d, &c, width);
+                let previous_menu = c.menu.open;
+                let previous_popup = c.menu.damage(context);
+                if menu_capture && event.buttons == 0 && c.menu.hover(d.x, d.y, context) {
+                    let mut area = previous_popup.union(c.menu.damage(context));
+                    if previous_menu != c.menu.open {
+                        area = area.union(Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: 32,
+                        });
+                    }
+                    dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                    only_cursor = false;
+                }
+                if d.apps[2] == App::Arcade
+                    && d.order[2] == 2
+                    && d.visible(2)
+                    && !menu_capture
+                    && !c.launcher.open
+                {
+                    if c.arcade_pointer(game_rect(d.windows[2]), d.x, d.y, 0, os::monotonic_ms()?) {
+                        only_cursor = false;
+                        dirty = Some(d.windows[2]);
+                    }
+                }
                 if d.buttons & !buttons != 0 {
+                    if space_capture {
+                        let target = space_target.expect("captured workspace button") as u8;
+                        switch_workspace(&mut c, &mut d, target);
+                        c.menu.close();
+                        c.launcher.open = false;
+                        dirty = Some(Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: height,
+                        });
+                        if trace {
+                            os::println!(
+                                "workspace: current={} moving=false target={} tags={:?}",
+                                d.workspace + 1,
+                                d.workspace + 1,
+                                d.spaces
+                            );
+                        }
+                        continue;
+                    }
                     if menu_capture {
                         manager = true;
                         let app = d.apps[d.order[2]];
-                        if let Some(action) = c.menu.click(d.x, d.y, app) {
+                        let mut area = Rect {
+                            x: 0,
+                            y: 0,
+                            w: width,
+                            h: height,
+                        };
+                        if let Some(action) = c.menu.click(d.x, d.y, context) {
+                            if previous_menu == Some(7)
+                                && matches!(
+                                    action,
+                                    menu::Action::Music(_) | menu::Action::Volume(_)
+                                )
+                            {
+                                area = c.menu.damage(context);
+                                if d.apps[2] == App::Music && d.visible(2) {
+                                    area = area.union(d.windows[2]);
+                                }
+                            }
                             match menu_action(
                                 action,
                                 &mut c,
@@ -1964,20 +3159,19 @@ fn run() -> os::Result<()> {
                                 &options,
                                 &display,
                             ) {
-                                Ok(true) => return Ok(()),
+                                Ok(true) if c.external.request_quit() => return Ok(()),
+                                Ok(true) => (),
                                 Ok(false) => (),
                                 Err(error) => c.launcher.error(app, error),
                             }
+                        } else if previous_menu == Some(7) && c.menu.open == Some(7) {
+                            area = c.menu.damage(context);
                         }
                         if c.menu.open.is_some() {
                             c.launcher.open = false;
                         }
-                        dirty = Some(Rect {
-                            x: 0,
-                            y: 0,
-                            w: width,
-                            h: height,
-                        });
+                        area = area.union(cursor).union(d.cursor());
+                        dirty = Some(dirty.map_or(area, |r| r.union(area)));
                         only_cursor = false;
                         if trace {
                             os::println!(
@@ -2017,7 +3211,7 @@ fn run() -> os::Result<()> {
                         && !d
                             .order
                             .iter()
-                            .any(|id| !d.hidden[*id] && d.windows[*id].contains(d.x, d.y))
+                            .any(|id| d.visible(*id) && d.windows[*id].contains(d.x, d.y))
                     {
                         manager = true;
                         if let Err(error) = open_application(
@@ -2040,23 +3234,36 @@ fn run() -> os::Result<()> {
                         continue;
                     }
                     let mut chrome = false;
-                    for (index, app) in launcher::DOCK.iter().enumerate() {
+                    for (index, kind) in launcher::DOCK.iter().enumerate() {
                         if d.fullscreen.is_some() {
                             break;
                         }
                         if launcher::dock_item(width, height, index).contains(d.x, d.y) {
                             manager = true;
                             d.drag = None;
-                            if let Some(app) = app {
+                            if let Some(app) = kind.app() {
                                 if let Err(error) = open_application(
-                                    *app,
+                                    app,
                                     &mut c,
                                     &mut d,
                                     &mut console,
                                     &options,
                                     &display,
                                 ) {
-                                    c.launcher.error(*app, error);
+                                    c.launcher.error(app, error);
+                                }
+                            } else if matches!(kind, launcher::DockItem::Trash) {
+                                if let Err(error) = open_application(
+                                    App::Files,
+                                    &mut c,
+                                    &mut d,
+                                    &mut console,
+                                    &options,
+                                    &display,
+                                )
+                                .and_then(|_| c.files_app.open_trash())
+                                {
+                                    c.launcher.error(App::Files, error);
                                 }
                             } else {
                                 c.launcher.open = true;
@@ -2079,12 +3286,53 @@ fn run() -> os::Result<()> {
                     }
                     let id = d.order[2];
                     let r = d.windows[id];
-                    if !d.hidden[id] && d.y >= r.y + 10 && d.y < r.y + 30 {
+                    if d.visible(id) && d.y >= r.y + 10 && d.y < r.y + 30 {
                         let control = (d.x - r.x - 10) / 22;
                         if d.x >= r.x + 10 && d.x < r.x + 76 {
                             chrome = true;
                             match control {
-                                0 if id == 2 && !manager => return Ok(()),
+                                0 if id == 2 && !manager => {
+                                    if c.external.request_quit() {
+                                        return Ok(());
+                                    }
+                                }
+                                0 if manager && id == 2 && d.apps[2] == App::Photos => {
+                                    c.photos = None;
+                                    d.minimize(id);
+                                    os::println!("photos-ui: closed; images/cache released");
+                                }
+                                0 if manager && id == 2 && d.apps[2] == App::Store => {
+                                    if !c.store.as_mut().expect("store").can_close() {
+                                        os::println!("store-ui: close refused while package operation is active");
+                                    } else {
+                                        d.minimize(id);
+                                        os::println!("store-ui: closed; backend descriptors released; bounded state retained");
+                                    }
+                                }
+                                0 if manager && id == 2 && d.apps[2] == App::Music => {
+                                    c.music = None;
+                                    d.minimize(id);
+                                    os::println!("music-ui: closed; decoder/audio released");
+                                }
+                                0 if manager && id == 2 && d.apps[2] == App::Notes => {
+                                    if c.notes.as_mut().expect("notes").close() {
+                                        c.notes = None;
+                                        d.minimize(id);
+                                        os::println!("notes-ui: closed; saved");
+                                    }
+                                }
+                                0 if manager && id == 2 && d.apps[2] == App::Calendar => {
+                                    c.calendar = None;
+                                    d.minimize(id);
+                                    os::println!(
+                                        "calendar-ui: closed; saved events reload on reopen"
+                                    );
+                                }
+                                0 if manager && id == 2 && d.apps[2] == App::Activity => {
+                                    c.activity = None;
+                                    d.minimize(id);
+                                    os::println!("activity-ui: closed; sampling released");
+                                }
                                 0 if manager => {
                                     d.minimize(id);
                                     os::println!(
@@ -2100,7 +3348,7 @@ fn run() -> os::Result<()> {
                     }
                     if d.apps[2] == App::Browser
                         && d.order[2] == 2
-                        && !d.hidden[2]
+                        && d.visible(2)
                         && !chrome
                         && d.y >= r.y + 40
                     {
@@ -2118,7 +3366,7 @@ fn run() -> os::Result<()> {
                             .click(d.x, d.y, d.windows[2]);
                     }
                     let client_click =
-                        !chrome && !d.hidden[id] && r.contains(d.x, d.y) && d.y >= r.y + 40;
+                        !chrome && d.visible(id) && r.contains(d.x, d.y) && d.y >= r.y + 40;
                     if client_click {
                         if id == 0 {
                             c.settings.click(d.x, d.y, r);
@@ -2141,6 +3389,29 @@ fn run() -> os::Result<()> {
                                 c.tetris.as_mut().filter(|_| d.apps[2] == App::Tetris)
                             {
                                 game.pointer(game_rect(r), d.x, d.y, d.buttons & !buttons, now);
+                            }
+                            if d.apps[2] == App::Music {
+                                c.music.as_ref().expect("music").click(d.x, d.y, r);
+                            }
+                            if d.apps[2] == App::Arcade {
+                                c.arcade_pointer(game_rect(r), d.x, d.y, d.buttons & !buttons, now);
+                            }
+                            if d.apps[2] == App::Notes {
+                                let notes = c.notes.as_mut().expect("notes");
+                                notes.layout(r);
+                                notes.click(d.x, d.y, r);
+                            }
+                            if d.apps[2] == App::Calendar {
+                                c.calendar.as_mut().expect("calendar").click(d.x, d.y, r);
+                            }
+                            if d.apps[2] == App::Activity {
+                                c.activity.as_mut().expect("activity").click(d.x, d.y, r);
+                            }
+                            if d.apps[2] == App::Photos {
+                                c.photos.as_mut().expect("photos").click(d.x, d.y, r);
+                            }
+                            if d.apps[2] == App::Store {
+                                c.store.as_mut().expect("store").click(d.x, d.y, r);
                             }
                             if d.apps[2] == App::Mail {
                                 if c.mail.as_ref().expect("mail").will_load_click(d.x, d.y, r) {
@@ -2168,6 +3439,12 @@ fn run() -> os::Result<()> {
                 d.buttons = 0;
                 pointer_remainder = (0, 0);
                 keyboard = Keyboard::default();
+                hotkeys = minik_apps::quick_search::Hotkeys::default();
+                if c.search.open {
+                    let area = c.search.damage();
+                    c.search.open = false;
+                    dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                }
                 if let Some(browser) = &mut c.browser {
                     browser.input_loss();
                     dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
@@ -2222,6 +3499,55 @@ fn run() -> os::Result<()> {
                     h: 40,
                 }));
             }
+            if event.kind == 2
+                && d.fullscreen.is_none()
+                && launcher::hovered(width, height, cursor.x, cursor.y)
+                    != launcher::hovered(width, height, d.x, d.y)
+            {
+                for index in [
+                    launcher::hovered(width, height, cursor.x, cursor.y),
+                    launcher::hovered(width, height, d.x, d.y),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let area = launcher::dock_damage(width, height, index);
+                    dirty = Some(dirty.map_or(area, |previous| previous.union(area)));
+                }
+                only_cursor = false;
+            }
+            if event.kind == 2
+                && d.visible(1)
+                && desktop_apps::Files::toolbar_hover(cursor.x, cursor.y, d.windows[1])
+                    != desktop_apps::Files::toolbar_hover(d.x, d.y, d.windows[1])
+            {
+                let r = d.windows[1];
+                let area = Rect {
+                    x: r.x + 1,
+                    y: r.y + 48,
+                    w: r.w - 2,
+                    h: 32,
+                };
+                dirty = Some(dirty.map_or(area, |previous| previous.union(area)));
+                only_cursor = false;
+            }
+            if event.kind == 2 {
+                for id in 0..3 {
+                    let r = d.windows[id];
+                    let controls = Rect {
+                        x: r.x + 8,
+                        y: r.y + 4,
+                        w: 70,
+                        h: 32,
+                    };
+                    if d.visible(id)
+                        && controls.contains(cursor.x, cursor.y) != controls.contains(d.x, d.y)
+                    {
+                        dirty = Some(dirty.map_or(controls, |previous| previous.union(controls)));
+                        only_cursor = false;
+                    }
+                }
+            }
             if focus != d.order[2]
                 || (buttons & 1 != 0 && d.buttons & 1 == 0)
                 || (event.kind == 1 && old != d.windows)
@@ -2254,6 +3580,14 @@ fn run() -> os::Result<()> {
                 let c = &mut *c;
                 let grid = c.terminal.as_mut().expect("terminal grid");
                 let unsupported = grid.unsupported;
+                let plain = grid.plain_echo(&bytes[..count]);
+                let window = d.windows[2];
+                let echo = Rect {
+                    x: window.x + 16 + grid.x as i32 * 10,
+                    y: window.y + 48 + grid.y as i32 * 20,
+                    w: (count as i32 + 1) * 10,
+                    h: 20,
+                };
                 let mut overflow = false;
                 for &byte in &bytes[..count] {
                     grid.feed(byte, |reply| {
@@ -2285,13 +3619,17 @@ fn run() -> os::Result<()> {
                         w: width,
                         h: 28,
                     };
-                    if d.apps[2] == App::Terminal && !d.hidden[2] {
+                    if d.apps[2] == App::Terminal && d.visible(2) {
                         dirty = Some(dirty.map_or(footer, |r| r.union(footer)));
                     }
                 }
-                if d.apps[2] == App::Terminal && !d.hidden[2] {
+                if d.apps[2] == App::Terminal && d.visible(2) {
                     only_cursor = false;
-                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                    let changed = if plain { echo } else { window };
+                    dirty = Some(dirty.map_or(changed, |r| r.union(changed)));
+                    if trace && plain {
+                        os::println!("terminal: echo damage={}x{}", echo.w, echo.h);
+                    }
                 }
             }
             if !c.terminal_exited {
@@ -2300,7 +3638,7 @@ fn run() -> os::Result<()> {
                     c.terminal_status = Buffer::default();
                     write!(c.terminal_status, "SHELL EXIT {} / F10: CLOSE", status)
                         .map_err(|_| os::TOO_LARGE)?;
-                    if d.apps[2] == App::Terminal && !d.hidden[2] {
+                    if d.apps[2] == App::Terminal && d.visible(2) {
                         only_cursor = false;
                         dirty = Some(dirty.map_or(
                             Rect {
@@ -2335,12 +3673,54 @@ fn run() -> os::Result<()> {
                 dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
             }
         }
+        if let Some(notes) = &mut c.notes {
+            notes.service(os::monotonic_ms()?);
+            if notes.take_dirty() && d.apps[2] == App::Notes && !d.hidden[2] {
+                only_cursor = false;
+                dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+            }
+        }
+        if let Some(store) = &mut c.store {
+            store.service();
+            if store.take_dirty() && d.apps[2] == App::Store && d.visible(2) {
+                only_cursor = false;
+                dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+            }
+        }
+        if d.apps[2] == App::Activity && d.visible(2) {
+            if let Some(activity) = &mut c.activity {
+                activity.service();
+                if activity.take_dirty() {
+                    only_cursor = false;
+                    dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
+                }
+            }
+        }
+        if let Some(music) = &c.music {
+            music.service();
+            if music.take_dirty() {
+                let mut area = (d.apps[2] == App::Music && d.visible(2)).then_some(d.windows[2]);
+                if c.menu.open == Some(7) {
+                    let panel = controls::bounds(width);
+                    area = Some(area.map_or(panel, |r| r.union(panel)));
+                }
+                if let Some(area) = area {
+                    only_cursor = false;
+                    dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                    if trace {
+                        music.trace();
+                    }
+                }
+            }
+        }
         if c.video.is_some() {
             let now = os::monotonic_ms()?;
             let active = d.apps[2] == App::Video
                 && d.order[2] == 2
-                && !d.hidden[2]
+                && d.visible(2)
                 && !c.launcher.open
+                && !c.search.open
+                && (d.fullscreen.is_some() || !c.external.owns_input())
                 && c.menu.open.is_none();
             if active && options.repeat && c.video.as_ref().expect("video").ended() {
                 os::println!("video: desktop-performance frames={} decode-ms={} scale-submit-ms={} compose-ms={} present-ms={} max-poll-playing-ms={} max-poll-paused-ms={} max-decode-ms={} cursor-only={}",
@@ -2378,7 +3758,7 @@ fn run() -> os::Result<()> {
                     c.video.as_ref().expect("video").trace(d.windows[2]);
                     os::println!("minikwm: repaint complete");
                 }
-            } else if changed && d.apps[2] == App::Video && !d.hidden[2] {
+            } else if changed && d.apps[2] == App::Video && d.visible(2) {
                 only_cursor = false;
                 dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
             }
@@ -2386,15 +3766,32 @@ fn run() -> os::Result<()> {
                 c.video.as_ref().expect("video").trace(d.windows[2]);
             }
         }
-        if c.mines.is_some() || c.tetris.is_some() {
+        if c.mines.is_some() || c.tetris.is_some() || c.arcade.is_some() {
             let now = os::monotonic_ms()?;
-            let active =
-                d.order[2] == 2 && !d.hidden[2] && !c.launcher.open && c.menu.open.is_none();
+            let active = d.order[2] == 2
+                && d.visible(2)
+                && !c.launcher.open
+                && !c.search.open
+                && (d.fullscreen.is_some() || !c.external.owns_input())
+                && c.menu.open.is_none();
             let mut changed = false;
+            if let Some(game) = &mut c.arcade {
+                if !(active && d.apps[2] == App::Arcade) {
+                    game.suspend(now);
+                }
+                changed |= game.tick(now);
+            }
+            let arcade_mines = d.apps[2] == App::Arcade
+                && c.arcade
+                    .as_ref()
+                    .is_some_and(arcade_client::Games::is_mines);
+            let arcade_tetris = d.apps[2] == App::Arcade
+                && c.arcade
+                    .as_ref()
+                    .is_some_and(arcade_client::Games::is_tetris);
             if let Some(game) = &mut c.mines {
-                if !(active && d.apps[2] == App::Mines) && !game.paused {
-                    game.key(GameKey::Pause, now);
-                    changed = true;
+                if !(active && (d.apps[2] == App::Mines || arcade_mines)) && !game.paused {
+                    changed |= game.key(GameKey::Pause, now);
                 }
                 changed |= game.tick(now);
                 if trace && d.apps[2] == App::Mines && dirty.is_some() {
@@ -2408,9 +3805,8 @@ fn run() -> os::Result<()> {
                 }
             }
             if let Some(game) = &mut c.tetris {
-                if !(active && d.apps[2] == App::Tetris) && !game.paused {
-                    game.key(GameKey::Pause, now);
-                    changed = true;
+                if !(active && (d.apps[2] == App::Tetris || arcade_tetris)) && !game.paused {
+                    changed |= game.key(GameKey::Pause, now);
                 }
                 changed |= game.tick(now);
                 if trace && d.apps[2] == App::Tetris && dirty.is_some() {
@@ -2426,10 +3822,50 @@ fn run() -> os::Result<()> {
                     );
                 }
             }
-            if changed && matches!(d.apps[2], App::Mines | App::Tetris) {
+            if trace && d.apps[2] == App::Arcade && (dirty.is_some() || changed) {
+                c.arcade
+                    .as_ref()
+                    .expect("arcade")
+                    .trace(c.mines.as_ref(), c.tetris.as_ref());
+            }
+            if changed && matches!(d.apps[2], App::Mines | App::Tetris | App::Arcade) {
                 only_cursor = false;
                 dirty = Some(dirty.map_or(d.windows[2], |r| r.union(d.windows[2])));
             }
+        }
+        if widget_changed && c.menu.open == Some(7) && d.fullscreen.is_none() {
+            let area = controls::bounds(width).union(if c.widgets.visible {
+                let bounds = widgets::Widgets::bounds(width);
+                Rect {
+                    x: bounds.x,
+                    y: 0,
+                    w: bounds.w + 24,
+                    h: bounds.y + bounds.h + 5,
+                }
+            } else {
+                Rect {
+                    x: width - 250,
+                    y: 0,
+                    w: 250,
+                    h: 40,
+                }
+            });
+            dirty = Some(dirty.map_or(area, |r| r.union(area)));
+            only_cursor = false;
+        }
+        let light = c.settings.prefs.light;
+        c.external.theme(scale, light);
+        let external_damage = c.external.damage(width);
+        if c.external.pump(os::monotonic_ms()?) {
+            if trace {
+                report_memory("gui-frame")?;
+            }
+            if c.external.quit_ready() {
+                return Ok(());
+            }
+            let area = external_damage.union(c.external.damage(width));
+            dirty = Some(dirty.map_or(area, |r| r.union(area)));
+            only_cursor = false;
         }
         if let Some(dirty) = dirty {
             if only_cursor && pointer_event {
@@ -2481,6 +3917,10 @@ fn run() -> os::Result<()> {
             let start = os::monotonic_ms()?;
             render(&display, &d, &c, widget_area)?;
             performance.compose_ms += os::monotonic_ms()?.saturating_sub(start);
+        }
+        let external_damage = c.external.damage(width);
+        if c.external.begin_credit(os::monotonic_ms()?) {
+            external_pending_damage = Some(external_damage.union(c.external.damage(width)));
         }
         os::thread::sleep_ms(4)?;
     }

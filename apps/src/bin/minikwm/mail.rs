@@ -1,6 +1,9 @@
 use super::{os, Rect, Row};
 use core::fmt::Write;
-use minik_apps::desktop::{Preferences, Text};
+use minik_apps::{
+    desktop::{Preferences, Text},
+    mail_view::{label, visible_start, Action, Draft, Edit, Layout, Lines},
+};
 use minik_mail::{
     native::Client, Config, Error, FolderPage, Message, MessagePage, Provider, SendResult,
 };
@@ -24,11 +27,14 @@ pub struct Mail {
     folder: usize,
     selected: usize,
     folder_offset: usize,
+    message_offset: usize,
+    body_offset: usize,
     reading: bool,
     compose: bool,
-    confirming: bool,
-    field: usize,
-    fields: [Text<1024>; 3],
+    draft: Draft,
+    authorized: bool,
+    working: bool,
+    failed: bool,
     pub status: Text<256>,
 }
 impl Mail {
@@ -50,15 +56,18 @@ impl Mail {
             folder: 0,
             selected: 0,
             folder_offset: 0,
+            message_offset: 0,
+            body_offset: 0,
             reading: false,
             compose: false,
-            confirming: false,
-            field: 0,
-            fields: core::array::from_fn(|_| Text::default()),
+            draft: Draft::default(),
+            authorized: false,
+            working: false,
+            failed: false,
             status: Text::default(),
         };
         mail.client_id.set(id).map_err(|_| os::INVALID)?;
-        mail.status.set("No account connected. A registered public OAuth client ID and real provider consent are required.").expect("bounded");
+        mail.notice("Choose Gmail or Outlook to get started. Your account requires a registered public OAuth client and real provider consent.");
         let pointer = os::allocate_pages(core::mem::size_of::<Self>().div_ceil(os::PAGE_SIZE))?
             .cast::<Self>();
         unsafe {
@@ -66,23 +75,60 @@ impl Mail {
             Ok(&mut *pointer)
         }
     }
+    fn notice(&mut self, value: &str) {
+        self.status.set(value).expect("bounded mail notice");
+        self.failed = false;
+        self.working = false;
+    }
     fn report(&mut self, result: Result<(), Error>) {
+        self.working = false;
         if let Err(error) = result {
+            self.failed = !matches!(error, Error::Pending | Error::SlowDown);
             self.status.set("").expect("empty");
             if write!(self.status, "{}", error).is_err() {
                 self.status
-                    .set("Mail error exceeded status capacity; operation failed.")
+                    .set("Mail operation failed; error exceeded status capacity.")
                     .expect("bounded");
             }
             // Do not log OAuth codes, addresses, message content or provider responses.
             os::eprintln!("mail: operation failed ({:?})", error);
         }
+        self.authorized = match &self.client {
+            Some(client) => match client.connected() {
+                Ok(connected) => connected,
+                Err(error) => {
+                    self.failed = true;
+                    self.status
+                        .set("Cannot determine account authorization; operation not confirmed.")
+                        .expect("bounded");
+                    os::eprintln!("mail: account state failed ({:?})", error);
+                    false
+                }
+            },
+            None => false,
+        };
+    }
+    fn clear_mail(&mut self) {
+        self.folders.len = 0;
+        self.messages.len = 0;
+        self.folders.next.clear();
+        self.messages.next.clear();
+        self.message.text.clear();
+        self.message.summary = Default::default();
+        self.folder = 0;
+        self.selected = 0;
+        self.folder_offset = 0;
+        self.message_offset = 0;
+        self.body_offset = 0;
+        self.reading = false;
+        self.authorized = false;
     }
     fn connect(&mut self) -> Result<(), Error> {
         if let Some(client) = &mut self.client {
             client.disconnect();
         }
         self.client = None;
+        self.clear_mail();
         let config = Config {
             client_id: self.client_id.as_str(),
             tenant: "common",
@@ -95,13 +141,13 @@ impl Mail {
                 self.status.set("").expect("empty");
                 write!(
                     self.status,
-                    "Visit {} in a trusted external browser. Code: {}. Poll after consent.",
+                    "Visit {} in a trusted external browser. Code: {}. Check after consent.",
                     device.verification_uri.as_str(),
                     device.user_code.as_str()
                 )?;
             }
             Provider::Gmail => {
-                // Deployment must explicitly provide a trusted loopback companion/forwarding.
+                // Deployment must explicitly provide trusted callback forwarding.
                 let mut url = Text::<1024>::default();
                 client.begin_google(&mut url)?;
             }
@@ -122,23 +168,24 @@ impl Mail {
         };
         client.list_into(id.as_str(), cursor.as_str(), self.messages)?;
         self.selected = 0;
+        self.message_offset = 0;
         self.reading = false;
-        self.status
-            .set("Message list loaded. Enter reads; C composes; PageDown loads next page.")
-            .expect("bounded");
+        self.notice(
+            "Mailbox refreshed. Up / Down selects a message; Enter opens it. Next page loads more.",
+        );
         Ok(())
     }
     fn folders(&mut self) -> Result<(), Error> {
-        let client = self.client.as_mut().ok_or(Error::NotConnected)?;
-        client.folders_into("", self.folders)?;
+        self.client
+            .as_mut()
+            .ok_or(Error::NotConnected)?
+            .folders_into("", self.folders)?;
         self.folder = 0;
         self.folder_offset = 0;
         if self.folders.len != 0 {
             self.list(false)?;
         } else {
-            self.status
-                .set("Connected; provider returned no folders.")
-                .expect("bounded");
+            self.notice("Account authorized. The provider returned no folders.");
         }
         Ok(())
     }
@@ -160,7 +207,8 @@ impl Mail {
             .ok_or(Error::NotConnected)?
             .read_into(id.as_str(), self.message)?;
         self.reading = true;
-        self.status.set("Read-only plain-text message; no remote images or HTML execution. B returns to list.").expect("bounded");
+        self.body_offset = 0;
+        self.notice("Plain-text reading. Up / Down scrolls; B returns to the mailbox. Remote content stays blocked.");
         Ok(())
     }
     fn disconnect(&mut self) {
@@ -168,92 +216,102 @@ impl Mail {
             client.disconnect();
         }
         self.client = None;
-        self.folders.len = 0;
-        self.messages.len = 0;
-        self.message.text.clear();
-        self.message.summary = Default::default();
-        self.reading = false;
+        self.clear_mail();
         self.compose = false;
-        self.confirming = false;
-        for field in &mut self.fields {
-            field.set("").expect("empty");
-        }
-        self.status
-            .set("Disconnected. Tokens are memory-only; no credentials were saved.")
-            .expect("bounded");
+        self.draft.confirming = false;
+        self.notice("Disconnected. Tokens were removed; credentials are never saved. Your local draft remains in memory.");
     }
     pub fn loading(&mut self) {
-        self.status
-            .set(
-                "Working: native synchronous HTTPS. No request is reported complete before return.",
-            )
-            .expect("bounded");
+        self.notice("Working over native HTTPS. Please wait; the operation is not complete yet.");
+        self.working = true;
     }
     pub fn will_load(&self, bytes: &[u8]) -> bool {
-        matches!(bytes, b"p" | b"r" | b"f" | b"\r") && (!self.compose || self.confirming)
+        if self.compose {
+            return self.draft.confirming && bytes == b"\r";
+        }
+        matches!(bytes, b"p" | b"r" | b"f") || (bytes == b"\r" && self.messages.len > 0)
     }
     pub fn will_load_click(&self, x: i32, y: i32, r: Rect) -> bool {
-        (y >= r.y + 48 && y < r.y + 82 && x >= r.x + 12 && x < r.x + 282)
-            || (x < r.x + 160 && y >= r.y + 196 && self.folders.len > 0)
-            || (x >= r.x + 180 && y >= r.y + 112 && !self.compose && self.messages.len > 0)
+        match Layout::new(r).action(x, y, self.compose, self.reading) {
+            Some(Action::Connect | Action::Poll | Action::Refresh) => true,
+            Some(Action::Send) => self.draft.confirming,
+            Some(Action::Folder(i)) => self.folder_offset + i < self.folders.len,
+            Some(Action::Message(i)) => self.message_offset + i < self.messages.len,
+            Some(Action::Next) => self.messages.len > 0 && !self.messages.next.as_str().is_empty(),
+            _ => false,
+        }
     }
     pub fn compose_message(&mut self) {
         if !self.compose {
-            self.key(0, b"c");
+            self.compose = true;
+            self.draft.confirming = false;
+            self.notice("Local draft only. Tab changes fields; Enter adds a body line. Send opens an explicit confirmation.");
         }
+    }
+    fn close_draft(&mut self) {
+        self.compose = false;
+        self.draft.confirming = false;
+        self.notice("Draft kept in memory, not sent or saved to disk. New message reopens it.");
+    }
+    fn send(&mut self) -> Result<(), Error> {
+        if !self.authorized {
+            self.notice("Connect your account before sending. Your local draft has been retained.");
+            self.failed = true;
+            return Ok(());
+        }
+        if self.draft.fields[0].as_str().trim().is_empty() {
+            self.draft.field = 0;
+            self.notice("Add a recipient before sending. No request was made.");
+            self.failed = true;
+            return Ok(());
+        }
+        if !self.draft.confirming {
+            self.draft.confirming = true;
+            self.notice("Review the recipient and selected account. Confirm send submits once; Escape returns to editing.");
+            return Ok(());
+        }
+        // A failed or uncertain request must be reviewed again, never blindly retried.
+        self.draft.confirming = false;
+        let result = self.client.as_mut().ok_or(Error::NotConnected)?.send(
+            self.draft.fields[0].as_str(),
+            self.draft.fields[1].as_str(),
+            self.draft.fields[2].as_str(),
+        )?;
+        match result {
+            SendResult::Accepted => {
+                self.notice("Provider accepted the send request. Delivery is NOT verified.")
+            }
+        }
+        self.compose = false;
+        self.draft = Draft::default();
+        Ok(())
     }
     pub fn key(&mut self, key: u64, bytes: &[u8]) {
         if key & 128 != 0 && key < 256 {
             return;
         }
         if self.compose {
-            if key == 1 {
-                self.compose = false;
-                self.confirming = false;
-                return;
-            }
-            if bytes == b"\t" {
-                self.field = (self.field + 1) % 3;
-                return;
-            }
-            if bytes == b"\r" {
-                if !self.confirming {
-                    self.confirming = true;
-                    self.status.set("Send this plain-text message? Enter confirms; Escape cancels composition.").expect("bounded");
-                    return;
+            match self.draft.key(key, bytes) {
+                Edit::Close => self.close_draft(),
+                Edit::ConfirmSend => {
+                    let result = self.send();
+                    self.report(result);
                 }
-                let result = (|| {
-                    let result = self.client.as_mut().ok_or(Error::NotConnected)?.send(
-                        self.fields[0].as_str(),
-                        self.fields[1].as_str(),
-                        self.fields[2].as_str(),
-                    )?;
-                    match result {
-                        SendResult::Accepted => self
-                            .status
-                            .set("Provider accepted the send request. Delivery is NOT verified.")?,
-                    }
-                    self.compose = false;
-                    self.confirming = false;
-                    Ok(())
-                })();
-                self.report(result);
-            } else if bytes == b"\x08" || bytes == b"\x7f" {
-                self.fields[self.field].pop();
-                self.confirming = false;
-            } else {
-                if bytes.iter().all(|b| (32..127).contains(b)) {
-                    for &byte in bytes {
-                        if !self.fields[self.field].push(byte) {
-                            self.status
-                                .set("Compose field is full (1024 ASCII bytes); Backspace edits.")
-                                .expect("bounded");
-                        }
-                    }
-                } else if !bytes.is_empty() {
-                    self.status.set("Composition supports printable ASCII and Backspace, not cursor escape sequences.").expect("bounded");
+                Edit::Full => {
+                    self.notice("This field is full (1024 ASCII bytes). Backspace edits; nothing was truncated.");
+                    self.failed = true;
                 }
-                self.confirming = false;
+                Edit::Changed => {
+                    self.draft.scroll = Lines::new(self.draft.fields[2].as_str(), 64)
+                        .count()
+                        .saturating_sub(8);
+                    self.notice("Local draft only. Tab changes fields; Enter adds a body line. Send opens an explicit confirmation.");
+                }
+                Edit::Ignored => {
+                    if !bytes.is_empty() {
+                        self.notice("The editor supports ASCII, body newlines and Backspace; cursor escape sequences are not supported.");
+                    }
+                }
             }
             return;
         }
@@ -261,15 +319,9 @@ impl Mail {
             b"p" => self.poll(),
             b"f" => self.folders(),
             b"r" => self.list(false),
-            b"\r" => self.read(),
+            b"\r" if !self.reading => self.read(),
             b"c" => {
-                self.compose = true;
-                self.field = 0;
-                self.status
-                    .set(
-                        "To / Subject / Body: Tab changes field; Enter requests send confirmation.",
-                    )
-                    .expect("bounded");
+                self.compose_message();
                 Ok(())
             }
             b"b" => {
@@ -277,22 +329,34 @@ impl Mail {
                 Ok(())
             }
             _ => match key {
-                0x148 => {
-                    self.selected = self.selected.saturating_sub(1);
+                0x148 | 0x150 if self.reading => {
+                    let last = Lines::new(self.message.text.as_str(), 64)
+                        .count()
+                        .saturating_sub(12);
+                    self.body_offset = if key == 0x148 {
+                        self.body_offset.saturating_sub(3)
+                    } else {
+                        (self.body_offset + 3).min(last)
+                    };
                     Ok(())
                 }
-                0x150 => {
-                    self.selected = (self.selected + 1).min(self.messages.len.saturating_sub(1));
+                0x148 | 0x150 => {
+                    self.selected = if key == 0x148 {
+                        self.selected.saturating_sub(1)
+                    } else {
+                        (self.selected + 1).min(self.messages.len.saturating_sub(1))
+                    };
+                    self.message_offset = visible_start(self.selected, self.message_offset, 4);
                     Ok(())
                 }
                 0x151 if !self.messages.next.as_str().is_empty() => self.list(true),
                 0x149 => {
-                    self.folder_offset = self.folder_offset.saturating_sub(8);
+                    self.folder_offset = self.folder_offset.saturating_sub(4);
                     Ok(())
                 }
                 0x14d => {
                     self.folder_offset =
-                        (self.folder_offset + 8).min(self.folders.len.saturating_sub(1));
+                        (self.folder_offset + 4).min(self.folders.len.saturating_sub(1));
                     Ok(())
                 }
                 _ => Ok(()),
@@ -301,103 +365,193 @@ impl Mail {
         self.report(result);
     }
     pub fn click(&mut self, x: i32, y: i32, r: Rect) {
-        let result = if y >= r.y + 48 && y < r.y + 82 {
-            match (x - r.x - 12) / 90 {
-                0 => self.connect(),
-                1 => self.poll(),
-                2 => self.folders(),
-                3 => {
+        let result = match Layout::new(r).action(x, y, self.compose, self.reading) {
+            Some(Action::Compose) => {
+                self.compose_message();
+                Ok(())
+            }
+            Some(Action::Connect) => self.connect(),
+            Some(Action::Poll) => self.poll(),
+            Some(Action::Refresh) => self.folders(),
+            Some(Action::Disconnect) => {
+                self.disconnect();
+                Ok(())
+            }
+            Some(Action::Provider(i)) => {
+                let provider = if i == 0 {
+                    Provider::Gmail
+                } else {
+                    Provider::Outlook
+                };
+                if self.provider != provider {
                     self.disconnect();
-                    Ok(())
+                    self.provider = provider;
+                    self.notice("Provider selected. Connect account starts real authorization; your local draft is retained.");
                 }
-                4 => {
-                    self.key(0, b"c");
-                    Ok(())
-                }
-                _ => Ok(()),
+                Ok(())
             }
-        } else if x < r.x + 160 && y >= r.y + 100 && y < r.y + 174 {
-            self.disconnect();
-            self.provider = if y < r.y + 136 {
-                Provider::Gmail
-            } else {
-                Provider::Outlook
-            };
-            Ok(())
-        } else if x < r.x + 160 && y >= r.y + 196 {
-            let index = self.folder_offset + ((y - r.y - 196) / 32) as usize;
-            if index < self.folders.len {
-                self.folder = index;
+            Some(Action::Folder(i)) if self.folder_offset + i < self.folders.len => {
+                self.folder = self.folder_offset + i;
                 self.list(false)
-            } else {
-                Ok(())
             }
-        } else if !self.compose && y >= r.y + 112 && x >= r.x + 180 {
-            let index = ((y - r.y - 112) / 36) as usize;
-            if index < self.messages.len {
-                self.selected = index;
+            Some(Action::Message(i)) if self.message_offset + i < self.messages.len => {
+                self.selected = self.message_offset + i;
                 self.read()
-            } else {
+            }
+            Some(Action::Field(i)) => {
+                self.draft.field = i;
+                self.draft.confirming = false;
                 Ok(())
             }
-        } else {
-            Ok(())
+            Some(Action::Send) => self.send(),
+            Some(Action::Cancel) => {
+                if self.draft.confirming {
+                    self.draft.confirming = false;
+                    self.notice("Send cancelled; draft retained. Continue editing.");
+                } else {
+                    self.close_draft();
+                }
+                Ok(())
+            }
+            Some(Action::Back) => {
+                self.reading = false;
+                Ok(())
+            }
+            Some(Action::Next)
+                if self.messages.len > 0 && !self.messages.next.as_str().is_empty() =>
+            {
+                self.list(true)
+            }
+            _ => Ok(()),
         };
         self.report(result);
     }
     pub fn draw(&self, row: &mut Row<'_>, r: Rect, prefs: Preferences) {
-        let ink = if prefs.light { 0x273044 } else { 0xdce1ec };
-        let muted = if prefs.light { 0x687185 } else { 0x929bad };
-        let card = if prefs.light { 0xffffff } else { 0x2b303b };
+        let l = Layout::new(r);
+        let colors = Colors::new(prefs);
+        let accent = prefs.accent_color();
         row.rect(
             Rect {
                 x: r.x + 1,
                 y: r.y + 40,
-                w: 160,
-                h: r.h - 42,
+                w: r.w - 2,
+                h: r.h - 41,
             },
-            if prefs.light { 0xe9edf4 } else { 0x262a34 },
+            colors.background,
         );
-        for (i, label) in ["Connect", "Poll", "Folders", "Disconnect", "Compose"]
-            .iter()
-            .enumerate()
-        {
-            row.rounded(
-                Rect {
-                    x: r.x + 12 + i as i32 * 90,
-                    y: r.y + 48,
-                    w: 84,
-                    h: 32,
+        row.rect(
+            Rect {
+                x: r.x + 1,
+                y: r.y + 40,
+                w: r.w - 2,
+                h: 56,
+            },
+            colors.card,
+        );
+        row.sized_text(r.x + 22, r.y + 51, "Mail", colors.ink, 22);
+        row.sized_text(r.x + 22, r.y + 79, "Personal mailbox", colors.muted, 12);
+        let badge = if self.working {
+            "Working..."
+        } else if self.authorized {
+            "Signed in"
+        } else if self.failed && self.client.is_some() {
+            "Check sign-in"
+        } else if self.client.is_some() {
+            "Awaiting consent"
+        } else {
+            "Not connected"
+        };
+        row.rounded(
+            Rect {
+                x: r.x + 102,
+                y: r.y + 54,
+                w: 142,
+                h: 28,
+            },
+            14,
+            colors.soft,
+            255,
+        );
+        row.sized_text(r.x + 114, r.y + 61, badge, colors.muted, 12);
+        button(
+            row,
+            l.refresh,
+            "Refresh",
+            colors.soft,
+            if self.compose {
+                colors.muted
+            } else {
+                colors.ink
+            },
+        );
+        button(row, l.compose, "New message", accent, 0xffffff);
+        row.rect(l.sidebar, colors.sidebar);
+        row.sized_text(
+            l.sidebar.x + 16,
+            l.sidebar.y + 12,
+            "ACCOUNTS",
+            colors.muted,
+            12,
+        );
+        for (i, name) in ["Gmail", "Outlook"].iter().enumerate() {
+            let chosen = (self.provider == Provider::Gmail) == (i == 0);
+            button(
+                row,
+                l.providers[i],
+                name,
+                if chosen {
+                    colors.selected
+                } else {
+                    colors.sidebar
                 },
-                7,
-                card,
-                255,
+                colors.ink,
             );
-            row.sized_text(r.x + 18 + i as i32 * 90, r.y + 56, label, ink, 12);
-        }
-        for (i, label) in ["Gmail", "Outlook"].iter().enumerate() {
-            let selected = (self.provider == Provider::Gmail) == (i == 0);
-            if selected {
+            if chosen {
                 row.rounded(
                     Rect {
-                        x: r.x + 10,
-                        y: r.y + 100 + i as i32 * 36,
-                        w: 140,
-                        h: 32,
+                        x: l.providers[i].x + 126,
+                        y: l.providers[i].y + 13,
+                        w: 6,
+                        h: 6,
                     },
-                    8,
-                    prefs.accent_color(),
+                    3,
+                    accent,
                     255,
                 );
             }
-            row.text(
-                r.x + 22,
-                r.y + 106 + i as i32 * 36,
-                label,
-                if selected { 0xffffff } else { ink },
+        }
+        row.rect(
+            Rect {
+                x: l.sidebar.x + 16,
+                y: l.sidebar.y + 126,
+                w: 142,
+                h: 1,
+            },
+            colors.border,
+        );
+        row.sized_text(
+            l.sidebar.x + 16,
+            l.sidebar.y + 136,
+            "FOLDERS",
+            colors.muted,
+            12,
+        );
+        if self.folders.len == 0 {
+            row.sized_text(
+                l.sidebar.x + 16,
+                l.sidebar.y + 168,
+                "Sign in to load",
+                colors.muted,
+                12,
+            );
+            row.sized_text(
+                l.sidebar.x + 16,
+                l.sidebar.y + 188,
+                "your folders.",
+                colors.muted,
+                12,
             );
         }
-        row.sized_text(r.x + 16, r.y + 178, "Folders (max32)", muted, 12);
         for (i, folder) in self
             .folders
             .items
@@ -407,164 +561,510 @@ impl Mail {
             .take(8)
             .enumerate()
         {
-            let end = folder
-                .name
-                .as_str()
-                .char_indices()
-                .nth(15)
-                .map_or(folder.name.as_str().len(), |(at, _)| at);
-            row.sized_text(
-                r.x + 16,
-                r.y + 202 + i as i32 * 32,
-                &folder.name.as_str()[..end],
-                ink,
-                12,
-            );
+            let rect = l.folders[i];
+            if rect.y + rect.h > l.connect.y - 12 {
+                break;
+            }
+            let selected = self.folder_offset + i == self.folder;
+            if selected {
+                row.rounded(rect, 7, colors.selected, 255);
+            }
+            let name = label(folder.name.as_str(), 17);
+            row.sized_text(rect.x + 12, rect.y + 9, name.as_str(), colors.ink, 12);
         }
-        let x = r.x + 178;
-        let width = ((r.w - 202) / 8).max(1) as usize;
-        if self.compose {
-            for (i, label) in ["To", "Subject", "Plain body (ASCII)"].iter().enumerate() {
-                let y = r.y + 108 + i as i32 * 90;
-                row.text(x, y, label, muted);
-                row.rounded(
-                    Rect {
-                        x,
-                        y: y + 26,
-                        w: r.w - 194,
-                        h: 54,
-                    },
-                    8,
-                    card,
-                    255,
-                );
-                if self.field == i {
-                    row.rect(
-                        Rect {
-                            x,
-                            y: y + 26,
-                            w: 3,
-                            h: 54,
-                        },
-                        prefs.accent_color(),
-                    );
-                }
-                for (n, line) in self.fields[i]
-                    .as_str()
-                    .as_bytes()
-                    .chunks(width)
-                    .take(2)
-                    .enumerate()
-                {
-                    row.sized_text(
-                        x + 10,
-                        y + 34 + n as i32 * 18,
-                        core::str::from_utf8(line).expect("ASCII"),
-                        ink,
-                        12,
-                    );
-                }
-            }
-        } else if self.reading {
-            row.text(x, r.y + 104, self.message.summary.subject.as_str(), ink);
-            for (i, line) in self
-                .message
-                .text
-                .as_str()
-                .as_bytes()
-                .chunks(width)
-                .enumerate()
-            {
-                let y = r.y + 142 + i as i32 * 18;
-                if y + 18 > r.y + r.h - 80 {
-                    break;
-                }
-                // Native UI atlas is ASCII; provider UTF-8 is explicitly replaced.
-                let mut shown = Text::<128>::default();
-                for &byte in line {
-                    shown.push(if byte.is_ascii_graphic() || byte == b' ' {
-                        byte
-                    } else {
-                        b'?'
-                    });
-                }
-                row.sized_text(x, y, shown.as_str(), ink, 12);
-            }
-        } else if self.messages.len == 0 {
-            row.text(x, r.y + 112, "No account mail loaded", ink);
-            row.sized_text(
-                x,
-                r.y + 150,
-                "Real Gmail / Outlook APIs, not sample messages.",
-                muted,
-                12,
-            );
-            row.sized_text(
-                x,
-                r.y + 178,
-                "Use --mail-client REGISTERED_PUBLIC_CLIENT_ID.",
-                muted,
-                12,
-            );
-            row.sized_text(
-                x,
-                r.y + 206,
-                "Gmail requires explicit trusted callback forwarding.",
-                muted,
-                12,
-            );
+        button(
+            row,
+            l.connect,
+            if self.authorized {
+                "Reconnect"
+            } else {
+                "Connect account"
+            },
+            if self.compose { colors.soft } else { accent },
+            if self.compose { colors.muted } else { 0xffffff },
+        );
+        let control_ink = if self.compose {
+            colors.muted
         } else {
-            for (i, message) in self
+            colors.ink
+        };
+        button(row, l.poll, "Check", colors.card, control_ink);
+        button(row, l.disconnect, "Sign out", colors.card, control_ink);
+        if self.compose {
+            self.draw_draft(row, &l, colors, accent);
+        } else if self.reading {
+            self.draw_message(row, &l, colors);
+        } else if self.messages.len == 0 {
+            self.draw_empty(row, &l, colors, accent);
+        } else {
+            row.sized_text(l.content.x, l.content.y, "Mailbox", colors.ink, 22);
+            let mut count = Text::<32>::default();
+            write!(count, "{} messages", self.messages.len).expect("bounded count");
+            row.sized_text(
+                l.content.x + 108,
+                l.content.y + 5,
+                count.as_str(),
+                colors.muted,
+                12,
+            );
+            for (slot, message) in self
                 .messages
                 .items
                 .iter()
                 .take(self.messages.len)
+                .skip(self.message_offset)
+                .take(l.rows)
                 .enumerate()
             {
-                let y = r.y + 112 + i as i32 * 36;
-                if y + 36 > r.y + r.h - 80 {
-                    break;
-                }
+                let rect = l.message(slot);
+                let selected = self.message_offset + slot == self.selected;
                 row.rounded(
-                    Rect {
-                        x,
-                        y,
-                        w: r.w - 192,
-                        h: 32,
-                    },
-                    5,
-                    if i == self.selected {
-                        prefs.accent_color()
+                    rect,
+                    9,
+                    if selected {
+                        colors.selected
                     } else {
-                        card
+                        colors.card
                     },
                     255,
                 );
-                row.sized_text(
-                    x + 8,
-                    y + 7,
-                    message.subject.as_str(),
-                    if i == self.selected { 0xffffff } else { ink },
-                    12,
+                if selected {
+                    row.rect(
+                        Rect {
+                            x: rect.x,
+                            y: rect.y + 12,
+                            w: 3,
+                            h: rect.h - 24,
+                        },
+                        accent,
+                    );
+                }
+                let width = ((rect.w - 32) / 8).clamp(3, 120) as usize;
+                let from = label(message.from.as_str(), width);
+                let subject = label(
+                    if message.subject.as_str().is_empty() {
+                        "(No subject)"
+                    } else {
+                        message.subject.as_str()
+                    },
+                    width,
                 );
+                let snippet = label(message.snippet.as_str(), width);
+                row.sized_text(rect.x + 14, rect.y + 9, from.as_str(), colors.ink, 14);
+                row.sized_text(rect.x + 14, rect.y + 31, subject.as_str(), colors.ink, 12);
+                row.sized_text(rect.x + 14, rect.y + 51, snippet.as_str(), colors.muted, 12);
+            }
+            row.sized_text(
+                l.content.x,
+                l.next.y + 8,
+                "Up / Down selects  |  Enter opens",
+                colors.muted,
+                12,
+            );
+            if !self.messages.next.as_str().is_empty() {
+                button(row, l.next, "Next page", colors.card, colors.ink);
             }
         }
-        let width = ((r.w - 32) / 8).max(1) as usize;
-        for (i, line) in self
-            .status
-            .as_str()
-            .as_bytes()
-            .chunks(width)
-            .take(4)
-            .enumerate()
-        {
+        row.rect(l.footer, colors.card);
+        row.rect(Rect { h: 1, ..l.footer }, colors.border);
+        let width = ((l.footer.w - 38) / 8).clamp(3, 120) as usize;
+        for (i, line) in Lines::new(self.status.as_str(), width).take(3).enumerate() {
             row.sized_text(
-                r.x + 16,
-                r.y + r.h - 74 + i as i32 * 16,
-                core::str::from_utf8(line).expect("ASCII status"),
-                muted,
+                l.footer.x + 18,
+                l.footer.y + 8 + i as i32 * 16,
+                line.as_str(),
+                if self.failed {
+                    colors.error
+                } else {
+                    colors.muted
+                },
                 12,
             );
         }
     }
+    fn draw_empty(&self, row: &mut Row<'_>, l: &Layout, colors: Colors, accent: u32) {
+        let c = l.content;
+        row.sized_text(c.x, c.y, "Your mailbox", colors.ink, 22);
+        row.sized_text(
+            c.x,
+            c.y + 31,
+            "A calmer space for your conversations",
+            colors.muted,
+            12,
+        );
+        let card = Rect {
+            x: c.x,
+            y: c.y + 64,
+            w: c.w,
+            h: c.h - 64,
+        };
+        row.rounded(card, 14, colors.card, 255);
+        let x = card.x + 28;
+        let y = card.y + 24;
+        row.rounded(Rect { x, y, w: 70, h: 56 }, 14, colors.selected, 255);
+        row.rounded(
+            Rect {
+                x: x + 14,
+                y: y + 14,
+                w: 42,
+                h: 28,
+            },
+            4,
+            accent,
+            255,
+        );
+        row.line((x + 16, y + 16), (x + 35, y + 30), 0xffffff);
+        row.line((x + 35, y + 30), (x + 54, y + 16), 0xffffff);
+        let title = if self.authorized {
+            "You're all caught up"
+        } else if self.failed && self.client.is_some() {
+            "Sign-in needs attention"
+        } else if self.client.is_some() {
+            "Finish signing in"
+        } else {
+            "Make yourself at home"
+        };
+        row.sized_text(x, y + 78, title, colors.ink, 22);
+        let introduction = if self.authorized {
+            "No messages were returned for this folder."
+        } else if self.client.is_some() {
+            "Complete consent in your trusted browser, then choose Check."
+        } else {
+            "Connect Gmail or Outlook to see your real folders and messages."
+        };
+        for (i, line) in Lines::new(introduction, ((c.w - 56) / 8) as usize)
+            .take(2)
+            .enumerate()
+        {
+            row.sized_text(x, y + 111 + i as i32 * 18, line.as_str(), colors.muted, 12);
+        }
+        let device = self.client.as_ref().and_then(Client::device);
+        if let Some(device) = device.filter(|_| !self.authorized && !self.failed) {
+            row.sized_text(x, y + 146, "Your one-time sign-in code", colors.muted, 12);
+            row.rounded(
+                Rect {
+                    x,
+                    y: y + 170,
+                    w: 244,
+                    h: 42,
+                },
+                8,
+                colors.selected,
+                255,
+            );
+            row.sized_text(x + 16, y + 180, device.user_code.as_str(), colors.ink, 20);
+            for (i, line) in Lines::new(device.verification_uri.as_str(), ((c.w - 56) / 8) as usize)
+                .take(2)
+                .enumerate()
+            {
+                row.sized_text(x, y + 226 + i as i32 * 18, line.as_str(), colors.muted, 12);
+            }
+        } else if !self.authorized {
+            for (i, (number, text)) in [
+                ("1", "Select an account provider in the sidebar"),
+                ("2", "Configure a registered public OAuth client"),
+                ("3", "Connect, give consent, then check your mailbox"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let yy = y + 166 + i as i32 * 34;
+                row.rounded(
+                    Rect {
+                        x,
+                        y: yy,
+                        w: 22,
+                        h: 22,
+                    },
+                    11,
+                    colors.soft,
+                    255,
+                );
+                row.sized_text(x + 7, yy + 4, number, colors.muted, 12);
+                row.sized_text(x + 34, yy + 4, text, colors.ink, 12);
+            }
+            if !self.authorized && device.is_none() {
+                row.sized_text(
+                    x,
+                    card.y + card.h - 68,
+                    "--mail-client YOUR_REGISTERED_CLIENT_ID",
+                    colors.muted,
+                    12,
+                );
+                if self.provider == Provider::Gmail {
+                    row.sized_text(
+                        x,
+                        card.y + card.h - 50,
+                        "Gmail needs trusted callback forwarding.",
+                        colors.muted,
+                        12,
+                    );
+                }
+            }
+        }
+        row.sized_text(
+            x,
+            card.y + card.h - 28,
+            "Memory-only tokens  |  Remote content blocked",
+            colors.muted,
+            12,
+        );
+    }
+    fn draw_draft(&self, row: &mut Row<'_>, l: &Layout, colors: Colors, accent: u32) {
+        row.sized_text(l.content.x, l.content.y, "New message", colors.ink, 22);
+        row.sized_text(
+            l.content.x + 180,
+            l.content.y + 7,
+            "LOCAL DRAFT",
+            colors.muted,
+            12,
+        );
+        for (i, name) in ["To", "Subject", "Message"].iter().enumerate() {
+            let r = l.fields[i];
+            row.rounded(
+                r,
+                8,
+                if self.draft.field == i {
+                    accent
+                } else {
+                    colors.border
+                },
+                255,
+            );
+            row.rounded(
+                Rect {
+                    x: r.x + 1,
+                    y: r.y + 1,
+                    w: r.w - 2,
+                    h: r.h - 2,
+                },
+                7,
+                colors.card,
+                255,
+            );
+            if i < 2 {
+                row.sized_text(r.x + 12, r.y + 14, name, colors.muted, 12);
+                let value = self.draft.fields[i].as_str();
+                let width = ((r.w - 112) / 8).max(3) as usize;
+                let start = value.len().saturating_sub(width);
+                let value = if value.is_empty() {
+                    if i == 0 {
+                        "recipient@example.com"
+                    } else {
+                        "Add a subject"
+                    }
+                } else {
+                    &value[start..]
+                };
+                row.sized_text(
+                    r.x + 96,
+                    r.y + 14,
+                    value,
+                    if self.draft.fields[i].as_str().is_empty() {
+                        colors.muted
+                    } else {
+                        colors.ink
+                    },
+                    12,
+                );
+            } else if self.draft.fields[2].as_str().is_empty() {
+                row.sized_text(
+                    r.x + 14,
+                    r.y + 16,
+                    "Write your message here...",
+                    colors.muted,
+                    14,
+                );
+                row.sized_text(
+                    r.x + 14,
+                    r.y + 44,
+                    "Enter adds a line. Tab moves between fields.",
+                    colors.muted,
+                    12,
+                );
+            } else {
+                for (i, line) in Lines::new(self.draft.fields[2].as_str(), 64)
+                    .skip(self.draft.scroll)
+                    .take(8)
+                    .enumerate()
+                {
+                    row.sized_text(
+                        r.x + 14,
+                        r.y + 16 + i as i32 * 20,
+                        line.as_str(),
+                        colors.ink,
+                        12,
+                    );
+                }
+            }
+        }
+        button(
+            row,
+            l.send,
+            if self.draft.confirming {
+                "Confirm send"
+            } else {
+                "Send"
+            },
+            if self.authorized { accent } else { colors.soft },
+            if self.authorized {
+                0xffffff
+            } else {
+                colors.muted
+            },
+        );
+        button(
+            row,
+            l.cancel,
+            if self.draft.confirming {
+                "Keep editing"
+            } else {
+                "Close draft"
+            },
+            colors.card,
+            colors.ink,
+        );
+        row.sized_text(
+            l.cancel.x + l.cancel.w + 16,
+            l.cancel.y + 10,
+            "Plain text  |  Not saved to disk",
+            colors.muted,
+            12,
+        );
+        if self.draft.confirming {
+            let r = l.fields[2];
+            let card = Rect {
+                x: r.x + 16,
+                y: r.y + 24,
+                w: r.w - 32,
+                h: 132,
+            };
+            row.rounded(card, 10, colors.selected, 255);
+            row.sized_text(
+                card.x + 18,
+                card.y + 16,
+                "Send this message?",
+                colors.ink,
+                20,
+            );
+            let recipient = label(self.draft.fields[0].as_str(), 60);
+            row.sized_text(card.x + 18, card.y + 48, recipient.as_str(), colors.ink, 12);
+            row.sized_text(
+                card.x + 18,
+                card.y + 74,
+                "Confirm send submits once to the selected account.",
+                colors.muted,
+                12,
+            );
+            row.sized_text(
+                card.x + 18,
+                card.y + 100,
+                "Acceptance does not verify delivery.",
+                colors.muted,
+                12,
+            );
+        }
+    }
+    fn draw_message(&self, row: &mut Row<'_>, l: &Layout, colors: Colors) {
+        button(row, l.back, "Mailbox", colors.card, colors.ink);
+        let subject = label(
+            if self.message.summary.subject.as_str().is_empty() {
+                "(No subject)"
+            } else {
+                self.message.summary.subject.as_str()
+            },
+            ((l.content.w - 110) / 12) as usize,
+        );
+        row.sized_text(l.content.x, l.content.y, subject.as_str(), colors.ink, 20);
+        let from = label(
+            self.message.summary.from.as_str(),
+            ((l.content.w - 40) / 8) as usize,
+        );
+        row.sized_text(
+            l.content.x + 2,
+            l.content.y + 43,
+            from.as_str(),
+            colors.ink,
+            14,
+        );
+        row.sized_text(
+            l.content.x + 2,
+            l.content.y + 69,
+            "PLAIN TEXT  /  REMOTE CONTENT BLOCKED",
+            colors.muted,
+            12,
+        );
+        let body = Rect {
+            x: l.content.x,
+            y: l.content.y + 104,
+            w: l.content.w,
+            h: l.content.h - 140,
+        };
+        row.rounded(body, 10, colors.card, 255);
+        for (i, line) in Lines::new(self.message.text.as_str(), 64)
+            .skip(self.body_offset)
+            .take(12)
+            .enumerate()
+        {
+            let y = body.y + 16 + i as i32 * 20;
+            if y + 16 > body.y + body.h - 8 {
+                break;
+            }
+            row.sized_text(body.x + 18, y, line.as_str(), colors.ink, 12);
+        }
+        row.sized_text(
+            l.content.x,
+            l.content.y + l.content.h - 22,
+            "Up / Down scrolls  |  B returns to mailbox",
+            colors.muted,
+            12,
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Colors {
+    ink: u32,
+    muted: u32,
+    background: u32,
+    sidebar: u32,
+    card: u32,
+    soft: u32,
+    selected: u32,
+    border: u32,
+    error: u32,
+}
+impl Colors {
+    fn new(prefs: Preferences) -> Self {
+        if prefs.light {
+            Self {
+                ink: 0x253044,
+                muted: 0x5b687c,
+                background: 0xf3f5f9,
+                sidebar: 0xe9eef5,
+                card: 0xffffff,
+                soft: 0xe9eef5,
+                selected: 0xdce9f8,
+                border: 0xd4dce8,
+                error: 0xa62e35,
+            }
+        } else {
+            Self {
+                ink: 0xe5eaf3,
+                muted: 0xa4b1c5,
+                background: 0x1d2430,
+                sidebar: 0x222c3b,
+                card: 0x293447,
+                soft: 0x344158,
+                selected: 0x344c69,
+                border: 0x3b4b62,
+                error: 0xffaaa9,
+            }
+        }
+    }
+}
+fn button(row: &mut Row<'_>, r: Rect, text: &str, background: u32, ink: u32) {
+    row.rounded(r, 8, background, 255);
+    let width: i32 = text.bytes().map(minik_apps::ui::ui_advance).sum();
+    row.text(r.x + ((r.w - width) / 2).max(2), r.y + 6, text, ink);
 }

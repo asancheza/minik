@@ -227,7 +227,8 @@ impl Engine<'_> {
                     if ancestor == "table" || new_cell && ancestor == "tr" {
                         break;
                     }
-                    if new_cell && matches!(ancestor, "td" | "th") || !new_cell && ancestor == "tr" {
+                    if new_cell && matches!(ancestor, "td" | "th") || !new_cell && ancestor == "tr"
+                    {
                         depth = d;
                         break;
                     }
@@ -313,7 +314,10 @@ impl Engine<'_> {
                         self.nodes[id as usize].image.media = self.decode(value, entity)?;
                     }
                     let media = value.trim_ascii();
-                    stylesheet_allowed &= !matches!(media, b"print" | b"braille" | b"embossed" | b"speech" | b"tty");
+                    stylesheet_allowed &= !matches!(
+                        media,
+                        b"print" | b"braille" | b"embossed" | b"speech" | b"tty"
+                    );
                     return Ok(());
                 }
                 if ![
@@ -368,7 +372,9 @@ impl Engine<'_> {
                 {
                     if name.eq_ignore_ascii_case(b"img") && key.eq_ignore_ascii_case(b"width") {
                         if let Ok(value) = core::str::from_utf8(value) {
-                            if value.strip_suffix('%').is_some_and(|v| v.parse::<u16>().is_ok_and(|n| (1..=100).contains(&n))) {
+                            if value.strip_suffix('%').is_some_and(|v| {
+                                v.parse::<u16>().is_ok_and(|n| (1..=100).contains(&n))
+                            }) {
                                 self.set_style(id, "width", value)?;
                                 return Ok(());
                             }

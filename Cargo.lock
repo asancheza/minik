@@ -26,10 +26,19 @@ name = "minik-apps"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "minik-gui",
  "minik-json",
  "minik-mail",
+ "minik-pkg",
  "minik-user",
  "ttf-parser",
+]
+
+[[package]]
+name = "minik-gui"
+version = "0.1.0"
+dependencies = [
+ "minik-user",
 ]
 
 [[package]]

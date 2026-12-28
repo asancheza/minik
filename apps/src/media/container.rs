@@ -81,6 +81,64 @@ fn pes_payload(packet: &[u8]) -> Result<&[u8], Error> {
     packet.get(offset..).ok_or(Error::Format)
 }
 
+/// Extract the one MP2 program-stream audio track. TS audio is not in this profile.
+pub fn audio(bytes: &[u8], mut output: Option<&mut [u8]>) -> Result<usize, Error> {
+    if !bytes.starts_with(&[0, 0, 1, 0xba]) {
+        return Ok(0);
+    }
+    let (mut cursor, mut used) = (0usize, 0usize);
+    while cursor < bytes.len() {
+        let head = bytes.get(cursor..cursor + 4).ok_or(Error::Format)?;
+        if head[..3] != [0, 0, 1] {
+            return Err(Error::Format);
+        }
+        match head[3] {
+            0xb9 => {
+                cursor += 4;
+                break;
+            }
+            0xba => {
+                let tag = *bytes.get(cursor + 4).ok_or(Error::Format)?;
+                let len = if tag & 0xf0 == 0x20 {
+                    12
+                } else if tag & 0xc0 == 0x40 {
+                    14 + (*bytes.get(cursor + 13).ok_or(Error::Format)? & 7) as usize
+                } else {
+                    return Err(Error::Format);
+                };
+                cursor += len;
+                if cursor > bytes.len() {
+                    return Err(Error::Format);
+                }
+            }
+            id => {
+                let length = bytes.get(cursor + 4..cursor + 6).ok_or(Error::Format)?;
+                let length = u16::from_be_bytes([length[0], length[1]]) as usize;
+                if length == 0 {
+                    return Err(Error::Format);
+                }
+                let end = cursor.checked_add(6 + length).ok_or(Error::Limit)?;
+                let packet = bytes.get(cursor..end).ok_or(Error::Format)?;
+                if id == 0xc0 {
+                    let payload = pes_payload(packet)?;
+                    if let Some(output) = output.as_deref_mut() {
+                        append(output, &mut used, payload)?;
+                    } else {
+                        used = used.checked_add(payload.len()).ok_or(Error::Limit)?;
+                    }
+                } else if (0xc1..=0xdf).contains(&id) {
+                    return Err(Error::Format);
+                }
+                cursor = end;
+            }
+        }
+    }
+    if cursor != bytes.len() {
+        return Err(Error::Format);
+    }
+    Ok(used)
+}
+
 /// Extract the single MPEG-1 video stream. Audio is never mistaken for video.
 pub fn video(bytes: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     if bytes.first() == Some(&0x47) {

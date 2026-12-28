@@ -34,6 +34,8 @@ pub struct Files {
     trash_action: Option<TrashAction>,
     trash_nonce: u32,
     clipboard: Option<(Text<127>, bool)>,
+    icons: bool,
+    columns: usize,
 }
 impl Files {
     pub fn new() -> Self {
@@ -53,6 +55,8 @@ impl Files {
             trash_action: None,
             trash_nonce: 0,
             clipboard: None,
+            icons: false,
+            columns: 3,
         };
         files.path.set("/data").expect("path");
         files.refresh();
@@ -92,7 +96,7 @@ impl Files {
             Ok(()) => {
                 let _ = self
                     .status
-                    .set("Enter open | C copy | X move | V paste | T Trash | G view Trash | U restore | E empty | H recover");
+                    .set("Enter opens | I list/icons | File and Edit menus show actions");
             }
             Err(e) => error(&mut self.status, "List directory", e),
         }
@@ -192,6 +196,23 @@ impl Files {
             .set("Operation saved. Copy failure may leave a partial NEW destination.")
             .map_err(|_| os::TOO_LARGE)
     }
+    pub fn is_trash(&self) -> bool {
+        self.path.as_str() == TRASH_FILES
+    }
+    pub fn open_trash(&mut self) -> os::Result<()> {
+        trash::ensure()?;
+        let mut path = Text::default();
+        path.set(TRASH_FILES).expect("bounded Trash path");
+        self.navigate(path)?;
+        self.confirming = false;
+        self.trash_action = None;
+        self.editing = false;
+        self.prompt.set("").expect("empty");
+        self.status.set("Trash: U restores without overwrite; E confirms empty; H repairs safe pending metadata")
+            .map_err(|_| os::TOO_LARGE)?;
+        os::println!("files: Trash opened; no deletion");
+        Ok(())
+    }
     pub fn key(&mut self, key: u16, bytes: &[u8]) {
         if key & 128 != 0 && key < 256 {
             return;
@@ -270,10 +291,21 @@ impl Files {
         } else {
             match key {
                 0x148 => {
-                    self.selected = self.selected.saturating_sub(1);
+                    self.selected =
+                        self.selected
+                            .saturating_sub(if self.icons { self.columns } else { 1 });
                     Ok(())
                 }
                 0x150 => {
+                    self.selected = (self.selected + if self.icons { self.columns } else { 1 })
+                        .min(self.count.saturating_sub(1));
+                    Ok(())
+                }
+                0x14b if self.icons => {
+                    self.selected = self.selected.saturating_sub(1);
+                    Ok(())
+                }
+                0x14d if self.icons => {
                     self.selected = (self.selected + 1).min(self.count.saturating_sub(1));
                     Ok(())
                 }
@@ -292,6 +324,17 @@ impl Files {
                         .map_err(|_| os::TOO_LARGE)
                 }
                 _ => match bytes {
+                    b"i" | b"I" => {
+                        self.icons = !self.icons;
+                        self.preview.set("").expect("empty");
+                        self.status
+                            .set(if self.icons {
+                                "Icon view: arrows select; Enter opens; I switches to list"
+                            } else {
+                                "List view: arrows select; Enter opens; I switches to icons"
+                            })
+                            .map_err(|_| os::TOO_LARGE)
+                    }
                     b"t" | b"T" => {
                         if self.count == 0 {
                             Err(os::NOT_FOUND)
@@ -303,13 +346,7 @@ impl Files {
                                 .map_err(|_| os::TOO_LARGE)
                         }
                     }
-                    b"g" | b"G" => (|| {
-                        trash::ensure()?;
-                        let mut path = Text::default();
-                        path.set(TRASH_FILES).expect("bounded");
-                        self.navigate(path)?;
-                        self.status.set("Trash: U restores without overwrite; E confirms empty; H repairs safe pending metadata").map_err(|_| os::TOO_LARGE)
-                    })(),
+                    b"g" | b"G" => self.open_trash(),
                     b"u" | b"U" if self.path.as_str() == TRASH_FILES => (|| {
                         if self.count == 0 {
                             return Err(os::NOT_FOUND);
@@ -384,12 +421,27 @@ impl Files {
                 self.key(14, b"\x08");
             } else if x < r.x + 100 {
                 self.refresh();
+            } else if x >= r.x + r.w - 50 {
+                self.key(0, b"g");
+            } else if x >= r.x + r.w - 92 {
+                self.key(
+                    0,
+                    if self.path.as_str() == TRASH_FILES {
+                        b"u"
+                    } else {
+                        b"t"
+                    },
+                );
+            } else if x >= r.x + r.w - 134 {
+                self.key(0, b"i");
             } else {
                 self.key(0, b"/");
             }
         } else if x >= r.x + 140 && y >= r.y + 112 {
-            let selected = ((y - r.y - 112) / 24) as usize;
-            if selected < self.count && y < r.y + r.h - 66 {
+            if let Some(selected) = (0..self.count)
+                .find(|index| self.entry_rect(*index, r).contains(x, y))
+                .filter(|_| y < r.y + r.h - 66)
+            {
                 if selected == self.selected {
                     self.key(28, b"\r");
                 } else {
@@ -408,9 +460,62 @@ impl Files {
             }
         }
     }
-    pub fn draw(&self, row: &mut Row<'_>, r: Rect, prefs: Preferences) {
-        let ink = if prefs.light { 0x273044 } else { 0xdce1ec };
-        let muted = if prefs.light { 0x687185 } else { 0x929bad };
+    pub fn layout(&mut self, r: Rect) {
+        self.columns = ((r.w - 156) / 156).clamp(1, 4) as usize;
+    }
+    pub fn path_entry(&self) -> bool {
+        self.editing
+    }
+    fn entry_rect(&self, index: usize, r: Rect) -> Rect {
+        if self.icons {
+            let step = (r.w - 152) / self.columns as i32;
+            Rect {
+                x: r.x + 140 + index as i32 % self.columns as i32 * step,
+                y: r.y + 112 + index as i32 / self.columns as i32 * 84,
+                w: step - 8,
+                h: 80,
+            }
+        } else {
+            Rect {
+                x: r.x + 140,
+                y: r.y + 112 + index as i32 * 24,
+                w: r.w - 154,
+                h: 24,
+            }
+        }
+    }
+    pub fn toolbar_hover(x: i32, y: i32, r: Rect) -> Option<usize> {
+        [
+            r.x + 12,
+            r.x + 54,
+            r.x + r.w - 130,
+            r.x + r.w - 88,
+            r.x + r.w - 46,
+        ]
+        .iter()
+        .position(|left| {
+            Rect {
+                x: *left,
+                y: r.y + 48,
+                w: 32,
+                h: 32,
+            }
+            .contains(x, y)
+        })
+    }
+    pub fn draw(&self, row: &mut Row<'_>, r: Rect, prefs: Preferences, pointer: (i32, i32)) {
+        let ink = if prefs.light { 0x273044 } else { 0xe3e7e7 };
+        let muted = if prefs.light { 0x687185 } else { 0x929c9e };
+        let sidebar = if prefs.light { 0xe9edf4 } else { 0x1c2224 };
+        row.rect(
+            Rect {
+                x: r.x + 132,
+                y: r.y + 40,
+                w: r.w - 133,
+                h: r.h - 42,
+            },
+            if prefs.light { 0xf3f5f9 } else { 0x242b2d },
+        );
         row.rect(
             Rect {
                 x: r.x + 1,
@@ -418,46 +523,348 @@ impl Files {
                 w: 130,
                 h: r.h - 42,
             },
-            if prefs.light { 0xe9edf4 } else { 0x262a34 },
+            sidebar,
         );
-        row.text(r.x + 18, r.y + 94, "Locations", muted);
-        row.text(r.x + 18, r.y + 122, "Data", ink);
-        row.text(r.x + 18, r.y + 162, "Computer", ink);
-        row.text(r.x + 18, r.y + 202, "Trash", ink);
-        row.text(r.x + 16, r.y + 52, "<   R", ink);
+        row.rect(
+            Rect {
+                x: r.x + 131,
+                y: r.y + 40,
+                w: 1,
+                h: r.h - 42,
+            },
+            if prefs.light { 0xd1d7e2 } else { 0x3c484b },
+        );
+        row.sized_text(r.x + 16, r.y + 94, "LOCATIONS", muted, 8);
+        let location = if self.path.as_str() == TRASH_FILES {
+            2
+        } else if self.path.as_str().starts_with("/data") {
+            0
+        } else {
+            1
+        };
+        for (index, name) in ["Data", "Computer", "Trash"].iter().enumerate() {
+            let y = r.y + 110 + index as i32 * 40;
+            if index == location {
+                row.rounded(
+                    Rect {
+                        x: r.x + 8,
+                        y,
+                        w: 116,
+                        h: 32,
+                    },
+                    7,
+                    prefs.accent_color(),
+                    255,
+                );
+            }
+            let color = if index == location { 0xffffff } else { muted };
+            let x = r.x + 17;
+            match index {
+                0 => {
+                    row.icon_round(
+                        Rect {
+                            x,
+                            y: y + 8,
+                            w: 9,
+                            h: 6,
+                        },
+                        2,
+                        color,
+                        255,
+                    );
+                    row.icon_round(
+                        Rect {
+                            x,
+                            y: y + 11,
+                            w: 18,
+                            h: 13,
+                        },
+                        2,
+                        color,
+                        255,
+                    );
+                    row.line((x + 3, y + 13), (x + 15, y + 13), sidebar);
+                }
+                1 => {
+                    row.icon_round(
+                        Rect {
+                            x,
+                            y: y + 8,
+                            w: 18,
+                            h: 13,
+                        },
+                        2,
+                        color,
+                        255,
+                    );
+                    row.icon_round(
+                        Rect {
+                            x: x + 2,
+                            y: y + 10,
+                            w: 14,
+                            h: 9,
+                        },
+                        1,
+                        sidebar,
+                        255,
+                    );
+                    row.line((x + 9, y + 21), (x + 9, y + 25), color);
+                    row.line((x + 5, y + 25), (x + 13, y + 25), color);
+                }
+                _ => {
+                    row.line((x + 3, y + 10), (x + 15, y + 10), color);
+                    row.line((x + 7, y + 7), (x + 11, y + 7), color);
+                    row.line((x + 5, y + 12), (x + 6, y + 25), color);
+                    row.line((x + 6, y + 25), (x + 13, y + 25), color);
+                    row.line((x + 13, y + 25), (x + 14, y + 12), color);
+                }
+            }
+            row.text(
+                r.x + 41,
+                y + 7,
+                name,
+                if index == location { 0xffffff } else { ink },
+            );
+        }
+        for (index, left) in [
+            r.x + 12,
+            r.x + 54,
+            r.x + r.w - 130,
+            r.x + r.w - 88,
+            r.x + r.w - 46,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if Self::toolbar_hover(pointer.0, pointer.1, r) == Some(index) {
+                row.rounded(
+                    Rect {
+                        x: left,
+                        y: r.y + 48,
+                        w: 32,
+                        h: 32,
+                    },
+                    6,
+                    if prefs.light { 0xdce3ee } else { 0x344044 },
+                    255,
+                );
+            }
+            if index == 2 {
+                for n in 0..if self.icons { 3 } else { 2 } {
+                    row.rect(
+                        Rect {
+                            x: left + 8,
+                            y: r.y + 56 + n * 5,
+                            w: if self.icons { 16 } else { 6 },
+                            h: 3,
+                        },
+                        ink,
+                    );
+                    if !self.icons {
+                        row.rect(
+                            Rect {
+                                x: left + 18,
+                                y: r.y + 56 + n * 5,
+                                w: 6,
+                                h: 3,
+                            },
+                            ink,
+                        );
+                    }
+                }
+            } else {
+                let back = if Self::toolbar_hover(pointer.0, pointer.1, r) == Some(index) {
+                    if prefs.light {
+                        0xdce3ee
+                    } else {
+                        0x344044
+                    }
+                } else {
+                    sidebar
+                };
+                match index {
+                    0 => {
+                        row.line((left + 19, r.y + 56), (left + 12, r.y + 64), ink);
+                        row.line((left + 12, r.y + 64), (left + 19, r.y + 72), ink);
+                    }
+                    1 => {
+                        row.circle(left + 16, r.y + 64, 7, ink);
+                        row.circle(left + 16, r.y + 64, 5, back);
+                        row.line((left + 22, r.y + 55), (left + 23, r.y + 62), ink);
+                        row.line((left + 23, r.y + 62), (left + 17, r.y + 61), ink);
+                    }
+                    3 if location == 2 => {
+                        row.line((left + 16, r.y + 72), (left + 16, r.y + 56), ink);
+                        row.line((left + 11, r.y + 61), (left + 16, r.y + 56), ink);
+                        row.line((left + 16, r.y + 56), (left + 21, r.y + 61), ink);
+                    }
+                    _ => {
+                        row.line((left + 10, r.y + 58), (left + 22, r.y + 58), ink);
+                        row.line((left + 12, r.y + 59), (left + 13, r.y + 72), ink);
+                        row.line((left + 13, r.y + 72), (left + 20, r.y + 72), ink);
+                        row.line((left + 20, r.y + 72), (left + 21, r.y + 59), ink);
+                        row.line((left + 14, r.y + 55), (left + 18, r.y + 55), ink);
+                        if index == 4 {
+                            row.line((left + 24, r.y + 64), (left + 27, r.y + 67), ink);
+                            row.line((left + 27, r.y + 67), (left + 24, r.y + 70), ink);
+                        }
+                    }
+                }
+            }
+        }
         row.rounded(
             Rect {
                 x: r.x + 104,
                 y: r.y + 48,
-                w: r.w - 120,
+                w: r.w - 248,
                 h: 32,
             },
-            8,
-            if prefs.light { 0xffffff } else { 0x343946 },
+            7,
+            if prefs.light { 0xffffff } else { 0x2b3437 },
             255,
         );
-        row.sized_text(
-            r.x + 114,
-            r.y + 55,
-            if self.editing {
-                self.prompt.as_str()
-            } else {
-                self.path.as_str()
+        let path = if self.editing {
+            self.prompt.as_str()
+        } else {
+            self.path.as_str()
+        };
+        let available = ((r.w - 268) / ui::text_advance(12)).max(1) as usize;
+        let mut end = path.len().min(available);
+        while !path.is_char_boundary(end) {
+            end -= 1;
+        }
+        row.sized_text(r.x + 114, r.y + 55, &path[..end], ink, 12);
+        if !self.icons {
+            row.sized_text(r.x + 146, r.y + 90, "Name", muted, 12);
+            row.sized_text(r.x + r.w - 92, r.y + 90, "Size", muted, 12);
+        }
+        row.rect(
+            Rect {
+                x: r.x + 140,
+                y: r.y + 107,
+                w: r.w - 154,
+                h: 1,
             },
-            ink,
-            12,
-        );
-        row.sized_text(
-            r.x + 146,
-            r.y + 90,
-            "Name                             Size",
-            muted,
-            12,
+            if prefs.light { 0xdce1ea } else { 0x383c46 },
         );
         for index in 0..self.count {
+            if self.icons {
+                let card = self.entry_rect(index, r);
+                if card.y + card.h > r.y + r.h - 66 {
+                    break;
+                }
+                if row.y < card.y || row.y >= card.y + card.h {
+                    continue;
+                }
+                if index == self.selected {
+                    row.icon_round(card, 8, prefs.accent_color(), 190);
+                    row.icon_round(
+                        Rect {
+                            x: card.x + 1,
+                            y: card.y + 1,
+                            w: card.w - 2,
+                            h: card.h - 2,
+                        },
+                        7,
+                        prefs.accent_color(),
+                        255,
+                    );
+                }
+                let x = card.x + (card.w - 30) / 2;
+                let directory = self.entries[index].kind == 1;
+                row.icon_round(
+                    Rect {
+                        x: x + 1,
+                        y: card.y + 10,
+                        w: 30,
+                        h: 32,
+                    },
+                    4,
+                    0,
+                    28,
+                );
+                row.icon_round(
+                    Rect {
+                        x,
+                        y: card.y + if directory { 12 } else { 8 },
+                        w: 30,
+                        h: if directory { 26 } else { 32 },
+                    },
+                    4,
+                    if directory { 0x70b9df } else { 0xe1e7e8 },
+                    255,
+                );
+                if directory {
+                    row.icon_round(
+                        Rect {
+                            x,
+                            y: card.y + 8,
+                            w: 14,
+                            h: 8,
+                        },
+                        2,
+                        0x9ad5ee,
+                        255,
+                    );
+                } else {
+                    row.icon_triangle(
+                        [
+                            (x + 22, card.y + 8),
+                            (x + 22, card.y + 16),
+                            (x + 30, card.y + 16),
+                        ],
+                        0xb5c9d3,
+                    );
+                    for line in 0..4 {
+                        row.rect(
+                            Rect {
+                                x: x + 6,
+                                y: card.y + 16 + line * 4,
+                                w: 18 - line % 2 * 4,
+                                h: 1,
+                            },
+                            0x8d9fa7,
+                        );
+                    }
+                }
+                let name = if self.labels[index].as_str().is_empty() {
+                    os::name(&self.entries[index].name).unwrap_or("[unsupported filename]")
+                } else {
+                    self.labels[index].as_str()
+                };
+                let mut end = 0;
+                let mut width = 0;
+                for byte in name.bytes() {
+                    let advance = ui::ui_advance(byte);
+                    if width + advance > card.w - 16 {
+                        break;
+                    }
+                    width += advance;
+                    end += 1;
+                }
+                while !name.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let name = &name[..end];
+                let width: i32 = name.bytes().map(ui::ui_advance).sum();
+                row.text(
+                    card.x + (card.w - width) / 2,
+                    card.y + 48,
+                    name,
+                    if index == self.selected {
+                        0xffffff
+                    } else {
+                        ink
+                    },
+                );
+                continue;
+            }
             let y = r.y + 112 + index as i32 * 24;
             if y + 24 > r.y + r.h - 66 {
                 break;
+            }
+            if row.y < y || row.y >= y + 24 {
+                continue;
             }
             if index == self.selected {
                 row.rounded(
@@ -471,6 +878,18 @@ impl Files {
                     prefs.accent_color(),
                     255,
                 );
+            } else if index % 2 == 1 {
+                row.rounded(
+                    Rect {
+                        x: r.x + 140,
+                        y,
+                        w: r.w - 154,
+                        h: 24,
+                    },
+                    4,
+                    if prefs.light { 0xebeff5 } else { 0x262831 },
+                    255,
+                );
             }
             let name = match os::name(&self.entries[index].name) {
                 Ok(name) if name.bytes().all(|b| b.is_ascii_graphic() || b == b' ') => name,
@@ -481,28 +900,66 @@ impl Files {
             } else {
                 ink
             };
-            row.sized_text(
-                r.x + 148,
-                y + 3,
-                if self.entries[index].kind == 1 {
-                    "DIR"
-                } else {
-                    "FILE"
+            let directory = self.entries[index].kind == 1;
+            row.rounded(
+                Rect {
+                    x: r.x + 150,
+                    y: y + 6,
+                    w: 15,
+                    h: 13,
                 },
-                color,
-                12,
+                2,
+                if directory { 0x8fc9ec } else { 0xe1e8f3 },
+                255,
             );
-            row.sized_text(
-                r.x + 184,
-                y + 3,
-                if self.labels[index].as_str().is_empty() {
-                    name
-                } else {
-                    self.labels[index].as_str()
-                },
-                color,
-                12,
-            );
+            if directory {
+                row.rect(
+                    Rect {
+                        x: r.x + 150,
+                        y: y + 4,
+                        w: 7,
+                        h: 3,
+                    },
+                    0xb6dff5,
+                );
+            } else {
+                row.rect(
+                    Rect {
+                        x: r.x + 153,
+                        y: y + 10,
+                        w: 8,
+                        h: 1,
+                    },
+                    0x9aa8bc,
+                );
+                row.rect(
+                    Rect {
+                        x: r.x + 153,
+                        y: y + 13,
+                        w: 6,
+                        h: 1,
+                    },
+                    0x9aa8bc,
+                );
+            }
+            let name = if self.labels[index].as_str().is_empty() {
+                name
+            } else {
+                self.labels[index].as_str()
+            };
+            let mut end = 0;
+            let mut used = 0;
+            for byte in name.bytes() {
+                used += ui::ui_advance(byte);
+                if used > r.w - 292 {
+                    break;
+                }
+                end += 1;
+            }
+            while !name.is_char_boundary(end) {
+                end -= 1;
+            }
+            row.text(r.x + 176, y + 2, &name[..end], color);
             let mut size = Text::<24>::default();
             let _ = write!(size, "{}", self.entries[index].size);
             row.sized_text(r.x + r.w - 92, y + 3, size.as_str(), color, 12);
@@ -548,6 +1005,23 @@ impl Files {
             muted,
             12,
         );
+        row.rect(
+            Rect {
+                x: r.x + 140,
+                y: r.y + r.h - 64,
+                w: r.w - 154,
+                h: 1,
+            },
+            if prefs.light { 0xdce1ea } else { 0x383c46 },
+        );
+        let mut details = Text::<48>::default();
+        let _ = write!(
+            details,
+            "{} items{}",
+            self.count,
+            if self.more { " on this page" } else { "" }
+        );
+        row.sized_text(r.x + r.w - 160, r.y + r.h - 58, details.as_str(), muted, 12);
         // Status is wrapped, including native filesystem error text.
         let width = ((r.w - 32) / 8).max(1) as usize;
         for (i, line) in self
@@ -675,6 +1149,7 @@ impl Settings {
         })();
         match result {
             Ok(()) => {
+                os::println!("preferences: saved background={}", self.prefs.background);
                 let _ = self.status.set(
                     "Preferences saved and flushed (in-place, not a power-failure transaction)",
                 );
@@ -684,6 +1159,11 @@ impl Settings {
                 error(&mut self.status, "Save failed; appearance restored", e);
             }
         }
+    }
+    pub fn toggle_appearance(&mut self) {
+        let previous = self.prefs;
+        self.prefs.light = !self.prefs.light;
+        self.save(previous);
     }
     pub fn key(&mut self, key: u16, bytes: &[u8]) {
         if key & 128 != 0 && key < 256 {
@@ -712,12 +1192,16 @@ impl Settings {
                 self.section = index;
                 self.refresh();
             }
-        } else if self.section == 1 && y >= r.y + 224 && y < r.y + 368 {
+        } else if self.section == 1 && y >= r.y + 224 && y < r.y + 416 {
+            if y < r.y + 272 {
+                self.toggle_appearance();
+                return;
+            }
             let previous = self.prefs;
             match (y - r.y - 224) / 48 {
-                0 => self.prefs.light = !self.prefs.light,
                 1 => self.prefs.accent = (self.prefs.accent + 1) % 3,
                 2 => self.prefs.footer = !self.prefs.footer,
+                3 => self.prefs.background = (self.prefs.background + 1) % 3,
                 _ => return,
             }
             self.save(previous);
@@ -778,8 +1262,138 @@ impl Settings {
                     255,
                 );
             }
+            let badge = Rect {
+                x: r.x + 20,
+                y: y + 6,
+                w: 20,
+                h: 20,
+            };
+            let tint = [0x788a9d, 0x8c65d1, 0x398adb, 0x24a284, 0xc78743][index];
+            row.icon_round(badge, 5, tint, 255);
+            let bx = badge.x;
+            let by = badge.y;
+            match index {
+                0 => {
+                    for n in 0..3 {
+                        row.line(
+                            (bx + 4, by + 5 + n * 5),
+                            (bx + 16, by + 5 + n * 5),
+                            0xffffff,
+                        );
+                        row.icon_round(
+                            Rect {
+                                x: bx + 6 + n * 3,
+                                y: by + 3 + n * 5,
+                                w: 3,
+                                h: 4,
+                            },
+                            1,
+                            0xffffff,
+                            255,
+                        );
+                    }
+                }
+                1 => {
+                    row.icon_round(
+                        Rect {
+                            x: bx + 4,
+                            y: by + 4,
+                            w: 12,
+                            h: 12,
+                        },
+                        6,
+                        0xffffff,
+                        255,
+                    );
+                    row.icon_round(
+                        Rect {
+                            x: bx + 9,
+                            y: by + 3,
+                            w: 8,
+                            h: 11,
+                        },
+                        5,
+                        tint,
+                        255,
+                    );
+                }
+                2 => {
+                    row.icon_round(
+                        Rect {
+                            x: bx + 3,
+                            y: by + 4,
+                            w: 14,
+                            h: 10,
+                        },
+                        2,
+                        0xffffff,
+                        255,
+                    );
+                    row.rect(
+                        Rect {
+                            x: bx + 5,
+                            y: by + 6,
+                            w: 10,
+                            h: 6,
+                        },
+                        tint,
+                    );
+                    row.line((bx + 10, by + 14), (bx + 10, by + 17), 0xffffff);
+                    row.line((bx + 7, by + 17), (bx + 13, by + 17), 0xffffff);
+                }
+                3 => {
+                    row.line((bx + 10, by + 6), (bx + 10, by + 11), 0xffffff);
+                    row.line((bx + 5, by + 11), (bx + 15, by + 11), 0xffffff);
+                    for (x, y) in [(8, 3), (3, 12), (13, 12)] {
+                        row.icon_round(
+                            Rect {
+                                x: bx + x,
+                                y: by + y,
+                                w: 4,
+                                h: 5,
+                            },
+                            1,
+                            0xffffff,
+                            255,
+                        );
+                    }
+                }
+                _ => {
+                    row.icon_round(
+                        Rect {
+                            x: bx + 3,
+                            y: by + 5,
+                            w: 14,
+                            h: 11,
+                        },
+                        3,
+                        0xffffff,
+                        255,
+                    );
+                    row.icon_round(
+                        Rect {
+                            x: bx + 5,
+                            y: by + 7,
+                            w: 10,
+                            h: 7,
+                        },
+                        2,
+                        tint,
+                        255,
+                    );
+                    row.rect(
+                        Rect {
+                            x: bx + 12,
+                            y: by + 11,
+                            w: 2,
+                            h: 2,
+                        },
+                        0xffffff,
+                    );
+                }
+            }
             row.text(
-                r.x + 24,
+                r.x + 48,
                 y + 5,
                 label,
                 if self.section == index { 0xffffff } else { ink },
@@ -798,7 +1412,7 @@ impl Settings {
             card,
             255,
         );
-        row.sized_text(x + 20, r.y + 84, labels[self.section], ink, 24);
+        row.text(x + 20, r.y + 84, labels[self.section], ink);
         row.sized_text(
             x + 20,
             r.y + 124,
@@ -813,7 +1427,7 @@ impl Settings {
             muted,
             12,
         );
-        let lines: [&str; 3] = match self.section {
+        let lines: [&str; 4] = match self.section {
             1 => [
                 if self.prefs.light {
                     "Theme: Light (click to change)"
@@ -826,31 +1440,64 @@ impl Settings {
                 } else {
                     "Desktop status bar: hidden"
                 },
+                match self.prefs.background {
+                    1 => "Built-in background: Sunset (click)",
+                    2 => "Built-in background: Graphite (click)",
+                    _ => "Built-in background: Aurora (click)",
+                },
             ],
             2 => [
                 self.info[0].as_str(),
                 "Scale is set at launch: --scale 2",
                 "HiDPI needs a physical 2560x1600 boot mode",
+                "",
             ],
             3 => [
                 self.info[3].as_str(),
                 self.info[4].as_str(),
                 self.info[5].as_str(),
+                "",
             ],
             4 => [
                 self.info[2].as_str(),
                 "MinikFS native persistent /data volume",
                 "No invented storage usage or capacity",
+                "",
             ],
             _ => [
                 self.info[0].as_str(),
                 self.info[1].as_str(),
                 self.info[2].as_str(),
+                "",
             ],
         };
+        row.icon_round(
+            Rect {
+                x,
+                y: r.y + 224,
+                w,
+                h: if self.section == 1 { 188 } else { 140 },
+            },
+            12,
+            card,
+            255,
+        );
         for (index, line) in lines.iter().enumerate() {
+            if index == 3 && self.section != 1 {
+                continue;
+            }
             let y = r.y + 224 + index as i32 * 48;
-            row.rounded(Rect { x, y, w, h: 44 }, 8, card, 255);
+            if index != 0 {
+                row.rect(
+                    Rect {
+                        x: x + 14,
+                        y: y - 2,
+                        w: w - 28,
+                        h: 1,
+                    },
+                    if self.prefs.light { 0xe4e8ee } else { 0x3b414c },
+                );
+            }
             let width = ((w - 28) / 8).max(1) as usize;
             for (n, part) in line.as_bytes().chunks(width).take(2).enumerate() {
                 row.sized_text(

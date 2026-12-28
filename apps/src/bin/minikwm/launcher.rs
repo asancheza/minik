@@ -4,26 +4,35 @@ use minik_apps::desktop::Text;
 use minik_apps::ui;
 use minik_user as os;
 
-pub const APPS: [App; 8] = [
-    App::Files,
-    App::Settings,
-    App::Browser,
-    App::Video,
-    App::Mines,
-    App::Tetris,
-    App::Mail,
-    App::Terminal,
-];
-pub const DOCK: [Option<App>; 9] = [
-    None,
-    Some(App::Files),
-    Some(App::Browser),
-    Some(App::Video),
-    Some(App::Settings),
-    Some(App::Mines),
-    Some(App::Tetris),
-    Some(App::Mail),
-    Some(App::Terminal),
+pub use minik_apps::wm::APPS;
+#[derive(Clone, Copy, PartialEq)]
+pub enum DockItem {
+    Applications,
+    App(App),
+    Trash,
+}
+impl DockItem {
+    pub fn app(self) -> Option<App> {
+        if let Self::App(app) = self {
+            Some(app)
+        } else {
+            None
+        }
+    }
+}
+pub const DOCK: [DockItem; 12] = [
+    DockItem::Applications,
+    DockItem::App(App::Files),
+    DockItem::App(App::Browser),
+    DockItem::App(App::Video),
+    DockItem::App(App::Settings),
+    DockItem::App(App::Mines),
+    DockItem::App(App::Tetris),
+    DockItem::App(App::Mail),
+    DockItem::App(App::Terminal),
+    DockItem::App(App::Music),
+    DockItem::App(App::Arcade),
+    DockItem::Trash,
 ];
 pub struct Launcher {
     pub open: bool,
@@ -33,6 +42,13 @@ pub struct Launcher {
     height: i32,
 }
 impl Launcher {
+    fn columns(&self) -> usize {
+        if APPS.len() > 16 {
+            5
+        } else {
+            4
+        }
+    }
     pub fn new(open: bool, width: i32, height: i32) -> Self {
         Self {
             open,
@@ -50,7 +66,17 @@ impl Launcher {
             self.open = !self.open;
         } else if self.open {
             match code {
-                0x148 | 0x150 => self.selected = (self.selected + 4) % APPS.len(),
+                0x148 | 0x150 => {
+                    let columns = self.columns();
+                    let rows = APPS.len().div_ceil(columns);
+                    let row = self.selected / columns;
+                    let next = if code == 0x148 {
+                        (row + rows - 1) % rows
+                    } else {
+                        (row + 1) % rows
+                    };
+                    self.selected = (next * columns + self.selected % columns).min(APPS.len() - 1);
+                }
                 0x14b => self.selected = (self.selected + APPS.len() - 1) % APPS.len(),
                 0x14d => self.selected = (self.selected + 1) % APPS.len(),
                 0x147 => self.selected = 0,
@@ -71,7 +97,7 @@ impl Launcher {
             x: 80,
             y: 0,
             w: 116,
-            h: 40,
+            h: 32,
         }
         .contains(x, y)
     }
@@ -94,21 +120,23 @@ impl Launcher {
     }
     pub fn item(&self, index: usize) -> Rect {
         let bounds = self.bounds();
-        let step = (bounds.w - 36) / 4;
+        let columns = self.columns() as i32;
+        let step = (bounds.w - 36) / columns;
         Rect {
-            x: bounds.x + 18 + (index as i32 % 4) * step,
-            y: bounds.y + 52 + (index as i32 / 4) * 118,
+            x: bounds.x + 18 + (index as i32 % columns) * step,
+            y: bounds.y + 52 + (index as i32 / columns) * 118,
             w: step - 12,
             h: 102,
         }
     }
     pub fn bounds(&self) -> Rect {
         let width = 648.min(self.width - 24);
+        let height = 104 + APPS.len().div_ceil(self.columns()) as i32 * 118;
         Rect {
             x: (self.width - width) / 2,
-            y: (self.height - 340) / 2,
+            y: (self.height - height) / 2,
             w: width,
-            h: 340,
+            h: height,
         }
     }
     pub fn error(&mut self, app: App, error: i64) {
@@ -126,7 +154,7 @@ impl Launcher {
     pub fn clear(&mut self) {
         self.status.set("").expect("empty");
     }
-    pub fn draw(&self, row: &mut Row<'_>) {
+    pub fn draw(&self, row: &mut Row<'_>, accent: u32) {
         if !self.open {
             return;
         }
@@ -141,20 +169,42 @@ impl Launcher {
             0,
             90,
         );
-        row.rounded(bounds, 14, 0x252733, 255);
+        row.rounded(bounds, 18, 0x8793ae, 150);
+        row.rounded(
+            Rect {
+                x: bounds.x + 1,
+                y: bounds.y + 1,
+                w: bounds.w - 2,
+                h: bounds.h - 2,
+            },
+            17,
+            0x18232d,
+            255,
+        );
         row.text(bounds.x + 24, bounds.y + 12, "Applications", 0xf1f1f5);
         for (index, app) in APPS.iter().enumerate() {
             let r = self.item(index);
             if index == self.selected {
-                row.rounded(r, 7, 0x3c5260, 255);
+                row.icon_round(r, 12, accent, 255);
+                row.rounded(
+                    Rect {
+                        x: r.x + 10,
+                        y: r.y + r.h - 5,
+                        w: r.w - 20,
+                        h: 2,
+                    },
+                    1,
+                    0x98c9ff,
+                    255,
+                );
             }
             let icon = Rect {
-                x: r.x + (r.w - 44) / 2,
-                y: r.y + 8,
-                w: 44,
-                h: 44,
+                x: r.x + (r.w - 52) / 2,
+                y: r.y + 6,
+                w: 52,
+                h: 52,
             };
-            row.rounded(icon, 7, 0x394150, 255);
+            icon_plate(row, Some(*app), icon);
             icon_draw(row, *app, icon);
             let width: i32 = app.title().bytes().map(ui::ui_advance).sum();
             row.text(r.x + (r.w - width) / 2, r.y + 64, app.title(), 0xf1f1f5);
@@ -167,7 +217,7 @@ impl Launcher {
         for (index, line) in message.as_bytes().chunks(72).take(3).enumerate() {
             row.sized_text(
                 bounds.x + 18,
-                bounds.y + 296 + index as i32 * 14,
+                bounds.y + bounds.h - 44 + index as i32 * 14,
                 core::str::from_utf8(line).expect("ASCII"),
                 0xb5bdcf,
                 12,
@@ -175,13 +225,135 @@ impl Launcher {
         }
     }
 }
+
+/// Original ribbon artwork: constant work per scanline, no full-frame buffer or blur.
+pub fn backdrop(row: &mut Row<'_>, width: i32, height: i32, style: u8) {
+    let t = row.physical_y * 1000 / (height * row.scale).max(1);
+    let (wash_top, wash_bottom, rose_top, rose_bottom, blue_top, blue_bottom) = match style {
+        1 => (0x302349, 0x191629, 0xeb936f, 0xa64266, 0x6a6f9c, 0x344277),
+        2 => (0x1d2634, 0x121822, 0x4a5069, 0x29293e, 0x3c626e, 0x203646),
+        _ => (0x071f3a, 0x18182b, 0xd38276, 0x703756, 0x3d9cac, 0x1d4e7e),
+    };
+    let wash = ui::blend(wash_top, wash_bottom, (t * 255 / 1000).min(255) as u8);
+    row.rect(
+        Rect {
+            x: 0,
+            y: row.y,
+            w: width,
+            h: 1,
+        },
+        wash,
+    );
+    let curve = (t - 200) * (t - 200) / 1000;
+    let physical_width = width * row.scale;
+    let right = physical_width * (680 + curve) / 1000;
+    let rose = ui::blend(rose_top, rose_bottom, (t * 255 / 1000).min(255) as u8);
+    row.physical_fill(right, physical_width, rose);
+    let feather = 16 * row.scale;
+    for x in (right - feather).max(0)..right.min(physical_width) {
+        row.physical_alpha(x, rose, ((x - right + feather) * 255 / feather) as u8);
+    }
+    let bend = (t - 880) * (t - 880) / 1100;
+    let ridge = physical_width * (600 - bend) / 1000;
+    let blue = ui::blend(blue_top, blue_bottom, (t * 255 / 1000).min(255) as u8);
+    row.physical_fill(0, ridge, blue);
+    for x in ridge.max(0)..(ridge + feather).min(physical_width) {
+        row.physical_alpha(x, blue, ((ridge + feather - x) * 255 / feather) as u8);
+    }
+}
+
+pub fn workspace_button(width: i32, height: i32, index: i32) -> Rect {
+    Rect {
+        x: if width >= 920 {
+            640
+        } else {
+            (width - 136).max(0)
+        } + index * 32,
+        y: if width >= 920 { 5 } else { height - 27 },
+        w: 28,
+        h: 22,
+    }
+}
+
+pub fn hovered(width: i32, height: i32, x: i32, y: i32) -> Option<usize> {
+    (0..DOCK.len()).find(|index| dock_item(width, height, *index).contains(x, y))
+}
+
+pub fn dock_damage(width: i32, height: i32, index: usize) -> Rect {
+    let r = dock_item(width, height, index);
+    Rect {
+        x: r.x - 48,
+        y: r.y - 44,
+        w: r.w + 96,
+        h: r.h + 52,
+    }
+}
+
+pub fn icon_plate(row: &mut Row<'_>, app: Option<App>, r: Rect) {
+    if row.y < r.y || row.y >= r.y + r.h + 3 {
+        return;
+    }
+    row.icon_round(
+        Rect {
+            x: r.x + 1,
+            y: r.y + 3,
+            ..r
+        },
+        12,
+        0,
+        38,
+    );
+    let (top, bottom) = match app {
+        Some(App::Files) => (0x4bd9ff, 0x007fe3),
+        Some(App::Browser) => (0xfcfeff, 0xdceaf7),
+        Some(App::Video) => (0xd65aef, 0x7639d5),
+        Some(App::Music) => (0xeb7696, 0x8060be),
+        Some(App::Notes) => (0xffd55e, 0xe9ab27),
+        Some(App::Calendar) => (0xf5b96c, 0xd86f54),
+        Some(App::Activity) => (0x7ebfba, 0x397b96),
+        Some(App::Photos) => (0x7ebfdb, 0x3b588a),
+        Some(App::Store) => (0x639cef, 0x294a9c),
+        Some(App::Settings) => (0xc3cedc, 0x75899f),
+        Some(App::Mines) => (0x77e997, 0x13ad71),
+        Some(App::Tetris) => (0xffbf64, 0xf76a4d),
+        Some(App::Mail) => (0x58bfff, 0x0877eb),
+        Some(App::Terminal) => (0x373b40, 0x101216),
+        Some(App::Arcade) => (0x80e4cf, 0x239c94),
+        _ => (0xfcfdff, 0xe1e8f2),
+    };
+    let t = ((row.physical_y - r.y * row.scale) * 255 / (r.h * row.scale)).clamp(0, 255) as u8;
+    row.icon_round(
+        r,
+        12,
+        ui::blend(ui::blend(top, 0xffffff, 55), ui::blend(bottom, 0, 42), t),
+        255,
+    );
+    let inner = Rect {
+        x: r.x + 1,
+        y: r.y + 1,
+        w: r.w - 2,
+        h: r.h - 2,
+    };
+    let surface = ui::blend(top, bottom, t);
+    row.icon_round(
+        inner,
+        11,
+        ui::blend(
+            surface,
+            0xffffff,
+            ((255 - u32::from(t)).pow(2) * 24 / 65025) as u8,
+        ),
+        255,
+    );
+}
+
 pub fn dock(width: i32, height: i32) -> Rect {
     let w = dock_step(width) * DOCK.len() as i32 + 24;
     Rect {
         x: (width - w) / 2,
         y: height - 116,
         w,
-        h: 84,
+        h: 76,
     }
 }
 fn dock_step(width: i32) -> i32 {
@@ -200,127 +372,518 @@ pub fn icon_draw(row: &mut Row<'_>, app: App, icon: Rect) {
     let x = icon.x + (icon.w - 30) / 2;
     let y = icon.y + (icon.h - 30) / 2;
     match app {
-        App::Files => {
-            row.rect(
+        App::Calendar => {
+            row.icon_round(
                 Rect {
-                    x: x + 6,
-                    y: y + 11,
-                    w: 21,
-                    h: 13,
+                    x: x + 2,
+                    y: y + 3,
+                    w: 27,
+                    h: 25,
                 },
-                0xe6bb5c,
+                4,
+                0xfffaf2,
+                255,
             );
             row.rect(
                 Rect {
-                    x: x + 6,
-                    y: y + 7,
-                    w: 10,
-                    h: 5,
+                    x: x + 2,
+                    y: y + 6,
+                    w: 27,
+                    h: 6,
                 },
-                0xf2d07c,
+                0xd26048,
             );
-        }
-        App::Video => {
-            for n in 0i32..16 {
-                row.rect(
-                    Rect {
-                        x: x + 11,
-                        y: y + 7 + n,
-                        w: (8 - (n - 8).abs()).max(0),
-                        h: 1,
-                    },
-                    0xe5e6ef,
-                );
-            }
-        }
-        App::Mines => {
-            for dy in 0..2 {
-                for dx in 0..2 {
+            for line in 0..2 {
+                for col in 0..3 {
                     row.rect(
                         Rect {
-                            x: x + 7 + dx * 9,
-                            y: y + 7 + dy * 9,
-                            w: 7,
-                            h: 7,
+                            x: x + 7 + col * 6,
+                            y: y + 16 + line * 5,
+                            w: 3,
+                            h: 2,
                         },
-                        0x66d6c2,
+                        0x8d6154,
                     );
                 }
             }
         }
-        App::Tetris => {
-            for (dx, dy) in [(0, 0), (1, 0), (1, 1), (2, 1)] {
+        App::Activity => {
+            row.icon_round(
+                Rect {
+                    x: x + 1,
+                    y: y + 2,
+                    w: 28,
+                    h: 27,
+                },
+                4,
+                0x183942,
+                255,
+            );
+            for (col, height) in [9, 17, 12, 21].iter().enumerate() {
                 row.rect(
                     Rect {
-                        x: x + 5 + dx * 7,
-                        y: y + 8 + dy * 7,
-                        w: 6,
-                        h: 6,
+                        x: x + 5 + col as i32 * 5,
+                        y: y + 25 - height,
+                        w: 3,
+                        h: *height,
                     },
-                    0x66d6c2,
+                    0x98e4d4,
+                );
+            }
+        }
+        App::Files => {
+            row.icon_round(
+                Rect {
+                    x: x + 4,
+                    y: y + 4,
+                    w: 21,
+                    h: 18,
+                },
+                2,
+                0xeaf8ff,
+                255,
+            );
+            row.rect(
+                Rect {
+                    x: x + 2,
+                    y: y + 9,
+                    w: 12,
+                    h: 5,
+                },
+                0xd1edff,
+            );
+            let t = ((row.physical_y - (y + 13) * row.scale) * 255 / (14 * row.scale)).clamp(0, 255)
+                as u8;
+            row.icon_round(
+                Rect {
+                    x: x + 1,
+                    y: y + 13,
+                    w: 28,
+                    h: 14,
+                },
+                3,
+                ui::blend(0xf3fbff, 0xa3d8ef, t),
+                255,
+            );
+            row.rect(
+                Rect {
+                    x: x + 4,
+                    y: y + 14,
+                    w: 22,
+                    h: 1,
+                },
+                0xffffff,
+            );
+        }
+        App::Video => {
+            row.icon_triangle(
+                [(x + 11, y + 6), (x + 11, y + 28), (x + 26, y + 17)],
+                0x7430ac,
+            );
+            row.icon_triangle(
+                [(x + 10, y + 4), (x + 10, y + 26), (x + 25, y + 15)],
+                0xfff8ff,
+            );
+        }
+        App::Photos => {
+            row.icon_round(
+                Rect {
+                    x: x + 2,
+                    y: y + 4,
+                    w: 26,
+                    h: 23,
+                },
+                4,
+                0xf0f7fa,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 18,
+                    y: y + 8,
+                    w: 5,
+                    h: 5,
+                },
+                2,
+                0xe9a457,
+                255,
+            );
+            row.icon_triangle(
+                [(x + 4, y + 24), (x + 12, y + 12), (x + 22, y + 24)],
+                0x4b858b,
+            );
+            row.icon_triangle(
+                [(x + 15, y + 24), (x + 22, y + 16), (x + 26, y + 24)],
+                0x6aa0ab,
+            );
+        }
+        App::Store => {
+            row.line((x + 7, y + 26), (x + 18, y + 4), 0xffffff);
+            row.line((x + 18, y + 4), (x + 29, y + 26), 0xffffff);
+            row.line((x + 8, y + 20), (x + 28, y + 20), 0xffffff);
+        }
+        App::Music => {
+            row.line((x + 12, y + 7), (x + 12, y + 25), 0xffffff);
+            row.line((x + 26, y + 3), (x + 26, y + 21), 0xffffff);
+            row.line((x + 12, y + 7), (x + 26, y + 3), 0xffffff);
+            row.icon_round(
+                Rect {
+                    x: x + 4,
+                    y: y + 22,
+                    w: 10,
+                    h: 7,
+                },
+                3,
+                0xffffff,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 18,
+                    y: y + 18,
+                    w: 10,
+                    h: 7,
+                },
+                3,
+                0xffffff,
+                255,
+            );
+        }
+        App::Notes => {
+            row.icon_round(
+                Rect {
+                    x: x + 6,
+                    y: y + 3,
+                    w: 25,
+                    h: 29,
+                },
+                4,
+                0xfff9e7,
+                255,
+            );
+            row.rect(
+                Rect {
+                    x: x + 6,
+                    y: y + 3,
+                    w: 25,
+                    h: 7,
+                },
+                0xffd24c,
+            );
+            for dy in [14, 20, 26] {
+                row.rect(
+                    Rect {
+                        x: x + 10,
+                        y: y + dy,
+                        w: 17,
+                        h: 1,
+                    },
+                    0xb8aa84,
+                );
+            }
+        }
+        App::Mines => {
+            for (dx, dy) in [
+                (0, -13),
+                (9, -9),
+                (13, 0),
+                (9, 9),
+                (0, 13),
+                (-9, 9),
+                (-13, 0),
+                (-9, -9),
+            ] {
+                row.line(
+                    (x + 15 + dx / 2, y + 15 + dy / 2),
+                    (x + 15 + dx, y + 15 + dy),
+                    0xf0fff8,
+                );
+            }
+            row.icon_round(
+                Rect {
+                    x: x + 5,
+                    y: y + 5,
+                    w: 20,
+                    h: 20,
+                },
+                10,
+                0xf0fff8,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 8,
+                    y: y + 8,
+                    w: 14,
+                    h: 14,
+                },
+                7,
+                0x24555b,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 10,
+                    y: y + 10,
+                    w: 5,
+                    h: 5,
+                },
+                2,
+                0x8ebcb3,
+                255,
+            );
+        }
+        App::Arcade => {
+            row.icon_round(
+                Rect {
+                    x,
+                    y: y + 7,
+                    w: 30,
+                    h: 16,
+                },
+                5,
+                0xf1fff9,
+                255,
+            );
+            row.rect(
+                Rect {
+                    x: x + 7,
+                    y: y + 10,
+                    w: 3,
+                    h: 10,
+                },
+                0x354879,
+            );
+            row.rect(
+                Rect {
+                    x: x + 4,
+                    y: y + 13,
+                    w: 9,
+                    h: 3,
+                },
+                0x354879,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 21,
+                    y: y + 11,
+                    w: 4,
+                    h: 4,
+                },
+                2,
+                0x407c82,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 17,
+                    y: y + 16,
+                    w: 4,
+                    h: 4,
+                },
+                2,
+                0x407c82,
+                255,
+            );
+        }
+        App::Tetris => {
+            for (dx, dy, color) in [
+                (0, 0, 0xfff1cc),
+                (1, 0, 0xe9f5ff),
+                (1, 1, 0xbdeaff),
+                (2, 1, 0xffddeb),
+            ] {
+                row.icon_round(
+                    Rect {
+                        x: x + 2 + dx * 9,
+                        y: y + 7 + dy * 9,
+                        w: 8,
+                        h: 8,
+                    },
+                    2,
+                    color,
+                    255,
+                );
+                row.rect(
+                    Rect {
+                        x: x + 4 + dx * 9,
+                        y: y + 8 + dy * 9,
+                        w: 4,
+                        h: 1,
+                    },
+                    0xffffff,
                 );
             }
         }
         App::Browser => {
-            row.circle(x + 15, y + 15, 13, 0x97d6eb);
-            row.circle(x + 15, y + 15, 10, 0x394150);
-            row.rect(
+            let t = ((row.physical_y - y * row.scale) * 255 / (30 * row.scale)).clamp(0, 255) as u8;
+            let blue = ui::blend(0x70d4f1, 0x2359a2, t);
+            row.icon_round(Rect { x, y, w: 30, h: 30 }, 15, 0xf2fcff, 255);
+            row.icon_round(
                 Rect {
-                    x: x + 3,
-                    y: y + 14,
-                    w: 24,
-                    h: 2,
+                    x: x + 2,
+                    y: y + 2,
+                    w: 26,
+                    h: 26,
                 },
-                0x97d6eb,
+                13,
+                blue,
+                255,
             );
-            row.rect(
+            row.icon_round(
                 Rect {
-                    x: x + 14,
+                    x: x + 8,
                     y: y + 3,
-                    w: 2,
+                    w: 14,
                     h: 24,
                 },
-                0x97d6eb,
+                7,
+                0xd2f4ff,
+                255,
             );
+            row.icon_round(
+                Rect {
+                    x: x + 9,
+                    y: y + 3,
+                    w: 12,
+                    h: 24,
+                },
+                6,
+                blue,
+                255,
+            );
+            row.line((x + 3, y + 15), (x + 27, y + 15), 0xd2f4ff);
+            row.line((x + 5, y + 9), (x + 25, y + 9), 0xc3efff);
+            row.line((x + 5, y + 21), (x + 25, y + 21), 0xc3efff);
         }
         App::Settings => {
-            row.circle(x + 15, y + 15, 10, 0xc8baff);
-            row.circle(x + 15, y + 15, 5, 0x394150);
-            for (dx, dy) in [(-2, -14), (-2, 9), (-14, -2), (9, -2)] {
-                row.rect(
+            let t = ((row.physical_y - y * row.scale) * 255 / (30 * row.scale)).clamp(0, 255) as u8;
+            let metal = ui::blend(0xfcfdff, 0xb0bfd0, t);
+            for (dx, dy) in [
+                (0, -13),
+                (9, -9),
+                (13, 0),
+                (9, 9),
+                (0, 13),
+                (-9, 9),
+                (-13, 0),
+                (-9, -9),
+            ] {
+                row.icon_round(
                     Rect {
-                        x: x + 15 + dx,
-                        y: y + 15 + dy,
+                        x: x + 13 + dx,
+                        y: y + 13 + dy,
                         w: 5,
                         h: 5,
                     },
-                    0xc8baff,
+                    1,
+                    metal,
+                    255,
                 );
             }
-        }
-        App::Mail => {
-            row.rounded(
+            row.icon_round(
                 Rect {
-                    x: x + 2,
-                    y: y + 6,
-                    w: 26,
-                    h: 18,
+                    x: x + 3,
+                    y: y + 3,
+                    w: 24,
+                    h: 24,
                 },
-                3,
-                0x9acaf7,
+                12,
+                metal,
                 255,
             );
-            for n in 0..10 {
-                row.rect(
-                    Rect {
-                        x: x + 5 + n,
-                        y: y + 8 + n / 2,
-                        w: 20 - n * 2,
-                        h: 1,
-                    },
-                    0x394150,
-                );
-            }
+            row.icon_round(
+                Rect {
+                    x: x + 6,
+                    y: y + 6,
+                    w: 18,
+                    h: 18,
+                },
+                9,
+                0x596c80,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 8,
+                    y: y + 8,
+                    w: 14,
+                    h: 14,
+                },
+                7,
+                metal,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x: x + 11,
+                    y: y + 11,
+                    w: 8,
+                    h: 8,
+                },
+                4,
+                0x46586b,
+                255,
+            );
+        }
+        App::Mail => {
+            let t = ((row.physical_y - (y + 5) * row.scale) * 255 / (21 * row.scale)).clamp(0, 255)
+                as u8;
+            row.icon_round(
+                Rect {
+                    x,
+                    y: y + 7,
+                    w: 30,
+                    h: 21,
+                },
+                3,
+                0x176cb2,
+                255,
+            );
+            row.icon_round(
+                Rect {
+                    x,
+                    y: y + 5,
+                    w: 30,
+                    h: 21,
+                },
+                3,
+                ui::blend(0xffffff, 0xd0e6f5, t),
+                255,
+            );
+            row.line((x + 2, y + 24), (x + 12, y + 16), 0xa5c5e1);
+            row.line((x + 28, y + 24), (x + 18, y + 16), 0xa5c5e1);
+            row.line((x + 2, y + 7), (x + 15, y + 17), 0x6c9ac5);
+            row.line((x + 15, y + 17), (x + 28, y + 7), 0x6c9ac5);
+        }
+        App::Terminal => {
+            row.icon_round(
+                Rect {
+                    x: icon.x + 5,
+                    y: icon.y + 6,
+                    w: icon.w - 10,
+                    h: icon.h - 12,
+                },
+                8,
+                0x505861,
+                255,
+            );
+            let t = ((row.physical_y - icon.y * row.scale) * 255 / (icon.h * row.scale))
+                .clamp(0, 255) as u8;
+            row.icon_round(
+                Rect {
+                    x: icon.x + 6,
+                    y: icon.y + 7,
+                    w: icon.w - 12,
+                    h: icon.h - 14,
+                },
+                7,
+                ui::blend(0x2c333b, 0x11151b, t),
+                255,
+            );
+            row.line((x + 5, y + 8), (x + 13, y + 15), 0xf3f7fb);
+            row.line((x + 13, y + 15), (x + 5, y + 22), 0xf3f7fb);
+            row.line((x + 17, y + 22), (x + 27, y + 22), 0xf3f7fb);
         }
         _ => row.text(
             x + 7,
@@ -336,17 +899,163 @@ pub fn icon_draw(row: &mut Row<'_>, app: App, icon: Rect) {
 pub fn grid_icon(row: &mut Row<'_>, icon: Rect) {
     for y in 0..3 {
         for x in 0..3 {
-            row.rounded(
+            row.icon_round(
                 Rect {
-                    x: icon.x + 9 + x * 10,
-                    y: icon.y + 9 + y * 10,
-                    w: 6,
-                    h: 6,
+                    x: icon.x + (icon.w - 28) / 2 + x * 10,
+                    y: icon.y + (icon.h - 28) / 2 + y * 10,
+                    w: 8,
+                    h: 8,
                 },
                 2,
-                0xc8baff,
+                [
+                    0xff665a, 0xffb744, 0x32ca75, 0x2ca8f6, 0x9370ed, 0x00b8ad, 0xef6aab, 0xe7ba39,
+                    0x748aa5,
+                ][(y * 3 + x) as usize],
                 255,
             );
         }
     }
+}
+
+pub fn trash_icon(row: &mut Row<'_>, icon: Rect) {
+    let x = icon.x + (icon.w - 28) / 2;
+    let y = icon.y + (icon.h - 34) / 2;
+    let t = ((row.physical_y - y * row.scale) * 255 / (34 * row.scale)).clamp(0, 255) as u8;
+    row.icon_round(
+        Rect {
+            x: x + 5,
+            y: y + 9,
+            w: 18,
+            h: 24,
+        },
+        4,
+        ui::blend(0xc6d3df, 0x73889f, t),
+        255,
+    );
+    row.icon_round(
+        Rect {
+            x: x + 2,
+            y: y + 5,
+            w: 24,
+            h: 5,
+        },
+        2,
+        0x60778e,
+        255,
+    );
+    row.line((x + 5, y + 7), (x + 23, y + 7), 0xe8f0f6);
+    for n in 0..3 {
+        row.line((x + 8 + n * 6, y + 13), (x + 9 + n * 5, y + 28), 0xe2ebf3);
+    }
+    row.line((x + 7, y + 18), (x + 21, y + 18), 0x8299ae);
+    row.line((x + 8, y + 24), (x + 20, y + 24), 0x8299ae);
+}
+
+pub fn search_draw(row: &mut Row<'_>, search: &minik_apps::quick_search::Search, accent: u32) {
+    if !search.open {
+        return;
+    }
+    let r = search.bounds();
+    row.rounded(
+        Rect {
+            x: r.x - 4,
+            y: r.y + 6,
+            w: r.w + 8,
+            h: r.h + 6,
+        },
+        20,
+        0,
+        80,
+    );
+    row.icon_round(r, 16, 0x718595, 255);
+    row.icon_round(
+        Rect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: r.w - 2,
+            h: r.h - 2,
+        },
+        15,
+        0x252d36,
+        255,
+    );
+    row.icon_round(
+        Rect {
+            x: r.x + 12,
+            y: r.y + 12,
+            w: r.w - 24,
+            h: 52,
+        },
+        10,
+        0x333e49,
+        255,
+    );
+    row.circle(r.x + 32, r.y + 35, 8, 0xb5c5d4);
+    row.circle(r.x + 32, r.y + 35, 6, 0x333e49);
+    row.line((r.x + 38, r.y + 41), (r.x + 45, r.y + 48), 0xb5c5d4);
+    let text = if search.query().is_empty() {
+        "Search applications"
+    } else {
+        search.query()
+    };
+    let mut start = text.len();
+    let mut width = 0;
+    for byte in text.bytes().rev() {
+        let advance = ui::ui_advance(byte);
+        if width + advance > r.w - 88 {
+            break;
+        }
+        width += advance;
+        start -= 1;
+    }
+    row.text(
+        r.x + 60,
+        r.y + 28,
+        &text[start..],
+        if search.query().is_empty() {
+            0xabb9c7
+        } else {
+            0xf3f7fb
+        },
+    );
+    if search.count == 0 {
+        row.text(r.x + 24, r.y + 92, "No matching applications", 0xb5c5d4);
+    }
+    for index in search.first..(search.first + 6).min(search.count) {
+        let item = search.item(index);
+        if row.y < item.y || row.y >= item.y + item.h {
+            continue;
+        }
+        if index == search.selected {
+            row.icon_round(item, 8, accent, 255);
+        }
+        let app = search.app(index).expect("bounded result");
+        let icon = Rect {
+            x: item.x + 6,
+            y: item.y + 2,
+            w: 38,
+            h: 38,
+        };
+        icon_plate(row, Some(app), icon);
+        icon_draw(row, app, icon);
+        row.text(item.x + 58, item.y + 10, app.title(), 0xf3f7fb);
+        row.sized_text(
+            item.x + item.w - 100,
+            item.y + 13,
+            "Application",
+            0xabb9c7,
+            12,
+        );
+    }
+    row.sized_text(
+        r.x + 20,
+        r.y + r.h - 26,
+        if search.full {
+            "64-character limit | Backspace edits"
+        } else {
+            "Up/Down select | Enter opens | Esc closes | F4"
+        },
+        0xabb9c7,
+        12,
+    );
 }

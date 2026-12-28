@@ -1,4 +1,12 @@
-use super::{App, Rect, Row};
+use super::{controls, ui, App, Rect, Row};
+
+#[derive(Clone, Copy)]
+pub struct Context {
+    pub app: App,
+    pub visible: bool,
+    pub music: bool,
+    pub width: i32,
+}
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -10,11 +18,17 @@ pub enum Action {
     Next,
     Desktop,
     Widgets,
+    Theme,
+    OpenMusic,
+    Music(&'static [u8]),
+    Volume(u16),
     Key(u16, &'static [u8]),
     Compose,
     ConfirmQuit,
     Cancel,
     Quit,
+    Workspace(u8),
+    MoveWorkspace(u8),
 }
 
 const HEADERS: [(&str, i32, i32); 7] = [
@@ -35,7 +49,47 @@ pub struct Menu {
 }
 
 impl Menu {
-    fn items(&self, app: App) -> &'static [(&'static str, Action)] {
+    fn header(context: Context, index: usize) -> Rect {
+        if index == 7 {
+            return controls::toggle_rect(context.width);
+        }
+        let title = if context.visible {
+            context.app.title()
+        } else {
+            "Desktop"
+        };
+        let app_width = (title.bytes().map(ui::ui_advance).sum::<i32>() + 16).max(112);
+        let (_, left, width) = HEADERS[index];
+        Rect {
+            x: left + if index >= 2 { app_width - 112 } else { 0 },
+            y: 0,
+            w: if index == 1 { app_width } else { width },
+            h: 32,
+        }
+    }
+
+    fn shown_header(context: Context, index: usize) -> bool {
+        index < 2
+            || index == 7
+            || Self::header(context, index).x + Self::header(context, index).w
+                <= controls::toggle_rect(context.width).x - 12
+    }
+
+    fn items(&self, context: Context) -> &'static [(&'static str, Action)] {
+        let app = context.app;
+        if !context.visible {
+            match self.open {
+                Some(1) => return &[("Applications", Action::Applications)],
+                Some(2 | 3 | 5) => return &[],
+                Some(4) => {
+                    return &[
+                        ("Show desktop", Action::Desktop),
+                        ("Show / hide widgets", Action::Widgets),
+                    ]
+                }
+                _ => (),
+            }
+        }
         match self.open {
             Some(0) if self.confirming => &[
                 ("Cancel", Action::Cancel),
@@ -70,6 +124,10 @@ impl Menu {
                     ("Compose message", Action::Compose),
                     ("Close window (keep state)", Action::Hide),
                 ],
+                App::Music => &[
+                    ("Minimize window (keep playback)", Action::Hide),
+                    ("Stop playback", Action::Key(0, b"s")),
+                ],
                 _ => &[("Close window (keep state)", Action::Hide)],
             },
             Some(3) => match app {
@@ -84,8 +142,19 @@ impl Menu {
                     ("Restart", Action::Key(0, b"r")),
                 ],
                 App::Mines | App::Tetris => &[("Restart game", Action::Key(0, b"r"))],
+                App::Arcade => &[
+                    ("Choose game", Action::Key(0, b"g")),
+                    ("Restart game", Action::Key(0, b"r")),
+                    ("Pause / resume", Action::Key(0, b"p")),
+                ],
                 App::Mail => &[("Compose message", Action::Compose)],
                 App::Settings => &[("Search settings", Action::Key(0, b"/"))],
+                App::Music => &[
+                    ("Play / pause", Action::Key(0, b" ")),
+                    ("Previous track", Action::Key(0, b"b")),
+                    ("Next track", Action::Key(0, b"n")),
+                    ("Repeat on / off", Action::Key(0, b"r")),
+                ],
                 _ => &[],
             },
             Some(4) => &[
@@ -98,13 +167,31 @@ impl Menu {
                 ("Minimize window", Action::Hide),
                 ("Next window", Action::Next),
                 ("Show desktop", Action::Desktop),
+                ("Desktop 1", Action::Workspace(0)),
+                ("Desktop 2", Action::Workspace(1)),
+                ("Desktop 3", Action::Workspace(2)),
+                ("Desktop 4", Action::Workspace(3)),
+                ("Move window to desktop 1", Action::MoveWorkspace(0)),
+                ("Move window to desktop 2", Action::MoveWorkspace(1)),
+                ("Move window to desktop 3", Action::MoveWorkspace(2)),
+                ("Move window to desktop 4", Action::MoveWorkspace(3)),
+            ],
+            Some(7) => &[
+                ("Appearance", Action::Theme),
+                ("Desktop widgets", Action::Widgets),
+                ("System settings", Action::Settings),
+                ("Open Music", Action::OpenMusic),
+                ("Play / pause", Action::Music(b" ")),
+                ("Mute / unmute", Action::Music(b"m")),
+                ("Volume down", Action::Music(b"-")),
+                ("Volume up", Action::Music(b"+")),
             ],
             _ => &[],
         }
     }
 
     pub fn bar(x: i32, y: i32) -> bool {
-        (0..40).contains(&y) && (0..600).contains(&x)
+        (0..32).contains(&y) && x >= 0
     }
 
     pub fn close(&mut self) {
@@ -116,20 +203,29 @@ impl Menu {
         self.confirming
     }
 
-    fn choose(&mut self, app: App) -> Option<Action> {
-        let action = self.items(app).get(self.selected)?.1;
+    fn finish(&mut self, action: Action) -> Option<Action> {
         if matches!(action, Action::ConfirmQuit) {
             self.confirming = true;
             self.open = Some(0);
             self.selected = 0;
             None
         } else {
-            self.close();
+            if self.open != Some(7) || matches!(action, Action::Settings | Action::OpenMusic) {
+                self.close();
+            }
             Some(action)
         }
     }
 
-    pub fn key(&mut self, code: u64, app: App) -> Option<Action> {
+    fn choose(&mut self, context: Context) -> Option<Action> {
+        if self.open == Some(7) && self.selected >= 4 && !context.music {
+            return None;
+        }
+        let action = self.items(context).get(self.selected)?.1;
+        self.finish(action)
+    }
+
+    pub fn key(&mut self, code: u64, context: Context) -> Option<Action> {
         if code & 128 != 0 {
             return None;
         }
@@ -145,29 +241,33 @@ impl Menu {
         match code {
             1 => self.close(),
             0x14b | 0x14d => {
-                self.open = Some((group + if code == 0x14b { 6 } else { 1 }) % 7);
+                self.open = Some((group + if code == 0x14b { 7 } else { 1 }) % 8);
                 self.selected = 0;
                 self.confirming = false;
             }
             0x148 => self.selected = self.selected.saturating_sub(1),
             0x150 => {
-                self.selected = (self.selected + 1).min(self.items(app).len().saturating_sub(1))
+                self.selected = (self.selected + 1).min(self.items(context).len().saturating_sub(1))
             }
             0x147 => self.selected = 0,
-            28 | 0x11c => return self.choose(app),
+            28 | 0x11c => return self.choose(context),
             _ => {}
         }
         None
     }
 
-    pub fn click(&mut self, x: i32, y: i32, app: App) -> Option<Action> {
+    pub fn click(&mut self, x: i32, y: i32, context: Context) -> Option<Action> {
         if super::launcher::Launcher::menu(x, y) {
             self.close();
             return Some(Action::Applications);
         }
-        if (0..40).contains(&y) {
-            for (index, (_, left, width)) in HEADERS.iter().enumerate() {
-                if (*left..*left + *width).contains(&x) {
+        if (0..32).contains(&y) {
+            for index in 0..8 {
+                if !Self::shown_header(context, index) {
+                    continue;
+                }
+                let header = Self::header(context, index);
+                if header.contains(x, y) {
                     let open = (self.open != Some(index)).then_some(index);
                     self.close();
                     self.open = open;
@@ -176,11 +276,17 @@ impl Menu {
             }
         }
         if let Some(group) = self.open {
-            let bounds = self.bounds();
+            if group == 7 && controls::bounds(context.width).contains(x, y) {
+                if let Some(action) = controls::click(context.width, x, y, context.music) {
+                    return self.finish(action);
+                }
+                return None;
+            }
+            let bounds = self.bounds(context);
             if group != 6 && bounds.contains(x, y) && y >= 48 {
                 self.selected = ((y - 48) / 30) as usize;
-                if self.selected < self.items(app).len() {
-                    return self.choose(app);
+                if self.selected < self.items(context).len() {
+                    return self.choose(context);
                 }
             }
         }
@@ -188,54 +294,145 @@ impl Menu {
         None
     }
 
-    fn bounds(&self) -> Rect {
+    pub fn hover(&mut self, x: i32, y: i32, context: Context) -> bool {
+        let before = (self.open, self.selected);
+        if self.open.is_none() || self.confirming {
+            return false;
+        }
+        if (0..32).contains(&y) {
+            for index in 0..8 {
+                if !Self::shown_header(context, index) {
+                    continue;
+                }
+                if Self::header(context, index).contains(x, y) {
+                    self.open = Some(index);
+                    self.selected = 0;
+                    break;
+                }
+            }
+        } else if self.open == Some(7) {
+            if let Some(index) = controls::item_at(context.width, x, y) {
+                self.selected = index;
+            }
+        } else if self.bounds(context).contains(x, y) && y >= 48 {
+            let index = ((y - 48) / 30) as usize;
+            if index < self.items(context).len() {
+                self.selected = index;
+            }
+        }
+        before != (self.open, self.selected)
+    }
+
+    fn bounds(&self, context: Context) -> Rect {
         Rect {
-            x: HEADERS[self.open.unwrap_or(0)].1,
+            x: Self::header(context, self.open.unwrap_or(0))
+                .x
+                .clamp(0, (context.width - 312).max(0)),
             y: 40,
             w: 312,
-            h: 164,
+            h: if self.open == Some(6) {
+                164
+            } else {
+                16 + self.items(context).len().max(1) as i32 * 30
+            },
         }
     }
 
-    pub fn draw(&self, row: &mut Row<'_>, app: App, visible: bool) {
-        row.text(84, 9, "Applications", 0xe5e6ef);
-        for (index, (label, left, width)) in HEADERS.iter().enumerate() {
+    pub fn damage(&self, context: Context) -> Rect {
+        let bounds = if self.open == Some(7) {
+            controls::bounds(context.width)
+        } else {
+            self.bounds(context)
+        };
+        Rect {
+            w: bounds.w + 6,
+            h: bounds.h + 8,
+            ..bounds
+        }
+    }
+
+    pub fn draw(
+        &self,
+        row: &mut Row<'_>,
+        context: Context,
+        state: controls::State<'_>,
+        accent: u32,
+    ) {
+        row.rounded(
+            Rect {
+                x: 0,
+                y: 31,
+                w: context.width,
+                h: 1,
+            },
+            1,
+            0xd4e3ff,
+            35,
+        );
+        row.text(84, 7, "Applications", 0xe5e6ef);
+        for (index, (label, _, _)) in HEADERS.iter().enumerate() {
+            let header = Self::header(context, index);
+            if !Self::shown_header(context, index) {
+                continue;
+            }
             if self.open == Some(index) {
                 row.rounded(
                     Rect {
-                        x: *left,
+                        x: header.x,
                         y: 4,
-                        w: *width,
-                        h: 32,
+                        w: header.w,
+                        h: 24,
                     },
                     6,
-                    0x537de8,
-                    220,
+                    accent,
+                    255,
                 );
             }
-            row.text(
-                *left + 6,
-                9,
-                if index == 1 {
-                    if visible {
-                        app.title()
-                    } else {
-                        "Desktop"
-                    }
+            let text = if index == 1 {
+                if context.visible {
+                    context.app.title()
                 } else {
-                    label
-                },
-                0xf2f2f5,
-            );
+                    "Desktop"
+                }
+            } else {
+                label
+            };
+            let color = if !context.visible && matches!(index, 2 | 3 | 5) {
+                0xa3acbd
+            } else {
+                0xf2f2f5
+            };
+            row.text(header.x + 6, 7, text, color);
+            if index <= 1 {
+                row.text(header.x + 7, 7, text, color);
+            }
+        }
+        let button = Self::header(context, 7);
+        row.icon_round(
+            Rect {
+                y: 4,
+                h: 24,
+                ..button
+            },
+            7,
+            if self.open == Some(7) {
+                0x537de8
+            } else {
+                0x748aa9
+            },
+            180,
+        );
+        for (offset, knob) in [(10, 8), (18, 17)] {
+            row.line((button.x + 7, offset), (button.x + 25, offset), 0xf2f5fb);
+            row.circle(button.x + knob, offset, 3, 0xf2f5fb);
         }
         let Some(group) = self.open else { return };
-        let items = self.items(app);
-        let mut bounds = self.bounds();
-        bounds.h = if group == 6 {
-            164
-        } else {
-            16 + items.len().max(1) as i32 * 30
-        };
+        if group == 7 {
+            controls::draw(row, context.width, state, self.selected);
+            return;
+        }
+        let items = self.items(context);
+        let bounds = self.bounds(context);
         row.rounded(
             Rect {
                 x: bounds.x + 3,
@@ -246,7 +443,18 @@ impl Menu {
             0,
             70,
         );
-        row.rounded(bounds, 10, 0x282c37, 248);
+        row.icon_round(bounds, 10, 0x617382, 255);
+        row.icon_round(
+            Rect {
+                x: bounds.x + 1,
+                y: bounds.y + 1,
+                w: bounds.w - 2,
+                h: bounds.h - 2,
+            },
+            9,
+            0x18232d,
+            255,
+        );
         if group == 6 {
             for (index, line) in [
                 "F1  Applications",
@@ -264,7 +472,11 @@ impl Menu {
             row.text(
                 bounds.x + 14,
                 48,
-                "No editing actions for this app",
+                if context.visible {
+                    "No actions for this app"
+                } else {
+                    "No visible window"
+                },
                 0xb5b7c5,
             );
         } else {
@@ -279,7 +491,7 @@ impl Menu {
                             h: 28,
                         },
                         5,
-                        0x537de8,
+                        accent,
                         255,
                     );
                 }

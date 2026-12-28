@@ -92,7 +92,11 @@ pub fn open(source: Source<'_>) -> Result<Player, LoadError> {
             .map_err(LoadError::Http)?
         }
     };
-    Player::open_bytes(&bytes[..length]).map_err(LoadError::Media)
+    let mut player = Player::open_bytes(&bytes[..length]).map_err(LoadError::Media)?;
+    if let Err(error) = player.enable_audio() {
+        os::eprintln!("media audio unavailable: {error:?}; video-only playback");
+    }
+    Ok(player)
 }
 
 pub struct HttpTransport;

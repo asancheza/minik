@@ -469,7 +469,9 @@ impl Engine<'_> {
                 if let Some(maximum) = s.max_width {
                     if width > maximum.max(1) {
                         if s.height.is_none() {
-                            height = (i64::from(height) * i64::from(maximum.max(1)) / i64::from(width)).max(1) as i32;
+                            height = (i64::from(height) * i64::from(maximum.max(1))
+                                / i64::from(width))
+                            .max(1) as i32;
                         }
                         width = maximum.max(1);
                     }
@@ -477,7 +479,9 @@ impl Engine<'_> {
                 if let Some(maximum) = s.max_height {
                     if height > maximum.max(1) {
                         if s.width.is_none() {
-                            width = (i64::from(width) * i64::from(maximum.max(1)) / i64::from(height)).max(1) as i32;
+                            width = (i64::from(width) * i64::from(maximum.max(1))
+                                / i64::from(height))
+                            .max(1) as i32;
                         }
                         height = maximum.max(1);
                     }
@@ -598,8 +602,11 @@ impl Engine<'_> {
         if let Some(width) = atomic_width {
             let space = if flow.space && flow.x > flow.left {
                 (m.scalar(s, self.text(s.font_family), ' ')? + 32) / 64
-            } else { 0 };
-            if flow.x > flow.left && flow.x + space + s.margin[3] + width + s.margin[1] > flow.right {
+            } else {
+                0
+            };
+            if flow.x > flow.left && flow.x + space + s.margin[3] + width + s.margin[1] > flow.right
+            {
                 self.newline(flow);
             }
         }
@@ -612,11 +619,12 @@ impl Engine<'_> {
         let y = flow.y + s.margin[0];
         let border = s.border.min(64);
         let natural = (flow.right - x - s.margin[1]).max(1);
-        let width = atomic_width.unwrap_or_else(|| s
-            .width
-            .unwrap_or(natural)
-            .min(natural)
-            .max(if s.width == Some(0) { 0 } else { 1 }));
+        let width = atomic_width.unwrap_or_else(|| {
+            s.width
+                .unwrap_or(natural)
+                .min(natural)
+                .max(if s.width == Some(0) { 0 } else { 1 })
+        });
         let outer_width = if atomic { width } else { width.min(natural) };
         if block && s.flex.margin_auto & 8 != 0 {
             x += (natural - outer_width).max(0) / if s.flex.margin_auto & 2 != 0 { 2 } else { 1 };
@@ -715,7 +723,13 @@ impl Engine<'_> {
         Ok(())
     }
     #[inline(never)]
-    fn inline_block_width(&mut self, id: u16, available: i32, metrics: Metrics, depth: usize) -> Result<i32, Error> {
+    fn inline_block_width(
+        &mut self,
+        id: u16,
+        available: i32,
+        metrics: Metrics,
+        depth: usize,
+    ) -> Result<i32, Error> {
         let old = self.nodes[id as usize].style;
         self.nodes[id as usize].style.display = 2;
         self.nodes[id as usize].style.margin = [0; 4];

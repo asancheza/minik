@@ -63,7 +63,10 @@ fn visible_preformatted_space(
 ) -> bool {
     let text = &engine.nodes[usize::from(node)];
     if font_text_mode(engine, text) != Some(true)
-        || !engine.text(text.text).bytes().all(|byte| byte.is_ascii_whitespace())
+        || !engine
+            .text(text.text)
+            .bytes()
+            .all(|byte| byte.is_ascii_whitespace())
     {
         return false;
     }
@@ -82,14 +85,20 @@ fn visible_preformatted_space(
         return false;
     }
     // Whitespace advances the preformatted line without producing a text paint.
-    visible_font_paint(engine, &engine::Paint {
-        node: containing,
-        text_node: node,
-        text: text.text,
-        rect: engine.nodes[usize::from(containing)].bounds,
-        fixed,
-        ..engine::Paint::EMPTY
-    }, width, height, scroll)
+    visible_font_paint(
+        engine,
+        &engine::Paint {
+            node: containing,
+            text_node: node,
+            text: text.text,
+            rect: engine.nodes[usize::from(containing)].bounds,
+            fixed,
+            ..engine::Paint::EMPTY
+        },
+        width,
+        height,
+        scroll,
+    )
 }
 
 fn generic_advance(notice: &Cell<bool>, family: &str, size: u16, character: char) -> Option<i32> {
@@ -186,21 +195,31 @@ mod basic {
                         }
                         let node = &engine.nodes[usize::from(paint.text_node)];
                         font_text_mode(engine, node).is_some_and(|preformatted| {
-                            engine.text(paint.text).chars().any(|character| {
-                                preformatted || !character.is_ascii_whitespace()
-                            })
+                            engine
+                                .text(paint.text)
+                                .chars()
+                                .any(|character| preformatted || !character.is_ascii_whitespace())
                         }) && web::family_matches(
                             engine.text(node.style.font_family),
                             engine.text(face.family),
                         )
                     });
-                    let whitespace = engine.nodes[..engine.count].iter().enumerate().any(|(index, node)| {
-                        visible_preformatted_space(engine, index as u16, width, height, scroll)
-                            && web::family_matches(
-                                engine.text(node.style.font_family),
-                                engine.text(face.family),
-                            )
-                    });
+                    let whitespace =
+                        engine.nodes[..engine.count]
+                            .iter()
+                            .enumerate()
+                            .any(|(index, node)| {
+                                visible_preformatted_space(
+                                    engine,
+                                    index as u16,
+                                    width,
+                                    height,
+                                    scroll,
+                                ) && web::family_matches(
+                                    engine.text(node.style.font_family),
+                                    engine.text(face.family),
+                                )
+                            });
                     face.active(width, height) && (painted || whitespace)
                 })
                 .count();
@@ -231,9 +250,7 @@ mod basic {
             let height = ui::web_text_height(style.font as u16)
                 .max(ui::proportional_height(style.font_size_fixed()));
             let top = rect.y + (rect.h - height) / 2;
-            if row.physical_y < top * row.scale
-                || row.physical_y >= (top + height) * row.scale
-            {
+            if row.physical_y < top * row.scale || row.physical_y >= (top + height) * row.scale {
                 return;
             }
             let mut x = 0i64;

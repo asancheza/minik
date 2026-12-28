@@ -139,3 +139,58 @@ void minik_media_rewind(void *handle) {
     active = &d->allocation;
     plm_video_rewind(d->video);
 }
+
+typedef struct {
+    arena allocation;
+    plm_audio_t *audio;
+    size_t frame_size, frames, decoded;
+} audio_decoder;
+
+void *minik_mp2_open(uint8_t *memory, size_t capacity, uint8_t *input,
+                    size_t length, size_t frame_size) {
+    if (capacity < sizeof(audio_decoder) + 16 || !frame_size || length % frame_size) return NULL;
+    audio_decoder *d = (audio_decoder *)memory;
+    media_zero(d, 0, sizeof(*d));
+    size_t header = (sizeof(*d) + 15) & ~(size_t)15;
+    d->allocation.memory = memory + header;
+    d->allocation.capacity = capacity - header;
+    d->frame_size = frame_size; d->frames = length / frame_size;
+    active = &d->allocation;
+    plm_buffer_t *buffer = plm_buffer_create_with_memory(input, length, 0);
+    if (!buffer) return NULL;
+    d->audio = plm_audio_create_with_buffer(buffer, 0);
+    if (!d->audio || d->allocation.failed || !plm_audio_has_header(d->audio)
+        || plm_audio_get_samplerate(d->audio) != 48000) return NULL;
+    return d;
+}
+
+int minik_mp2_next(void *handle, int16_t *pcm, size_t capacity) {
+    audio_decoder *d = handle;
+    active = &d->allocation;
+    if (capacity < 2304) return -1;
+    if (d->decoded == d->frames) return 0;
+    plm_buffer_t *buffer = d->audio->buffer;
+    buffer->bit_index = d->decoded * d->frame_size * 8;
+    buffer->length = (d->decoded + 1) * d->frame_size;
+    buffer->total_size = buffer->length;
+    buffer->has_ended = FALSE;
+    d->audio->next_frame_data_size = 0;
+    plm_samples_t *samples = plm_audio_decode(d->audio);
+    if (d->allocation.failed) return -2;
+    if (!samples || buffer->has_ended || samples->count != 1152) return -5;
+    for (size_t i = 0; i < 2304; i++) {
+        float value = samples->interleaved[i];
+        if (!(value > -1e9f && value < 1e9f)) return -5;
+        pcm[i] = value >= 1.0f ? 32767 : value <= -1.0f ? -32768 : (int16_t)(value * 32768.0f);
+    }
+    d->decoded++;
+    return 1152;
+}
+void minik_mp2_rewind(void *handle) {
+    audio_decoder *d = handle;
+    active = &d->allocation;
+    d->audio->buffer->length = d->frames * d->frame_size;
+    d->audio->buffer->total_size = d->audio->buffer->length;
+    plm_audio_rewind(d->audio);
+    d->decoded = 0;
+}

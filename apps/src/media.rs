@@ -5,6 +5,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub mod audio;
 pub mod container;
 pub mod hls;
 #[cfg(target_os = "none")]
@@ -173,7 +174,20 @@ pub struct Player {
     copy_ticks: u64,
     #[cfg(target_os = "none")]
     copied: u64,
+    #[cfg(target_os = "none")]
+    audio: Option<audio::Playback>,
+    #[cfg(target_os = "none")]
+    audio_error: Option<Error>,
+    #[cfg(target_os = "none")]
+    audio_tail: bool,
 }
+#[cfg(target_os = "none")]
+impl Drop for Player {
+    fn drop(&mut self) {
+        drop(self.audio.take());
+    }
+}
+
 impl Player {
     /// Copies and demultiplexes a complete short PS or TS clip, or an elementary stream.
     pub fn open_bytes(bytes: &[u8]) -> Result<Self, Error> {
@@ -202,11 +216,14 @@ impl Player {
         if !rate.is_finite() || rate <= 0.0 {
             return Err(Error::Decode);
         }
+        drop(_guard);
         let pictures = output[..len]
             .windows(4)
             .filter(|bytes| *bytes == [0, 0, 1, 0])
             .count();
         let duration_ms = (pictures as f64 * 1000.0 / rate) as u64;
+        #[cfg(target_os = "none")]
+        let audio = audio::Decoder::program(bytes)?.map(audio::Playback::new);
         Ok(Self {
             memory,
             decoder,
@@ -229,6 +246,12 @@ impl Player {
             copy_ticks: 0,
             #[cfg(target_os = "none")]
             copied: 0,
+            #[cfg(target_os = "none")]
+            audio,
+            #[cfg(target_os = "none")]
+            audio_error: None,
+            #[cfg(target_os = "none")]
+            audio_tail: false,
         })
     }
     #[cfg(target_os = "none")]
@@ -275,7 +298,51 @@ impl Player {
         (self.width, self.height)
     }
     pub fn audio_supported(&self) -> bool {
-        false
+        #[cfg(target_os = "none")]
+        {
+            self.audio.as_ref().is_some_and(audio::Playback::supported)
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            false
+        }
+    }
+    #[cfg(target_os = "none")]
+    pub fn audio_present(&self) -> bool {
+        self.audio.is_some()
+    }
+    #[cfg(target_os = "none")]
+    pub fn audio_error(&self) -> Option<Error> {
+        self.audio_error
+    }
+    #[cfg(target_os = "none")]
+    pub fn enable_audio(&mut self) -> Result<(), Error> {
+        if let Some(audio) = &mut self.audio {
+            if let Err(error) = audio.attach() {
+                self.audio_error = Some(error);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "none")]
+    pub fn audio_status(&self) -> Result<minik_user::AudioStatus, Error> {
+        self.audio.as_ref().ok_or(Error::Decode)?.status()
+    }
+    #[cfg(target_os = "none")]
+    pub fn set_volume(&mut self, volume: u16, muted: bool) -> Result<(), Error> {
+        if volume > 1000 {
+            return Err(Error::Limit);
+        }
+        if let Some(audio) = self.audio.as_ref() {
+            if !audio.supported() {
+                return Err(self
+                    .audio_error
+                    .unwrap_or(Error::System(minik_user::UNAVAILABLE)));
+            }
+            audio.volume(volume, muted)?;
+        }
+        Ok(())
     }
     pub fn frame(&self) -> Option<Frame<'_>> {
         self.has_frame.then(|| Frame {
@@ -306,6 +373,10 @@ impl Player {
             self.seek_ms(0, now)?;
         }
         if self.state != State::Playing {
+            #[cfg(target_os = "none")]
+            if let Some(audio) = self.audio.as_mut().filter(|audio| audio.supported()) {
+                audio.play()?;
+            }
             self.anchor_ms = now;
             self.anchor_position = self.current_ms;
             self.state = State::Playing;
@@ -319,6 +390,10 @@ impl Player {
             self.clock(now)?;
         }
         if self.state != State::Ended && self.state != State::Error {
+            #[cfg(target_os = "none")]
+            if let Some(audio) = self.audio.as_ref().filter(|audio| audio.supported()) {
+                audio.pause()?;
+            }
             self.state = State::Paused;
         }
         Ok(())
@@ -363,6 +438,30 @@ impl Player {
             return Ok(false);
         }
         let target = self.anchor_position.saturating_add(now - self.anchor_ms);
+        #[cfg(target_os = "none")]
+        let target = if let Some(audio) = self.audio.as_mut().filter(|audio| audio.supported()) {
+            match audio.pump() {
+                Ok(time) => {
+                    if !self.audio_tail && audio.status()?.flags & minik_user::AUDIO_DRAINED != 0 {
+                        self.audio_tail = true;
+                        self.anchor_ms = now;
+                        self.anchor_position = time;
+                    }
+                    if self.audio_tail {
+                        self.anchor_position.saturating_add(now - self.anchor_ms)
+                    } else {
+                        time
+                    }
+                }
+                Err(error) => {
+                    self.audio_error = Some(error);
+                    self.state = State::Error;
+                    return Err(error);
+                }
+            }
+        } else {
+            target
+        };
         let mut changed = false;
         for _ in 0..8 {
             if !self.pending && !self.decode()? {
@@ -370,6 +469,10 @@ impl Player {
                     self.state = State::Playing;
                 } else {
                     self.current_ms = self.duration_ms;
+                    #[cfg(target_os = "none")]
+                    if let Some(audio) = self.audio.as_ref().filter(|audio| audio.supported()) {
+                        audio.pause()?;
+                    }
                 }
                 break;
             }
@@ -436,6 +539,14 @@ impl Player {
                         );
                     }
                     self.current_ms = self.duration_ms;
+                    #[cfg(target_os = "none")]
+                    if let Some(audio) = self.audio.as_mut().filter(|audio| audio.supported()) {
+                        audio.seek(self.current_ms)?;
+                    }
+                    #[cfg(target_os = "none")]
+                    {
+                        self.audio_tail = false;
+                    }
                     return Ok(());
                 }
                 return Err(Error::Seek);
@@ -458,6 +569,17 @@ impl Player {
                 } else {
                     State::Paused
                 };
+                #[cfg(target_os = "none")]
+                if let Some(audio) = self.audio.as_mut().filter(|audio| audio.supported()) {
+                    audio.seek(self.current_ms)?;
+                    if playing {
+                        audio.play()?;
+                    }
+                }
+                #[cfg(target_os = "none")]
+                {
+                    self.audio_tail = false;
+                }
                 return Ok(());
             }
         }

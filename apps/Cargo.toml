@@ -5,12 +5,16 @@ edition = "2021"
 
 [features]
 web-fonts = []
+messages-async = []
 
 [dependencies]
 minik-json = { path = "../packages/json" }
+minik-gui = { path = "../packages/gui" }
+minik-pkg = { path = "../packages/pkg" }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["no-std-float", "variable-fonts"] }
 libm = { version = "=0.2.16", default-features = false }
 
 [target.'cfg(target_os = "none")'.dependencies]
 minik-user = { path = "../user" }
+minik-gui = { path = "../packages/gui", features = ["native"] }
 minik-mail = { path = "../packages/mail", features = ["native"] }

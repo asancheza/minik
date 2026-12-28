@@ -12,6 +12,125 @@ fn fixture(name: &str) -> Vec<u8> {
     fs::read(root.join(name)).expect("read committed original media regression fixture")
 }
 #[test]
+#[ignore = "requires independently generated full-song PCM references"]
+fn full_music_independent_pcm_reference() {
+    let _serial = SERIAL.lock().unwrap();
+    let references =
+        PathBuf::from(std::env::var("MINIK_MUSIC_REFERENCE").expect("PCM reference directory"));
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("music");
+    for name in ["final-bell", "night", "inspiration"] {
+        let bytes = fs::read(root.join(std::format!("{name}.mp2"))).unwrap();
+        let reference = fs::read(references.join(std::format!("{name}.pcm"))).unwrap();
+        let mut decoder = super::audio::Decoder::open_music(&bytes).unwrap();
+        let mut offset = 0;
+        let (mut energy, mut actual_energy, mut error, mut dot) = (0f64, 0f64, 0f64, 0f64);
+        while decoder.decode().unwrap() {
+            for &actual in decoder.samples() {
+                let expected =
+                    i16::from_le_bytes(reference[offset..offset + 2].try_into().unwrap()) as f64;
+                let actual = actual as f64;
+                energy += expected * expected;
+                actual_energy += actual * actual;
+                error += (actual - expected).powi(2);
+                dot += actual * expected;
+                offset += 2;
+            }
+        }
+        assert_eq!(offset, reference.len());
+        let rms = (error / energy).sqrt();
+        let correlation = dot / (energy * actual_energy).sqrt();
+        std::eprintln!("{name}: full PCM relative RMS={rms} correlation={correlation}");
+        assert!(rms < 0.15 && correlation > 0.985);
+    }
+}
+#[test]
+fn full_cc0_music_profile_preserves_short_video_limits() {
+    let _serial = SERIAL.lock().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("music");
+    for name in ["final-bell.mp2", "night.mp2", "inspiration.mp2"] {
+        let bytes = fs::read(root.join(name)).unwrap();
+        assert!(super::audio::Decoder::open(&bytes).is_err());
+        let mut decoder = super::audio::Decoder::open_music(&bytes).unwrap();
+        let mut audible = 0;
+        while decoder.decode().unwrap() {
+            audible += decoder
+                .samples()
+                .iter()
+                .filter(|sample| sample.abs() > 100)
+                .count();
+        }
+        assert_eq!(decoder.decoded_frames(), decoder.total_frames());
+        assert!(decoder.total_frames() / 48 > 40000);
+        assert!(audible > 48000);
+        decoder.rewind().unwrap();
+        assert!(decoder.decode().unwrap());
+    }
+    let oversized = vec![0; super::audio::MUSIC_INPUT_LIMIT + 1];
+    assert!(super::audio::Decoder::open_music(&oversized).is_err());
+}
+#[test]
+fn mp2_pcm_matches_reference_and_rewind() {
+    let _serial = SERIAL.lock().unwrap();
+    let bytes = fixture("tone.mp2");
+    let expected: Vec<i16> = fixture("tone-reference.pcm")
+        .chunks_exact(2)
+        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+        .collect();
+    let mut decoder = super::audio::Decoder::open(&bytes).unwrap();
+    let mut actual = Vec::new();
+    while decoder.decode().unwrap() {
+        actual.extend_from_slice(decoder.samples());
+    }
+    assert_eq!(actual.len(), expected.len());
+    let mean = actual
+        .iter()
+        .zip(&expected)
+        .map(|(a, b)| a.abs_diff(*b) as u64)
+        .sum::<u64>() as f64
+        / actual.len() as f64;
+    let energy = expected.iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
+    let actual_energy = actual.iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
+    let error_energy = actual
+        .iter()
+        .zip(&expected)
+        .map(|(a, b)| (*a as f64 - *b as f64).powi(2))
+        .sum::<f64>();
+    let dot = actual
+        .iter()
+        .zip(&expected)
+        .map(|(a, b)| *a as f64 * *b as f64)
+        .sum::<f64>();
+    std::eprintln!(
+        "PCM mean={mean} relative_rms={} correlation={}",
+        (error_energy / energy).sqrt(),
+        dot / (energy * actual_energy).sqrt()
+    );
+    assert!(
+        mean < 300.0
+            && error_energy / energy < 0.01
+            && dot / (energy * actual_energy).sqrt() > 0.995
+    );
+    assert!(actual.iter().any(|sample| sample.abs() > 1000));
+    decoder.rewind().unwrap();
+    let mut rewind = Vec::new();
+    while decoder.decode().unwrap() {
+        rewind.extend_from_slice(decoder.samples());
+    }
+    assert_eq!(rewind, actual);
+}
+#[test]
+fn mp2_rejects_free_bitrate_truncation_and_rate_changes() {
+    let _serial = SERIAL.lock().unwrap();
+    let original = fixture("tone.mp2");
+    let mut broken = original.clone();
+    broken[2] &= 15;
+    assert!(super::audio::Decoder::open(&broken).is_err());
+    assert!(super::audio::Decoder::open(&original[..original.len() - 1]).is_err());
+    let mut broken = original;
+    broken[384 + 2] ^= 4;
+    assert!(super::audio::Decoder::open(&broken).is_err());
+}
+#[test]
 fn reference_play_pause_seek_and_end() {
     let _serial = SERIAL.lock().unwrap();
     let clip = fixture("clip.mpg");
