@@ -27,6 +27,8 @@ mod irq;
 mod jobs;
 mod linux;
 mod macho;
+mod macho_dynamic;
+mod macho_runtime;
 mod memory;
 mod native_console;
 mod net;

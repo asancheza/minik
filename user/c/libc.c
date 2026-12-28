@@ -12,11 +12,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef MINIK_C_PRIMITIVES_ONLY
 int errno;
+#endif
 typedef unsigned long u64;
 _Static_assert(sizeof(u64) == 8 && sizeof(long) == 8 && sizeof(int) == 4,
                "Minik C requires x86_64 LP64");
 
+#ifndef MINIK_C_PRIMITIVES_ONLY
 static long call(u64 number, u64 a, u64 b, u64 c, u64 d) {
     register u64 fourth __asm__("r10") = d;
     register u64 result __asm__("rax") = number;
@@ -84,6 +87,8 @@ static long path_call(u64 number, const char *path, u64 c) {
     return checked(call(number, (u64)path, (u64)length, c, 0));
 }
 
+#endif
+
 size_t strlen(const char *text) {
     size_t n = 0;
     while (text[n]) ++n;
@@ -121,6 +126,7 @@ void *memset(void *to, int byte, size_t size) {
     return to;
 }
 
+#ifndef MINIK_C_PRIMITIVES_ONLY
 int open(const char *path, int flags, ...) {
     int allowed = O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND;
 #ifndef MINIK_LEGACY_OPEN
@@ -431,3 +437,4 @@ _Noreturn void minik_c_start(void) {
 malformed:
     errno = EIO; perror("crt0 argument vector"); _exit(126);
 }
+#endif

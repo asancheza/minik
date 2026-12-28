@@ -46,6 +46,7 @@ QEMU = qemu-system-x86_64 -machine pc -cpu qemu64,+nx,+rdrand -rtc base=utc -m 1
 
 .PHONY: help docker-image build run test fmt image boot check python check-python disk-image optional-apps check-app-rules
 help:
+	@printf 'make run-macos   Run locally imported macOS commands\nmake check-darwin-originals  Verify original macOS binaries in private disks\n'
 	@printf 'make darwin      Build a separate ISO and prepare the Darwin MVP disk\nmake run-darwin  Boot the Darwin MVP with Mach-O examples installed\n'
 	@printf 'make build  Build the bootable ISO in Docker\nmake run    Boot Minik (Ctrl-a x exits QEMU)\nmake test   Run OS, network, Python, HTTP and TUI guest checks\nmake fmt    Format Rust sources using Docker\nCPUS=1|2|4  Select CPUs for run/test (default 2; 128 MiB)\n'
 
@@ -230,7 +231,7 @@ check-macho: macho-example
 .PHONY: darwin run-darwin darwin-image darwin-console
 darwin: docker-image
 	docker run --rm --network $(DOCKER_NETWORK) -e CPUS=$(CPUS) -v "$(CURDIR):/work" $(IMAGE) \
-		sh -c 'cargo fetch --locked --target $(TARGET) && make darwin-image'
+		sh -c 'cargo fetch --locked && make darwin-image'
 
 run-darwin: darwin
 	docker run --rm --network none -e CPUS=$(CPUS) -it -v "$(CURDIR):/work" $(IMAGE) make darwin-console
@@ -245,6 +246,26 @@ darwin-image:
 darwin-console: ISO := build/darwin/minik.iso
 darwin-console: DISK := build/darwin/minik-data.img
 darwin-console:
+	@$(QEMU) -drive if=none,id=data,format=raw,file=$(DISK),cache=writeback \
+		-device virtio-blk-pci,drive=data,disable-modern=on; result=$$?; test $$result -eq 0 -o $$result -eq 33
+
+.PHONY: check-darwin-originals check-darwin-compat darwin-originals run-macos macos-console
+check-darwin-originals: darwin
+	IMAGE=$(IMAGE) python3 tools/darwin-originals.py
+
+darwin-originals: darwin
+	IMAGE=$(IMAGE) python3 tools/darwin-compat.py --prepare
+
+check-darwin-compat: darwin
+	IMAGE=$(IMAGE) python3 tools/darwin-originals.py
+	IMAGE=$(IMAGE) python3 tools/darwin-compat.py
+
+run-macos: darwin-originals
+	docker run --rm --network none -e CPUS=$(CPUS) -it -v "$(CURDIR):/work" $(IMAGE) make macos-console
+
+macos-console: ISO := build/darwin/minik.iso
+macos-console: DISK := build/darwin/macos-data.img
+macos-console:
 	@$(QEMU) -drive if=none,id=data,format=raw,file=$(DISK),cache=writeback \
 		-device virtio-blk-pci,drive=data,disable-modern=on; result=$$?; test $$result -eq 0 -o $$result -eq 33
 

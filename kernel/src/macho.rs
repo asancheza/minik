@@ -1,13 +1,12 @@
 use core::ptr;
-use minik_abi::{INVALID, PAGE_SIZE};
+use minik_abi::{ArgVector, EnvVectorExt, INVALID, MAX_ARGC, MAX_ENV_EXT, PAGE_SIZE, TOO_LARGE};
 
 use crate::{fs, memory, memory::AddressSpace};
 
 pub const MAGIC: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
-pub const WRITE: u64 = 0x0200_0004;
 pub const EXIT: u64 = 0x0200_0001;
 
-fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], i64> {
+pub(crate) fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], i64> {
     bytes
         .get(offset..offset.checked_add(N).ok_or(INVALID)?)
         .ok_or(INVALID)?
@@ -15,15 +14,192 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], i64> {
         .map_err(|_| INVALID)
 }
 
-fn word(bytes: &[u8], offset: usize) -> Result<u32, i64> {
+pub(crate) fn word(bytes: &[u8], offset: usize) -> Result<u32, i64> {
     Ok(u32::from_le_bytes(field(bytes, offset)?))
 }
 
-fn wide(bytes: &[u8], offset: usize) -> Result<u64, i64> {
+pub(crate) fn wide(bytes: &[u8], offset: usize) -> Result<u64, i64> {
     Ok(u64::from_le_bytes(field(bytes, offset)?))
 }
 
-pub async fn load(space: &mut AddressSpace, file: &fs::Executable) -> Result<u64, i64> {
+pub struct Image {
+    pub entry: u64,
+    pub main: bool,
+}
+
+pub fn recognizes(magic: [u8; 4]) -> bool {
+    magic == MAGIC || magic == [0xca, 0xfe, 0xba, 0xbe]
+}
+
+pub struct File<'a> {
+    source: &'a fs::Executable,
+    offset: usize,
+    length: usize,
+}
+
+impl<'a> File<'a> {
+    async fn open(source: &'a fs::Executable) -> Result<Self, i64> {
+        let length = source.len().await?;
+        let mut header = [0; 8];
+        source.read(0, &mut header).await?;
+        if header[..4] == MAGIC {
+            return Ok(Self {
+                source,
+                offset: 0,
+                length,
+            });
+        }
+        if header[..4] != [0xca, 0xfe, 0xba, 0xbe] {
+            return Err(INVALID);
+        }
+        let count = u32::from_be_bytes(field(&header, 4)?) as usize;
+        if count == 0 || count > 16 || 8 + count * 20 > length {
+            return Err(INVALID);
+        }
+        let mut selected = None;
+        let mut ranges = [(0usize, 0usize); 16];
+        for index in 0..count {
+            let mut arch = [0; 20];
+            source.read(8 + index * 20, &mut arch).await?;
+            let cpu = u32::from_be_bytes(field(&arch, 0)?);
+            let subtype = u32::from_be_bytes(field(&arch, 4)?);
+            let offset = u32::from_be_bytes(field(&arch, 8)?) as usize;
+            let size = u32::from_be_bytes(field(&arch, 12)?) as usize;
+            let align = u32::from_be_bytes(field(&arch, 16)?);
+            let end = offset.checked_add(size).ok_or(INVALID)?;
+            if align > 30
+                || offset % (1usize << align) != 0
+                || offset < 8 + count * 20
+                || size < 32
+                || end > length
+                || ranges[..index].iter().any(|&(a, b)| offset < b && a < end)
+            {
+                return Err(INVALID);
+            }
+            ranges[index] = (offset, end);
+            if cpu == 0x0100_0007 && subtype == 3 {
+                if selected.replace((offset, size)).is_some() {
+                    return Err(INVALID);
+                }
+            }
+        }
+        let (offset, length) = selected.ok_or(INVALID)?;
+        Ok(Self {
+            source,
+            offset,
+            length,
+        })
+    }
+
+    pub async fn len(&self) -> Result<usize, i64> {
+        Ok(self.length)
+    }
+
+    pub async fn read(&self, offset: usize, bytes: &mut [u8]) -> Result<(), i64> {
+        if offset.checked_add(bytes.len()).ok_or(INVALID)? > self.length {
+            return Err(INVALID);
+        }
+        self.source
+            .read(self.offset.checked_add(offset).ok_or(INVALID)?, bytes)
+            .await
+    }
+}
+
+pub async fn load(space: &mut AddressSpace, source: &fs::Executable) -> Result<Image, i64> {
+    let file = File::open(source).await?;
+    let mut header = [0; 32];
+    file.read(0, &mut header).await?;
+    if word(&header, 24)? & 0x200000 != 0 {
+        crate::macho_dynamic::load(space, &file).await
+    } else {
+        Ok(Image {
+            entry: legacy_load(space, &file).await?,
+            main: false,
+        })
+    }
+}
+
+pub fn copy(space: &AddressSpace, address: u64, bytes: &[u8]) -> Result<(), i64> {
+    let mut copied = 0;
+    while copied < bytes.len() {
+        let destination = address.checked_add(copied as u64).ok_or(INVALID)?;
+        let chunk = (PAGE_SIZE - destination as usize % PAGE_SIZE).min(bytes.len() - copied);
+        unsafe {
+            ptr::copy_nonoverlapping(
+                bytes[copied..].as_ptr(),
+                memory::direct(space.translate(destination, false)?),
+                chunk,
+            );
+        }
+        copied += chunk;
+    }
+    Ok(())
+}
+
+pub fn start(
+    space: &mut AddressSpace,
+    image: &Image,
+    argv: &ArgVector,
+    environment: &EnvVectorExt,
+    executable: &str,
+    top: u64,
+) -> Result<crate::arch::Frame, i64> {
+    argv.validate(MAX_ARGC)?;
+    environment.validate(MAX_ENV_EXT)?;
+    let mut bytes = [0; 4096];
+    let mut cursor = bytes.len();
+    let mut text = |value: &[u8]| -> Result<u64, i64> {
+        cursor = cursor.checked_sub(value.len() + 1).ok_or(TOO_LARGE)?;
+        bytes[cursor..cursor + value.len()].copy_from_slice(value);
+        Ok(top - 4096 + cursor as u64)
+    };
+    let mut words = [0u64; 1 + MAX_ARGC + 1 + MAX_ENV_EXT + 1 + 2];
+    words[0] = argv.count;
+    let mut used = 1;
+    for arg in argv.iter() {
+        words[used] = text(arg.as_bytes())?;
+        used += 1;
+    }
+    used += 1;
+    let env_offset = used * 8;
+    for entry in environment.iter() {
+        words[used] = text(entry.as_bytes())?;
+        used += 1;
+    }
+    used += 1;
+    let apple_offset = used * 8;
+    let mut apple_path = [0; minik_abi::MAX_PATH + 16];
+    let path_len = executable.len().checked_add(16).ok_or(TOO_LARGE)?;
+    if path_len > apple_path.len() {
+        return Err(TOO_LARGE);
+    }
+    apple_path[..16].copy_from_slice(b"executable_path=");
+    apple_path[16..path_len].copy_from_slice(executable.as_bytes());
+    words[used] = text(&apple_path[..path_len])?;
+    used += 2;
+    let offset = cursor.checked_sub(used * 8).ok_or(TOO_LARGE)? & !15;
+    for (index, word) in words[..used].iter().enumerate() {
+        bytes[offset + index * 8..offset + index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    space.write(top - 4096, &bytes)?;
+    let rsp = top - 4096 + offset as u64;
+    Ok(crate::arch::Frame {
+        rip: if image.main {
+            crate::macho_runtime::ENTRY
+        } else {
+            image.entry
+        },
+        rsp,
+        rdi: argv.count,
+        rsi: rsp + 8,
+        rdx: rsp + env_offset as u64,
+        rcx: rsp + apple_offset as u64,
+        r8: image.entry,
+        ..crate::arch::Frame::EMPTY
+    })
+}
+
+async fn legacy_load(space: &mut AddressSpace, file: &File<'_>) -> Result<u64, i64> {
     let length = file.len().await?;
     let mut header = [0; 32];
     file.read(0, &mut header).await?;
@@ -149,23 +325,4 @@ pub async fn load(space: &mut AddressSpace, file: &fs::Executable) -> Result<u64
         return Err(INVALID);
     }
     Ok(entry)
-}
-
-pub fn result(frame: &mut crate::arch::Frame, value: i64) {
-    if value >= 0 {
-        frame.rax = value as u64;
-        frame.rflags &= !1;
-    } else {
-        frame.rax = match value {
-            minik_abi::BAD_FD => 9,
-            minik_abi::INVALID => 14,
-            minik_abi::PERMISSION => 13,
-            minik_abi::READ_ONLY => 30,
-            minik_abi::BROKEN_PIPE => 32,
-            minik_abi::NO_MEMORY | minik_abi::QUOTA => 12,
-            minik_abi::TOO_LARGE => 22,
-            _ => 5,
-        };
-        frame.rflags |= 1;
-    }
 }

@@ -19,6 +19,34 @@ enum Kind {
 }
 
 #[derive(Clone, Copy)]
+pub enum Class {
+    Character,
+    File,
+    Pipe,
+    Socket,
+}
+
+pub struct Info {
+    pub class: Class,
+    pub flags: u64,
+    pub nonblocking: bool,
+}
+
+pub fn info(table: &Table, fd: u64) -> Result<Info, i64> {
+    let description = unsafe { DESCRIPTIONS[id(table, fd)?] };
+    Ok(Info {
+        class: match description.kind {
+            Kind::Console | Kind::Null | Kind::Pty(..) => Class::Character,
+            Kind::File(_) => Class::File,
+            Kind::Pipe(..) => Class::Pipe,
+            Kind::Local(..) | Kind::Listener(_) => Class::Socket,
+        },
+        flags: description.flags,
+        nonblocking: description.nonblocking,
+    })
+}
+
+#[derive(Clone, Copy)]
 struct Description {
     refs: usize,
     kind: Kind,

@@ -2,6 +2,8 @@ use core::{mem::size_of, ptr, slice, str};
 use minik_abi::*;
 use sha2::{Digest, Sha256};
 
+mod darwin;
+
 use crate::{
     arch::{self, Frame},
     descriptor, fs, groups, log,
@@ -1087,19 +1089,23 @@ async fn executable_load(
     path: &str,
     profile: crate::elf::Profile,
     linux: bool,
-) -> Result<(u64, u64, usize, [u8; 32]), i64> {
+) -> Result<(Frame, usize, [u8; 32]), i64> {
     let mut magic = [0; 4];
     executable.read(0, &mut magic).await?;
     process.abi = if linux {
         Abi::Linux
-    } else if magic == crate::macho::MAGIC {
+    } else if crate::macho::recognizes(magic) {
         Abi::Darwin
     } else {
         Abi::Minik
     };
+    let mut darwin = None;
     let (image, bytes, hash) = if process.abi == Abi::Darwin {
+        let loaded = crate::macho::load(&mut process.space, executable).await?;
+        let entry = loaded.entry;
+        darwin = Some(loaded);
         let image = crate::linux::Image {
-            entry: crate::macho::load(&mut process.space, executable).await?,
+            entry,
             phdr: 0,
             phnum: 0,
         };
@@ -1129,10 +1135,28 @@ async fn executable_load(
                 .write(STACK_TOP - bytes.len() as u64, &bytes)?;
             stack
         }
-        Abi::Darwin => STACK_TOP - 32,
+        Abi::Darwin => {
+            let frame = crate::macho::start(
+                &mut process.space,
+                darwin.as_ref().ok_or(INVALID)?,
+                &process.argv,
+                &process.environment,
+                path,
+                STACK_TOP,
+            )?;
+            return Ok((frame, bytes, hash));
+        }
         Abi::Minik => STACK_TOP - 8,
     };
-    Ok((image.entry, stack, bytes, hash))
+    Ok((
+        Frame {
+            rip: image.entry,
+            rsp: stack,
+            ..Frame::EMPTY
+        },
+        bytes,
+        hash,
+    ))
 }
 
 pub async fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
@@ -1312,7 +1336,7 @@ async fn spawn_configured(
             Ok(()) => executable_load(&mut process, &executable, path, profile, linux).await,
             Err(error) => Err(error),
         };
-        let (entry, stack, executable_bytes, executable_hash) = match loaded {
+        let (frame, executable_bytes, executable_hash) = match loaded {
             Ok(image) => image,
             Err(error) => {
                 process.space.destroy();
@@ -1403,11 +1427,7 @@ async fn spawn_configured(
             owner: index,
             state: State::Ready,
             leader: true,
-            frame: Frame {
-                rip: entry,
-                rsp: stack,
-                ..Frame::EMPTY
-            },
+            frame,
             ..Task::EMPTY
         };
         NEXT_TID += 1;
@@ -1649,6 +1669,10 @@ async fn visible_path(node: usize, output: &mut [u8; MAX_PATH]) -> Result<usize,
     } else {
         None
     };
+    visible_path_in_namespace(node, output).await
+}
+
+async fn visible_path_in_namespace(node: usize, output: &mut [u8; MAX_PATH]) -> Result<usize, i64> {
     let mut len = fs::node_path(node, output).await?;
     if jailed() {
         let mut root_path = [0; MAX_PATH];
@@ -4150,7 +4174,11 @@ unsafe fn poll_job(index: usize) {
         PROCESSES[current()].metrics.io_wait_us += now.saturating_sub(start);
     }
     if matches!(
-        TASKS[index].frame.rax,
+        if PROCESSES[current()].abi == Abi::Darwin {
+            darwin::native_frame(TASKS[index].frame).rax
+        } else {
+            TASKS[index].frame.rax
+        },
         WRITE
             | READ_KEY
             | TERMINAL_READ
@@ -4181,7 +4209,9 @@ unsafe fn poll_job(index: usize) {
             TASKS[index].frame
         };
         // Isolate copied spawn records from every unrelated file-I/O poll frame.
-        if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
+        if PROCESSES[current()].abi == Abi::Darwin {
+            darwin::install(index, frame);
+        } else if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
             crate::jobs::install(index, observation_syscall(frame));
         } else if matches!(
             frame.rax,
@@ -4203,13 +4233,17 @@ unsafe fn poll_job(index: usize) {
     if let core::task::Poll::Ready(result) = crate::jobs::poll(index) {
         PROCESSES[current()].job = 0;
         TASKS[index].job_started = false;
-        let result = result.unwrap_or_else(|error| error);
+        let is_darwin = PROCESSES[current()].abi == Abi::Darwin;
+        let result = result.unwrap_or_else(|error| if is_darwin { -error } else { error });
+        let would_block = result == if is_darwin { -35 } else { WOULD_BLOCK };
         let frame = if PROCESSES[current()].abi == Abi::Linux {
             crate::linux::native_frame(TASKS[index].frame)
+        } else if is_darwin {
+            darwin::native_frame(TASKS[index].frame)
         } else {
             TASKS[index].frame
         };
-        if result != WOULD_BLOCK
+        if !would_block
             || !matches!(
                 frame.rax,
                 WRITE | FD_WRITE | FD_READ | LOCAL_SEND | LOCAL_RECV | LOCAL_ACCEPT
@@ -4223,10 +4257,10 @@ unsafe fn poll_job(index: usize) {
                 metrics.io_max_us = metrics.io_max_us.max(elapsed);
             }
         }
-        if result == WOULD_BLOCK && frame.rax == FD_POLL {
+        if would_block && frame.rax == FD_POLL {
             TASKS[index].state = State::Polling;
             TASKS[index].frame.rip -= 2;
-        } else if result == WOULD_BLOCK
+        } else if would_block
             && matches!(
                 frame.rax,
                 WRITE | FD_WRITE | FD_READ | LOCAL_SEND | LOCAL_RECV | LOCAL_ACCEPT
@@ -4240,15 +4274,13 @@ unsafe fn poll_job(index: usize) {
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
             TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE | LOCAL_SEND);
             TASKS[index].frame.rip -= 2;
-            if frame.vector == 129 && PROCESSES[current()].abi == Abi::Darwin {
-                TASKS[index].frame.rax = crate::macho::WRITE;
-            } else if frame.vector == 129 {
+            if frame.vector == 129 && !is_darwin {
                 TASKS[index].frame.rax = crate::linux::number(frame.rax);
             }
             TASKS[index].io_pending = Some(crate::clock::micros());
         } else {
             if frame.vector == 129 && PROCESSES[current()].abi == Abi::Darwin {
-                crate::macho::result(&mut TASKS[index].frame, result);
+                darwin::result(&mut TASKS[index].frame, result);
             } else if frame.vector == 129 {
                 TASKS[index].frame.rax = crate::linux::result(result) as u64;
             } else {
@@ -4458,16 +4490,10 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     if frame.vector == 129 && abi == Abi::Darwin {
         if frame.rax == crate::macho::EXIT {
             begin_exit(frame.rdi as u8 as i64);
-        } else if frame.rax == crate::macho::WRITE {
-            unsafe {
-                TASKS[current_task()].frame.rax = FD_WRITE;
-                TASKS[current_task()].state = State::Kernel;
-                TASKS[current_task()].poll_at = 0;
-            }
         } else {
             unsafe {
-                TASKS[current_task()].frame.rax = 78;
-                TASKS[current_task()].frame.rflags |= 1;
+                TASKS[current_task()].state = State::Kernel;
+                TASKS[current_task()].poll_at = 0;
             }
         }
     } else if frame.vector == 128 && abi == Abi::Darwin {
