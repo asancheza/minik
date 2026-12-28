@@ -116,14 +116,15 @@ itself does not imply async paint or CloseGuard.
 The separate chrome-reuse candidate remembers only the identity and availability
 of the host's committed surface. Editing the path, focus, pointer motion and key
 release still acknowledge their normal event credit, but do not parse/rasterize
-or resend an unchanged page. Open, page/zoom actions and viewport changes
+or resend an unchanged page. Loading a file, page/zoom actions and viewport changes
 invalidate that identity; a failed page removes the surface reference. No extra
 page raster is retained in the client. Entering path editing preserves an
 existing failure diagnostic without reinterpreting the failed page. Initial
 fit still performs two PDF renders (page measurement and final raster), with one
 surface upload; unchanged chrome credits perform neither. The host can still
-repaint the unchanged surface area: this is not a new partial-damage protocol or a native latency
-acceptance claim. The frozen fit-width captures predate this optimization.
+repaint the unchanged surface area: this is not a new partial-damage protocol.
+The bounded native gate below records the actual latency observations; the
+published frozen fit-width captures predate this optimization.
 
 Validated scaled destination bounds participate in retained-list damage,
 including surface-pixel changes with an unchanged drawing operation. Sampling
@@ -240,3 +241,61 @@ exact per-case reclamation on two and four CPUs, retained in
 Selected host libraries pass 356 tests, with eight existing ignored cases.
 Earlier b32 proofs and failed harness-only attempts remain separate and are
 not relabeled as this canonical run.
+
+### Chrome-reuse native gate
+
+The separately retained `fit-width-native-cache-1e1cbc2` gate tests runtime
+`1e1cbc2c85fa82c5e51a6eae47e340fee76f93ad`, not the previously published
+`9c4bcb2` fit-width screenshots. One isolated guest uses two CPUs, 128 MiB,
+2560x1600 scale 2, the unchanged 512-page client and explicit 2048-page host
+profiles. The kernel supports ABI syscall 239. No second guest or baseline
+guest was used; this gate does not promote the runtime to main.
+
+This later cut builds with the canonical Cargo registry mounted read-only at
+`/usr/local/cargo/registry`, rather than the older vendor snapshot above.
+Builds remain `--offline --locked`, with two Cargo jobs, the same native flags
+and package-only size overrides; no dependency or global profile is changed.
+
+| Input | SHA-256 |
+| --- | --- |
+| Host ELF, 1605936 bytes | `83176c9d06b8656946dd58da9e6aa7cf121b2b43dbf8e9b5ce20c62651b657df` |
+| Preview ELF, 1007840 bytes | `4f08719431cd13650c4481da7cffc12ece5db8991b4633c1c1a9036f5a4c20e5` |
+| ISO | `9562af67536ee302ea7bf338e453a3c860b18c43a305532a0913c74c728db10f` |
+| Kernel | `ef034c43efb005a3c4ac2d27452fff4388a182fa0569bf4e3368204c1743df11` |
+| Gate manifest | `19a461c533a9c9cca0655764cbeb1d5317909a3e3d02e6df0d3643e2d064e5e7` |
+| Serial log | `0b7d930ff5d357ff99fa1e73433b0e43ea95b158aee13fbff06d685b69a3c0e9` |
+
+Real paper pixels pass full-width, vector-color, middle/bottom scroll, footer
+and exact Width-reset checks. An unsupported operator visibly replaces the old
+page; entering path editing preserves the exact error pixels without another
+error log. Reopening the paper restores its exact original document pixels.
+Local Close exits with status 0 and restores live free pages 26959/26959,
+processes 3/3 and descriptors 3/3. F10 restores the shell's 27430 free pages;
+HALT exits QEMU with status 33. All eight PNGs match their original native PPM
+RGB bytes.
+
+The existing serial trace and QMP clock observe 90 paced make/break key pairs.
+Each pair waits for two consecutive FRAME replies before the next key. The
+nearest-rank percentiles exclude Enter/file loading:
+
+| Observation | Samples | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| Host credit to FRAME acceptance | 180 | 19 | 22 |
+| QMP send-key to first observed FRAME | 90 | 50.37 | 270.72 |
+| QMP send-key to release FRAME | 90 | 96.81 | 530.72 |
+
+These are not input-to-painted-pixel or general fluidity measurements. Complete
+path edits and submission take 21.55 and 4.97 seconds, both under the unchanged
+120-second per-path bound. The trace records 218 FRAME bodies totaling 56956
+bytes; it does not count SURFACE transfers. A 256x194 upload is 99898 bytes
+(99328 pixel bytes plus 570 record bytes), derived from the frozen source,
+not independently measured on the wire. The same source omits those uploads
+for unchanged chrome; no host partial-damage protocol was introduced.
+
+Nineteen focused host tests also pass, including the shared native action
+controller and two actual initial-fit renders with one modeled upload.
+Reintroducing the old error-clearing action in a container-only source overlay
+makes the real unsupported-PDF regression fail at the retained diagnostic.
+The original source and captured ELF pair remain unchanged. Earlier quota,
+ABI-mismatch and timed-out fit-width attempts remain separate negative evidence;
+none is relabeled by this successful bounded gate.
