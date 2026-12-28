@@ -58,6 +58,8 @@ static char vars[8][146] = {"PATH=/bin", "EMPTY="};
 static size_t var_count = 2;
 long minik_c_syscall(unsigned long number, unsigned long a, unsigned long b,
                      unsigned long c, unsigned long d) {
+    /* Model a legacy kernel: unknown extended-environment calls return EINVAL. */
+    if (number == 297 || number == 298) { test_errno = EINVAL; return -1; }
     if (number == 64) return 1735689600;
     if (number == 65) {
         if (getentropy((void *)a, b) < 0) { test_errno = errno; return -1; }
