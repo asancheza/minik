@@ -5,10 +5,10 @@ os::entry!(main);
 
 fn main() -> i32 {
     os::println!("Minik commands (independent Rust ELF programs plus upstream MicroPython):");
-    os::println!("  ls [PATH]           list a directory (default /)");
+    os::println!("  ls [-lahSr] [--] [PATH...]  sorted files/dirs (default /), real -l metadata");
     os::println!("  echo [TEXT]         print text");
-    os::println!("  cat [PATH|-]        stream a file or stdin");
-    os::println!("  mkdir PATH          create a directory (/data is persistent)");
+    os::println!("  cat [-nbs] [--] [PATH|-]  stream/number/squeeze a file or stdin");
+    os::println!("  mkdir [-p] [--] PATH...  create directories, -p creates parents");
     os::println!("  touch PATH          create an empty file");
     os::println!("  write PATH TEXT     create/replace a text file");
     os::println!("  disk [flush]        show /data status or flush the disk");
@@ -44,7 +44,8 @@ fn main() -> i32 {
     os::println!("  wc [-lwc] [PATH|-]  count newlines, ASCII words and bytes");
     os::println!("  head [-n COUNT] [PATH|-]  first lines (default 10)");
     os::println!("  tail [-n COUNT] [PATH|-]  last lines (4096-byte suffix limit)");
-    os::println!("  grep [-niv] TEXT [PATH|-]  literal match (4096-byte lines)");
+    os::println!("  grep [-nivcq] [-e TEXT]... [--] [TEXT] [PATH|-]  literal match/count/quiet");
+    os::println!("  ls/cat/grep/mkdir --help: flags, limits; native argv preserves quoted spaces");
     os::println!("  free                report physical memory in KiB");
     os::println!("Disk-only native file tools: cp, mv, rm, find, diff, hexdump, tar.");
     os::println!("Invoke /data/bin/NAME after installing their standalone ELFs on a private disk.");

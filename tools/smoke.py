@@ -210,7 +210,7 @@ def main():
         contains(guest.command("cat /tmp/demo/note"), "replacedminik> ")
         contains(guest.command("mkdir /tmp/demo"), "already exists")
         contains(guest.command("cat /missing"), "not found")
-        contains(guest.command("ls /etc/motd"), "not a directory")
+        contains(guest.command("ls /etc/motd"), "/etc/motd  ")
         contains(guest.command("write /bin/ls forbidden"), "read-only executable")
         contains(guest.command("cat /tmp/../etc/motd"), "invalid argument")
         contains(guest.command("nonexistent"), "not found")
