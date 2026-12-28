@@ -10,6 +10,9 @@ against Minik's C runtime, not Linux libc. Use the ARM development container wit
 the dependencies declared in the root Dockerfile; builds use two jobs. Artifacts
 remain disk-only. Existing source markers refuse changed patches or manifests;
 use a fresh generated source tree rather than overwrite unverified edits.
+The parser build requires the declared `bison` package. A cached development
+image created before that declaration must be refreshed or supplied that
+dependency explicitly; no host compiler or generated-parser substitution is used.
 The native libevent build explicitly runs its upstream
 `include/event2/event-config.h` target before selecting `libevent_core.la`;
 the core-only target otherwise skips Automake's normal built-source pre-pass.
