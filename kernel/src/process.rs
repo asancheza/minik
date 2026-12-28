@@ -2685,7 +2685,9 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
     } else {
         false
     };
-    if frame.vector == 128 && frame.rax == EXIT {
+    if frame.vector == 129 {
+        unsafe { TASKS[current_task()].frame.rax = INVALID as u64 };
+    } else if frame.vector == 128 && frame.rax == EXIT {
         begin_exit(frame.rdi as u8 as i64);
     } else if frame.vector == 128 {
         unsafe {

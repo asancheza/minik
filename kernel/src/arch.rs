@@ -108,10 +108,13 @@ static mut TSS: [TaskState; crate::smp::MAX_CPUS] =
 static mut GDT: [[u64; 7]; crate::smp::MAX_CPUS] = [[0; 7]; crate::smp::MAX_CPUS];
 static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
 static mut EMERGENCY: [[u64; 2]; crate::smp::MAX_CPUS] = [[0; 2]; crate::smp::MAX_CPUS];
+// SYSCALL does not switch stacks. Each CPU owns a top and saved user RSP.
+static mut SYSCALL_STACKS: [[u64; 2]; crate::smp::MAX_CPUS] = [[0; 2]; crate::smp::MAX_CPUS];
 
 extern "C" {
     static trap_table: [u64; 32];
     fn syscall_entry();
+    fn syscall64_entry();
     fn trap32();
     fn trap33();
     static device_trap_table: [u64; 16];
@@ -196,13 +199,28 @@ pub fn init() {
         asm!(
             "mov ecx, 0xc0000080",
             "rdmsr",
-            "or eax, 0x800",
+            "or eax, 0x801",
             "wrmsr",
             "mov rax, cr0",
             "or rax, 0x10000",
             "mov cr0, rax",
             out("rax") _, out("rcx") _, out("rdx") _,
         );
+        for (msr, value) in [
+            (0xc000_0081u32, 8u64 << 32),
+            (0xc000_0082, syscall64_entry as usize as u64),
+            (0xc000_0084, 0x44700u64),
+            (0xc000_0101, 0),
+            (0xc000_0102, ptr::addr_of!(SYSCALL_STACKS[cpu]) as u64),
+        ] {
+            asm!(
+                "wrmsr",
+                in("ecx") msr,
+                in("eax") value as u32,
+                in("edx") (value >> 32) as u32,
+                options(nostack),
+            );
+        }
     }
 }
 
@@ -213,6 +231,7 @@ pub fn idle() {
 
 pub fn kernel_stack(top: u64) {
     unsafe {
+        SYSCALL_STACKS[crate::smp::cpu()][0] = top;
         ptr::write_unaligned(
             (ptr::addr_of_mut!(TSS[crate::smp::cpu()].0) as *mut u8).add(4) as *mut u64,
             top,
@@ -322,6 +341,20 @@ noerr 255
 syscall_entry:
     push 0
     push 128
+    jmp trap_common
+.global syscall64_entry
+syscall64_entry:
+    swapgs
+    mov gs:[8], rsp
+    mov rsp, gs:[0]
+    push 0x23
+    push qword ptr gs:[8]
+    push r11
+    push 0x1b
+    push rcx
+    push 0
+    push 129
+    swapgs
 trap_common:
     cld
     push rax
