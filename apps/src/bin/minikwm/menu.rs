@@ -448,6 +448,7 @@ impl Menu {
         context: Context,
         state: controls::State<'_>,
         accent: u32,
+        hovered_control: bool,
     ) {
         row.rounded(
             Rect {
@@ -499,23 +500,27 @@ impl Menu {
             }
         }
         let button = Self::header(context, 7);
-        row.icon_round(
-            Rect {
-                y: 4,
-                h: 24,
-                ..button
-            },
-            7,
-            if self.open == Some(7) {
-                0x537de8
-            } else {
-                0x748aa9
-            },
-            180,
-        );
-        for (offset, knob) in [(10, 8), (18, 17)] {
-            row.line((button.x + 7, offset), (button.x + 25, offset), 0xf2f5fb);
-            row.circle(button.x + knob, offset, 3, 0xf2f5fb);
+        if self.open == Some(7) || hovered_control {
+            row.icon_round(
+                Rect {
+                    y: 4,
+                    h: 24,
+                    ..button
+                },
+                6,
+                0xffffff,
+                if self.open == Some(7) { 48 } else { 24 },
+            );
+        }
+        for (y, knob) in [(8, 10), (18, 22)] {
+            row.rounded_border(
+                Rect { x: button.x + 6, y, w: 20, h: 7 },
+                3,
+                1,
+                0xf2f5fb,
+                255,
+            );
+            row.circle(button.x + knob, y + 3, 2, 0xf2f5fb);
         }
         let Some(group) = self.open else { return };
         if group == 7 {

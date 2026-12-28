@@ -1371,6 +1371,7 @@ fn render(
                         music: content.music.as_ref().map(music_view::Music::playback),
                     },
                     content.settings.prefs.accent_color(),
+                    controls::toggle_rect(width).contains(desktop.x, desktop.y),
                 );
                 for index in 0..4 {
                     let button = launcher::workspace_button(width, height, index);
@@ -3232,6 +3233,13 @@ fn run() -> os::Result<()> {
                 let context = menu_context(&d, &c, width);
                 let previous_menu = c.menu.open;
                 let previous_popup = c.menu.damage(context);
+                let control = controls::toggle_rect(width);
+                if d.fullscreen.is_none()
+                    && control.contains(cursor.x, cursor.y) != control.contains(d.x, d.y)
+                {
+                    dirty = Some(dirty.map_or(control, |area| area.union(control)));
+                    only_cursor = false;
+                }
                 if menu_capture && event.buttons == 0 && c.menu.hover(d.x, d.y, context) {
                     let mut area = previous_popup.union(c.menu.damage(context));
                     if previous_menu != c.menu.open {

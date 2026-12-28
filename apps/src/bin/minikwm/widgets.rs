@@ -1,4 +1,4 @@
-use super::{os, Rect, Row};
+use super::{os, ui, Rect, Row};
 use core::fmt::Write;
 use minik_apps::desktop::{CalendarDate, Text};
 
@@ -46,6 +46,21 @@ impl Default for Widgets {
     }
 }
 impl Widgets {
+    pub fn header_bounds(width: i32) -> Rect {
+        let sample = if width >= 900 {
+            "Wed May 88 88:88 UTC"
+        } else {
+            "88:88:88 UTC"
+        };
+        let w = sample.bytes().map(ui::ui_advance).sum();
+        Rect {
+            x: width - 16 - w,
+            y: 7,
+            w,
+            h: 20,
+        }
+    }
+
     pub fn bounds(width: i32) -> Rect {
         Rect {
             x: width - 268,
@@ -242,21 +257,22 @@ impl Widgets {
         if self.last_sample == u64::MAX {
             return false;
         }
+        let bounds = Self::header_bounds(width);
         if width >= 900 {
-            row.sized_text(width - 240, 11, self.header.as_str(), 0xc3cce1, 12);
+            row.ui_text(bounds.x, bounds.y, self.header.as_str(), 0xf2f2f5);
         } else {
-            row.sized_text(
-                width - 108,
-                11,
+            let mut caption = Text::<16>::default();
+            write!(
+                caption,
+                "{} UTC",
                 if self.clock_error.is_some() {
                     "No RTC"
                 } else {
                     self.time.as_str()
-                },
-                0xc3cce1,
-                12,
-            );
-            row.sized_text(width - 36, 11, "UTC", 0xc3cce1, 12);
+                }
+            )
+            .expect("bounded clock caption");
+            row.ui_text(bounds.x, bounds.y, caption.as_str(), 0xf2f2f5);
         }
         true
     }

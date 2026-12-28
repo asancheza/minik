@@ -1,4 +1,4 @@
-use super::{menu::Action, music_view::Playback, Rect, Row};
+use super::{menu::Action, music_view::Playback, widgets::Widgets, Rect, Row};
 use core::fmt::Write;
 use minik_apps::desktop::Text;
 
@@ -22,7 +22,7 @@ pub fn bounds(width: i32) -> Rect {
 
 pub fn toggle_rect(width: i32) -> Rect {
     Rect {
-        x: width - if width >= 900 { 284 } else { 152 },
+        x: Widgets::header_bounds(width).x - 12 - 32,
         y: 0,
         w: 32,
         h: 32,

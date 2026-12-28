@@ -237,6 +237,32 @@ The system menu opens Applications/Settings and requires a second explicit
 confirmation to quit; cancelling preserves the desktop and unsent work.
 F10 remains the legacy direct exit.
 
+### Menubar clock and Control Center
+
+The top-right date uses the existing proportional Inter UI face and the same
+logical 16px size and baseline as the other menu labels. Its width is measured
+with the actual glyph advances: 182 logical pixels cover every supported
+weekday/month/day/time combination, with at least 16px to the right edge.
+The Control Center hitbox remains 32x32, separated from the date allocation by
+12px. Its original two outlined toggle shapes have no permanent background;
+only hover and the open state add a subtle highlight. Crossing the hitbox
+invalidates the entire control, so cursor-only damage cannot leave stale hover
+pixels. Mouse and Meta+F3/arrow/Enter activation retain the existing actions.
+
+The RTC, date formatting, UTC semantics and explicit unavailable/error reporting
+are unchanged. No host timezone, fixed display time, external icon asset or new
+font dependency is introduced. Normal scale uses the embedded sans face;
+HiDPI retains the existing required font atlas and explicit resource errors.
+Both native proofs omit optional Browser TTFs.
+
+Actual before/after 1280x800 and 2560x1600 QEMU captures, after acknowledged
+complete repaints, verify glyph-atlas pixels, date/control extents, real UTC
+conversion, transparent idle pixels, hover restoration, mouse opening,
+keyboard activation of Settings, Space switching and HALT. Free pages return
+exactly to 27431 and 27430 respectively. Evidence is retained in
+`build/menubar-native-*`, including `results.json`, serial logs and
+`before/after/01-idle.png`; no kernel, process budget or user VM was changed.
+
 ### Desktop keyboard shortcuts
 
 Meta means the **guest** Super/Windows key, not a change to macOS or UTM
