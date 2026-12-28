@@ -626,7 +626,7 @@ struct Content {
     large_font: &'static [u8],
     inter2: &'static [u8],
     mail: Option<&'static mut mail::Mail>,
-    video: Option<video::Video>,
+    video: Option<NativeModel<video::Video>>,
     music: Option<music_view::Music>,
     notes: Option<notes_view::Notes>,
     calendar: Option<NativeModel<calendar_view::CalendarView>>,
@@ -1765,6 +1765,12 @@ fn create_activity() -> os::Result<NativeModel<activity_view::Activity>> {
 }
 
 #[inline(never)]
+fn create_video(source: &str, credit: &str, repeat: bool) -> os::Result<NativeModel<video::Video>> {
+    const { assert!(core::mem::size_of::<video::Video>() <= os::PAGE_SIZE); }
+    NativeModel::new(video::Video::new(source, credit, repeat)?)
+}
+
+#[inline(never)]
 fn create_browser(profile: bool, scale: i32) -> Result<NativeModel<browser::Browser>, os::http::Error> {
     let browser = browser::Browser::new(profile, scale)?;
     NativeModel::new(browser).map_err(os::http::Error::System)
@@ -1851,7 +1857,7 @@ fn open_application(
                 if !options.profile {
                     return Err(os::NO_MEMORY);
                 }
-                c.video = Some(video::Video::new(
+                c.video = Some(create_video(
                     options.video_file,
                     options.credit,
                     options.repeat,
@@ -2421,7 +2427,7 @@ fn run() -> os::Result<()> {
             .skip_while(|arg| *arg != "--media-credit")
             .nth(1)
             .unwrap_or("");
-        c.video = Some(video::Video::new(
+        c.video = Some(create_video(
             source,
             credit,
             args.split_whitespace().any(|arg| arg == "--loop"),
@@ -2581,7 +2587,7 @@ fn run() -> os::Result<()> {
         let poll = os::monotonic_ms()?;
         let interval = poll.saturating_sub(last_poll);
         last_poll = poll;
-        if c.video.as_ref().is_some_and(video::Video::playing) {
+        if c.video.as_ref().is_some_and(|video| video.playing()) {
             performance.poll_playing_ms = performance.poll_playing_ms.max(interval);
         } else {
             performance.poll_paused_ms = performance.poll_paused_ms.max(interval);

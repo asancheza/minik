@@ -249,6 +249,12 @@ Video build is opt-in and does not increase the existing 2048-page desktop
 profile or the 64 KiB stack. Combined WM allocation failures are errors, not
 permission to raise quotas. Frame/decode costs still apply on the GUI owner;
 asynchronous source fetching is not a hard-real-time rendering guarantee.
+The retained Video model occupies one separately owned, compile-time-bounded
+VM page, released on close through the existing desktop model owner. Its
+out-of-line constructor keeps URL/session initialization scratch out of other
+application-opening paths. This avoids stacking that scratch beneath Browser
+construction on the unchanged 64 KiB desktop stack; no Browser/JS arenas or
+limits are reduced.
 
 `tools/video-url-native.py` is an opt-in private-QEMU integration gate. It
 requires an explicitly supplied immutable ISO/hash, a stripped
