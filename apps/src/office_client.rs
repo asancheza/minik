@@ -131,7 +131,7 @@ mod tests {
         );
         assert!(frame
             .ops()
-            .any(|op| matches!(op, Ok(Op::Rounded(_, 0xd3e3fd, _)))));
+            .any(|op| matches!(op, Ok(Op::Rounded(_, 0xffffff, _)))));
         for width in [800, 834, 980] {
             configure(&mut state, width, 640, 1);
             Frame::validate(state.frame(&mut bytes).unwrap(), state.view().unwrap()).unwrap();
@@ -170,8 +170,46 @@ mod tests {
             assert!(frame
                 .ops()
                 .any(|op| matches!(op, Ok(Op::Rect(_, 0x137333)))));
+            state.pending = Some(Pending::HostClose);
+            Frame::validate(
+                state
+                    .frame(&mut bytes)
+                    .unwrap_or_else(|error| panic!("{w}x{h} confirmation: {error:?}")),
+                state.view().unwrap(),
+            )
+            .unwrap();
+            state.pending = None;
         }
         assert_eq!(state.docs.text(), "retained");
+    }
+    #[test]
+    fn mac_segmented_modules_and_confirmation_buttons_preserve_drafts() {
+        let (mut docs, mut sheets) = models();
+        let mut state = State::new(&mut docs, &mut sheets);
+        configure(&mut state, 980, 640, 1);
+        key(&mut state, b"retained");
+        click(&mut state, 830, 12);
+        assert_eq!(state.module, Module::Docs);
+        assert!(state.pending.is_none());
+        click(&mut state, 858, 12);
+        assert!(matches!(state.pending, Some(Pending::Switch)));
+        let (left, top) = state.confirmation_origin();
+        click(&mut state, left + 270, top + 126);
+        assert!(state.pending.is_none());
+        assert_eq!(state.docs.text(), "retained");
+        state.close_request();
+        assert_eq!(state.close_decision.take(), Some(CloseDecision::Wait));
+        click(&mut state, left + 390, top + 126);
+        assert_eq!(state.request.take(), Some(Action::Save));
+        assert_eq!(state.docs.text(), "retained");
+        click(&mut state, left + 270, top + 126);
+        assert_eq!(state.close_decision.take(), Some(CloseDecision::Cancel));
+        click(&mut state, 858, 12);
+        click(&mut state, left + 70, top + 126);
+        assert_eq!(state.module, Module::Sheets);
+        assert_eq!(state.docs.text(), "retained");
+        click(&mut state, 858, 12);
+        assert!(state.pending.is_none());
     }
     #[test]
     fn workspace_title_tools_and_sheet_alignment_match_their_hit_targets() {
@@ -766,6 +804,8 @@ mod tests {
             |op| matches!(op, Ok(Op::Text { text, .. }) if text.contains("styles simplified"))
         ));
         assert_eq!(state.docs.text(), text.text());
+        state.close_request();
+        Frame::validate(state.frame(&mut bytes).unwrap(), state.view().unwrap()).unwrap();
     }
     #[test]
     fn paths_focus_unicode_and_all_supported_window_frames() {
@@ -1803,8 +1843,29 @@ impl<'a> State<'a> {
             32
         }
     }
+    fn confirmation_origin(&self) -> (u16, u16) {
+        let view = self.view.expect("configured");
+        ((view.width - 480) / 2, (view.height - 160) / 2)
+    }
     fn click(&mut self, x: u16, y: u16) {
         if self.pending.is_some() {
+            let (x, y) = if self.spacious() {
+                let (left, top) = self.confirmation_origin();
+                if !(top + 116..top + 144).contains(&y) {
+                    return;
+                }
+                if (left + 24..left + 136).contains(&x) {
+                    (20, 230)
+                } else if (left + 240..left + 332).contains(&x) {
+                    (120, 230)
+                } else if (left + 348..left + 452).contains(&x) {
+                    (240, 230)
+                } else {
+                    return;
+                }
+            } else {
+                (x, y)
+            };
             if (220..250).contains(&y) {
                 if x < 110 {
                     self.confirm();
@@ -1834,7 +1895,16 @@ impl<'a> State<'a> {
         if self.spacious() {
             if y < 28 {
                 let width = self.view.expect("configured").width;
-                if x < 36 || (width - 168..width - 76).contains(&x) {
+                let segment = if (width - 168..width - 76).contains(&x) {
+                    Some(if x < width - 124 {
+                        Module::Docs
+                    } else {
+                        Module::Sheets
+                    })
+                } else {
+                    None
+                };
+                if x < 36 || segment.is_some_and(|module| module != self.module) {
                     if self.dirty() {
                         self.pending = Some(Pending::Switch);
                     } else {
@@ -2069,7 +2139,6 @@ impl<'a> State<'a> {
     }
     fn draw_workspace_header(&self, canvas: &mut Canvas<'_>, view: View) -> Result<(), Fault> {
         let docs = self.module == Module::Docs;
-        paint::rect(canvas, 0, 0, view.width, 60, 0xf8fafd)?;
         paint::icon(
             canvas,
             view,
@@ -2080,7 +2149,7 @@ impl<'a> State<'a> {
             } else {
                 paint::Icon::Sheet
             },
-            if docs { 0x4285f4 } else { 0x0f9d58 },
+            0x636366,
         )?;
         let filename = self
             .path
@@ -2093,21 +2162,28 @@ impl<'a> State<'a> {
             } else {
                 "Untitled spreadsheet"
             });
+        let title = if self.field == Field::Path {
+            self.path.text()
+        } else {
+            filename
+        };
+        let title_width = (title.chars().count().min(96) as u16 * 8).min(view.width - 344);
+        let title_x = if self.field == Field::Path {
+            44
+        } else {
+            ((view.width - title_width) / 2).min(view.width - 300 - title_width)
+        };
         paint::text(
             canvas,
             View {
                 width: view.width - 300,
                 ..view
             },
-            44,
+            title_x,
             5,
-            if self.field == Field::Path {
-                self.path.text()
-            } else {
-                filename
-            },
+            title,
             0x1f1f1f,
-            if self.field == Field::Path { 12 } else { 16 },
+            12,
         )?;
         if self.field != Field::Path {
             paint::text(
@@ -2115,11 +2191,7 @@ impl<'a> State<'a> {
                 view,
                 view.width - 286,
                 10,
-                if self.dirty() {
-                    "Unsaved changes"
-                } else {
-                    "Saved locally"
-                },
+                if self.dirty() { "Edited" } else { "Saved" },
                 0x5f6368,
                 8,
             )?;
@@ -2127,22 +2199,25 @@ impl<'a> State<'a> {
         canvas.push(minik_gui::Op::Rounded(
             minik_gui::Box2 {
                 x: view.width - 168,
-                y: 4,
+                y: 3,
                 w: 92,
                 h: 24,
             },
-            if docs { 0xe8f0fe } else { 0xe6f4ea },
-            12,
+            0xd1d1d6,
+            5,
         ))?;
-        paint::text(
-            canvas,
-            view,
-            view.width - 156,
-            10,
-            if docs { "Sheets >" } else { "Docs >" },
-            0x3c4043,
-            8,
-        )?;
+        canvas.push(minik_gui::Op::Rounded(
+            minik_gui::Box2 {
+                x: view.width - if docs { 167 } else { 123 },
+                y: 4,
+                w: if docs { 43 } else { 46 },
+                h: 22,
+            },
+            0xffffff,
+            4,
+        ))?;
+        paint::text(canvas, view, view.width - 160, 10, "Docs", 0x3c4043, 8)?;
+        paint::text(canvas, view, view.width - 119, 10, "Sheets", 0x3c4043, 8)?;
         paint::text(canvas, view, view.width - 58, 10, "Close", 0x5f6368, 8)?;
         for (i, label) in ["New", "Open", "Save", "Import", "Export"]
             .iter()
@@ -2175,16 +2250,8 @@ impl<'a> State<'a> {
             }
         }
         if !docs {
-            canvas.push(minik_gui::Op::Rounded(
-                minik_gui::Box2 {
-                    x: 8,
-                    y: 60,
-                    w: view.width - 16,
-                    h: 24,
-                },
-                0xeaf1fb,
-                10,
-            ))?;
+            paint::rect(canvas, 0, 83, view.width, 1, 0xc7c7cc)?;
+            paint::rect(canvas, 86, 64, 1, 16, 0xc7c7cc)?;
             paint::icon(canvas, view, 16, 62, paint::Icon::Undo, 0x444746)?;
             paint::icon(canvas, view, 52, 62, paint::Icon::Redo, 0x444746)?;
             for (x, label) in [(100, "Cut"), (172, "Copy"), (244, "Paste"), (340, "Clear")] {
@@ -2195,16 +2262,21 @@ impl<'a> State<'a> {
     }
     fn draw_document_toolbar(&self, canvas: &mut Canvas<'_>, view: View) -> Result<(), Fault> {
         let style = self.docs.style_at(self.docs.cursor.min(self.docs.anchor));
-        canvas.push(minik_gui::Op::Rounded(
-            minik_gui::Box2 {
-                x: 8,
-                y: 64,
-                w: view.width - 16,
-                h: 42,
-            },
-            0xeaf1fb,
-            14,
-        ))?;
+        paint::rect(canvas, 0, 60, view.width, 52, 0xececee)?;
+        paint::rect(canvas, 0, 111, view.width, 1, 0xc7c7cc)?;
+        for (x, w) in [
+            (12, 68),
+            (96, 168),
+            (280, 80),
+            (376, 160),
+            (552, 80),
+            (648, 40),
+        ] {
+            paint::control(canvas, x, 70, w, 30, false)?;
+        }
+        for x in [44, 168, 216, 320, 592] {
+            paint::rect(canvas, x, 75, 1, 20, 0xc7c7cc)?;
+        }
         paint::icon(canvas, view, 16, 76, paint::Icon::Undo, 0x444746)?;
         paint::icon(canvas, view, 52, 76, paint::Icon::Redo, 0x444746)?;
         for x in [88, 272, 368, 544, 640] {
@@ -2225,7 +2297,7 @@ impl<'a> State<'a> {
                         w: w - 4,
                         h: 30,
                     },
-                    0xd3e3fd,
+                    0xffffff,
                     5,
                 ))?;
             }
@@ -2238,20 +2310,30 @@ impl<'a> State<'a> {
         }
         for (i, color) in [0x202124, 0x145dbe, 0xaf2940, 0x167249].iter().enumerate() {
             let x = 376 + i as u16 * 40;
-            if style.color == i as u8 {
-                canvas.push(minik_gui::Op::Rounded(
-                    minik_gui::Box2 {
-                        x: x + 2,
-                        y: 70,
-                        w: 36,
-                        h: 30,
-                    },
-                    0xd3e3fd,
-                    5,
-                ))?;
-            }
-            paint::text(canvas, view, x + 12, 77, "A", 0x1f1f1f, 12)?;
-            paint::rect(canvas, x + 9, 94, 17, 3, *color)?;
+            canvas.push(minik_gui::Op::Rounded(
+                minik_gui::Box2 {
+                    x: x + 7,
+                    y: 74,
+                    w: 26,
+                    h: 22,
+                },
+                if style.color == i as u8 {
+                    0x007aff
+                } else {
+                    0xb8b8bd
+                },
+                4,
+            ))?;
+            canvas.push(minik_gui::Op::Rounded(
+                minik_gui::Box2 {
+                    x: x + 10,
+                    y: 77,
+                    w: 20,
+                    h: 16,
+                },
+                *color,
+                2,
+            ))?;
         }
         for (x, active, numbered) in [
             (552, style.list && !style.numbered, false),
@@ -2265,7 +2347,7 @@ impl<'a> State<'a> {
                         w: 36,
                         h: 30,
                     },
-                    0xd3e3fd,
+                    0xffffff,
                     5,
                 ))?;
             }
@@ -2306,7 +2388,7 @@ impl<'a> State<'a> {
             if view.width < 320 || view.height < 400 {
                 0x24252b
             } else {
-                0xf8fafd
+                0xf2f2f2
             },
         )?;
         if view.width < 320 || view.height < 400 {
@@ -2349,7 +2431,7 @@ impl<'a> State<'a> {
                     w: view.width - 8,
                     h: 30,
                 },
-                0xeaf1fb,
+                0xececee,
                 8,
             ))?;
             paint::icon(
@@ -2535,8 +2617,8 @@ impl<'a> State<'a> {
             )
             .map_err(|_| Fault::Text)?;
         }
-        paint::rect(&mut canvas, 0, view.height - 54, view.width, 54, 0xf8fafd)?;
-        paint::rect(&mut canvas, 0, view.height - 54, view.width, 1, 0xe0e3e7)?;
+        paint::rect(&mut canvas, 0, view.height - 54, view.width, 54, 0xf2f2f2)?;
+        paint::rect(&mut canvas, 0, view.height - 54, view.width, 1, 0xc7c7cc)?;
         paint::text(
             &mut canvas,
             view,
@@ -2546,19 +2628,21 @@ impl<'a> State<'a> {
             0x5f6368,
             8,
         )?;
-        paint::text(
-            &mut canvas,
-            view,
-            8,
-            view.height - 30,
-            if self.dirty() {
-                "* Unsaved | Ctrl-S save | Enter edit/accept"
-            } else {
-                "Saved | Ctrl-S save | Enter edit/accept"
-            },
-            0x5f6368,
-            8,
-        )?;
+        if !self.spacious() {
+            paint::text(
+                &mut canvas,
+                view,
+                8,
+                view.height - 30,
+                if self.dirty() {
+                    "* Unsaved | Ctrl-S save | Enter edit/accept"
+                } else {
+                    "Saved | Ctrl-S save | Enter edit/accept"
+                },
+                0x5f6368,
+                8,
+            )?;
+        }
         paint::text(
             &mut canvas,
             view,
@@ -2572,7 +2656,105 @@ impl<'a> State<'a> {
             0x5f6368,
             8,
         )?;
-        if self.pending.is_some() {
+        if self.pending.is_some() && self.spacious() {
+            let (left, top) = self.confirmation_origin();
+            canvas.push(minik_gui::Op::Rounded(
+                minik_gui::Box2 {
+                    x: left + 3,
+                    y: top + 4,
+                    w: 480,
+                    h: 160,
+                },
+                0xb8b8bd,
+                10,
+            ))?;
+            canvas.push(minik_gui::Op::Rounded(
+                minik_gui::Box2 {
+                    x: left,
+                    y: top,
+                    w: 480,
+                    h: 160,
+                },
+                0xc7c7cc,
+                10,
+            ))?;
+            canvas.push(minik_gui::Op::Rounded(
+                minik_gui::Box2 {
+                    x: left + 1,
+                    y: top + 1,
+                    w: 478,
+                    h: 158,
+                },
+                0xf2f2f2,
+                9,
+            ))?;
+            let switching = matches!(self.pending, Some(Pending::Switch));
+            paint::text(
+                &mut canvas,
+                view,
+                left + 24,
+                top + 22,
+                if switching {
+                    "Switch application?"
+                } else {
+                    "Unsaved changes"
+                },
+                0x1c1c1e,
+                16,
+            )?;
+            paint::text(
+                &mut canvas,
+                view,
+                left + 24,
+                top + 60,
+                if switching {
+                    "Both drafts stay in memory."
+                } else {
+                    "Changes are not saved to disk."
+                },
+                0x48484a,
+                12,
+            )?;
+            paint::control(&mut canvas, left + 24, top + 116, 112, 28, true)?;
+            paint::control(&mut canvas, left + 240, top + 116, 92, 28, true)?;
+            canvas.push(minik_gui::Op::Rounded(
+                minik_gui::Box2 {
+                    x: left + 348,
+                    y: top + 116,
+                    w: 104,
+                    h: 28,
+                },
+                0x007aff,
+                5,
+            ))?;
+            paint::text(
+                &mut canvas,
+                view,
+                left + 34,
+                top + 122,
+                if switching { "Switch(Y)" } else { "Discard(Y)" },
+                if switching { 0x1c1c1e } else { 0xb3261e },
+                12,
+            )?;
+            paint::text(
+                &mut canvas,
+                view,
+                left + 250,
+                top + 122,
+                "Cancel(N)",
+                0x1c1c1e,
+                12,
+            )?;
+            paint::text(
+                &mut canvas,
+                view,
+                left + 370,
+                top + 122,
+                "Save(S)",
+                0xffffff,
+                12,
+            )?;
+        } else if self.pending.is_some() {
             paint::rect(&mut canvas, 8, 178, view.width - 16, 82, 0x51535e)?;
             paint::text(
                 &mut canvas,
@@ -2591,17 +2773,18 @@ impl<'a> State<'a> {
             paint::text(&mut canvas, view, 120, 222, "Cancel(N)", 0xffffff, 12)?;
             paint::text(&mut canvas, view, 240, 222, "Save(S)", 0xffffff, 12)?;
         } else if matches!(self.field, Field::ReplaceQuery | Field::ReplaceValue) {
-            paint::rect(&mut canvas, 8, 178, view.width - 16, 112, 0x51535e)?;
+            paint::rect(&mut canvas, 8, 178, view.width - 16, 112, 0xf2f2f2)?;
+            paint::rect(&mut canvas, 8, 178, view.width - 16, 1, 0xc7c7cc)?;
             paint::text(
                 &mut canvas,
                 view,
                 20,
                 188,
                 "Replace all | Enter advances / Esc cancels",
-                0xffffff,
+                0x1c1c1e,
                 12,
             )?;
-            paint::text(&mut canvas, view, 20, 216, self.find.text(), 0xf3ab55, 12)?;
+            paint::text(&mut canvas, view, 20, 216, self.find.text(), 0x0066cc, 12)?;
             paint::text(
                 &mut canvas,
                 view,
@@ -2612,7 +2795,7 @@ impl<'a> State<'a> {
                 } else {
                     self.edit.text()
                 },
-                0xffffff,
+                0x1c1c1e,
                 12,
             )?;
         }
@@ -2622,6 +2805,7 @@ impl<'a> State<'a> {
         let (page_x, page_width) = self.doc_page();
         let (origin_x, origin_y) = self.doc_origin();
         if self.spacious() {
+            paint::rect(canvas, 0, 132, view.width, view.height - 186, 0xe5e5e7)?;
             paint::rect(
                 canvas,
                 page_x + 2,
@@ -2708,7 +2892,7 @@ impl<'a> State<'a> {
                         y,
                         count * advance,
                         minik_gui::text_height(size).max(30),
-                        0xd3e3fd,
+                        0xb5d5ff,
                     )?;
                 }
                 let color = if selected {
@@ -2737,7 +2921,7 @@ impl<'a> State<'a> {
                 }
                 if self.docs.cursor >= global && self.docs.cursor <= at + end {
                     let offset = line[start..self.docs.cursor - at].chars().count() as u16;
-                    paint::rect(canvas, x + offset * advance, y, 1, 28, 0x1a73e8)?;
+                    paint::rect(canvas, x + offset * advance, y, 1, 28, 0x007aff)?;
                 }
                 x += count * advance;
                 columns += count;
@@ -2745,7 +2929,7 @@ impl<'a> State<'a> {
                 runs += 1;
             }
             if line.is_empty() && self.docs.cursor == at {
-                paint::rect(canvas, x, y, 1, 28, 0x1a73e8)?;
+                paint::rect(canvas, x, y, 1, 28, 0x007aff)?;
             }
             at += line.len() + 1;
         }
@@ -2896,15 +3080,8 @@ impl<'a> State<'a> {
         {
             let x = 28 + (self.col - self.first_col) as u16 * cell_width;
             let y = 136 + (self.row - self.first_row) as u16 * 24;
-            paint::rect(canvas, x + 1, y + 1, cell_width - 1, 23, 0xffffff)?;
-            for (bx, by, w, h) in [
-                (x, y, cell_width, 2),
-                (x, y + 23, cell_width, 2),
-                (x, y, 2, 24),
-                (x + cell_width - 2, y, 2, 24),
-            ] {
-                paint::rect(canvas, bx, by, w, h, 0x137333)?;
-            }
+            paint::rect(canvas, x, y, cell_width, 24, 0x137333)?;
+            paint::rect(canvas, x + 2, y + 2, cell_width - 4, 20, 0xffffff)?;
         }
         for c in 0..columns {
             let label = [(b'A' + (self.first_col + c) as u8)];
@@ -2944,6 +3121,13 @@ impl<'a> State<'a> {
                 let col = self.first_col + c;
                 let x = 28 + c as u16 * cell_width;
                 let y = 136 + r as u16 * 24;
+                if self.pending.is_some() && self.spacious() {
+                    let (left, top) = self.confirmation_origin();
+                    if x >= left && x + cell_width <= left + 480 && y >= top && y + 24 <= top + 160
+                    {
+                        continue;
+                    }
+                }
                 let mut value = [0; 96];
                 let display = self
                     .sheets

@@ -10,18 +10,21 @@ At widths of at least 800, document body text grows from 12 to 16 pixels and
 spreadsheet values from 8 to 12 pixels. Eight responsive spreadsheet columns
 fill the spacious window; compact cells remain 78 pixels wide.
 Smaller resized windows retain the compact layout and draft protection.
-The Office client uses a Google Docs/Sheets-inspired light presentation:
-filename-first headers, a restrained action row, grouped tools on a pale-blue
-toolbar, and native vector document/spreadsheet badges. Docs has a centered
+The Office client uses a macOS-inspired neutral presentation:
+a centered filename, restrained action row, monochrome native badges,
+gray toolbars, inset segmented controls and compact color wells.
+The Docs/Sheets selector has two real segments; clicking the active module
+is a no-op, not another toggle or an unsaved-changes prompt. Docs has a centered
 white page with margins, a static ruler guide and highlighted formatting
 controls. Sheets has a separate address box and formula bar, centered column
 labels, green range selection, and right-aligned numeric results; text remains
 left aligned. Icons and labels invoke actual actions; they are not inert
-decorations or official Google assets. Grid backgrounds and rules are drawn
+decorations or official Apple/Google assets. Grid backgrounds and rules are drawn
 by rows/columns rather than per-cell boxes, keeping dense selected grids
 inside the unchanged native frame budget. The tiny-window warning remains
 high-contrast and preserves drafts. Desktop fonts and actual native actions
-are unchanged; this is not a browser interface or an exact Google replica.
+are unchanged; no San Francisco font, SF Symbols, platform blur or exact
+macOS replica is claimed. This remains a native client, not a browser interface.
 No slides, cloud, macros, network
 functions, DOCX/XLSX compatibility, or system clipboard is implemented.
 
@@ -444,3 +447,25 @@ matched 28035, each against its own before/after baseline. All scenario flags
 passed and the read-only disk remained unchanged. It uses exactly the same
 source, executable, host and harness hashes listed above. Both guests are
 stopped. The current release and existing UTM disks remain untouched.
+
+## Integrated neutral controls
+
+The composed application now includes the frontend-only delta from source
+`776932950b19757a4e66a823f37f9e2978ee8b3b`, distributed by the Office owner as
+`office-mac-delta-final.patch` (SHA-256
+`550893f1fdc70c1d5d296d62df803eb66204491357ce2b4be096fbcd51126a49`).
+Only `office_client.rs`, `office_ui.rs`, native palette/button assertions and
+this documentation change. The already-integrated storage, models, formats,
+SDK, host, kernel, quotas and stacks are preserved.
+
+Spacious windows use a centered light confirmation panel with real
+Discard/Switch, Cancel and blue Save buttons; keyboard Y/N/S still works.
+Fully obscured spreadsheet cell text is culled behind this opaque panel,
+without changing cells or suppressing visible values. The unchanged native
+frame budget covers a selected, fully populated 8x18 grid with the panel open.
+
+All 54 focused Office tests pass against the composed source, including active
+segment no-op, draft retention and mouse confirmation actions. Earlier native
+proofs above retain their original executable, palette and host attribution.
+They do not validate this changed frontend in the combined desktop; that
+requires a new native run against the integrator's matching host and client.

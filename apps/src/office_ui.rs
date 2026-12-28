@@ -55,6 +55,26 @@ pub fn rect(
 ) -> Result<(), Fault> {
     canvas.push(Op::Rect(Box2 { x, y, w, h }, color))
 }
+pub fn control(
+    canvas: &mut Canvas<'_>,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    selected: bool,
+) -> Result<(), Fault> {
+    canvas.push(Op::Rounded(Box2 { x, y, w, h }, 0xc7c7cc, 5))?;
+    canvas.push(Op::Rounded(
+        Box2 {
+            x: x + 1,
+            y: y + 1,
+            w: w - 2,
+            h: h - 2,
+        },
+        if selected { 0xffffff } else { 0xe9e9ed },
+        4,
+    ))
+}
 pub fn text(
     canvas: &mut Canvas<'_>,
     view: View,
@@ -143,12 +163,12 @@ pub fn icon(
                     line(canvas, [col, 4, col, 16], 0xffffff)?;
                 }
             } else {
-                rect(canvas, x + 12, y, 5, 4, 0xd2e3fc)?;
+                rect(canvas, x + 12, y, 5, 4, 0xd1d1d6)?;
             }
         }
         Icon::New => {
             rect(canvas, x + 2, y + 1, 14, 18, color)?;
-            rect(canvas, x + 4, y + 3, 10, 14, 0xeaf1fb)?;
+            rect(canvas, x + 4, y + 3, 10, 14, 0xf2f2f2)?;
             line(canvas, [6, 10, 12, 10], color)?;
             line(canvas, [9, 7, 9, 13], color)?;
         }
@@ -158,8 +178,8 @@ pub fn icon(
         }
         Icon::Save => {
             rect(canvas, x + 2, y + 1, 16, 18, color)?;
-            rect(canvas, x + 5, y + 2, 8, 5, 0xeaf1fb)?;
-            rect(canvas, x + 5, y + 11, 10, 6, 0xeaf1fb)?;
+            rect(canvas, x + 5, y + 2, 8, 5, 0xf2f2f2)?;
+            rect(canvas, x + 5, y + 11, 10, 6, 0xf2f2f2)?;
         }
         Icon::Import | Icon::Export => {
             let (tip, tail, wing) = if matches!(icon, Icon::Import) {
@@ -214,7 +234,7 @@ pub fn icon(
                     w: 9,
                     h: 9,
                 },
-                0xeaf1fb,
+                0xf2f2f2,
                 4,
             ))?;
             line(canvas, [12, 12, 18, 18], color)?;
@@ -226,11 +246,11 @@ pub fn icon(
         Icon::Copy => {
             rect(canvas, x + 2, y + 1, 12, 15, color)?;
             rect(canvas, x + 6, y + 5, 12, 15, color)?;
-            rect(canvas, x + 8, y + 7, 8, 11, 0xeaf1fb)?;
+            rect(canvas, x + 8, y + 7, 8, 11, 0xf2f2f2)?;
         }
         Icon::Paste => {
             rect(canvas, x + 3, y + 3, 14, 17, color)?;
-            rect(canvas, x + 5, y + 6, 10, 12, 0xeaf1fb)?;
+            rect(canvas, x + 5, y + 6, 10, 12, 0xf2f2f2)?;
             rect(canvas, x + 7, y + 1, 6, 5, color)?;
         }
         Icon::Cut => {

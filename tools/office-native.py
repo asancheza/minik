@@ -194,7 +194,7 @@ def main():
                     time.sleep(0.1)
                 raise AssertionError(("actual spreadsheet glyph pixels", mismatch))
 
-            def text_pixels(name, text, x, y, size, foreground, background=(248,250,253)):
+            def text_pixels(name, text, x, y, size, foreground, background=(242,242,242)):
                 font = native_font(size * args.scale)
                 advance = (size * 3 + 4) // 5 * args.scale
                 for attempt in range(8):
@@ -271,7 +271,7 @@ def main():
                         image = screenshot(monitor, root / "00a-docs-find.ppm")
                         outside = pixel(image, (161 + 123) * args.scale, (100 + 204) * args.scale)
                         selected = pixel(image, (161 + 133) * args.scale, (100 + 204) * args.scale)
-                        if outside == (255,255,255) and selected == (211,227,253):
+                        if outside == (255,255,255) and selected == (181,213,255):
                             break
                         time.sleep(0.1)
                     else:
@@ -551,14 +551,18 @@ def main():
                 keys(monitor, "x")
                 click(5, 40)
                 screenshot(monitor, root / "03-unsaved-confirm.ppm")
-                keys(monitor, "n")
+                click(520, 366)
                 chrome()
                 guest.until("office: close decision Wait", timeout=120)
                 read_for(guest, 4)
                 assert "office: close guard acknowledged/alive" in guest.transcript.decode()
-                screenshot(monitor, root / "03b-chrome-close-confirm.ppm")
-                keys(monitor, "n")
+                image = screenshot(monitor, root / "03b-chrome-close-confirm.ppm")
+                assert pixel(image, (161 + 260) * args.scale, (100 + 320) * args.scale) == (242,242,242)
+                assert pixel(image, (161 + 606) * args.scale, (100 + 360) * args.scale) == (0,122,255)
+                assert pixel(image, (161 + 700) * args.scale, (100 + 80) * args.scale) == (236,236,238)
+                click(520, 366)
                 guest.until("office: close decision Cancel", timeout=120)
+                results["native_macos_confirmation_mouse_cancel"] = True
                 click(145, 40)
                 wait("Saved native file")
                 keys(monitor, "q")
