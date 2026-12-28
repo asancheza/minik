@@ -271,8 +271,8 @@ impl Desktop {
         Rect {
             x: self.x,
             y: self.y,
-            w: 12,
-            h: 18,
+            w: 18,
+            h: 28,
         }
     }
     pub fn visible(&self, id: usize) -> bool {

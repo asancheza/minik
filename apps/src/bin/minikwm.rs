@@ -215,7 +215,7 @@ impl<'a> Output<'a> {
                     0x363740
                 },
             )),
-            Some((desktop.x * scale, desktop.y * scale, 0xf4f8ff)),
+            Some(((desktop.x + 2) * scale, (desktop.y + 5) * scale, 0x08090c)),
         ]
         .into_iter()
         .flatten()
@@ -1472,27 +1472,55 @@ fn draw_cursor(row: &mut Row<'_>, desktop: &Desktop) {
     let c = desktop.cursor();
     let scale = row.scale;
     let y = row.physical_y - c.y * scale;
-    if !(0..18 * scale).contains(&y) {
+    if !(0..c.h * scale).contains(&y) {
         return;
     }
     let inside = |x: i32, y: i32| {
-        if x < 0 || y < 0 || x >= 12 * scale || y >= 18 * scale {
-            return false;
+        // Eighth-pixel coordinates retain the same hotspot at either display scale.
+        let points = [
+            (0, 0),
+            (0, 176),
+            (44, 136),
+            (76, 200),
+            (104, 188),
+            (72, 120),
+            (128, 120),
+        ];
+        let mut previous = points[6];
+        let mut covered = false;
+        for point in points {
+            let (ax, ay) = (previous.0 * scale, previous.1 * scale);
+            let (bx, by) = (point.0 * scale, point.1 * scale);
+            if (ay > y) != (by > y) && (((x - ax) * (by - ay) < (bx - ax) * (y - ay)) == (by > ay))
+            {
+                covered = !covered;
+            }
+            previous = point;
         }
-        let stem = 2 * scale + (y - 12 * scale) / 2;
-        (y < 12 * scale && x <= y * 2 / 3) || (y >= 11 * scale && x >= stem && x < stem + 4 * scale)
+        covered
     };
-    for x in 0..12 * scale {
-        if inside(x, y) {
-            let interior = inside(x - scale, y)
-                && inside(x + scale, y)
-                && inside(x, y - scale)
-                && inside(x, y + scale);
-            row.physical_alpha(
-                c.x * scale + x,
-                if interior { 0x14202a } else { 0xf4f8ff },
-                255,
-            );
+    let left = (row.x - c.x * scale).max(0);
+    let right = (row.x + row.pixels.len() as i32 - c.x * scale).min(c.w * scale);
+    for x in left..right {
+        let (mut shadow, mut coverage, mut fill) = (0, 0, 0);
+        for sy in [2, 6] {
+            for sx in [2, 6] {
+                let (px, py) = (x * 8 + sx, y * 8 + sy);
+                shadow += inside(px - 8 * scale, py - 16 * scale) as u16;
+                if inside(px, py) {
+                    coverage += 1;
+                    let edge = 10 * scale;
+                    fill += (inside(px - edge, py)
+                        && inside(px + edge, py)
+                        && inside(px, py - edge)
+                        && inside(px, py + edge)) as u16;
+                }
+            }
+        }
+        row.physical_alpha(c.x * scale + x, 0x030408, (shadow * 48 / 4) as u8);
+        if coverage != 0 {
+            row.physical_alpha(c.x * scale + x, 0xf4f8ff, (coverage * 255 / 4) as u8);
+            row.physical_alpha(c.x * scale + x, 0x08090c, (fill * 255 / coverage) as u8);
         }
     }
 }
