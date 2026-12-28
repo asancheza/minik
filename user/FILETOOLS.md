@@ -7,6 +7,34 @@ decoded by the shell (128 entries/512 bytes including argv0 and terminators).
 Legacy raw `GET_ARGS` remains unchanged for older callers. Paths may be relative.
 There is no implicit destination-directory expansion.
 
+## Built-in listing and text commands
+
+The existing embedded `ls`, `cat`, `grep` and `mkdir` also consume the same
+native argument vector. Quote paths/patterns containing spaces, and use `--`
+before operands beginning with `-`. Options precede operands, short options
+combine, and `--help` prints each command's exact usage. No new ABI or quotas
+are needed.
+
+| Command | Supported behavior |
+| --- | --- |
+| `ls [-lahSr] [--] [PATH...]` | Default remains `/`, one `name[/]  size` line per entry. Directory entries now sort by UTF-8 bytes and hide dot-prefixed names unless `-a`; no synthetic `.`/`..`. `-S` sorts descending logical size, name ascending for ties; `-r` reverses the complete directory order. Operand order is retained; multiple directory operands have `PATH:` headings, and file operands print their given path. `-h` uses IEC units with one truncated fractional digit above bytes. `-l` prints real `type mode uid gid size name[/]`, with octal native mode and numeric owners from `stat`, not invented dates, usernames or link counts. At most 128 visible entries per directory, explicit error rather than truncated success. No recursive listing or snapshot guarantee. |
+| `cat [-nbs] [--] [PATH\|-]` | A file or stdin, as before, streamed with a 4096-byte buffer and no line-length limit. `-n` numbers all lines with a six-column number and tab; `-b` numbers only nonempty lines and overrides `-n` regardless of option order. `-s` retains only the first of consecutive empty lines; whitespace-only lines are not empty. Numbering follows squeezing. Missing final newline and binary/terminal-safe output behavior are preserved. |
+| `grep [-nivcq] [-e LITERAL]... [--] [LITERAL] [PATH\|-]` | Existing literal byte matching, ASCII-only `-i`, `-n` line numbers and `-v` inversion. `-e TEXT` or `-eTEXT` can repeat, selecting the union of patterns before inversion; with `-e`, the next operand is the input, not another pattern. `-c` prints the selected-line count, not the occurrence count; `-q` suppresses output and returns immediately on a selected line, overriding `-c`/`-n`. An empty pattern matches every line, but empty input has no lines. Line terminators are not pattern content. No regex engine or multiline matching. Lines remain limited to 4096 bytes including newline; unterminated final lines are matched. Exit 0 selected, 1 none (also with `-c`), 2 syntax/input error. |
+| `mkdir [-p] [--] PATH...` | Without `-p`, existing directories remain errors. With `-p`, create missing ancestors and accept existing directories, never a file at any component. The native cwd, `.`/`..`, access checks and 128-byte path/47-byte component limits still apply. No recursive deletion, rollback or mode/owner synthesis: a later failure can leave earlier directories. |
+
+`ls`/`cat`/`mkdir` return 0 on success, 1 on VFS/I/O errors, 2 on unknown
+options or missing/extra operands; `ls` and `mkdir` continue with later operands after an
+operand error. Diagnostics use stderr. Data/name output retains the native
+terminal-control filtering (pipes and files receive the actual bytes).
+This does not change the shell's separate redirection grammar: redirection
+targets still use literal paths without whitespace, as documented in `SHELL.md`.
+Quoted spaces are supported in these commands' native argv operands/patterns.
+
+Run `python3 tools/command-flags.py --iso build/minik.iso --cpus 2 4`
+after `make image` for focused native fixtures, exact output/status assertions,
+stdin/redirection, existing VFS metadata, resource reclamation and stack margins
+in disposable private v4 disks.
+
 ## Disk-only installation
 
 All seven binaries are built by `make image` and stripped/verified by the existing
