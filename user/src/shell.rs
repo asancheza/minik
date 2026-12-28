@@ -358,7 +358,12 @@ pub fn foreground_terminal(command: &str, cooked: bool) -> Result<i32> {
             return Err(error);
         }
     }
-    outcome
+    outcome.map(|status| {
+        if status != 0 {
+            os::println!("sh: exit status {}", status);
+        }
+        status
+    })
 }
 
 #[derive(Clone, Copy)]
