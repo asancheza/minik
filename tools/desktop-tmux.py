@@ -137,6 +137,8 @@ def main():
         send(guest, f"/data/minikwm --desktop-profile apps --scale {args.scale} --trace")
         guest.until("minikwm: ready", timeout=120)
         read_for(guest, 1)
+        keys(monitor, "esc")
+        read_for(guest, 1)
         keys(monitor, "meta_l", "8")
         guest.until("terminal: ready", timeout=120)
         guest.until("minik> ", timeout=120)
