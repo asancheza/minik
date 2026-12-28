@@ -48,8 +48,9 @@ def payloads(dist, clip, dictionary, output, preview_pdf=None):
               ("/data/PL-MPEG-NOTICE", ROOT / "apps/media/NOTICE"),
               ("/data/earth.mpg", clip),
               ("/data/brotli-dictionary.bin", dictionary)]
+    catalog = json.loads((ROOT / "apps/music/catalog.json").read_text())
     files += [(f"/data/music/{name}", ROOT / "apps/music" / name) for name in
-              ("final-bell.mp2", "night.mp2", "inspiration.mp2")]
+              [track["file"] for track in catalog] + ["catalog.json"]]
     if preview_pdf is not None:
         files.append(("/data/preview-proof.pdf", preview_pdf.resolve()))
     return files

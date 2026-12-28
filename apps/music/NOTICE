@@ -7,9 +7,39 @@ Author publication: https://opengameart.org/content/instrumental-music3
 License declared by the author: CC0-1.0 (public domain dedication)
 License: https://creativecommons.org/publicdomain/zero/1.0/
 
+The Field Of Dreams
+Artist: pauliuw
+Author publication: https://opengameart.org/content/the-field-of-dreams
+License declared by the author: CC0-1.0
+
+Bossa Nova, Funked Up
+Artist: Joth
+Author publications:
+https://opengameart.org/content/bossa-nova
+https://opengameart.org/content/funked-up
+License declared by the author: CC0-1.0
+
+Two Left Socks
+Artist: congusbongus
+Author publication: https://opengameart.org/content/two-left-socks
+License declared by the author: CC0-1.0
+
+Sector, Airy, Pulse, Urgent, Transmission
+Artist: SRG774
+Collection: Dark Sci-Fi Audio Pack
+Author publication: https://opengameart.org/content/dark-sci-fi-audio-pack
+License declared by the author: CC0-1.0
+
+The additional author publications and explicit CC0 license fields were
+verified on 2026-12-28. Per-recording official download URLs, original
+SHA-256 hashes, encoded hashes, and verification-page hashes are recorded
+in catalog.json. No subscription service, private API or account is used.
+
 These are complete musical works, not generated test tones. Converted from
-the author's MP3 downloads to stereo MPEG-1 Layer-II, 48 kHz / 64 kbps for the
+the authors' MP3/OGG downloads to stereo MPEG-1 Layer-II, 48 kHz for the
 native decoder. No excerpts, synthetic additions or NASA audio are used.
+The bitrate is 64 kbps except Two Left Socks (32 kbps, to preserve its whole
+200-second recording within the existing 1 MiB native input limit).
 The conversion is lossy. catalog.json records original and converted hashes.
 Reproduce with: python3 tools/music-assets.py
 

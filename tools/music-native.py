@@ -34,10 +34,11 @@ def main():
         guest.until("minik> ",timeout=90);guest.halt()
     finally: guest.close()
     assets = ROOT/"apps/music"
+    catalog = json.loads((assets/"catalog.json").read_text())
     additions = [f"/data/music-player={binary}",f"/data/music-CREDITS={assets/'NOTICE'}",
                  f"/data/PL-MPEG-NOTICE={ROOT/'apps/media/NOTICE'}"]
     additions += [f"/data/music/{name}={assets/name}" for name in
-                  ("final-bell.mp2","night.mp2","inspiration.mp2","catalog.json")]
+                  [track["file"] for track in catalog] + ["catalog.json"]]
     upgrade(blank,disk,additions=additions)
     capture = root/"music.wav"
     guest = Minik(iso=iso,disk=disk,network=False,cpus=args.cpus,audio=capture)
@@ -52,7 +53,8 @@ def main():
         guest.until("minik> ",timeout=90)
         before = free_pages(guest.command("mem"))
         listing = guest.command("/data/music-player --list")
-        assert all(name in listing for name in ("Final Bell","Night","Inspiration","CC0-1.0","pauliuw"))
+        assert all(track["title"] in listing for track in catalog)
+        assert "CC0-1.0" in listing
         send(guest,"/data/music-player")
         guest.until("duration_ms=54168",timeout=30)
         guest.until("q quit",timeout=10)
@@ -93,12 +95,24 @@ def main():
         guest.until("music: repeat=false",timeout=10)
         guest.until("minik> ",timeout=10)
         assert free_pages(guest.command("mem")) == before
+        for index, track in enumerate(catalog[3:], start=3):
+            send(guest, f"/data/music-player {index+1}")
+            guest.until(f"duration_ms={track['duration_ms']}", timeout=30)
+            guest.until("q quit", timeout=10)
+            assert progress()[2] > 0, track
+            press(" ")
+            guest.until("music: state=Paused", timeout=10)
+            paused = progress()
+            assert progress()[2] == paused[2], track
+            press("q")
+            guest.until("minik> ", timeout=10)
+            assert free_pages(guest.command("mem")) == before
         if args.full_playlist:
             send(guest,"/data/music-player --background")
             full = guest.until("music: track=1",timeout=30)
-            full += guest.until("music: track=2",timeout=75)
-            full += guest.until("music: track=3",timeout=65)
-            full += guest.until("music: playlist ended",timeout=150)
+            for index in range(1, len(catalog)):
+                full += guest.until(f"music: track={index+1} ",timeout=catalog[index-1]["duration_ms"]/1000+25)
+            full += guest.until("music: playlist ended",timeout=catalog[-1]["duration_ms"]/1000+25)
             full += guest.until("minik> ",timeout=10)
             assert all(int(value) == 0 for value in re.findall(r"underruns=(\d+)",full)),full
             assert free_pages(guest.command("mem")) == before
@@ -133,10 +147,11 @@ def main():
     nonzero = sum(abs(value)>100 for value in pcm)
     assert nonzero > 48000 and len(set(pcm)) > 2000,"no real musical PCM in guest AC97 output"
     (root/"proof.json").write_text(json.dumps({
-        "cpus":args.cpus,"tracks":["Final Bell","Night","Inspiration"],"license":"CC0-1.0",
+        "cpus":args.cpus,"tracks":[track["title"] for track in catalog],"license":"CC0-1.0",
         "pause_pcm_clock_stable":True,"next_previous_select":True,"natural_drain_advance_repeat":True,
         "seek_mute_volume":True,"stop_resets_position_and_pcm_clock":True,
         "normal_kill_absent_device_cleanup":True,
+        "all_catalog_tracks_played_and_pause_clock_verified":True,
         "wav_audible_samples":nonzero,"wav_unique_s16_values":len(set(pcm)),
         "full_assets_not_excerpts":True,"physical_mac_speakers":"not verified",
         "all_full_songs_played_in_real_time":args.full_playlist,

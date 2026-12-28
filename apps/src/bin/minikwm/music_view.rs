@@ -4,7 +4,7 @@ use core::fmt::Write;
 use minik_apps::{
     desktop::Text,
     media::{Error, State},
-    music::{Player, TRACKS},
+    music::{Library, Player, LIBRARY_ROWS, TRACKS},
     ui,
 };
 use minik_user as os;
@@ -30,6 +30,10 @@ pub struct Music {
     dirty: Cell<bool>,
     last_service: Cell<u64>,
     last_second: Cell<u64>,
+    library: RefCell<Library>,
+    sources: Cell<bool>,
+    source_selection: Cell<usize>,
+    searching: Cell<bool>,
 }
 impl Music {
     pub fn playback(&self) -> Playback {
@@ -55,7 +59,7 @@ impl Music {
     pub fn new(profile: bool) -> Self {
         let mut status = Text::default();
         status
-            .set("Three complete CC0 tracks. Select a song, then Play.")
+            .set("Complete CC0 recordings on this device. Search or select, then Play.")
             .expect("bounded");
         Self {
             profile,
@@ -69,6 +73,10 @@ impl Music {
             dirty: Cell::new(true),
             last_service: Cell::new(0),
             last_second: Cell::new(0),
+            library: RefCell::new(Library::default()),
+            sources: Cell::new(false),
+            source_selection: Cell::new(0),
+            searching: Cell::new(false),
         }
     }
     fn ensure(&self) -> Result<(), Error> {
@@ -116,7 +124,7 @@ impl Music {
             Ok(()) => {
                 self.status
                     .borrow_mut()
-                    .set("CC0-1.0 / pauliuw / real native MP2 / AC97 playback")
+                    .set("Local CC0-1.0 recording / native MP2 / AC97 playback")
                     .expect("bounded");
             }
             Err(error) => self.fail(error),
@@ -129,6 +137,7 @@ impl Music {
             return;
         }
         self.selected.set(index);
+        self.library.borrow_mut().reveal(index);
         self.stopped.set(false);
         self.action(|player| {
             if player.index() != index || player.state() == State::Error {
@@ -167,9 +176,64 @@ impl Music {
         if key & 128 != 0 && key < 256 {
             return;
         }
+        if self.searching.get() {
+            if bytes == b"\r" {
+                self.searching.set(false);
+            } else if key == 14 || bytes == b"\x08" {
+                self.library.borrow_mut().backspace();
+            } else {
+                for byte in bytes
+                    .iter()
+                    .copied()
+                    .filter(|byte| (32..127).contains(byte))
+                {
+                    if !self.library.borrow_mut().push(byte) {
+                        self.status
+                            .borrow_mut()
+                            .set("Search is limited to 48 ASCII characters.")
+                            .expect("bounded");
+                        break;
+                    }
+                }
+            }
+            self.dirty.set(true);
+            self.trace();
+            return;
+        }
+        if bytes == b"/" {
+            self.searching.set(true);
+            self.dirty.set(true);
+            self.trace();
+            return;
+        }
+        if matches!(key, 0x149 | 0x151) {
+            self.library.borrow_mut().scroll(key == 0x151);
+            self.dirty.set(true);
+            self.trace();
+            return;
+        }
+        if matches!(key, 0x148 | 0x150) {
+            let current = if self.sources.get() {
+                self.source_selection.get()
+            } else {
+                self.selected.get()
+            };
+            let next = self.library.borrow_mut().adjacent(current, key == 0x150);
+            if let Some(index) = next {
+                if self.sources.get() {
+                    self.source_selection.set(index);
+                } else {
+                    self.select(index);
+                }
+            }
+            self.dirty.set(true);
+            self.trace();
+            return;
+        }
+        if self.sources.get() {
+            return;
+        }
         match key {
-            0x148 => self.select((self.selected.get() + TRACKS.len() - 1) % TRACKS.len()),
-            0x150 => self.select((self.selected.get() + 1) % TRACKS.len()),
             0x14b | 0x14d => {
                 let position = self.player.borrow().as_ref().map(|player| {
                     if key == 0x14b {
@@ -232,18 +296,75 @@ impl Music {
         }
     }
     pub fn click(&self, x: i32, y: i32, r: Rect) {
-        for index in 0..TRACKS.len() {
+        for index in 0..2 {
             if (Rect {
-                x: r.x + 12,
-                y: r.y + 114 + index as i32 * 68,
-                w: 220,
-                h: 58,
+                x: r.x + 12 + index * 112,
+                y: r.y + 58,
+                w: 108,
+                h: 28,
             })
             .contains(x, y)
             {
-                self.select(index);
+                self.sources.set(index == 1);
+                self.searching.set(false);
+                self.source_selection.set(self.selected.get());
+                self.dirty.set(true);
+                self.trace();
                 return;
             }
+        }
+        if (Rect {
+            x: r.x + 12,
+            y: r.y + 108,
+            w: 220,
+            h: 28,
+        })
+        .contains(x, y)
+        {
+            self.searching.set(true);
+            self.dirty.set(true);
+            return;
+        }
+        self.searching.set(false);
+        for row in 0..LIBRARY_ROWS {
+            if (Rect {
+                x: r.x + 12,
+                y: r.y + 144 + row as i32 * 48,
+                w: 220,
+                h: 44,
+            })
+            .contains(x, y)
+            {
+                let index = self.library.borrow().row(row);
+                if let Some(index) = index {
+                    if self.sources.get() {
+                        self.source_selection.set(index);
+                    } else {
+                        self.select(index);
+                    }
+                }
+                self.dirty.set(true);
+                self.trace();
+                return;
+            }
+        }
+        for down in [false, true] {
+            if (Rect {
+                x: r.x + 12 + if down { 112 } else { 0 },
+                y: r.y + r.h - 102,
+                w: 108,
+                h: 28,
+            })
+            .contains(x, y)
+            {
+                self.library.borrow_mut().scroll(down);
+                self.dirty.set(true);
+                self.trace();
+                return;
+            }
+        }
+        if self.sources.get() {
+            return;
         }
         let progress = Self::progress(r);
         if progress.contains(x, y) {
@@ -317,6 +438,9 @@ impl Music {
                     let changed = player.tick();
                     let second = player.position_ms() / 1000;
                     if second != self.last_second.get() || player.index() != self.selected.get() {
+                        if player.index() != self.selected.get() {
+                            self.library.borrow_mut().reveal(player.index());
+                        }
                         self.selected.set(player.index());
                         self.last_second.set(second);
                         self.dirty.set(true);
@@ -336,6 +460,19 @@ impl Music {
         self.dirty.replace(false)
     }
     pub fn trace(&self) {
+        let library = self.library.borrow();
+        os::println!(
+            "music-library: mode={} matches={} offset={} searching={} query={}",
+            if self.sources.get() {
+                "sources"
+            } else {
+                "local"
+            },
+            library.count(),
+            library.offset(),
+            self.searching.get(),
+            library.query()
+        );
         let player = self.player.borrow();
         os::println!("music-ui: index={} state={:?} position={} duration={} repeat={} volume={} muted={} stopped={} loaded={}",
             self.selected.get(), player.as_ref().map(Player::state), player.as_ref().map_or(0, Player::position_ms),
@@ -350,7 +487,11 @@ impl Music {
     }
     pub fn draw(&self, row: &mut Row<'_>, r: Rect) {
         let player = self.player.borrow();
-        let track = &TRACKS[self.selected.get()];
+        let track = &TRACKS[if self.sources.get() {
+            self.source_selection.get()
+        } else {
+            self.selected.get()
+        }];
         let duration = player.as_ref().map_or(0, Player::duration_ms);
         let position = player.as_ref().map_or(0, Player::position_ms);
         let playing = player.as_ref().is_some_and(|p| p.state() == State::Playing);
@@ -372,25 +513,102 @@ impl Music {
             },
             0x232e3c,
         );
-        row.text(r.x + 20, r.y + 62, "Library", 0xf0f3fa);
-        row.sized_text(r.x + 20, r.y + 88, "3 complete CC0 songs", 0xb6c1d0, 12);
-        for (index, item) in TRACKS.iter().enumerate() {
+        for (index, label) in ["On device", "Sources"].iter().enumerate() {
+            let button = Rect {
+                x: r.x + 12 + index as i32 * 112,
+                y: r.y + 58,
+                w: 108,
+                h: 28,
+            };
+            row.icon_round(
+                button,
+                6,
+                if self.sources.get() == (index == 1) {
+                    0x225bad
+                } else {
+                    0x354557
+                },
+                255,
+            );
+            row.sized_text(button.x + 8, button.y + 8, label, 0xf0f3fa, 12);
+        }
+        let library = self.library.borrow();
+        let mut count: Text<48> = Text::default();
+        write!(
+            count,
+            "{} / {} complete CC0 songs",
+            library.count(),
+            TRACKS.len()
+        )
+        .expect("bounded");
+        row.sized_text(r.x + 20, r.y + 91, count.as_str(), 0xb6c1d0, 12);
+        row.icon_round(
+            Rect {
+                x: r.x + 12,
+                y: r.y + 108,
+                w: 220,
+                h: 28,
+            },
+            5,
+            if self.searching.get() {
+                0x225bad
+            } else {
+                0x19232e
+            },
+            255,
+        );
+        let query = library.query();
+        row.sized_text(
+            r.x + 20,
+            r.y + 116,
+            if query.is_empty() {
+                "Search title, artist, license"
+            } else {
+                &query[query.len().saturating_sub(32)..]
+            },
+            0xf0f3fa,
+            12,
+        );
+        for list_row in 0..LIBRARY_ROWS {
+            let Some(index) = library.row(list_row) else {
+                continue;
+            };
+            let item = &TRACKS[index];
             let item_r = Rect {
                 x: r.x + 12,
-                y: r.y + 114 + index as i32 * 68,
+                y: r.y + 144 + list_row as i32 * 48,
                 w: 220,
-                h: 58,
+                h: 44,
             };
-            if index == self.selected.get() {
+            if index
+                == if self.sources.get() {
+                    self.source_selection.get()
+                } else {
+                    self.selected.get()
+                }
+            {
                 row.icon_round(item_r, 9, 0x225bad, 255);
             }
-            row.text(item_r.x + 12, item_r.y + 10, item.title, 0xf0f3fa);
-            row.sized_text(item_r.x + 12, item_r.y + 34, item.artist, 0xbfcddd, 12);
+            row.text(item_r.x + 12, item_r.y + 5, item.title, 0xf0f3fa);
+            row.sized_text(item_r.x + 12, item_r.y + 26, item.artist, 0xbfcddd, 12);
+        }
+        if library.count() == 0 {
+            row.sized_text(r.x + 20, r.y + 158, "No matching recordings.", 0xbfcddd, 12);
+        }
+        for (index, label) in ["Page up", "Page down"].iter().enumerate() {
+            let button = Rect {
+                x: r.x + 12 + index as i32 * 112,
+                y: r.y + r.h - 102,
+                w: 108,
+                h: 28,
+            };
+            row.icon_round(button, 5, 0x354557, 255);
+            row.sized_text(button.x + 8, button.y + 8, label, 0xf0f3fa, 12);
         }
         row.sized_text(
             r.x + 20,
             r.y + r.h - 60,
-            "No account or network needed",
+            "Local MP2 / no account needed",
             0xa8b8ca,
             12,
         );
@@ -444,6 +662,60 @@ impl Music {
         row.text(left + 174, r.y + 88, track.title, 0xf5f5fa);
         row.text(left + 174, r.y + 118, track.artist, 0xc3ccdc);
         row.sized_text(left + 174, r.y + 148, track.license, 0x9fb3cb, 12);
+        if self.sources.get() {
+            row.sized_text(
+                left + 174,
+                r.y + 176,
+                "Official online source",
+                0xc3ccdc,
+                12,
+            );
+            row.sized_text(left, r.y + 246, track.source, 0x9fb3cb, 12);
+            row.sized_text(
+                left,
+                r.y + 274,
+                "https://creativecommons.org/publicdomain/zero/1.0/",
+                0x9fb3cb,
+                12,
+            );
+            let mut format: Text<96> = Text::default();
+            write!(
+                format,
+                "Original {} / local copy MP2",
+                track.original_format
+            )
+            .expect("bounded");
+            row.sized_text(left, r.y + 312, format.as_str(), 0xc3ccdc, 12);
+            row.sized_text(
+                left,
+                r.y + 338,
+                "Online streaming is not supported by this decoder.",
+                0xc3ccdc,
+                12,
+            );
+            row.sized_text(
+                left,
+                r.y + 364,
+                "Sources are verified metadata, not a live web catalog.",
+                0xc3ccdc,
+                12,
+            );
+            row.sized_text(
+                left,
+                r.y + 390,
+                "Use On device for complete offline recordings.",
+                0xc3ccdc,
+                12,
+            );
+            row.sized_text(
+                r.x + 16,
+                r.y + r.h - 24,
+                "Sources browsing does not load a URL or interrupt local audio.",
+                0xbac6d6,
+                12,
+            );
+            return;
+        }
         row.sized_text(
             left + 174,
             r.y + 176,

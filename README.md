@@ -119,7 +119,9 @@ local/HTTPS clip loading, and a clear MPEG-TS HLS VOD subset with measured
 adaptive downloads. The optional `mediaprobe` provides genuine native display
 and PS/2 proofs. Native MP2 audio uses bounded, PID-owned AC97 output;
 DRM, modern codecs and TS/HLS audio remain unsupported. The reusable Music
-player and optional terminal interface play three complete CC0 songs.
+player and optional terminal interface play twelve complete CC0 recordings.
+Desktop Library supports bounded search, paging and official source/license
+metadata; online streaming is not implemented.
 Guest WAV proofs do not establish physical UTM/Mac speaker audibility.
 
 Small **single-threaded static C programs** can use the project's own

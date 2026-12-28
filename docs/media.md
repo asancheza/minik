@@ -124,18 +124,41 @@ including its executable, page tables, stack and touched media pages.
 ## Free music player
 
 `apps::music::Player` and the optional `music` executable reuse MP2/AC97,
-without acquiring Display or starting another WM. The three complete
-CC0-1.0 instrumental works by pauliuw are Final Bell (54.168 s), Night
-(43.512 s) and Inspiration (128.136 s), published at
-<https://opengameart.org/content/instrumental-music3>.
+without acquiring Display or starting another WM. The collection contains
+twelve complete CC0-1.0 recordings by pauliuw, Joth, congusbongus and SRG774.
+The original Final Bell, Night and Inspiration files are unchanged.
+Additional official publications are The Field Of Dreams, Bossa Nova,
+Two Left Socks, Funked Up and five music tracks from Dark Sci-Fi Audio Pack.
 Original/converted hashes, license and conversion provenance are in
 `apps/music/catalog.json` and `apps/music/NOTICE`. Complete recordings are
-converted without trimming to stereo MP2, 64 kbps / 48 kHz; no MP3 runtime
-decoder is implied.
+converted without trimming to stereo MP2 / 48 kHz; eleven use 64 kbps.
+Two Left Socks uses 32 kbps to retain its entire 200-second recording within
+the unchanged 1 MiB input bound. No MP3/OGG runtime decoder is implied.
+The twelve payloads total 7,035,936 bytes; only the selected song is mapped.
 
-Stage the stripped `music` binary as `/data/music-player`, songs/catalog
+The desktop Music Library searches titles, artists and licenses using bounded
+48-character ASCII input. Click the search field or press `/`, type, then
+Enter to return to playback shortcuts. Up/down choose matching tracks;
+Page Up/Down or the page buttons scroll a five-row viewport. Filtering and
+paging do not replace the playing decoder. **On device** selects local MP2
+recordings. **Sources** browses verified official publication URLs, authors,
+licenses and original formats without fetching a URL or changing playback.
+These are bundled provenance records, **not a live online catalog**.
+
+Native online streaming is **not implemented**. The official originals are
+MP3/OGG, not supported native MP2 streams, and the current MP2 decoder
+validates a complete bounded input before opening. Streaming HTTP bytes into
+a complete-file buffer would still be full-download playback, not playback
+before EOF. The shared Browser network owner also has no stable responsive
+Music callback; adding HTTP to WM callbacks would block input/paint. This
+unit does not add a competing HTTP/TLS stack, codec, worker, remote account,
+hidden proxy, runtime conversion or simulated network state. Offline Library
+and playback need no network. Consequently TLS/slow-download/cancellation
+streaming claims are not made.
+
+Stage the stripped `music` binary as `/data/music-player`, all songs/catalog
 under `/data/music/`, and the decoder/music notices. Run it with an optional
-song number, or `--list` without an audio device. Space toggles playback;
+song number (1..12), or `--list` without an audio device. Space toggles playback;
 N/P select next/previous, 1/2/3 select directly, R repeats, M mutes,
 +/- change volume, A/D seek ten seconds, S stops/rewinds and Q quits.
 `--background &` never reads shared terminal input and can be stopped with
@@ -152,17 +175,23 @@ video profile remains unchanged. The standalone executable opts into a
 Missing files, unsupported media and unavailable hardware return explicit
 errors, never simulated playback.
 
-Reproduce assets with `python3 tools/music-assets.py`; pinned original hashes
-reject changed downloads. FFmpeg is a host encoding/reference tool only.
+Reproduce assets with `python3 tools/music-assets.py`; pinned original and
+encoded hashes reject changed downloads or encoder output instead of silently
+repinning. FFmpeg is a host encoding/reference tool only.
 Run `python3 tools/music-native.py --iso build/minik-audio.iso --cpus 2
 --evidence build/NEW-MUSIC-PROOF` (also 4) for native PCM controls,
 stop/seek/drain/advance/repeat, background input isolation and cleanup/absence;
-`--full-playlist` plays all three songs in real time. The ignored
+The default proof additionally opens and checks real PCM-clock playback and
+pause for each added song; `--full-playlist` plays all twelve in real time.
+`tools/desktop-music.py` exercises native GUI search, no-results, paging,
+source metadata without replacing the PCM owner, added-track playback and
+close/reopen/reclamation. `python3 tools/test-music-library.py` verifies all
+shipped hashes, fixed-frame durations and per-recording provenance.
+The ignored
 `full_music_independent_pcm_reference` test uses `MINIK_MUSIC_REFERENCE`
-pointing to `{final-bell,night,inspiration}.pcm`. Full-song reference
-comparisons measured relative RMS errors 8.11%, 6.33% and 4.79%, with
-correlations above 0.9993. These guest WAV proofs do not establish deployment
-or physical UTM/Mac speaker audibility.
+pointing to a matching `.pcm` for each catalog entry. Decoding remains
+approximate, not bit-exact/high-fidelity. These guest WAV proofs do not
+establish deployment or physical UTM/Mac speaker audibility.
 
 ## Adaptive streaming subset
 

@@ -16,6 +16,7 @@ from smoke import Minik, ROOT, contains, free_pages
 from minikwm import Monitor, move, mouse, screenshot, send, provision, upgrade
 
 keys = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))["keys"]
+text = runpy.run_path(str(ROOT / "tools/graphical-terminal.py"))["text"]
 
 
 def main():
@@ -51,8 +52,9 @@ def main():
                  f"/data/music-CREDITS={ROOT/'apps/music/NOTICE'}",
                  f"/data/PL-MPEG-NOTICE={ROOT/'apps/media/NOTICE'}"]
     if args.error != "missing":
+        catalog = json.loads((ROOT/"apps/music/catalog.json").read_text())
         additions += [f"/data/music/{name}={ROOT/'apps/music'/name}" for name in
-                      ("final-bell.mp2", "night.mp2", "inspiration.mp2", "catalog.json")]
+                      [track["file"] for track in catalog] + ["catalog.json"]]
     upgrade(blank, disk, version=4, additions=additions)
     capture = root / "music.wav"
     if args.error != "audio":
@@ -94,6 +96,24 @@ def main():
         shot = screenshot(qmp, root / f"{name}.ppm")
         assert shot[:2] == (1280 * args.scale, 800 * args.scale)
         return shot
+
+    def library(mode, count, query=None, offset=None):
+        for _ in range(96):
+            line = guest.until("music-library: mode=", timeout=30)
+            line = guest.until("\n", timeout=30)
+            if (f"{mode} matches={count} " in line
+                    and (query is None or line.rstrip().endswith(f"query={query}"))
+                    and (offset is None or f"offset={offset} " in line)):
+                return line
+        raise AssertionError("Library did not reach requested filter/viewport")
+
+    query = [""]
+    def search(value):
+        click(160, 218)
+        for _ in query[0]:
+            keys(qmp, "backspace")
+        text(qmp, value + "\r")
+        query[0] = value
 
     try:
         guest.until("minik> ", timeout=90)
@@ -154,7 +174,7 @@ def main():
             expect(0, "Some(Paused)", position=27084)
             guest.until("minikwm: repaint complete", timeout=120)
             image("music-actual-seek-volume")
-            click(150, 288)
+            click(150, 306)
             expect(1, "Some(Paused)", duration=43512)
             keys(qmp, "spc")
             expect(1, "Some(Playing)")
@@ -177,6 +197,58 @@ def main():
             expect(2, "Some(Paused)", position=0, stopped=True)
             guest.until("minikwm: repaint complete", timeout=120)
             image("music-real-stop-zero")
+            click(270, 166)
+            library("sources", len(catalog))
+            search("joth")
+            library("sources", 2, query="joth")
+            guest.until("minikwm: repaint complete", timeout=120)
+            image("music-source-author-search")
+            search("zzzz")
+            library("sources", 0, query="zzzz")
+            guest.until("minikwm: repaint complete", timeout=120)
+            image("music-search-no-results")
+            search("Transmission")
+            library("sources", 1, query="Transmission")
+            click(150, 258)
+            library("sources", 1, query="Transmission")
+            expect(2, "Some(Paused)", position=0)
+            guest.until("minikwm: repaint complete", timeout=120)
+            image("music-official-source-license-no-streaming")
+            click(150, 166)
+            library("local", 1, query="Transmission")
+            click(150, 258)
+            expect(11, "Some(Paused)", duration=94056)
+            keys(qmp, "spc")
+            expect(11, "Some(Playing)")
+            time.sleep(1.2)
+            click(270, 166)
+            library("sources", 1, query="Transmission")
+            assert int(expect(11, "Some(Playing)")["position"]) >= 1000
+            guest.until("minikwm: repaint complete", timeout=120)
+            image("music-source-browsing-keeps-real-audio-playing")
+            click(150, 166)
+            library("local", 1, query="Transmission")
+            keys(qmp, "spc")
+            assert int(expect(11, "Some(Paused)")["position"]) > 0
+            search("")
+            library("local", len(catalog), query="", offset=0)
+            keys(qmp, "pgdn")
+            library("local", len(catalog), offset=5)
+            guest.until("minikwm: repaint complete", timeout=120)
+            image("music-library-scrolled-past-original-three")
+            click(150, 258)
+            expect(5, "Some(Paused)", duration=200232)
+            keys(qmp, "spc")
+            expect(5, "Some(Playing)")
+            time.sleep(1.2)
+            keys(qmp, "spc")
+            assert int(expect(5, "Some(Paused)")["position"]) > 0
+            search("Inspiration")
+            library("local", 1, query="Inspiration")
+            click(150, 258)
+            expect(2, "Some(Paused)", duration=128136)
+            search("")
+            library("local", len(catalog), query="", offset=0)
             keys(qmp, "b")
             expect(1, "Some(Paused)", duration=43512)
             keys(qmp, "spc")
@@ -226,6 +298,8 @@ def main():
               "snapshots": snapshots, "pcm": pcm, "error": args.error,
               "baseline_free": baseline, "final_free": final, "binary_bytes": binary.stat().st_size,
               "launch": launch, "hardware_utm_audio": "not verified"}
+    result["library_search_scroll_sources_and_added_tracks"] = not args.error
+    result["network_streaming"] = "not implemented; sources are verified metadata, not network playback"
     (root / "proof.json").write_text(json.dumps(result, indent=2) + "\n")
     print(f"PASS native Music desktop: {root}\n{json.dumps(result)}")
 

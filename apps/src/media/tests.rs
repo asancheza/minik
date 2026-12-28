@@ -18,9 +18,10 @@ fn full_music_independent_pcm_reference() {
     let references =
         PathBuf::from(std::env::var("MINIK_MUSIC_REFERENCE").expect("PCM reference directory"));
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("music");
-    for name in ["final-bell", "night", "inspiration"] {
-        let bytes = fs::read(root.join(std::format!("{name}.mp2"))).unwrap();
-        let reference = fs::read(references.join(std::format!("{name}.pcm"))).unwrap();
+    for track in &crate::music::TRACKS {
+        let name = track.path.rsplit('/').next().unwrap();
+        let bytes = fs::read(root.join(name)).unwrap();
+        let reference = fs::read(references.join(name.replace(".mp2", ".pcm"))).unwrap();
         let mut decoder = super::audio::Decoder::open_music(&bytes).unwrap();
         let mut offset = 0;
         let (mut energy, mut actual_energy, mut error, mut dot) = (0f64, 0f64, 0f64, 0f64);
@@ -47,7 +48,8 @@ fn full_music_independent_pcm_reference() {
 fn full_cc0_music_profile_preserves_short_video_limits() {
     let _serial = SERIAL.lock().unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("music");
-    for name in ["final-bell.mp2", "night.mp2", "inspiration.mp2"] {
+    for track in &crate::music::TRACKS {
+        let name = track.path.rsplit('/').next().unwrap();
         let bytes = fs::read(root.join(name)).unwrap();
         assert!(super::audio::Decoder::open(&bytes).is_err());
         let mut decoder = super::audio::Decoder::open_music(&bytes).unwrap();
