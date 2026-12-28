@@ -39,6 +39,10 @@ free/usable RAM, and RTL8139 IPv4 configuration. The API does not expose link or
 Internet reachability, so the panel explicitly says those are unknown/not tested.
 There is no guest battery telemetry API: Battery therefore says unavailable,
 without fabricated percentages or access to the host Mac's battery.
+Telemetry and attention invalidation are separate: an idle one-second refresh
+does not dirty the notice area, while notice/Focus expiry still repaints it.
+`python3 tools/test-control-center.py` host-tests that sampler contract with
+explicit native-API stubs; it is not a guest/framebuffer acceptance test.
 
 `tools/control-center.py --iso PRIVATE_ISO --out STRIPPED_BINARIES
 --evidence FRESH_DIRECTORY --scale 1 --cpus 2` exercises actual native PCM master

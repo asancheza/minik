@@ -17,6 +17,11 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+pub struct Update {
+    pub telemetry: bool,
+    pub attention: bool,
+}
+
 pub struct Widgets {
     pub visible: bool,
     date: Option<CalendarDate>,
@@ -86,11 +91,14 @@ impl Widgets {
         }
     }
 
-    pub fn sample(&mut self, now: u64, trace: bool) -> os::Result<bool> {
+    pub fn sample(&mut self, now: u64, trace: bool) -> os::Result<Update> {
         self.now = now;
         let attention_changed = self.attention.tick(now);
         if self.last_sample == now / 1000 {
-            return Ok(attention_changed);
+            return Ok(Update {
+                telemetry: false,
+                attention: attention_changed,
+            });
         }
         self.last_sample = now / 1000;
         self.time.set("").expect("empty");
@@ -266,7 +274,10 @@ impl Widgets {
                 );
             }
         }
-        Ok(true)
+        Ok(Update {
+            telemetry: true,
+            attention: attention_changed,
+        })
     }
 
     pub fn draw(&self, row: &mut Row<'_>, width: i32, accent: u32) {

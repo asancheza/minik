@@ -3807,8 +3807,9 @@ fn run() -> os::Result<()> {
             }
         }
         let now = os::monotonic_ms()?;
-        let widget_changed = c.widgets.sample(now, trace)?;
-        if widget_changed && d.fullscreen.is_none() {
+        let widget_update = c.widgets.sample(now, trace)?;
+        let widget_changed = widget_update.telemetry || widget_update.attention;
+        if widget_update.attention && d.fullscreen.is_none() {
             let area = widgets::Widgets::attention_bounds(width);
             dirty = Some(dirty.map_or(area, |r| r.union(area)));
             only_cursor = false;
