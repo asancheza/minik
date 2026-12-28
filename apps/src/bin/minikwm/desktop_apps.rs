@@ -466,6 +466,9 @@ impl Files {
     pub fn path_entry(&self) -> bool {
         self.editing
     }
+    pub fn modal(&self) -> bool {
+        self.editing || self.confirming
+    }
     fn entry_rect(&self, index: usize, r: Rect) -> Rect {
         if self.icons {
             let step = (r.w - 152) / self.columns as i32;

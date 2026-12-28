@@ -758,6 +758,14 @@ impl Host {
     pub fn owns_input(&self) -> bool {
         self.panel || (self.channel.is_some() && self.focused && !self.hidden)
     }
+    pub fn modal(&self) -> bool {
+        self.channel.as_ref().is_some_and(|channel| {
+            !matches!(
+                channel.guard,
+                gui::CloseGuard::Legacy | gui::CloseGuard::Ready
+            )
+        })
+    }
     pub fn request_quit(&mut self) -> bool {
         let Some(c) = &mut self.channel else {
             return true;

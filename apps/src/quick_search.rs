@@ -8,6 +8,7 @@ pub enum Shortcut {
     Modal,
     Search,
     Workspace { delta: i32, moving: bool },
+    Command(u16),
 }
 
 #[derive(Default)]
@@ -47,7 +48,11 @@ impl Hotkeys {
         let meta = self.pressed(0x15b) || self.pressed(0x15c);
         let control = self.pressed(29) || self.pressed(0x11d);
         let alt = self.pressed(56) || self.pressed(0x138);
-        if !released && !was_down && control && alt && matches!(key, 0x14b | 0x14d) {
+        if !released
+            && !was_down
+            && ((control && self.pressed(56) && !self.pressed(0x138)) || (meta && !control && !alt))
+            && matches!(key, 0x14b | 0x14d)
+        {
             self.reserve(code);
             self.modal[key / 64] &= !bit;
             return Shortcut::Workspace {
@@ -55,10 +60,24 @@ impl Hotkeys {
                 moving: self.pressed(42) || self.pressed(54),
             };
         }
-        if !released && !was_down && (key == 62 || (key == 57 && meta)) {
+        if !released && !was_down && (key == 62 || (key == 57 && meta && !control && !alt)) {
             self.reserve(code);
             self.modal[key / 64] &= !bit;
             return Shortcut::Search;
+        }
+        if released && !owned && !matches!(key, 62 | 0x15b | 0x15c) {
+            return Shortcut::Pass;
+        }
+        if !released && meta && !matches!(key, 0x15b | 0x15c) {
+            if was_down && !owned {
+                return Shortcut::Consume;
+            }
+            self.reserve(code);
+            self.modal[key / 64] &= !bit;
+            if !was_down && !control && !alt && !self.pressed(42) && !self.pressed(54) {
+                return Shortcut::Command(key as u16);
+            }
+            return Shortcut::Consume;
         }
         if owned && modal && !released && !meta {
             return Shortcut::Modal;
@@ -296,5 +315,33 @@ mod tests {
         assert_eq!(k.key(0x14d), Shortcut::Pass);
         k = Hotkeys::default();
         assert_eq!(k.key(0x14b), Shortcut::Pass);
+    }
+    #[test]
+    fn desktop_commands_keep_press_repeat_and_release_ownership() {
+        let mut k = Hotkeys::default();
+        k.key(0x15b);
+        assert_eq!(k.key(19), Shortcut::Command(19));
+        assert_eq!(k.key(19), Shortcut::Consume);
+        k.key(0x15b | 128);
+        assert_eq!(k.key(19), Shortcut::Consume);
+        assert_eq!(k.key(19 | 128), Shortcut::Consume);
+        assert_eq!(k.key(19), Shortcut::Pass);
+    }
+    #[test]
+    fn altgr_and_existing_modifier_releases_are_not_desktop_commands() {
+        let mut k = Hotkeys::default();
+        k.key(29);
+        k.key(0x138);
+        assert_eq!(k.key(0x14d), Shortcut::Pass);
+        assert_eq!(k.key(19), Shortcut::Pass);
+        k.key(42);
+        k.key(0x15b);
+        assert_eq!(k.key(42 | 128), Shortcut::Pass);
+        assert_eq!(k.key(19 | 128), Shortcut::Pass);
+        assert_eq!(k.key(19), Shortcut::Consume);
+        assert_eq!(k.key(29 | 128), Shortcut::Pass);
+        assert_eq!(k.key(0x138 | 128), Shortcut::Pass);
+        k.key(19 | 128);
+        assert_eq!(k.key(19), Shortcut::Command(19));
     }
 }

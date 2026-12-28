@@ -196,6 +196,57 @@ The system menu opens Applications/Settings and requires a second explicit
 confirmation to quit; cancelling preserves the desktop and unsent work.
 F10 remains the legacy direct exit.
 
+### Desktop keyboard shortcuts
+
+Meta means the **guest** Super/Windows key, not a change to macOS or UTM
+keyboard capture. `Meta+F1` opens the real two-page shortcut help; Tab changes
+page and Escape dismisses. Its command labels come from the same tables as
+dispatch and exclude unavailable built-in window/application actions. Opening
+help or menus from built-in fullscreen first restores the window. All existing
+menu actions remain reachable through F2, arrows and Enter.
+
+| Shortcut | Existing action |
+| --- | --- |
+| Meta+1..0 | Files, Settings, Browser, Video, Minesweeper, Tetris, Mail, Terminal, Music, Arcade |
+| Meta+A / Meta+F2 / Meta+F3 | Applications / menus / Control Center |
+| Meta+Tab | Unfocus an external client and select the next built-in window |
+| Meta+H / Meta+Z / Meta+F | Minimize / zoom-restore / fullscreen-restore the visible built-in window |
+| Meta+D / Meta+W / Meta+T | Show desktop / toggle widgets / change appearance |
+| Meta+Left/Right | Switch between the four existing Spaces |
+| Meta+Shift+Left/Right | Move the built-in window to the adjacent Space |
+| Files: Meta+O / Backspace / R | Open selected / parent folder / refresh |
+| Files: Meta+C / X / V | Copy / move / enter paste destination |
+| Files: Meta+Delete / G / U / E / P | Confirm move to Trash / open Trash / restore / confirm empty / repair safe metadata |
+| Browser: Meta+L / R | Focus address / reload |
+| Settings: Meta+L; Mail: Meta+N | Search settings; compose message |
+| Music: Meta+P / B / N / R / S | Play-pause / previous / next / repeat / stop |
+| Video and Arcade: Meta+P / R; Minesweeper and Tetris: Meta+R | Pause / restart; restart game |
+
+Number chords launch the first ten applications; F4 searches the complete
+current application registry, including Notes and independent native clients.
+The help does not assume the registry contains only ten entries.
+
+Search, launcher, menus, the external registry and Files path-entry/confirmation
+retain modal ownership: desktop command chords cannot type into them, launch a
+different app or approve destructive work. Space chords also cannot bypass
+Files or quit confirmations. External client focus suppresses built-in
+application/window commands; F6/F7 retain their existing external focus/registry
+semantics. Ordinary typing, Ctrl chords and right-Alt/AltGr are not new desktop
+bindings. Each Meta command owns its repeats and release until key-up; releases
+of keys previously delivered to a client still reach that client.
+Browser reload is unavailable during address entry; it cannot append an `r`
+to the URL, and the help omits it in that context.
+Notes confirmations and independent-client guarded close also retain input
+ownership; command/Space chords cannot bypass their dialogs.
+
+`tools/desktop-shortcuts.py --iso FROZEN-2560.iso --host STRIPPED-HOST
+--client CALCULATOR --evidence PRIVATE-DIRECTORY --cpus 2|4` checks real guest
+PS/2 chords, both help pages, external AltGr input, Files confirmation/modal
+ownership, built-in restore/fullscreen, controls, Spaces and native application
+input. It provisions only its own disks and requires exact process/page recovery.
+This unit does not install anything into UTM, change a VM configuration or
+replace an existing VM disk.
+
 Popup presses are captured before underlying window focus/drag; outside-click
 dismisses without clicking through. F2 restores a fullscreen client before
 opening visible menus. The dock blends its surface with actual underlying

@@ -6,6 +6,9 @@ pub struct Context {
     pub visible: bool,
     pub music: bool,
     pub width: i32,
+    pub external: bool,
+    pub local: bool,
+    pub address: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +32,82 @@ pub enum Action {
     Quit,
     Workspace(u8),
     MoveWorkspace(u8),
+    Open(App),
+    Menu(u8),
+}
+
+const SHORTCUTS: &[(u16, &str, Action)] = &[
+    (59, "Meta+F1  Shortcut help", Action::Menu(6)),
+    (60, "Meta+F2  Menus", Action::Menu(0)),
+    (61, "Meta+F3  Control Center", Action::Menu(7)),
+    (30, "Meta+A   Applications", Action::Applications),
+    (15, "Meta+Tab Next built-in window", Action::Next),
+    (35, "Meta+H   Minimize built-in window", Action::Hide),
+    (44, "Meta+Z   Zoom / restore", Action::Zoom),
+    (33, "Meta+F   Fullscreen / restore", Action::Fullscreen),
+    (32, "Meta+D   Show desktop", Action::Desktop),
+    (17, "Meta+W   Widgets", Action::Widgets),
+    (20, "Meta+T   Appearance", Action::Theme),
+];
+
+fn local_shortcuts(app: App) -> &'static [(u16, &'static str, Action)] {
+    match app {
+        App::Files => &[
+            (24, "Meta+O   Open selected", Action::Key(0, b"\r")),
+            (14, "Meta+Backspace Parent folder", Action::Key(0, b"\x08")),
+            (19, "Meta+R   Refresh", Action::Key(0, b"r")),
+            (46, "Meta+C   Copy selected", Action::Key(0, b"c")),
+            (45, "Meta+X   Move selected", Action::Key(0, b"x")),
+            (47, "Meta+V   Paste...", Action::Key(0, b"v")),
+            (0x153, "Meta+Del Move to Trash...", Action::Key(0, b"t")),
+            (34, "Meta+G   Open Trash", Action::Key(0, b"g")),
+            (22, "Meta+U   Restore from Trash", Action::Key(0, b"u")),
+            (18, "Meta+E   Empty Trash...", Action::Key(0, b"e")),
+            (25, "Meta+P   Repair Trash metadata", Action::Key(0, b"h")),
+        ],
+        App::Browser => &[
+            (38, "Meta+L   Focus address", Action::Key(0, b"\x0c")),
+            (19, "Meta+R   Reload", Action::Key(0, b"r")),
+        ],
+        App::Settings => &[(38, "Meta+L   Search settings", Action::Key(0, b"/"))],
+        App::Mail => &[(49, "Meta+N   Compose message", Action::Compose)],
+        App::Music => &[
+            (25, "Meta+P   Play / pause", Action::Key(0, b" ")),
+            (48, "Meta+B   Previous track", Action::Key(0, b"b")),
+            (49, "Meta+N   Next track", Action::Key(0, b"n")),
+            (19, "Meta+R   Repeat", Action::Key(0, b"r")),
+            (31, "Meta+S   Stop", Action::Key(0, b"s")),
+        ],
+        App::Video | App::Arcade => &[
+            (25, "Meta+P   Play / pause", Action::Key(0, b"p")),
+            (19, "Meta+R   Restart", Action::Key(0, b"r")),
+        ],
+        App::Mines | App::Tetris => &[(19, "Meta+R   Restart game", Action::Key(0, b"r"))],
+        _ => &[],
+    }
+}
+
+fn available(action: Action, context: Context) -> bool {
+    (!matches!(action, Action::Hide | Action::Zoom | Action::Fullscreen)
+        || (context.visible && !context.external))
+        && !(context.app == App::Browser
+            && context.address
+            && matches!(action, Action::Key(_, b"r")))
+}
+
+pub fn shortcut(code: u16, context: Context) -> Option<Action> {
+    if (2..=11).contains(&code) {
+        return Some(Action::Open(super::launcher::APPS[(code - 2) as usize]));
+    }
+    SHORTCUTS
+        .iter()
+        .chain(if context.local {
+            local_shortcuts(context.app)
+        } else {
+            &[]
+        })
+        .find(|(key, _, action)| *key == code && available(*action, context))
+        .map(|(_, _, action)| *action)
 }
 
 const HEADERS: [(&str, i32, i32); 7] = [
@@ -238,6 +317,10 @@ impl Menu {
             return None;
         }
         let group = self.open?;
+        if group == 6 && code == 15 {
+            self.selected ^= 1;
+            return None;
+        }
         match code {
             1 => self.close(),
             0x14b | 0x14d => {
@@ -324,6 +407,14 @@ impl Menu {
     }
 
     fn bounds(&self, context: Context) -> Rect {
+        if self.open == Some(6) {
+            return Rect {
+                x: (context.width - 560).max(0),
+                y: 40,
+                w: 560,
+                h: 620,
+            };
+        }
         Rect {
             x: Self::header(context, self.open.unwrap_or(0))
                 .x
@@ -456,17 +547,59 @@ impl Menu {
             255,
         );
         if group == 6 {
-            for (index, line) in [
-                "F1  Applications",
-                "F2  Menus / arrows / Enter",
-                "F6  Focus next window",
-                "F11 Fullscreen / restore",
-                "F10 Quit desktop",
-            ]
-            .iter()
-            .enumerate()
-            {
-                row.text(bounds.x + 14, 48 + index as i32 * 30, line, 0xe5e6ef);
+            let mut y = 52;
+            let x = bounds.x + 14;
+            let mut line = |text: &str| {
+                row.text(x, y, text, 0xe5e6ef);
+                y += 24;
+            };
+            line("Shortcut help: Tab changes page; Esc closes");
+            if self.selected == 0 {
+                line("Meta = guest Super / Windows key (no AltGr)");
+                for (_, title, action) in SHORTCUTS {
+                    if available(*action, context) {
+                        line(title);
+                    }
+                }
+                line("F4 / Meta+Space  Search applications");
+                line("Meta+Left/Right  Switch Space");
+                line("Meta+Shift+Left/Right  Move built-in window");
+                line("F1 Applications; F2 Menus; F7 GUI registry");
+                line("F6 GUI focus / next; F11 built-in fullscreen");
+                line("F10 exits desktop (unsent work can be lost)");
+                line("Menus: arrows / Enter / Esc; all menu actions");
+            } else {
+                drop(line);
+                for (index, app) in super::launcher::APPS.iter().take(10).enumerate() {
+                    row.text(
+                        x,
+                        y,
+                        [
+                            "Meta+1", "Meta+2", "Meta+3", "Meta+4", "Meta+5", "Meta+6", "Meta+7",
+                            "Meta+8", "Meta+9", "Meta+0",
+                        ][index],
+                        0xe5e6ef,
+                    );
+                    row.text(x + 90, y, app.title(), 0xe5e6ef);
+                    y += 24;
+                }
+                row.text(x, y, "F4: search all applications by name", 0xe5e6ef);
+                y += 24;
+                if context.local {
+                    for (_, title, action) in local_shortcuts(context.app) {
+                        if available(*action, context) {
+                            row.text(x, y, title, 0xe5e6ef);
+                            y += 24;
+                        }
+                    }
+                } else {
+                    row.text(
+                        x,
+                        y,
+                        "App commands unavailable in this input context",
+                        0xe5e6ef,
+                    );
+                }
             }
         } else if items.is_empty() {
             row.text(

@@ -371,6 +371,9 @@ impl Notes {
         self.report(result);
         saved
     }
+    pub fn modal(&self) -> bool {
+        self.confirming != 0
+    }
     pub fn service(&mut self, now: u64) {
         if self.modified && self.last_edit != u64::MAX && now.saturating_sub(self.last_edit) >= 900
         {

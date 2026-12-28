@@ -649,7 +649,21 @@ fn menu_context(desktop: &Desktop, content: &Content, width: i32) -> menu::Conte
         visible: desktop.visible(id),
         music: content.music.is_some(),
         width,
+        external: desktop.fullscreen.is_none() && content.external.owns_input(),
+        local: desktop.visible(id)
+            && (desktop.fullscreen.is_some() || !content.external.owns_input())
+            && (id != 1 || !content.files_app.modal()),
+        address: content
+            .browser
+            .as_ref()
+            .is_some_and(|browser| browser.editing),
     }
+}
+fn shortcut_modal(desktop: &Desktop, content: &Content) -> bool {
+    content.external.modal()
+        || (desktop.order[2] == 1 && content.files_app.modal())
+        || (desktop.apps[desktop.order[2]] == App::Notes
+            && content.notes.as_ref().is_some_and(|notes| notes.modal()))
 }
 impl Content {
     fn arcade_key(&mut self, key: GameKey, now: u64) -> bool {
@@ -2007,6 +2021,17 @@ fn menu_action(
         return Err(os::UNAVAILABLE);
     }
     match action {
+        Action::Open(app) => {
+            c.external.unfocus();
+            open_application(app, c, d, console, options, display)?;
+        }
+        Action::Menu(group) => {
+            if d.fullscreen.is_some() {
+                d.toggle_fullscreen();
+            }
+            c.menu.close();
+            c.menu.open = Some(usize::from(group));
+        }
         Action::Applications => {
             c.launcher.open = !c.launcher.open;
             os::println!(
@@ -2032,7 +2057,10 @@ fn menu_action(
             );
         }
         Action::Fullscreen => d.toggle_fullscreen(),
-        Action::Next => d.next_window(),
+        Action::Next => {
+            c.external.unfocus();
+            d.next_window();
+        }
         Action::Desktop => {
             for id in 0..3 {
                 if d.visible(id) {
@@ -2606,7 +2634,57 @@ fn run() -> os::Result<()> {
                     continue;
                 }
                 let shortcut = hotkeys.key(event.key);
+                if let minik_apps::quick_search::Shortcut::Command(code) = shortcut {
+                    if !c.search.open
+                        && !c.launcher.open
+                        && c.menu.open.is_none()
+                        && !shortcut_modal(&d, &c)
+                        && !(d.fullscreen.is_none() && c.external.panel)
+                    {
+                        let context = menu_context(&d, &c, width);
+                        if let Some(action) = menu::shortcut(code, context) {
+                            manager = true;
+                            let app = context.app;
+                            match menu_action(
+                                action,
+                                &mut c,
+                                &mut d,
+                                &mut console,
+                                &options,
+                                &display,
+                            ) {
+                                Ok(true) => return Ok(()),
+                                Ok(false) => (),
+                                Err(error) => c.launcher.error(app, error),
+                            }
+                            dirty = Some(Rect {
+                                x: 0,
+                                y: 0,
+                                w: width,
+                                h: height,
+                            });
+                            if trace {
+                                os::println!(
+                                    "shortcut: code={} app={} menu={:?}",
+                                    code,
+                                    app.title(),
+                                    c.menu.open
+                                );
+                                if d.order[2] == 1 {
+                                    os::println!("files: {}", c.files_app.status.as_str());
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if let minik_apps::quick_search::Shortcut::Workspace { delta, moving } = shortcut {
+                    if c.menu.confirming()
+                        || shortcut_modal(&d, &c)
+                        || (d.fullscreen.is_none() && c.external.panel)
+                    {
+                        continue;
+                    }
                     let target = (i32::from(d.workspace) + delta).rem_euclid(4) as u8;
                     if moving {
                         move_workspace(&mut c, &mut d, target);

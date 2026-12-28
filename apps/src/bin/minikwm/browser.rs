@@ -288,7 +288,7 @@ pub struct Browser {
     depth: usize,
     current: Buffer<URL>,
     address: Buffer<URL>,
-    editing: bool,
+    pub editing: bool,
     pub status: Buffer<512>,
     code: u16,
     page_error: Option<engine::Error>,
