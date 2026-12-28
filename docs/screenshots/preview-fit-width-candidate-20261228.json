@@ -1,0 +1,224 @@
+{
+  "format": 1,
+  "captured_on": "2026-12-28",
+  "status": "PARTIAL_NATIVE_WIDTH_SCROLL_CAPTURE_NO_LIFECYCLE_ACCEPTANCE",
+  "candidate": true,
+  "canonical_release_acceptance": false,
+  "source_runtime": "9c4bcb2171ad40a05fb6ae2ab5daff71c2ed93ec",
+  "source_capture_manifest_sha256": "6e72232b9b796b6cdcc33a9b6d9944c68f7fcad31184cbe66175182005b2a463",
+  "host_sha256": "83176c9d06b8656946dd58da9e6aa7cf121b2b43dbf8e9b5ce20c62651b657df",
+  "client_sha256": "0de1c9b19dc369353c6c4dca3b61e3fdea82cbc5f47811eac3987d60f99f6703",
+  "kernel_sha256": "ef034c43efb005a3c4ac2d27452fff4388a182fa0569bf4e3368204c1743df11",
+  "iso_sha256": "9562af67536ee302ea7bf338e453a3c860b18c43a305532a0913c74c728db10f",
+  "disk_sha256": "b1d069f675e9dc1bb9e5f0ff7632938e49e9588ce9c54b2db63db43e5b0595a7",
+  "controller_sha256": "71adbcc388442ff2e83f25700a78dae9c92abdb23b6fc297f6868e779a28a67a",
+  "profile": {
+    "cpus": 2,
+    "ram_mib": 128,
+    "scale": 2,
+    "network": false,
+    "host_explicit_pages": 2048,
+    "client_default_pages": 512,
+    "stack_bytes": 65536,
+    "client_owned_frames_sampled": {
+      "min": 283,
+      "max": 465,
+      "last": 465
+    }
+  },
+  "launch": "/data/minikwm --desktop-profile --trace --scale 2 --gui preview",
+  "rendering": {
+    "native_guest_pdf_rendering": true,
+    "source_raster_px": [
+      256,
+      194
+    ],
+    "sampling": "256px nearest-neighbor raster enlarged in guest, NOT high-resolution",
+    "document_viewport_logical": [
+      464,
+      351
+    ],
+    "full_framebuffer": [
+      2560,
+      1600
+    ],
+    "host_rerendering": false,
+    "crop_resized": false,
+    "all_four_full_png_rgb_equal_ppm": true,
+    "both_crops_rgb_equal_source": true
+  },
+  "document": {
+    "file": "preview-fit-width-candidate-20261228.pdf",
+    "guest_path": "/data/preview-proof.pdf",
+    "media_box_points": [
+      0,
+      0,
+      612,
+      792
+    ],
+    "pages": 1,
+    "scope": "Short original demonstration note, not a dense academic paper",
+    "staging": "Exact PDF and both declared ELF byte sequences independently found in the stopped captured disk"
+  },
+  "font": {
+    "family": "DejaVu Sans 2.37",
+    "subset": "U+0020..U+007E",
+    "embedded_subset_sha256": "aaccc9f16d0f75cf4fd6a0530aef515b94b57b13f20b14d2b9fe818f42b60e12",
+    "notice": "preview-paper-NOTICE.txt",
+    "license": "preview-paper-DEJAVU-LICENSE.txt",
+    "document_content_license": "preview-paper-MIT-LICENSE.txt"
+  },
+  "screenshots": [
+    {
+      "file": "preview-fit-width-candidate-20261228-top.png",
+      "title": "Fit width",
+      "width": 972,
+      "height": 970,
+      "crop_ltrb": [
+        876,
+        190,
+        1848,
+        1160
+      ],
+      "literal_unscaled_crop": true,
+      "full_native_png": "preview-fit-width-candidate-20261228-top-desktop.png",
+      "full_native_dimensions": [
+        2560,
+        1600
+      ],
+      "source_ppm_sha256": "8f52d9b9594bc1a4ade71d9e6c66d948e4dc44c53f69f1bba1f5d4950a9e4edd"
+    },
+    {
+      "file": "preview-fit-width-candidate-20261228-footer.png",
+      "title": "Scrolled footer",
+      "width": 972,
+      "height": 970,
+      "crop_ltrb": [
+        876,
+        190,
+        1848,
+        1160
+      ],
+      "literal_unscaled_crop": true,
+      "full_native_png": "preview-fit-width-candidate-20261228-footer-desktop.png",
+      "full_native_dimensions": [
+        2560,
+        1600
+      ],
+      "source_ppm_sha256": "789d8f1f15d59195f17497ebc1bf395b802ec82643462b6678be82c61a1a2ceb"
+    }
+  ],
+  "verified_width_scroll_only": {
+    "page_edges_visible": true,
+    "three_bar_colors": "Exact RGB565 quantization at all twelve declared sample points",
+    "footer_ink": 42,
+    "width_reset_exact_viewport_rgb": true
+  },
+  "full_native_frames": [
+    {
+      "source_name": "01-fit-width",
+      "png_sha256": "7351c9d015d739267344233d922cfe7c45d3bf3d79f1df0ca75bda70a9d75814",
+      "ppm_sha256": "8f52d9b9594bc1a4ade71d9e6c66d948e4dc44c53f69f1bba1f5d4950a9e4edd"
+    },
+    {
+      "source_name": "02-scroll",
+      "png_sha256": "6597599e82bce741986dbf9e02ff575f7d4ecc80a3fef94867b74dccc96b1cf4",
+      "ppm_sha256": "6d7d2a079048f63abce4e1ca73b174fbbd4c02cf7c9c80ba5c983284a6e2d2cc"
+    },
+    {
+      "source_name": "03-bottom",
+      "png_sha256": "f657c5ca9ed324fa19c80bdb1bd3a06566b1f1b3ecb213959076e77a0f550a19",
+      "ppm_sha256": "789d8f1f15d59195f17497ebc1bf395b802ec82643462b6678be82c61a1a2ceb"
+    },
+    {
+      "source_name": "04-width-reset",
+      "png_sha256": "5fd7039df4c7938e2bfc0d5927601be9a5fd0da981b47d52cac5d487df764807",
+      "ppm_sha256": "bd375d54a982d47f8f4b5f6dfd289f3e73c63d2d70c8914095583e939a8b1883"
+    }
+  ],
+  "failed_gate": {
+    "not_accepted": [
+      "unsupported-operator negative case: serial marker not reached within controller 120-second deadline",
+      "local Close, recovery and exact live/global resource reclamation: not reached",
+      "full native gate, arbitrary dense papers, high-resolution rendering or ROOT promotion"
+    ],
+    "observation": "After typing an alternate filename, client continued emitting valid frames with approximately 1.4-second latency. Queued-key processing/automation timing suspected, not established as the sole cause. Finally closed the owned guest; no further boots permitted.",
+    "serial": "preview-fit-width-candidate-20261228.log",
+    "successful_close_reclamation_halt_verified": false,
+    "stopped": true
+  },
+  "prior_attempts": [
+    {
+      "scope": "Dense document under default512-page quota",
+      "result": "FAIL, preserved",
+      "document": "preview-paper-dense-prior-attempt.pdf",
+      "serial": "preview-paper-dense-prior-attempt.log",
+      "fixture_regenerated": false
+    },
+    {
+      "scope": "Old32% short-note view",
+      "automated_result": "FAIL dark-pixel threshold, preserved",
+      "manifest_sha256": "ffe75f638d685fe64cca0d31ff11c62043d8acee04c9c444bd8d6ac222ea925a",
+      "published": false
+    },
+    {
+      "scope": "Earlier fit-width boot with incompatible old ISO",
+      "result": "No document capture",
+      "publication": "Not accepted; current compatible-ISO attempt remains partial rather than full PASS"
+    }
+  ],
+  "limitations": [
+    "Separate private candidate; the three canonical Preview gallery images/provenance remain unchanged.",
+    "Bounded256-pixel nearest-neighbor rendering is visibly enlarged; not crisp high-resolution PDF rendering.",
+    "Only this short authored Letter note is demonstrated; arbitrary dense papers remain unsupported here.",
+    "The unsupported-operator negative timed out; visible error handling and subsequent recovery are not accepted.",
+    "No successful Close, lease release, exact reclamation, HALT or complete native acceptance claim.",
+    "Approximately1.4seconds/frame was observed during later queued keyboard processing; no fast/responsive claim."
+  ],
+  "files": {
+    "preview-fit-width-candidate-20261228-top.png": {
+      "sha256": "3a7b05677caab6bf78730c32d3a4403b576540d11af25206b6c11781e0b5f7b2",
+      "bytes": 26123
+    },
+    "preview-fit-width-candidate-20261228-top-desktop.png": {
+      "sha256": "7351c9d015d739267344233d922cfe7c45d3bf3d79f1df0ca75bda70a9d75814",
+      "bytes": 160145
+    },
+    "preview-fit-width-candidate-20261228-footer.png": {
+      "sha256": "b3e4cca40311b154b79185b9003fa476083592f6bd3a4bf3c4a43d391c8a29ae",
+      "bytes": 19250
+    },
+    "preview-fit-width-candidate-20261228-footer-desktop.png": {
+      "sha256": "f657c5ca9ed324fa19c80bdb1bd3a06566b1f1b3ecb213959076e77a0f550a19",
+      "bytes": 152243
+    },
+    "preview-fit-width-candidate-20261228.pdf": {
+      "sha256": "404a4dc540f528ef816f8de3cd034d7546af1f196b5368258de1d479f0ac7b15",
+      "bytes": 11244
+    },
+    "preview-fit-width-candidate-20261228.log": {
+      "sha256": "35a33af057995937ac79d985b3ebcf46f5095957216372fa0fdbd88b60fee065",
+      "bytes": 79757
+    },
+    "preview-paper-NOTICE.txt": {
+      "sha256": "0c19cf4fc3e3869e98e147519c1e595be093d5d5219275021c0b93c64373a722",
+      "bytes": 524
+    },
+    "preview-paper-DEJAVU-LICENSE.txt": {
+      "sha256": "e81d9dced49fea2a7d576cbea283873de58563c5d488f954deb282843c3ea79c",
+      "bytes": 3857
+    },
+    "preview-paper-MIT-LICENSE.txt": {
+      "sha256": "4bf000cfd9989c4447f5ef98a71febeed1a231f8378cbb675d2bcdd85334cef5",
+      "bytes": 1089
+    },
+    "preview-paper-dense-prior-attempt.pdf": {
+      "sha256": "02b13ee927479329c70810b1a65b1285cb834c0d1afe62a916764180f2ead492",
+      "bytes": 12055
+    },
+    "preview-paper-dense-prior-attempt.log": {
+      "sha256": "972892bed527efd1af576a6f902eba0d125b26bb90d0270fb9cd49ed73d22b71",
+      "bytes": 14852
+    }
+  }
+}

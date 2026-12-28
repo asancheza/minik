@@ -1,0 +1,167 @@
+limine: Loading executable `boot():/boot/minik`...
+
+MINIK 0.1 | Rust x86_64
+display: Limine 2560x1600 pitch=10240 bpp=32 RGB=16/8/0; kernel-only MMIO
+gpu: unavailable error=-23; CPU Limine path retained
+smp: 2 CPUs, xAPIC, 100 Hz local preemption, max=4
+fpu: CPU 0 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+irq: ACPI IOAPIC 0xfec00000, 24 pins, BSP LAPIC 0
+audio: AC97 unavailable (-23)
+usb: unavailable (error -23); no Wi-Fi/Bluetooth driver
+network: unavailable (error -12)
+memory: 28750 usable pages, 28393 free (4 KiB/page)
+ramfs: /bin /etc /tmp mounted
+irq: virtio-blk INTx pin=1 line=11 vector=59
+disk: virtio-blk 135181 sectors, read/write, flush
+minikfs: /data mounted (v4, 32 nodes, 2097152 bytes/file, synchronous)
+minik: starting init pid=1 in ring 3
+fpu: CPU 1 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+smp: CPU 1 LAPIC 1 online
+init: pid 1 ready; launching /bin/sh
+Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot.
+minik> mem
+pages: total=28750 free=28291 processes=3
+allocation: zeroed page, read/write OK; reclaimed on process exit
+minik> /data/minikwm --desktop-profile --trace --scale 2 --gui preview
+display: acquired pid=4 polled PS/2
+minikwm: opt-in desktop self-quota=2048 pages; kernel/global defaults unchanged
+gui: spawned pid=5 generation=1 command=/data/preview
+widgets: utc=1798493350 date=2026-12-28 weekday=1 time=21:29:10 CPUs: 2 RAM free/usable: 107/112 MiB
+minikwm: memory stage=ready aggregate-owned=857 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=40 name=sh (syscall193)
+minikwm: process pid=4 owned=505 name=minikwm (syscall193)
+minikwm: process pid=5 owned=282 name=preview (syscall193)
+minikwm: scale=2 logical=1280x800 native-font=32px
+minikwm: ready 2560x1600 focus=2 pointer=640,400 (ESC exits)
+widgets: utc=1798493352 date=2026-12-28 weekday=1 time=21:29:12 CPUs: 2 RAM free/usable: 107/112 MiB
+widgets: utc=1798493352 date=2026-12-28 weekday=1 time=21:29:12 CPUs: 2 RAM free/usable: 107/112 MiB
+minik: demand fault address=0x400f2288 error=-3
+minik: pid 5 fault 14 at 0x403cfa, address=0x400f2288; terminated; tid=5 cpu=0 rsp=0x6fffc860 error=0x6
+gui: reaped pid=5 status=142 closing=false
+gui: required platform service unavailable (-23)
+gui: reclaim baseline-free=27813 actual-free=27813 baseline-processes=3 actual-processes=3 baseline-fds=3 actual-fds=3
+minikwm: memory stage=gui-frame aggregate-owned=575 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=40 name=sh (syscall193)
+minikwm: process pid=4 owned=505 name=minikwm (syscall193)
+minikwm: repaint complete
+widgets: utc=1798493353 date=2026-12-28 weekday=1 time=21:29:13 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493354 date=2026-12-28 weekday=1 time=21:29:14 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493355 date=2026-12-28 weekday=1 time=21:29:15 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493356 date=2026-12-28 weekday=1 time=21:29:16 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493357 date=2026-12-28 weekday=1 time=21:29:17 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493358 date=2026-12-28 weekday=1 time=21:29:18 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493359 date=2026-12-28 weekday=1 time=21:29:19 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493360 date=2026-12-28 weekday=1 time=21:29:20 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493361 date=2026-12-28 weekday=1 time=21:29:21 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493362 date=2026-12-28 weekday=1 time=21:29:22 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493363 date=2026-12-28 weekday=1 time=21:29:23 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493364 date=2026-12-28 weekday=1 time=21:29:24 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493365 date=2026-12-28 weekday=1 time=21:29:25 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493366 date=2026-12-28 weekday=1 time=21:29:26 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493367 date=2026-12-28 weekday=1 time=21:29:27 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493368 date=2026-12-28 weekday=1 time=21:29:28 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493369 date=2026-12-28 weekday=1 time=21:29:29 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493370 date=2026-12-28 weekday=1 time=21:29:30 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493371 date=2026-12-28 weekday=1 time=21:29:31 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493372 date=2026-12-28 weekday=1 time=21:29:32 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493373 date=2026-12-28 weekday=1 time=21:29:33 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493374 date=2026-12-28 weekday=1 time=21:29:34 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493375 date=2026-12-28 weekday=1 time=21:29:35 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493376 date=2026-12-28 weekday=1 time=21:29:36 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493377 date=2026-12-28 weekday=1 time=21:29:37 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493378 date=2026-12-28 weekday=1 time=21:29:38 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493379 date=2026-12-28 weekday=1 time=21:29:39 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493380 date=2026-12-28 weekday=1 time=21:29:40 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493381 date=2026-12-28 weekday=1 time=21:29:41 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493382 date=2026-12-28 weekday=1 time=21:29:42 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493383 date=2026-12-28 weekday=1 time=21:29:43 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493384 date=2026-12-28 weekday=1 time=21:29:44 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493385 date=2026-12-28 weekday=1 time=21:29:45 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493386 date=2026-12-28 weekday=1 time=21:29:46 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493387 date=2026-12-28 weekday=1 time=21:29:47 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493388 date=2026-12-28 weekday=1 time=21:29:48 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493389 date=2026-12-28 weekday=1 time=21:29:49 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493390 date=2026-12-28 weekday=1 time=21:29:50 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493391 date=2026-12-28 weekday=1 time=21:29:51 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493392 date=2026-12-28 weekday=1 time=21:29:52 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493393 date=2026-12-28 weekday=1 time=21:29:53 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493394 date=2026-12-28 weekday=1 time=21:29:54 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493395 date=2026-12-28 weekday=1 time=21:29:55 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493396 date=2026-12-28 weekday=1 time=21:29:56 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493397 date=2026-12-28 weekday=1 time=21:29:57 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493398 date=2026-12-28 weekday=1 time=21:29:58 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493399 date=2026-12-28 weekday=1 time=21:29:59 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493400 date=2026-12-28 weekday=1 time=21:30:00 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493401 date=2026-12-28 weekday=1 time=21:30:01 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493402 date=2026-12-28 weekday=1 time=21:30:02 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493403 date=2026-12-28 weekday=1 time=21:30:03 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493404 date=2026-12-28 weekday=1 time=21:30:04 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493405 date=2026-12-28 weekday=1 time=21:30:05 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493406 date=2026-12-28 weekday=1 time=21:30:06 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493407 date=2026-12-28 weekday=1 time=21:30:07 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493408 date=2026-12-28 weekday=1 time=21:30:08 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493409 date=2026-12-28 weekday=1 time=21:30:09 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493410 date=2026-12-28 weekday=1 time=21:30:10 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493411 date=2026-12-28 weekday=1 time=21:30:11 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493412 date=2026-12-28 weekday=1 time=21:30:12 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493413 date=2026-12-28 weekday=1 time=21:30:13 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493414 date=2026-12-28 weekday=1 time=21:30:14 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493415 date=2026-12-28 weekday=1 time=21:30:15 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493416 date=2026-12-28 weekday=1 time=21:30:16 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493417 date=2026-12-28 weekday=1 time=21:30:17 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493418 date=2026-12-28 weekday=1 time=21:30:18 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493419 date=2026-12-28 weekday=1 time=21:30:19 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493420 date=2026-12-28 weekday=1 time=21:30:20 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493421 date=2026-12-28 weekday=1 time=21:30:21 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493422 date=2026-12-28 weekday=1 time=21:30:22 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493423 date=2026-12-28 weekday=1 time=21:30:23 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493424 date=2026-12-28 weekday=1 time=21:30:24 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493425 date=2026-12-28 weekday=1 time=21:30:25 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493426 date=2026-12-28 weekday=1 time=21:30:26 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493427 date=2026-12-28 weekday=1 time=21:30:27 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493428 date=2026-12-28 weekday=1 time=21:30:28 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493429 date=2026-12-28 weekday=1 time=21:30:29 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493430 date=2026-12-28 weekday=1 time=21:30:30 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493431 date=2026-12-28 weekday=1 time=21:30:31 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493432 date=2026-12-28 weekday=1 time=21:30:32 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493433 date=2026-12-28 weekday=1 time=21:30:33 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493434 date=2026-12-28 weekday=1 time=21:30:34 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493435 date=2026-12-28 weekday=1 time=21:30:35 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493436 date=2026-12-28 weekday=1 time=21:30:36 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493437 date=2026-12-28 weekday=1 time=21:30:37 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493438 date=2026-12-28 weekday=1 time=21:30:38 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493439 date=2026-12-28 weekday=1 time=21:30:39 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493440 date=2026-12-28 weekday=1 time=21:30:40 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493441 date=2026-12-28 weekday=1 time=21:30:41 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493442 date=2026-12-28 weekday=1 time=21:30:42 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493443 date=2026-12-28 weekday=1 time=21:30:43 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493444 date=2026-12-28 weekday=1 time=21:30:44 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493445 date=2026-12-28 weekday=1 time=21:30:45 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493446 date=2026-12-28 weekday=1 time=21:30:46 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493447 date=2026-12-28 weekday=1 time=21:30:47 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493448 date=2026-12-28 weekday=1 time=21:30:48 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493449 date=2026-12-28 weekday=1 time=21:30:49 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493450 date=2026-12-28 weekday=1 time=21:30:50 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493451 date=2026-12-28 weekday=1 time=21:30:51 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493452 date=2026-12-28 weekday=1 time=21:30:52 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493453 date=2026-12-28 weekday=1 time=21:30:53 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493454 date=2026-12-28 weekday=1 time=21:30:54 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493455 date=2026-12-28 weekday=1 time=21:30:55 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493456 date=2026-12-28 weekday=1 time=21:30:56 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493457 date=2026-12-28 weekday=1 time=21:30:57 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493458 date=2026-12-28 weekday=1 time=21:30:58 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493459 date=2026-12-28 weekday=1 time=21:30:59 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493460 date=2026-12-28 weekday=1 time=21:31:00 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493461 date=2026-12-28 weekday=1 time=21:31:01 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493462 date=2026-12-28 weekday=1 time=21:31:02 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493463 date=2026-12-28 weekday=1 time=21:31:03 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493464 date=2026-12-28 weekday=1 time=21:31:04 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493465 date=2026-12-28 weekday=1 time=21:31:05 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493466 date=2026-12-28 weekday=1 time=21:31:06 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493467 date=2026-12-28 weekday=1 time=21:31:07 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493468 date=2026-12-28 weekday=1 time=21:31:08 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493469 date=2026-12-28 weekday=1 time=21:31:09 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493470 date=2026-12-28 weekday=1 time=21:31:10 CPUs: 2 RAM free/usable: 108/112 MiB
+widgets: utc=1798493471 date=2026-12-28 weekday=1 time=21:31:11 CPUs: 2 RAM free/usable: 108/112 MiB
