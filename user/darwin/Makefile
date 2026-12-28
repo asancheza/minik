@@ -5,21 +5,22 @@ CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables
 
 CORE := libc strings ctype memory stdio format getopt locale paths convert math
+HEADERS := $(wildcard include/*.h ../c/include/*.h ../c/include/sys/*.h)
 OBJECTS := $(OUT)/runtime.o $(OUT)/stdio.o $(OUT)/start.o $(CORE:%=$(OUT)/c-%.o)
 KEEP := $(shell awk 'NF == 2 && $$1 !~ /^\#/ { print "-Wl,--undefined=" $$2 }' exports.txt)
 
 .PHONY: all
 all: $(OUT)/darwin-text.bin $(OUT)/darwin-data.bin
 
-$(OUT)/runtime.o: runtime.c Makefile
+$(OUT)/runtime.o: runtime.c Makefile $(HEADERS)
 	mkdir -p "$(OUT)"
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(OUT)/stdio.o: stdio.c Makefile
+$(OUT)/stdio.o: stdio.c Makefile $(HEADERS)
 	mkdir -p "$(OUT)"
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(OUT)/c-%.o: ../c/%.c Makefile $(wildcard ../c/include/*.h include/*.h)
+$(OUT)/c-%.o: ../c/%.c Makefile $(HEADERS)
 	mkdir -p "$(OUT)"
 	$(CC) $(CFLAGS) -DMINIK_C_PRIMITIVES_ONLY -c $< -o $@
 

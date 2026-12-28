@@ -1,7 +1,7 @@
 # Experimental Mach-O execution
 
 Minik can execute the original macOS `true`, `false`, `echo`, `pwd`, `dirname`,
-`basename`, `cat` and `head` in ring 3,
+`basename`, `cat`, `head`, `cut`, `comm` and `paste` in ring 3,
 without recompiling them or replacing their application code. This is a
 bounded compatibility milestone, not macOS virtualization, general dyld or
 an integration of Reef. Notes and other graphical macOS apps do not run.
@@ -28,6 +28,10 @@ At the `minik>` prompt:
 /data/mac-cat -n /data/result
 /data/mac-head -n 1 /data/result
 /data/mac-cat /data/result | /data/mac-head -c 5
+export POSIXLY_CORRECT=1
+/data/mac-echo 'alice:10\nbob:20' | /data/mac-cut -d : -f 1 | /data/mac-paste -s -d , -
+unset POSIXLY_CORRECT
+/data/mac-comm -12 /data/result /data/result
 halt
 ```
 
@@ -40,7 +44,7 @@ and imports: a future macOS version can require features not implemented here,
 in which case preparation fails explicitly.
 
 The persistent disk is `build/darwin/macos-data.img`, separate from both the
-normal disk and the freestanding demo disk. It contains only the sixteen original
+normal disk and the freestanding demo disk. It contains only the twenty-two original
 universal/thin executables, not malformed test fixtures. Existing executable
 bytes must match the local originals; otherwise preparation fails without
 overwriting the disk. Existing files and user data are retained on repeat runs.
@@ -60,12 +64,15 @@ Darwin startup-record limit. Native executable planning, fingerprints, typed
 wait statuses and session/controlling-terminal inheritance remain unchanged.
 The stack protector receives kernel-provided entropy at process startup and
 its failure handler terminates the process. Stack probing checks mapped pages.
+Checked string copies terminate with status 127 on an object-bounds violation.
+Wide-character input, conversion and collation implement the C/POSIX ASCII
+subset only. Non-ASCII input reports EILSEQ; UTF-8 locales are not implemented.
 
 Known weak imports, including `head`'s stack probe, resolve normally. Unknown
 symbols, including unresolved weak imports, other libraries, initializers, TLS
 and unsupported fixups still fail explicitly. Socket/resolver entry points
 return unsupported errors, not successful network results. Original `ls` and
-`wc` remain unsupported; in particular this does not implement libxo, fts,
+`wc`, `grep` and `sort` remain unsupported; in particular this does not implement libxo, fts,
 ACL/xattr APIs, full locale behavior or a general dynamic linker.
 
 ### Darwin syscall subset
@@ -154,9 +161,11 @@ rebases separately; they are not reported as unchanged original binaries.
 Logs and host-original hashes are retained in
 `build/darwin-originals-{CPUS}.log` and `.json`. Set `CPUS=1`, `2` or `4`.
 
-`make check-darwin-compat` also compares the five additional commands with their
+`make check-darwin-compat` also compares the eight additional commands with their
 host counterparts, including line/byte counts, numbering, blank-line squeezing,
-visible tabs, multiple files and missing-file status/diagnostics. The temporary
+visible tabs, multiple files and missing-file status/diagnostics. The suite
+includes field/byte/character ranges, sorted-file comparisons,
+parallel/serial paste and three-stage original-command pipelines. The temporary
 host working directory is represented as `/data`; diagnostic program basenames
 are adjusted for the guest's `mac-`/`-x64` filenames.
 It checks real pipes, permissions, jail paths, persistence and exact frame

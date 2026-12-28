@@ -9,6 +9,9 @@ ____chkstk_darwin darwin_chkstk
 __DefaultRuneLocale darwin_default_runes
 __CurrentRuneLocale darwin_current_runes
 ___maskrune darwin_maskrune
+___tolower tolower
+___bzero darwin_bzero
+___strcpy_chk darwin_strcpy_chk
 ___srget darwin_fgetc
 ___swbuf darwin_fputc
 _exit exit
@@ -20,6 +23,7 @@ _err darwin_err
 _errx darwin_errx
 _warn darwin_warn
 _warnx darwin_warnx
+_warnc darwin_warnc
 _strerror strerror
 _strlen strlen
 _strnlen strnlen
@@ -37,6 +41,7 @@ _strcspn strcspn
 _strpbrk strpbrk
 _strdup strdup
 _strndup strndup
+_strsep darwin_strsep
 _strcasecmp strcasecmp
 _strncasecmp strncasecmp
 _memcpy memcpy
@@ -46,6 +51,7 @@ _memcmp memcmp
 _memchr memchr
 _malloc malloc
 _malloc_type_malloc darwin_malloc_type_malloc
+_malloc_type_realloc darwin_malloc_type_realloc
 _calloc calloc
 _realloc realloc
 _reallocarray reallocarray
@@ -104,6 +110,9 @@ _fread darwin_fread
 _fwrite darwin_fwrite
 _fgets darwin_fgets
 _fgetln darwin_fgetln
+_getline darwin_getline
+_getwc darwin_getwc
+_fgetwc darwin_getwc
 _printf darwin_printf
 _fprintf darwin_fprintf
 _vprintf darwin_vprintf
@@ -127,6 +136,9 @@ _localeconv localeconv
 _mbtowc darwin_mbtowc
 _mbrtowc darwin_mbrtowc
 _mbrlen darwin_mbrlen
+_mbsrtowcs darwin_mbsrtowcs
+_mbstowcs darwin_mbstowcs
+_wcscoll darwin_wcscoll
 _putwchar darwin_putwchar
 _strtol strtol
 _strtoul strtoul

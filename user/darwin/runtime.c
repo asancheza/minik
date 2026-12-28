@@ -236,6 +236,12 @@ void darwin_warn(const char *format, ...) {
 void darwin_warnx(const char *format, ...) {
     va_list args; va_start(args, format); report(format, args, 0); va_end(args);
 }
+void darwin_warnc(int error, const char *format, ...) {
+    int saved = errno;
+    errno = error;
+    va_list args; va_start(args, format); report(format, args, 1); va_end(args);
+    errno = saved;
+}
 _Noreturn void darwin_err(int status, const char *format, ...) {
     va_list args; va_start(args, format); report(format, args, 1); va_end(args); exit(status);
 }
@@ -247,6 +253,30 @@ _Noreturn void darwin_stack_fail(void) {
 }
 void *darwin_malloc_type_malloc(size_t size, uint64_t type) {
     (void)type; return malloc(size);
+}
+void *darwin_malloc_type_realloc(void *pointer, size_t size, uint64_t type) {
+    (void)type; return realloc(pointer, size);
+}
+void darwin_bzero(void *pointer, size_t size) { memset(pointer, 0, size); }
+char *darwin_strcpy_chk(char *to, const char *from, size_t capacity) {
+    size_t length = strlen(from);
+    if (length >= capacity) {
+        fputs("darwin: object bounds check failed\n", stderr);
+        _exit(127);
+    }
+    return memcpy(to, from, length + 1);
+}
+char *darwin_strsep(char **text, const char *delimiters) {
+    char *start = *text;
+    if (!start) return NULL;
+    size_t length = strcspn(start, delimiters);
+    if (start[length]) {
+        start[length] = 0;
+        *text = start + length + 1;
+    } else {
+        *text = NULL;
+    }
+    return start;
 }
 int darwin_mbtowc(int *wide, const char *text, size_t size) {
     if (!text) return 0;
@@ -262,6 +292,35 @@ size_t darwin_mbrtowc(int *wide, const char *text, size_t size, void *state) {
 }
 size_t darwin_mbrlen(const char *text, size_t size, void *state) {
     return darwin_mbrtowc(NULL, text, size, state);
+}
+size_t darwin_mbsrtowcs(wchar_t *out, const char **source, size_t capacity, void *state) {
+    if (!source || !*source) { errno = EFAULT; return (size_t)-1; }
+    const char *cursor = *source;
+    size_t length = 0;
+    while (!out || length < capacity) {
+        int wide;
+        size_t used = darwin_mbrtowc(&wide, cursor, 1, state);
+        if (used == (size_t)-1) {
+            if (out) *source = cursor;
+            return (size_t)-1;
+        }
+        if (!used) {
+            if (out) { out[length] = 0; *source = NULL; }
+            return length;
+        }
+        if (out) out[length] = (wchar_t)wide;
+        ++length;
+        cursor += used;
+    }
+    *source = cursor;
+    return length;
+}
+size_t darwin_mbstowcs(wchar_t *out, const char *source, size_t capacity) {
+    return darwin_mbsrtowcs(out, &source, capacity, NULL);
+}
+int darwin_wcscoll(const wchar_t *left, const wchar_t *right) {
+    while (*left && *left == *right) { ++left; ++right; }
+    return (*left > *right) - (*left < *right);
 }
 extern int darwin_putchar(int);
 unsigned darwin_putwchar(int wide) {

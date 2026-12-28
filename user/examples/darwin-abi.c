@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <wchar.h>
 
 #define CHECK(value) do { if (!(value)) { \
     fprintf(stderr, "Darwin ABI probe line %d errno %d\n", __LINE__, errno); return 1; \
@@ -24,6 +25,14 @@ static long raw(unsigned number, long a, long b, long c) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "fortify")) {
+        extern char *__strcpy_chk(char *, const char *, size_t);
+        char *(*volatile copy)(char *, const char *, size_t) = __strcpy_chk;
+        char buffer[4];
+        copy(buffer, "overflow", sizeof(buffer));
+        fputs("Darwin ABI: object bounds check survived\n", stderr);
+        return 1;
+    }
     if (argc > 1 && !strcmp(argv[1], "environment")) {
         const char *first = getenv("DARWIN_PORT_0");
         const char *last = getenv("DARWIN_PORT_9");
@@ -86,6 +95,15 @@ int main(int argc, char **argv) {
     char format[80];
     CHECK(snprintf(format, sizeof(format), "%s:%04d %.2f", "format", 7, 1.25) == 16);
     CHECK(!strcmp(format, "format:0007 1.25"));
+    wchar_t wide[8];
+    CHECK(mbstowcs(wide, "aZ", 8) == 2 && wide[0] == L'a' && wide[1] == L'Z' && !wide[2]);
+    const char *source = "abcd", *original = source;
+    CHECK(mbsrtowcs(NULL, &source, 0, NULL) == 4 && source == original);
+    CHECK(mbsrtowcs(wide, &source, 0, NULL) == 0 && source == original);
+    CHECK(mbsrtowcs(wide, &source, 2, NULL) == 2 && !strcmp(source, "cd"));
+    CHECK(mbsrtowcs(wide, &source, 8, NULL) == 2 && source == NULL && wide[2] == 0);
+    CHECK(mbstowcs(wide, "\xff", 8) == (size_t)-1 && errno == EILSEQ);
+    CHECK(wcscoll(L"ab", L"ac") < 0 && wcscoll(L"same", L"same") == 0);
     void *heap = malloc(513); CHECK(heap); memset(heap, 0x5a, 513);
     heap = realloc(heap, 1025); CHECK(heap && ((unsigned char *)heap)[512] == 0x5a); free(heap);
     char *mapped = mmap(NULL, 4097, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -119,6 +137,14 @@ int main(int argc, char **argv) {
     CHECK(stat("/tmp/abi-file", &info) == 0 && (info.st_mode & 0777) == 0600);
     CHECK(unlink("/tmp/abi-file") == 0);
     CHECK(stat("/tmp/abi-file", &info) == -1 && errno == ENOENT);
+    file = fopen("/tmp/wide-file", "w"); CHECK(file);
+    CHECK(write(fileno(file), "A\n\xff", 3) == 3 && fclose(file) == 0);
+    file = fopen("/tmp/wide-file", "r"); CHECK(file);
+    CHECK(getwc(file) == L'A' && getwc(file) == L'\n');
+    CHECK(getwc(file) == WEOF && errno == EILSEQ && ferror(file) && !feof(file));
+    clearerr(file);
+    CHECK(getwc(file) == WEOF && feof(file) && !ferror(file));
+    CHECK(fclose(file) == 0 && unlink("/tmp/wide-file") == 0);
     puts("Darwin ABI: files/stat144, errno/carry, stdio/FILE152, heap, mmap, pipes, entropy and isolation OK");
     return 0;
 }

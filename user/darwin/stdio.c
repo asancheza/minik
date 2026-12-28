@@ -95,6 +95,12 @@ int darwin_fgetc(DarwinFile *f) { direction(f, 4); return sync(f, fgetc(f->nativ
 int darwin_fputc(int c, DarwinFile *f) { direction(f, 8); return sync(f, fputc(c, f->native)); }
 int darwin_putchar(int c) { return darwin_fputc(c, darwin_stdout); }
 int darwin_getchar(void) { return darwin_fgetc(darwin_stdin); }
+unsigned darwin_getwc(DarwinFile *f) {
+    int byte = darwin_fgetc(f);
+    if (byte == EOF) return (unsigned)-1;
+    if (byte > 127) { errno = EILSEQ; f->flags |= 0x40; return (unsigned)-1; }
+    return (unsigned)byte;
+}
 int darwin_fputs(const char *text, DarwinFile *f) { direction(f, 8); return sync(f, fputs(text, f->native)); }
 int darwin_puts(const char *text) {
     if (fputs(text, stdout) == EOF) return sync(darwin_stdout, EOF);
@@ -122,6 +128,12 @@ char *darwin_fgetln(DarwinFile *f, size_t *length) {
     ssize_t result = getline(&f->line, &f->capacity, f->native); sync(f, 0);
     *length = result < 0 ? 0 : (size_t)result;
     return result < 0 ? NULL : f->line;
+}
+ssize_t darwin_getline(char **line, size_t *capacity, DarwinFile *f) {
+    direction(f, 4);
+    ssize_t result = getline(line, capacity, f->native);
+    sync(f, 0);
+    return result;
 }
 int darwin_vfprintf(DarwinFile *f, const char *format, va_list args) {
     direction(f, 8);

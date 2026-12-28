@@ -17,6 +17,7 @@ SOURCES = {
     "true": "/usr/bin/true", "false": "/usr/bin/false", "echo": "/bin/echo",
     "pwd": "/bin/pwd", "dirname": "/usr/bin/dirname", "basename": "/usr/bin/basename",
     "cat": "/bin/cat", "head": "/usr/bin/head",
+    "cut": "/usr/bin/cut", "comm": "/usr/bin/comm", "paste": "/usr/bin/paste",
 }
 CASES = {
     "true": [[]],
@@ -30,6 +31,16 @@ CASES = {
             ["-e", "input"], ["-t", "input"], ["input", "input"], ["missing"]],
     "head": [["-n", "2", "input"], ["-c", "5", "input"],
              ["-n", "1", "input", "other"], ["missing"]],
+    "cut": [["-d", ":", "-f", "1,3", "records"], ["-d", ":", "-f", "2-", "records"],
+            ["-b", "1-3,6", "records"], ["-c", "2-5", "records"], ["-f", "2", "input"],
+            ["-s", "-d", ":", "-f", "2", "input"], ["-b", "0", "input"],
+            ["-b", "1", "missing"]],
+    "comm": [["records", "other"], ["-12", "records", "other"],
+             ["-23", "records", "other"], ["-13", "records", "other"],
+             ["-i", "records", "mixed"], ["records", "missing"]],
+    "paste": [["records", "other"], ["-d", ":", "records", "other"],
+              ["-s", "records", "other"], ["-s", "-d", ",", "records"],
+              ["-d", r"\0:", "records", "other"], ["records", "missing"]],
 }
 
 
@@ -90,6 +101,9 @@ def guest(fixtures, prepare):
             for index in range(10):
                 assert vm.command(f"unset DARWIN_PORT_{index}") == "minik> "
             contains(vm.command("/data/darwin-abi stack-fail"), "stack protector check failed")
+            output = vm.command("/data/darwin-abi fortify")
+            contains(output, "object bounds check failed")
+            contains(output, "exit status 127")
             for mode in ("readonly", "unmapped"):
                 output = vm.command(f"/data/darwin-abi {mode}")
                 contains(output, " fault 14 ")
@@ -97,6 +111,15 @@ def guest(fixtures, prepare):
                 contains(output, "exit status 142")
             contains(vm.command("echo pipe-original | /data/mac-cat"), "pipe-original\n")
             contains(vm.command("/data/mac-cat input | /data/mac-head -n 1"), "alpha\n")
+            assert vm.command("/data/mac-paste -d : records other | /data/mac-cut -d : -f 2") == (
+                "10\n20\n30\nminik> ")
+            assert vm.command("export POSIXLY_CORRECT=1") == "minik> "
+            assert vm.command(
+                r"/data/mac-echo 'alice:10\nbob:20' | /data/mac-cut -d : -f 1 | /data/mac-paste -s -d , -"
+            ) == "alice,bob\nminik> "
+            assert vm.command("unset POSIXLY_CORRECT") == "minik> "
+            assert vm.command("/data/mac-comm -12 records other | /data/mac-cut -d : -f 1 > /data/columns") == "minik> "
+            assert vm.command("/data/mac-cat /data/columns") == "alpha\ngamma\nminik> "
             assert vm.command("control chmod 600 /data/private") == "minik> "
             contains(vm.command("control run 1000 1000 0 /data/mac-cat /data/private"), "Permission denied")
             contains(vm.command("control run 1000 1000 0 /data/darwin-abi identity"),
@@ -111,6 +134,7 @@ def guest(fixtures, prepare):
             vm.halt()
         with storage.boot(disk) as (vm, _):
             assert vm.command("/data/mac-cat /data/saved") == (fixtures / "input").read_text() + "minik> "
+            assert vm.command("/data/mac-cat /data/columns") == "alpha\ngamma\nminik> "
             vm.halt()
         if prepare and not retained:
             ready = directory / "ready.img"
@@ -121,7 +145,7 @@ def guest(fixtures, prepare):
             os.link(ready, target)
         if prepare:
             print(f"{'Preserving' if retained else 'Prepared'} {target}")
-    print("Darwin compatibility: original pwd/dirname/basename/cat/head, universal/thin, "
+    print("Darwin compatibility: original commands including cut/comm/paste, universal/thin, "
           "host output/status, ABI probe, pipes, permissions, jail, persistence and reclamation passed")
 
 
@@ -139,7 +163,9 @@ def host(prepare):
             subprocess.run(["xcrun", "lipo", source, "-thin", "x86_64", "-output",
                             str(fixtures / f"mac-{name}-x64")], check=True)
         (fixtures / "input").write_text("alpha\n\n\nbeta\tz\nlast")
-        (fixtures / "other").write_text("other-line\n")
+        (fixtures / "other").write_text("alpha:10:A\ngamma:30:C\n")
+        (fixtures / "records").write_text("alpha:10:A\nbeta:20:B\ngamma:30:C\n")
+        (fixtures / "mixed").write_text("ALPHA:10:A\nGAMMA:30:C\n")
         (fixtures / "private").write_text("root-only\n")
         expected = []
         for name, cases in CASES.items():
