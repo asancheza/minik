@@ -59,9 +59,19 @@ An offline-prepared full-payload `--seed DISK` with a matching `.json` seal skip
 the formatter boot and verifies the disk/binary hashes before copying it.
 At scale1/2 CPUs, `--music-apple` additionally exercises all twelve original
 tracks with the real Apple worker, pause/resume, deadline, cancellation, close
-and exact same-boot recovery alongside the controls. That option needs the
-accepted full library and runtime Apple egress; builds remain offline. Neither
-an older kernel lacking operations6/7 nor historical three-slot UI evidence
+and exact same-boot recovery alongside the controls. It uses two desktop
+lifecycles in one guest: Focus/BEL, Music and retained Terminal input/output
+first; after exact recovery, a fresh desktop runs Music/Apple with the controls
+and no Terminal. Exact recovery is required after each lifecycle.
+The retained three-application failure is not an implemented regression fix:
+the accepted Music/Apple reservation of 1780 pages plus the largest decoder's
+268 exactly fills the unchanged 2048-page self-quota. Terminal's 63000-byte RGB
+grid/history adds 16 pages; the observed 1796+268 request fails with `-141`.
+This qualification does not claim simultaneous Terminal/Music/Apple support,
+and does not raise quotas or remove application functionality.
+The option needs the accepted full library and runtime Apple egress; builds
+remain offline. Neither an older kernel lacking operations6/7 nor historical
+three-slot UI evidence
 qualifies as acceptance of this combined desktop.
 
 ## Bounded browser document profiles

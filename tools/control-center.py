@@ -426,9 +426,8 @@ def main():
                 value: terminal["framebuffer_rows"](retained, value, font, scale=scale)
                 for value in ("focus-input-still-live", "focus-workspace-state-retained")
             }
-            if args.music_apple:
-                music_apple()
             result["reclaimed_free_pages"] = stop()
+            reopened_start = len(guest.transcript)
             send(guest, f"/data/minikwm --desktop-profile apps --scale {scale} --trace")
             guest.until("minikwm: ready", timeout=120)
             keys(monitor, "esc")
@@ -437,6 +436,19 @@ def main():
             shot("08-reopened-defaults", lambda im:
                  label(im, "Off / 0 quiet", 1026, 165, (169, 181, 201))
                  and label(im, "System volume 100%", 906, 310, (169, 181, 201)))
+            if args.music_apple:
+                # The retained Terminal history consumes 16 of the fixed 2048 VM pages.
+                # Qualify the accepted Music/Apple pair in this fresh desktop, same boot.
+                select(3)
+                guest.until("applications: opened Music", timeout=120)
+                keys(monitor, "spc")
+                keys(monitor, "r")
+                guest.until("repeat=true", timeout=120)
+                music_apple()
+                assert b"terminal: ready pid=" not in guest.transcript[reopened_start:], (
+                    "Music/Apple qualification unexpectedly opened Terminal")
+                result["music_apple"]["desktop_lifecycle"] = 2
+                result["music_apple"]["terminal_opened_in_this_lifecycle"] = False
             result["reopened_reclaimed_free_pages"] = stop()
             guest.halt()
     finally:
