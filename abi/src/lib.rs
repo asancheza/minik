@@ -4,6 +4,8 @@
 extern crate std;
 mod vector;
 pub use vector::*;
+mod terminal;
+pub use terminal::*;
 mod display;
 pub use display::*;
 pub mod graphics;
@@ -50,6 +52,7 @@ pub const VM_RESERVE: u64 = 235;
 pub const VM_UNMAP: u64 = 236;
 pub const VM_PROTECT: u64 = 237;
 pub const VM_LIMIT: u64 = 238;
+pub const VM_GET_LIMIT: u64 = 239;
 pub const VM_READ: u64 = 1;
 pub const VM_WRITE: u64 = 2;
 pub const VM_EXEC: u64 = 4;
@@ -131,6 +134,9 @@ pub const OPEN_WRITE: u64 = 2;
 pub const OPEN_CREATE: u64 = 4;
 pub const OPEN_TRUNCATE: u64 = 8;
 pub const OPEN_APPEND: u64 = 16;
+pub const OPEN_EXCLUSIVE: u64 = 32;
+pub const OPEN_MODE: u64 = 64;
+pub const OPEN_DIRECTORY: u64 = 128;
 pub const MAX_FDS: usize = 16;
 pub const PIPE_CAPACITY: usize = 1024;
 pub const BAD_FD: i64 = -24;
@@ -182,6 +188,9 @@ pub const ENV_UNSET: u64 = 151;
 pub const SPAWN_VECTOR: u64 = 152;
 // Explicit Linux x86_64 static ELF launch; takes the same SpawnVector record.
 pub const LINUX_SPAWN: u64 = 306;
+pub const SPAWN_PROFILE_VECTOR: u64 = 154;
+pub const NATIVE_PROFILE_LIGHT: u64 = 0;
+pub const NATIVE_PROFILE_LARGE: u64 = 1;
 pub const JAIL_ENTER: u64 = 160;
 pub const JAIL_INFO: u64 = 161;
 pub const DEVICE_IRQ_INFO: u64 = 211;
@@ -256,6 +265,8 @@ pub const POLL_HUP: u64 = 4;
 pub const POLL_ERROR: u64 = 8;
 pub const POLL_INVALID: u64 = 16;
 pub const THREAD_DETACH: u64 = 296;
+pub const GET_ENV_EXT: u64 = 297;
+pub const ENV_UPDATE_EXT: u64 = 298;
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
@@ -298,6 +309,70 @@ pub struct RuntimeProcessInfo {
     pub io_latency_us: u64,
     pub io_max_us: u64,
     pub name: [u8; 32],
+}
+
+pub const PROCESS_SNAPSHOT_INDEX: u64 = 1;
+pub const PROCESS_SNAPSHOT_PID: u64 = 2;
+pub const PROCESS_BOOT_INFO: u64 = 3;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct ProcessSnapshot {
+    pub pid: u64,
+    pub parent: u64,
+    pub uid: u64,
+    pub gid: u64,
+    pub birth_ms: u64,
+    pub observed_ms: u64,
+    pub cwd_len: u64,
+    pub name: [u8; 32],
+    pub argv: ArgVector,
+    pub environment: EnvVectorExt,
+    pub cwd: [u8; MAX_PATH],
+}
+
+impl Default for ProcessSnapshot {
+    fn default() -> Self {
+        Self {
+            pid: 0,
+            parent: 0,
+            uid: 0,
+            gid: 0,
+            birth_ms: 0,
+            observed_ms: 0,
+            cwd_len: 0,
+            name: [0; 32],
+            argv: ArgVector::EMPTY,
+            environment: EnvVectorExt::EMPTY,
+            cwd: [0; MAX_PATH],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct KernelBootInfo {
+    pub monotonic_ms: u64,
+    pub id: [u8; 16],
+}
+
+#[cfg(test)]
+mod process_snapshot_tests {
+    use super::*;
+    use core::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn process_observation_wire_layout_preserves_legacy_record() {
+        assert_eq!(size_of::<RuntimeProcessInfo>(), 120);
+        assert_eq!(size_of::<ProcessSnapshot>(), 3832);
+        assert_eq!(align_of::<ProcessSnapshot>(), 8);
+        assert_eq!(offset_of!(ProcessSnapshot, name), 56);
+        assert_eq!(offset_of!(ProcessSnapshot, argv), 88);
+        assert_eq!(offset_of!(ProcessSnapshot, environment), 616);
+        assert_eq!(offset_of!(ProcessSnapshot, cwd), 3704);
+        assert_eq!(size_of::<KernelBootInfo>(), 24);
+        assert_eq!(offset_of!(KernelBootInfo, id), 8);
+    }
 }
 
 #[derive(Clone, Copy, Default)]

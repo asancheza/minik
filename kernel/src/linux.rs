@@ -1,6 +1,6 @@
 use minik_abi::{
-    ArgVector, EnvVector, Identity, BAD_FD, BROKEN_PIPE, FD_CLOSE, FD_READ, FD_WRITE, INVALID,
-    MAX_ARGC, MAX_ENV, NO_MEMORY, PERMISSION, QUOTA, READ_ONLY, TOO_LARGE, WOULD_BLOCK,
+    ArgVector, EnvVectorExt, Identity, BAD_FD, BROKEN_PIPE, FD_CLOSE, FD_READ, FD_WRITE, INVALID,
+    MAX_ARGC, MAX_ENV_EXT, NO_MEMORY, PERMISSION, QUOTA, READ_ONLY, TOO_LARGE, WOULD_BLOCK,
 };
 
 pub const ENOSYS: i64 = -38;
@@ -26,14 +26,14 @@ fn text(
 pub fn stack(
     image: &Image,
     argv: &ArgVector,
-    environment: &EnvVector,
+    environment: &EnvVectorExt,
     identity: Identity,
     executable: &str,
     top: u64,
     bytes: &mut [u8; STACK_BYTES],
 ) -> Result<u64, i64> {
     argv.validate(MAX_ARGC)?;
-    environment.validate(MAX_ENV)?;
+    environment.validate(MAX_ENV_EXT)?;
     let mut random = [0; 16];
     crate::security::random(&mut random)?;
     bytes.fill(0);
@@ -41,7 +41,7 @@ pub fn stack(
     bytes[cursor..].copy_from_slice(&random);
     let random_address = top - random.len() as u64;
     let execfn = text(bytes, &mut cursor, top, executable.as_bytes())?;
-    let mut words = [0u64; 1 + MAX_ARGC + 1 + MAX_ENV + 1 + 16 * 2];
+    let mut words = [0u64; 1 + MAX_ARGC + 1 + MAX_ENV_EXT + 1 + 16 * 2];
     let mut used = 0;
     words[used] = argv.count;
     used += 1;

@@ -1,5 +1,6 @@
 use core::{mem::size_of, ptr, slice, str};
 use minik_abi::*;
+use sha2::{Digest, Sha256};
 
 use crate::{
     arch::{self, Frame},
@@ -44,17 +45,23 @@ enum State {
 
 struct Process {
     pid: u64,
+    birth_ms: u64,
     parent: u64,
     state: State,
     waiter: u64,
     code: i64,
+    exit_status: WaitStatus,
     reap: bool,
     orphan: bool,
     name: [u8; 32],
     args: [u8; MAX_ARGS],
     args_len: usize,
     argv: ArgVector,
-    environment: EnvVector,
+    executable: Option<usize>,
+    executable_source: u64,
+    executable_bytes: usize,
+    executable_hash: [u8; 32],
+    environment: EnvVectorExt,
     terminal_mode: u64,
     graphical_console: u64,
     heap: u64,
@@ -65,25 +72,41 @@ struct Process {
     jail: u64,
     identity: Identity,
     job: u64,
-    pending_exit: Option<i64>,
+    pending_exit: Option<WaitStatus>,
     abi: Abi,
+    session: u64,
+    process_group: u64,
+    controlling_tty: u64,
+    signals: u64,
+    signal_queue: u64,
+    signal_ignore: u64,
     metrics: RuntimeProcessInfo,
 }
 
 impl Process {
     const EMPTY: Self = Self {
         pid: 0,
+        birth_ms: 0,
         parent: 0,
         state: State::Free,
         waiter: 0,
         code: 0,
+        exit_status: WaitStatus {
+            status: 0,
+            kind: WAIT_EXITED,
+            detail: 0,
+        },
         reap: false,
         orphan: false,
         name: [0; 32],
         args: [0; MAX_ARGS],
         args_len: 0,
         argv: ArgVector::EMPTY,
-        environment: EnvVector::EMPTY,
+        executable: None,
+        executable_source: 0,
+        executable_bytes: 0,
+        executable_hash: [0; 32],
+        environment: EnvVectorExt::EMPTY,
         terminal_mode: TERMINAL_RAW,
         graphical_console: 0,
         heap: HEAP_START,
@@ -96,6 +119,12 @@ impl Process {
         job: 0,
         pending_exit: None,
         abi: Abi::Minik,
+        session: 0,
+        process_group: 0,
+        controlling_tty: 0,
+        signals: 0,
+        signal_queue: 0,
+        signal_ignore: 0,
         metrics: RuntimeProcessInfo {
             pid: 0,
             parent: 0,
@@ -131,6 +160,7 @@ struct Task {
     futex: u64,
     io_fd: u64,
     io_write: bool,
+    io_byte: Option<u8>,
     job_started: bool,
     poll_at: u64,
     io_start: Option<u64>,
@@ -139,6 +169,7 @@ struct Task {
     poll_count: usize,
     poll_deadline: Option<u64>,
     poll_active: bool,
+    wait_extended: bool,
 }
 
 impl Task {
@@ -160,14 +191,20 @@ impl Task {
         futex: 0,
         io_fd: 0,
         io_write: false,
+        io_byte: None,
         job_started: false,
         poll_at: 0,
         io_start: None,
         io_pending: None,
-        poll_fds: [PollFd { fd: -1, events: 0, revents: 0 }; MAX_FDS],
+        poll_fds: [PollFd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        }; MAX_FDS],
         poll_count: 0,
         poll_deadline: None,
         poll_active: false,
+        wait_extended: false,
     };
 }
 
@@ -192,6 +229,286 @@ static mut CPU_USER: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
 static mut CPU_KERNEL: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
 static mut CONSOLE_PID: u64 = 0;
 static mut CONSOLE_CONTROLLER: u64 = 0;
+static mut CONSOLE_INIT: u64 = 0;
+static mut CONSOLE_PRIMARY: u64 = 0;
+static mut CONSOLE_EPOCH: u64 = 0;
+
+#[derive(Clone, Copy)]
+struct ConsoleLoan {
+    state: u64,
+    issuer: u64,
+    receiver: u64,
+    description: usize,
+    controller: u64,
+    epoch: u64,
+    connection: u64,
+    generation: u64,
+    at: u64,
+    mode: u64,
+    nonblocking: bool,
+    identity: Identity,
+    session: u64,
+    jail: u64,
+}
+impl ConsoleLoan {
+    const EMPTY: Self = Self {
+        state: 0,
+        issuer: 0,
+        receiver: 0,
+        description: 0,
+        controller: 0,
+        epoch: 0,
+        connection: 0,
+        generation: 0,
+        at: 0,
+        mode: 0,
+        nonblocking: false,
+        identity: Identity { uid: 0, gid: 0 },
+        session: 0,
+        jail: 0,
+    };
+    fn matches(self, transfer: descriptor::ConsoleTransfer) -> bool {
+        self.state != 0
+            && self.connection == transfer.connection
+            && self.generation == transfer.generation
+            && self.at == transfer.at
+            && self.description == transfer.description
+            && self.receiver == transfer.receiver
+    }
+}
+static mut CONSOLE_LOAN: ConsoleLoan = ConsoleLoan::EMPTY;
+
+fn console_live(pid: u64) -> bool {
+    unsafe {
+        pid != 0
+            && PROCESSES.iter().any(|p| {
+                p.pid == pid
+                    && !matches!(p.state, State::Free | State::Zombie)
+                    && p.pending_exit.is_none()
+            })
+    }
+}
+
+fn console_credentials(pid: u64) -> Option<(Identity, u64, u64)> {
+    unsafe {
+        PROCESSES
+            .iter()
+            .find(|p| {
+                p.pid == pid
+                    && pid != 0
+                    && !matches!(p.state, State::Free | State::Zombie)
+                    && p.pending_exit.is_none()
+            })
+            .map(|p| (p.identity, p.session, p.jail))
+    }
+}
+
+fn console_context_changing(pid: u64) {
+    unsafe {
+        if CONSOLE_LOAN.state != 0
+            && (CONSOLE_LOAN.issuer == pid
+                || CONSOLE_LOAN.receiver == pid
+                || CONSOLE_LOAN.controller == pid)
+        {
+            console_revoke();
+        }
+    }
+}
+
+fn console_revoke() {
+    unsafe {
+        let loan = CONSOLE_LOAN;
+        CONSOLE_LOAN = ConsoleLoan::EMPTY;
+        if loan.state == 2 {
+            descriptor::restore_console_nonblocking(loan.description, loan.nonblocking);
+            if loan.epoch == CONSOLE_EPOCH && loan.issuer == CONSOLE_PID {
+                if let Some(owner) = PROCESSES.iter_mut().find(|p| {
+                    p.pid == loan.issuer
+                        && !matches!(p.state, State::Free | State::Zombie)
+                        && p.pending_exit.is_none()
+                }) {
+                    owner.terminal_mode = loan.mode;
+                }
+            }
+        }
+    }
+}
+
+fn console_loan_live() -> bool {
+    unsafe {
+        let loan = CONSOLE_LOAN;
+        if loan.state == 0 {
+            return false;
+        }
+        if loan.epoch != CONSOLE_EPOCH
+            || loan.issuer != CONSOLE_PID
+            || loan.controller != CONSOLE_CONTROLLER
+            || !console_live(loan.issuer)
+            || !console_live(loan.receiver)
+            || !console_live(loan.controller)
+            || [loan.issuer, loan.receiver, loan.controller]
+                .into_iter()
+                .any(|pid| {
+                    console_credentials(pid) != Some((loan.identity, loan.session, loan.jail))
+                })
+        {
+            console_revoke();
+            return false;
+        }
+        loan.state == 2
+    }
+}
+
+pub fn console_description(description: usize) -> bool {
+    console_description_for(current(), description)
+}
+
+pub fn console_set_description(description: usize) -> bool {
+    unsafe {
+        if current() != MAX_PROCESSES
+            && !graphical_console()
+            && console_loan_live()
+            && PROCESSES[current()].pid == CONSOLE_LOAN.issuer
+            && description == CONSOLE_LOAN.description
+        {
+            console_revoke();
+        }
+    }
+    console_description(description)
+}
+
+fn console_description_for(index: usize, description: usize) -> bool {
+    if index == MAX_PROCESSES {
+        return false;
+    }
+    unsafe {
+        if PROCESSES[index].graphical_console != 0 {
+            return console_for(index);
+        }
+        if console_loan_live() {
+            return PROCESSES[index].pid == CONSOLE_LOAN.receiver
+                && description == CONSOLE_LOAN.description
+                && PROCESSES[index].pending_exit.is_none();
+        }
+        let selected = if CONSOLE_PID == 0 {
+            CONSOLE_PRIMARY
+        } else {
+            CONSOLE_PID
+        };
+        PROCESSES[index].pid == selected && console_live(selected)
+    }
+}
+
+fn console_fd_for(index: usize, fd: u64) -> bool {
+    if index == MAX_PROCESSES {
+        return false;
+    }
+    unsafe {
+        descriptor::console_id(&PROCESSES[index].fds, fd)
+            .is_ok_and(|id| console_description_for(index, id))
+    }
+}
+
+pub fn console_offer(transfer: descriptor::ConsoleTransfer) {
+    unsafe {
+        if graphical_console()
+            || current() == MAX_PROCESSES
+            || console_loan_live()
+            || PROCESSES[current()].pid != CONSOLE_PID
+            || !console_live(CONSOLE_PID)
+            || !console_live(CONSOLE_CONTROLLER)
+            || !console_live(transfer.receiver)
+        {
+            return;
+        }
+        let Some((identity, session, jail)) = console_credentials(CONSOLE_PID) else {
+            return;
+        };
+        if console_credentials(transfer.receiver) != Some((identity, session, jail))
+            || console_credentials(CONSOLE_CONTROLLER) != Some((identity, session, jail))
+        {
+            return;
+        }
+        CONSOLE_LOAN = ConsoleLoan {
+            state: 1,
+            issuer: CONSOLE_PID,
+            receiver: transfer.receiver,
+            description: transfer.description,
+            controller: CONSOLE_CONTROLLER,
+            epoch: CONSOLE_EPOCH,
+            connection: transfer.connection,
+            generation: transfer.generation,
+            at: transfer.at,
+            identity,
+            session,
+            jail,
+            ..ConsoleLoan::EMPTY
+        };
+    }
+}
+
+pub fn console_received(transfer: descriptor::ConsoleTransfer) {
+    unsafe {
+        if !CONSOLE_LOAN.matches(transfer) || CONSOLE_LOAN.state != 1 {
+            return;
+        }
+        console_loan_live();
+        if CONSOLE_LOAN.state != 1 {
+            return;
+        }
+        if current() == MAX_PROCESSES || PROCESSES[current()].pid != transfer.receiver {
+            console_revoke();
+            return;
+        }
+        let owner = PROCESSES
+            .iter()
+            .find(|p| p.pid == CONSOLE_LOAN.issuer)
+            .expect("live Console issuer");
+        CONSOLE_LOAN.mode = owner.terminal_mode;
+        CONSOLE_LOAN.nonblocking = descriptor::console_nonblocking(transfer.description);
+        CONSOLE_LOAN.state = 2;
+    }
+}
+
+pub fn console_discarded(transfer: descriptor::ConsoleTransfer) {
+    unsafe {
+        if CONSOLE_LOAN.matches(transfer) && CONSOLE_LOAN.state == 1 {
+            console_revoke();
+        }
+    }
+}
+
+pub fn console_connection_closed(index: usize, generation: u64) {
+    unsafe {
+        if CONSOLE_LOAN.state != 0
+            && CONSOLE_LOAN.connection / 2 == index as u64
+            && CONSOLE_LOAN.generation == generation
+        {
+            console_revoke();
+        }
+    }
+}
+
+pub fn console_description_closed(description: usize) {
+    unsafe {
+        if CONSOLE_LOAN.state != 0 && CONSOLE_LOAN.description == description {
+            console_revoke();
+        }
+    }
+}
+
+pub fn console_alias_closed(description: usize) {
+    unsafe {
+        if CONSOLE_LOAN.state == 2
+            && CONSOLE_LOAN.description == description
+            && !PROCESSES
+                .iter()
+                .any(|p| p.pid == CONSOLE_LOAN.receiver && p.fds.contains(&description))
+        {
+            console_revoke();
+        }
+    }
+}
 
 pub fn console_input() -> bool {
     console_for(current())
@@ -210,6 +527,11 @@ fn console_context() -> (u64, u64) {
 }
 
 pub fn terminal_cooked() -> bool {
+    if current() != MAX_PROCESSES {
+        if let Ok((index, false)) = unsafe { descriptor::pty_index(&PROCESSES[current()].fds, 0) } {
+            return crate::pty::get(index).flags & TTY_CANON != 0;
+        }
+    }
     selected_cooked(console_context().1)
 }
 
@@ -231,19 +553,48 @@ fn selected_cooked(selected: u64) -> bool {
 }
 
 fn terminal_mode(mode: u64) -> Result<i64, i64> {
+    terminal_mode_fd(mode, 0)
+}
+
+fn terminal_mode_fd(mode: u64, fd: u64) -> Result<i64, i64> {
     if mode > TERMINAL_COOKED {
         return Err(INVALID);
     }
     unsafe {
-        if !descriptor::console(&PROCESSES[current()].fds, 0)? {
+        if let Ok((index, false)) = descriptor::pty_index(&PROCESSES[current()].fds, fd) {
+            let output = TTY_OPOST | TTY_ONLCR;
+            let mut attributes = if mode == TERMINAL_RAW {
+                Termios::RAW
+            } else {
+                Termios::COOKED
+            };
+            attributes.flags =
+                (attributes.flags & !output) | (crate::pty::get(index).flags & output);
+            crate::pty::set(index, attributes)?;
+            PROCESSES[current()].terminal_mode = mode;
+            return Ok(0);
+        }
+        if !descriptor::console(&PROCESSES[current()].fds, fd)? {
             return Err(BAD_FD);
+        }
+        if !graphical_console() {
+            let description = descriptor::console_id(&PROCESSES[current()].fds, fd)?;
+            if !console_set_description(description) {
+                return Err(PERMISSION);
+            }
         }
         let (controller, selected) = console_context();
         if mode == TERMINAL_COOKED && controller == 0 {
             return Err(PERMISSION);
         }
-        if console_input() {
-            if mode == TERMINAL_RAW && terminal_cooked() {
+        if console_input() || !graphical_console() {
+            if mode == TERMINAL_RAW
+                && if graphical_console() {
+                    terminal_cooked()
+                } else {
+                    physical_console_cooked()
+                }
+            {
                 descriptor::switch_raw()?;
             }
             PROCESSES[current()].terminal_mode = mode;
@@ -258,7 +609,13 @@ fn terminal_mode(mode: u64) -> Result<i64, i64> {
 }
 
 fn console_for(mut index: usize) -> bool {
+    if index == MAX_PROCESSES {
+        return false;
+    }
     unsafe {
+        if PROCESSES[index].graphical_console == 0 {
+            return console_fd_for(index, 0);
+        }
         let (controller, selected) = if PROCESSES[index].graphical_console != 0 {
             crate::graphical_console::context()
         } else {
@@ -315,11 +672,115 @@ pub fn cancelling() -> bool {
     unsafe { current() != MAX_PROCESSES && PROCESSES[current()].pending_exit.is_some() }
 }
 
+fn notify(index: usize, signal: u64) {
+    unsafe {
+        if matches!(
+            PROCESSES[index].state,
+            State::Free | State::Reserved | State::Zombie
+        ) || PROCESSES[index].pid == 1
+        {
+            return;
+        }
+        let bit = 1 << signal;
+        if signal != SIGNAL_KILL && PROCESSES[index].signal_ignore & bit != 0 {
+            return;
+        }
+        if signal != SIGNAL_KILL && PROCESSES[index].signal_queue & bit != 0 {
+            PROCESSES[index].signals |= bit;
+        } else if !matches!(signal, SIGNAL_CHLD | SIGNAL_WINCH) {
+            begin_process_exit(index, signal_status(signal));
+        }
+    }
+}
+
+fn terminal_notifications() {
+    for index in 0..crate::pty::MAX_PTYS {
+        let (session, group, signals, hangup) = crate::pty::notifications(index);
+        unsafe {
+            let targets = core::array::from_fn::<_, MAX_PROCESSES, _>(|owner| {
+                (PROCESSES[owner].session, PROCESSES[owner].process_group)
+            });
+            for (owner, (owner_session, owner_group)) in targets.into_iter().enumerate() {
+                if hangup && session != 0 && owner_session == session {
+                    notify(owner, SIGNAL_HUP);
+                }
+                if group != 0 && owner_group == group && owner_session == session {
+                    for signal in [SIGNAL_INT, SIGNAL_QUIT, SIGNAL_WINCH] {
+                        if signals & (1 << signal) != 0 {
+                            notify(owner, signal);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn terminal_access(token: u64, session: u64, group: u64) -> bool {
+    unsafe {
+        let p = &PROCESSES[current()];
+        // Foreground membership restricts our controlling terminal, not a delegated FD.
+        session == 0
+            || p.controlling_tty != token
+            || p.session == session && p.process_group == group
+    }
+}
+
+fn signal_send(target: i64, signal: u64) -> Result<i64, i64> {
+    if signal != 0 && (signal >= 64 || SIGNAL_SUPPORTED & (1 << signal) == 0) {
+        return Err(UNAVAILABLE);
+    }
+    if target == i64::MIN || target == -1 {
+        return Err(INVALID);
+    }
+    let mut found = false;
+    let mut targets = [false; MAX_PROCESSES];
+    unsafe {
+        for index in 0..MAX_PROCESSES {
+            let p = &PROCESSES[index];
+            let matches = if target > 0 {
+                p.pid == target as u64
+            } else {
+                p.process_group
+                    == if target == 0 {
+                        PROCESSES[current()].process_group
+                    } else {
+                        (-target) as u64
+                    }
+            };
+            if !matches
+                || !visible(p)
+                || matches!(p.state, State::Free | State::Zombie | State::Reserved)
+                || p.pid == 1
+            {
+                continue;
+            }
+            if identity().uid != 0 && identity().uid != p.identity.uid {
+                return Err(PERMISSION);
+            }
+            found = true;
+            targets[index] = true;
+        }
+    }
+    if found {
+        if signal != 0 {
+            for (index, selected) in targets.into_iter().enumerate() {
+                if selected {
+                    notify(index, signal);
+                }
+            }
+        }
+        Ok(0)
+    } else {
+        Err(NO_PROCESS)
+    }
+}
 fn kill(pid: u64) -> Result<i64, i64> {
     unsafe {
         if pid == 0 || pid == 1 {
             return Err(PERMISSION);
         }
+
         let caller = current();
         let target = PROCESSES
             .iter()
@@ -337,9 +798,14 @@ fn kill(pid: u64) -> Result<i64, i64> {
         if PROCESSES[target].state == State::Zombie {
             return Err(NO_PROCESS);
         }
-        begin_process_exit(target, 137);
+        begin_process_exit(target, signal_status(SIGNAL_KILL));
         Ok(0)
     }
+}
+
+fn poll_requested_events(owner: usize, fd: i64, interest: u64) -> u64 {
+    let mask = unsafe { descriptor::poll_mask(&PROCESSES[owner].fds, fd, interest) };
+    poll_events(owner, fd) & mask
 }
 
 fn current() -> usize {
@@ -439,91 +905,64 @@ pub fn irq_read_test_active() -> bool {
     index != NO_TASK_INDEX && unsafe { TASKS[index].frame.rax == FD_READ }
 }
 
-fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], i64> {
-    data.get(offset..offset.checked_add(N).ok_or(INVALID)?)
-        .ok_or(INVALID)?
-        .try_into()
-        .map_err(|_| INVALID)
-}
-
 async fn elf_load(
     space: &mut AddressSpace,
     executable: &fs::Executable,
+    profile: crate::elf::Profile,
     linux: bool,
-) -> Result<crate::linux::Image, i64> {
+) -> Result<(crate::linux::Image, usize, [u8; 32]), i64> {
+    let length = executable.len().await?;
     let mut data = [0; 64];
     executable.read(0, &mut data).await?;
-    let data = &data[..];
-    if data.get(..7) != Some(b"\x7fELF\x02\x01\x01")
-        || u16::from_le_bytes(field(data, 16)?) != 2
-        || u16::from_le_bytes(field(data, 18)?) != 62
-        || u32::from_le_bytes(field(data, 20)?) != 1
-        || u16::from_le_bytes(field(data, 52)?) != 64
-        || u16::from_le_bytes(field(data, 54)?) != 56
-        || linux
-            && (!matches!(data[7], 0 | 3)
-                || data[8] != 0
-                || u32::from_le_bytes(field(data, 48)?) != 0)
-    {
+    if linux && (!matches!(data[7], 0 | 3) || data[8] != 0 || data[48..52] != [0; 4]) {
         return Err(INVALID);
     }
-    let entry = u64::from_le_bytes(field(data, 24)?);
-    let offset = usize::try_from(u64::from_le_bytes(field(data, 32)?)).map_err(|_| INVALID)?;
-    let count = u16::from_le_bytes(field(data, 56)?) as usize;
-    if count == 0 || count > 16 {
-        return Err(INVALID);
-    }
-    if offset.checked_add(count * 56).ok_or(INVALID)? > executable.len().await? {
-        return Err(INVALID);
-    }
-    let mut valid_entry = false;
-    let mut phdr = 0;
-    for index in 0..count {
-        let header = offset.checked_add(index * 56).ok_or(INVALID)?;
+    let mut plan = crate::elf::Plan::new(&data, length, profile)?;
+    for index in 0..plan.headers {
+        let header = plan.offset + index * 56;
         let mut bytes = [0; 56];
         executable.read(header, &mut bytes).await?;
-        let header = &bytes[..];
-        let kind = u32::from_le_bytes(field(header, 0)?);
-        if kind == 2 || kind == 3 {
-            return Err(INVALID);
-        }
         if linux {
+            let kind = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+            let flags = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
             match kind {
+                1 if flags & 4 == 0 => return Err(INVALID),
                 0 | 1 | 4 | 6 | 0x6474_e550 | 0x6474_e552 => {}
-                0x6474_e551 if u32::from_le_bytes(field(header, 4)?) & 1 == 0 => {}
+                0x6474_e551 if flags & 1 == 0 => {}
                 _ => return Err(INVALID),
             }
         }
-        if kind != 1 {
-            continue;
-        }
-        let flags = u32::from_le_bytes(field(header, 4)?);
-        let file_offset = u64::from_le_bytes(field(header, 8)?);
-        let address = u64::from_le_bytes(field(header, 16)?);
-        let file_size = u64::from_le_bytes(field(header, 32)?);
-        let mem_size = u64::from_le_bytes(field(header, 40)?);
-        let alignment = u64::from_le_bytes(field(header, 48)?);
-        if file_size > mem_size
-            || flags & !7 != 0
-            || flags & 3 == 3
-            || linux && flags & 4 == 0
-            || alignment > 1
-                && (!alignment.is_power_of_two() || address % alignment != file_offset % alignment)
-            || address < 0x400000
-            || address.checked_add(mem_size).ok_or(INVALID)? > 0x1000000
+        plan.push(&bytes, length)?;
+    }
+    let required = plan.validate_budget(profile)?;
+    let actual = plan.required_pages(0)?;
+    if memory::stats().1 < actual.saturating_sub(space.owned() as usize) {
+        return Err(NO_MEMORY);
+    }
+    if profile.heap_pages != 0 {
+        log!(
+            "loader: large-native file={} image-owned={} with-heap={} quota={}\n",
+            length,
+            actual,
+            required,
+            profile.pages
+        );
+    }
+    let mut phdr = 0;
+    let mut valid_entry = false;
+    let mut contents = [0; PAGE_SIZE];
+    for segment in &plan.segments[..plan.count] {
+        let (address, mem_size, file_size, file_offset, flags) = (
+            segment.address,
+            segment.memory_bytes,
+            segment.file_bytes,
+            segment.offset,
+            segment.flags,
+        );
+        if file_offset <= plan.offset as u64
+            && plan.offset as u64 + (plan.headers * 56) as u64 <= file_offset + file_size
         {
-            return Err(INVALID);
-        }
-        if file_offset.checked_add(file_size).ok_or(INVALID)? > executable.len().await? as u64 {
-            return Err(INVALID);
-        }
-        if mem_size == 0 {
-            continue;
-        }
-        if file_offset <= offset as u64
-            && offset as u64 + (count * 56) as u64 <= file_offset + file_size
-        {
-            phdr = address + (offset as u64 - file_offset);
+            phdr = address + (plan.offset as u64 - file_offset);
         }
         let first = address & !0xfff;
         let last = (address + mem_size).div_ceil(PAGE_SIZE as u64) * PAGE_SIZE as u64;
@@ -531,7 +970,6 @@ async fn elf_load(
             space.map(page, flags & 2 != 0, flags & 1 != 0)?;
         }
         let mut copied = 0;
-        let mut contents = [0; PAGE_SIZE];
         while copied < file_size as usize {
             let destination = address + copied as u64;
             let chunk =
@@ -548,25 +986,45 @@ async fn elf_load(
             }
             copied += chunk;
         }
-        let entry_size = if linux { file_size } else { mem_size };
-        valid_entry |= flags & 1 != 0 && (address..address + entry_size).contains(&entry);
+        valid_entry |= flags & 1 != 0 && (address..address + file_size).contains(&plan.entry);
     }
-    if !valid_entry || linux && phdr == 0 {
+    if linux && (!valid_entry || phdr == 0) {
         return Err(INVALID);
     }
-    Ok(crate::linux::Image {
-        entry,
-        phdr,
-        phnum: count as u64,
-    })
+    let (length, hash) = executable_fingerprint(executable, &mut contents).await?;
+    Ok((
+        crate::linux::Image {
+            entry: plan.entry,
+            phdr,
+            phnum: plan.headers as u64,
+        },
+        length,
+        hash,
+    ))
+}
+
+async fn executable_fingerprint(
+    executable: &fs::Executable,
+    contents: &mut [u8; PAGE_SIZE],
+) -> Result<(usize, [u8; 32]), i64> {
+    let length = executable.len().await?;
+    let mut hash = Sha256::new();
+    for offset in (0..length).step_by(contents.len()) {
+        crate::jobs::bounded_step().await;
+        let len = (length - offset).min(contents.len());
+        executable.read(offset, &mut contents[..len]).await?;
+        hash.update(&contents[..len]);
+    }
+    Ok((length, hash.finalize().into()))
 }
 
 async fn executable_load(
     process: &mut Process,
     executable: &fs::Executable,
     path: &str,
+    profile: crate::elf::Profile,
     linux: bool,
-) -> Result<(u64, u64), i64> {
+) -> Result<(u64, u64, usize, [u8; 32]), i64> {
     let mut magic = [0; 4];
     executable.read(0, &mut magic).await?;
     process.abi = if linux {
@@ -576,14 +1034,17 @@ async fn executable_load(
     } else {
         Abi::Minik
     };
-    let image = if process.abi == Abi::Darwin {
-        crate::linux::Image {
+    let (image, bytes, hash) = if process.abi == Abi::Darwin {
+        let image = crate::linux::Image {
             entry: crate::macho::load(&mut process.space, executable).await?,
             phdr: 0,
             phnum: 0,
-        }
+        };
+        let mut contents = [0; PAGE_SIZE];
+        let (bytes, hash) = executable_fingerprint(executable, &mut contents).await?;
+        (image, bytes, hash)
     } else {
-        elf_load(&mut process.space, executable, linux).await?
+        elf_load(&mut process.space, executable, profile, linux).await?
     };
     for page in ((STACK_TOP - STACK_PAGES * PAGE_SIZE as u64)..STACK_TOP).step_by(PAGE_SIZE) {
         process.space.map(page, true, false)?;
@@ -600,13 +1061,15 @@ async fn executable_load(
                 STACK_TOP,
                 &mut bytes,
             )?;
-            process.space.write(STACK_TOP - bytes.len() as u64, &bytes)?;
+            process
+                .space
+                .write(STACK_TOP - bytes.len() as u64, &bytes)?;
             stack
         }
         Abi::Darwin => STACK_TOP - 32,
         Abi::Minik => STACK_TOP - 8,
     };
-    Ok((image.entry, stack))
+    Ok((image.entry, stack, bytes, hash))
 }
 
 pub async fn spawn(command: &str, parent: u64) -> Result<u64, i64> {
@@ -631,6 +1094,45 @@ async fn spawn_with(
     new_console: bool,
     linux: bool,
 ) -> Result<u64, i64> {
+    spawn_configured(
+        program,
+        command,
+        argv,
+        parent,
+        stdio,
+        new_console,
+        None,
+        crate::elf::Profile::LIGHT,
+        linux,
+    )
+    .await
+}
+
+struct SpawnSettings<'a> {
+    environment: Option<&'a EnvVectorExt>,
+    cwd: usize,
+    index: Option<usize>,
+    new_session: bool,
+    generic: bool,
+}
+
+impl Drop for SpawnSettings<'_> {
+    fn drop(&mut self) {
+        fs::release(self.cwd);
+    }
+}
+
+async fn spawn_configured(
+    program: &str,
+    command: &str,
+    argv: &ArgVector,
+    parent: u64,
+    stdio: Option<[u64; 3]>,
+    new_console: bool,
+    settings: Option<SpawnSettings<'_>>,
+    profile: crate::elf::Profile,
+    linux: bool,
+) -> Result<u64, i64> {
     if command.is_empty() || command.len() > MAX_ARGS || command.as_bytes().contains(&0) {
         return Err(INVALID);
     }
@@ -643,13 +1145,23 @@ async fn spawn_with(
         return Err(INVALID);
     }
     let mut path = [0u8; MAX_PATH];
-    let _namespace = if program.contains('/') || jailed() {
+    let child_cwd = settings
+        .as_ref()
+        .filter(|settings| settings.generic)
+        .map_or_else(cwd, |settings| settings.cwd);
+    let _namespace = if settings.as_ref().is_some_and(|settings| settings.generic) {
+        if jailed() && root() >= 64 {
+            Some(crate::storage::lease().await)
+        } else {
+            fs::namespace(program, child_cwd).await?
+        }
+    } else if program.contains('/') || jailed() {
         path_namespace(program).await?
     } else {
         None
     };
     let path_len = if program.contains('/') {
-        fs::resolve(program, cwd(), root(), &mut path).await?
+        fs::resolve(program, child_cwd, root(), &mut path).await?
     } else {
         if program.len() + 5 > path.len() {
             return Err(TOO_LARGE);
@@ -662,7 +1174,7 @@ async fn spawn_with(
             input[..len].copy_from_slice(&path[..len]);
             fs::resolve(
                 str::from_utf8(&input[..len]).map_err(|_| INVALID)?,
-                cwd(),
+                child_cwd,
                 root(),
                 &mut path,
             )
@@ -674,7 +1186,7 @@ async fn spawn_with(
     let path = str::from_utf8(&path[..path_len]).map_err(|_| INVALID)?;
     let executable = fs::executable(path).await?;
     let name = path.rsplit('/').next().ok_or(INVALID)?;
-    if name.len() >= 32 {
+    if name.len() >= 32 && !settings.as_ref().is_some_and(|settings| settings.generic) {
         return Err(TOO_LARGE);
     }
     unsafe {
@@ -689,8 +1201,13 @@ async fn spawn_with(
             .iter()
             .position(|t| t.state == State::Free)
             .ok_or(NO_TASK)?;
-        let mut fds = if parent == 0 || new_console {
+        let mut fds = if parent == 0 {
             descriptor::initial()?
+        } else if new_console {
+            descriptor::graphical_initial(
+                parent,
+                crate::pty::token(crate::graphical_console::pty()?),
+            )?
         } else {
             let source = PROCESSES
                 .iter()
@@ -721,12 +1238,19 @@ async fn spawn_with(
         if parent != 0 {
             process.environment = PROCESSES[current()].environment;
         }
+        if let Some(environment) = settings.as_ref().and_then(|settings| settings.environment) {
+            process.environment = *environment;
+        }
+        process
+            .space
+            .set_limit(profile.pages as u64)
+            .expect("native profile page limit");
         let loaded = match process.space.create() {
-            Ok(()) => executable_load(&mut process, &executable, path, linux).await,
+            Ok(()) => executable_load(&mut process, &executable, path, profile, linux).await,
             Err(error) => Err(error),
         };
-        let (entry, stack) = match loaded {
-            Ok(loaded) => loaded,
+        let (entry, stack, executable_bytes, executable_hash) = match loaded {
+            Ok(image) => image,
             Err(error) => {
                 process.space.destroy();
                 groups::transfer(group, 0, 0, 1, 1).expect("rollback spawn quota");
@@ -739,13 +1263,18 @@ async fn spawn_with(
         process.pid = NEXT_PID;
         NEXT_PID += 1;
         process.parent = parent;
-        process.name[..name.len()].copy_from_slice(name.as_bytes());
+        let label_len = name.len().min(process.name.len() - 1);
+        process.name[..label_len].copy_from_slice(&name.as_bytes()[..label_len]);
         process.args[..command.len()].copy_from_slice(command.as_bytes());
         process.args_len = command.len();
         if parent != 0 {
             let source = &PROCESSES[current()];
             process.terminal_mode = source.terminal_mode;
             process.graphical_console = source.graphical_console;
+            process.session = source.session;
+            process.process_group = source.process_group;
+            process.controlling_tty = source.controlling_tty;
+            process.signal_ignore = source.signal_ignore;
             if new_console {
                 process.graphical_console = parent;
             }
@@ -758,8 +1287,51 @@ async fn spawn_with(
         } else {
             PROCESSES[current()].jail
         };
+        if parent == 0 {
+            process.session = process.pid;
+            process.process_group = process.pid;
+        }
+        if CONSOLE_INIT != 0 && parent == CONSOLE_INIT && process.graphical_console == 0 {
+            if console_live(CONSOLE_PRIMARY) {
+                process.space.destroy();
+                groups::transfer(group, 0, 0, 1, 1).expect("rollback primary spawn quota");
+                descriptor::release(&mut process.fds);
+                PROCESSES[index] = Process::EMPTY;
+                TASKS[task_index] = Task::EMPTY;
+                return Err(BUSY);
+            }
+            CONSOLE_PRIMARY = process.pid;
+        }
+        if let Some(settings) = settings.as_ref() {
+            if let Some(terminal_index) = settings.index {
+                if let Err(error) = crate::pty::attach(terminal_index, process.pid, process.pid) {
+                    process.space.destroy();
+                    groups::transfer(group, 0, 0, 1, 1).expect("rollback terminal spawn quota");
+                    descriptor::release(&mut process.fds);
+                    PROCESSES[index] = Process::EMPTY;
+                    TASKS[task_index] = Task::EMPTY;
+                    return Err(error);
+                }
+            }
+            if let Some(environment) = settings.environment {
+                process.environment = *environment;
+            }
+            process.cwd = settings.cwd;
+            if settings.new_session {
+                process.session = process.pid;
+                process.process_group = process.pid;
+                process.controlling_tty = settings.index.map_or(0, crate::pty::token);
+            }
+        }
+        let executable_node = executable.node();
+        fs::retain(executable_node);
+        process.executable = Some(executable_node);
+        process.executable_source = executable.source();
+        process.executable_bytes = executable_bytes;
+        process.executable_hash = executable_hash;
         fs::retain(process.cwd);
         fs::retain(process.root);
+        process.birth_ms = crate::clock::millis();
         process.state = State::Ready;
         let pid = process.pid;
         PROCESSES[index] = process;
@@ -778,6 +1350,363 @@ async fn spawn_with(
         NEXT_TID += 1;
         Ok(pid)
     }
+}
+
+fn validate_environment(environment: &EnvVectorExt) -> Result<(), i64> {
+    environment.validate(MAX_ENV_EXT)?;
+    for entry in environment.iter() {
+        let (key, value) = entry.split_once('=').ok_or(INVALID)?;
+        if !env_name_extended(key) || value.len() > 128 {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+async fn spawn_generic(request: GenericSpawn) -> Result<i64, i64> {
+    if request.flags & !(SPAWN_NEW_SESSION | SPAWN_NATIVE_LARGE | SPAWN_NATIVE_PRIVATE) != 0
+        || request.flags & (SPAWN_NATIVE_LARGE | SPAWN_NATIVE_PRIVATE)
+            == (SPAWN_NATIVE_LARGE | SPAWN_NATIVE_PRIVATE)
+    {
+        return Err(INVALID);
+    }
+    let profile = if request.flags & SPAWN_NATIVE_PRIVATE != 0 {
+        crate::access::admin()?;
+        crate::elf::Profile::PRIVATE
+    } else if request.flags & SPAWN_NATIVE_LARGE != 0 {
+        crate::access::admin()?;
+        crate::elf::Profile::LARGE
+    } else {
+        crate::elf::Profile::LIGHT
+    };
+    let mut executable = [0; MAX_PATH];
+    let program = read_text(request.program, request.program_len, &mut executable)?;
+    let mut raw = [0; MAX_ARGS];
+    let command = read_text(request.command, request.command_len, &mut raw)?;
+    let argv = read_value::<ArgVector>(request.argv)?;
+    argv.validate(MAX_ARGC)?;
+    if command.is_empty()
+        || command.as_bytes().contains(&0)
+        || program.is_empty()
+        || program.as_bytes().contains(&0)
+        || argv.count == 0
+        || argv.iter().next() == Some("")
+    {
+        return Err(INVALID);
+    }
+    let environment = if request.environment == 0 {
+        None
+    } else {
+        let environment = read_value::<EnvVectorExt>(request.environment)?;
+        validate_environment(&environment)?;
+        Some(environment)
+    };
+    let stdio = if request.stdio == 0 {
+        None
+    } else {
+        let fds = read_value::<[u64; 3]>(request.stdio)?;
+        unsafe { descriptor::validate_stdio(&PROCESSES[current()].fds, &fds)? };
+        Some(fds)
+    };
+    let child_cwd = if request.cwd == 0 && request.cwd_len == 0 {
+        cwd()
+    } else {
+        let mut path_buffer = [0; MAX_PATH];
+        let (path, _namespace) = read_path(request.cwd, request.cwd_len, &mut path_buffer).await?;
+        let stat = fs::stat(path).await?;
+        if stat.kind != 1 {
+            return Err(NOT_DIR);
+        }
+        crate::access::check(&stat, 1)?;
+        stat.node as usize
+    };
+    fs::retain(child_cwd);
+    spawn_configured(
+        program,
+        command,
+        &argv,
+        unsafe { PROCESSES[current()].pid },
+        stdio,
+        false,
+        Some(SpawnSettings {
+            environment: environment.as_ref(),
+            cwd: child_cwd,
+            index: None,
+            new_session: request.flags & SPAWN_NEW_SESSION != 0,
+            generic: true,
+        }),
+        profile,
+        false,
+    )
+    .await
+    .map(|pid| pid as i64)
+}
+
+async fn process_syscall(frame: Frame) -> Result<i64, i64> {
+    if !matches!(frame.rax, SPAWN | SPAWN_IO | SPAWN_PROFILE_VECTOR)
+        && (frame.rsi != 0 || frame.rdx != 0 || frame.r10 != 0)
+    {
+        return Err(INVALID);
+    }
+    match frame.rax {
+        SPAWN_GENERIC => spawn_generic(read_value::<GenericSpawn>(frame.rdi)?).await,
+        EXECUTABLE_INFO => executable_info(frame.rdi).await,
+        SPAWN_PTY | SPAWN_PTY_EXT => spawn_pty_syscall(frame.rax, frame.rdi).await,
+        SPAWN | SPAWN_IO => {
+            let mut buffer = [0; MAX_ARGS];
+            let command = read_text(frame.rdi, frame.rsi, &mut buffer)?;
+            let parent = unsafe { PROCESSES[current()].pid };
+            let stdio = if frame.rax == SPAWN_IO {
+                Some(read_value::<[u64; 3]>(frame.rdx)?)
+            } else {
+                None
+            };
+            Ok(spawn_io(command, parent, stdio).await? as i64)
+        }
+        SPAWN_VECTOR | SPAWN_PROFILE_VECTOR | LINUX_SPAWN => {
+            let profile = if frame.rax == SPAWN_PROFILE_VECTOR {
+                let profile = match frame.rsi {
+                    NATIVE_PROFILE_LIGHT => crate::elf::Profile::LIGHT,
+                    NATIVE_PROFILE_LARGE => {
+                        crate::access::admin()?;
+                        crate::elf::Profile::LARGE
+                    }
+                    _ => return Err(INVALID),
+                };
+                if frame.rdx != 0 || frame.r10 != 0 {
+                    return Err(INVALID);
+                }
+                profile
+            } else {
+                crate::elf::Profile::LIGHT
+            };
+            let request = read_value::<SpawnVector>(frame.rdi)?;
+            let mut raw = [0; MAX_ARGS];
+            let command = read_text(request.command, request.command_len, &mut raw)?;
+            let mut path = [0; MAX_PATH];
+            let program = read_text(request.program, request.program_len, &mut path)?;
+            let argv = read_value::<ArgVector>(request.argv)?;
+            argv.validate(MAX_ARGC)?;
+            let stdio = if request.stdio == 0 {
+                None
+            } else {
+                Some(read_value::<[u64; 3]>(request.stdio)?)
+            };
+            let parent = unsafe { PROCESSES[current()].pid };
+            Ok(spawn_configured(
+                program,
+                command,
+                &argv,
+                parent,
+                stdio,
+                false,
+                None,
+                profile,
+                frame.rax == LINUX_SPAWN,
+            )
+            .await? as i64)
+        }
+        _ => Err(INVALID),
+    }
+}
+
+async fn spawn_pty_syscall(number: u64, address: u64) -> Result<i64, i64> {
+    let request = read_value::<PtySpawn>(address)?;
+    let mut executable = [0; MAX_PATH];
+    let program = read_text(request.program, request.program_len, &mut executable)?;
+    let mut raw = [0; MAX_ARGS];
+    let command = read_text(request.command, request.command_len, &mut raw)?;
+    let argv = read_value::<ArgVector>(request.argv)?;
+    let environment = if number == SPAWN_PTY {
+        read_value::<EnvVector>(request.environment)?.extended()?
+    } else {
+        read_value::<EnvVectorExt>(request.environment)?
+    };
+    validate_environment(&environment)?;
+    let mut path_buffer = [0; MAX_PATH];
+    let (path, namespace) = read_path(request.cwd, request.cwd_len, &mut path_buffer).await?;
+    let stat = fs::stat(path).await?;
+    if stat.kind != 1 {
+        return Err(NOT_DIR);
+    }
+    let (index, master) =
+        unsafe { descriptor::pty_index(&PROCESSES[current()].fds, request.slave)? };
+    if master || crate::pty::control(index).0 != 0 {
+        return Err(PERMISSION);
+    }
+    fs::retain(stat.node as usize);
+    drop(namespace);
+    let parent = unsafe { PROCESSES[current()].pid };
+    spawn_configured(
+        program,
+        command,
+        &argv,
+        parent,
+        Some([request.slave; 3]),
+        false,
+        Some(SpawnSettings {
+            environment: Some(&environment),
+            cwd: stat.node as usize,
+            index: Some(index),
+            new_session: true,
+            generic: false,
+        }),
+        crate::elf::Profile::LIGHT,
+        false,
+    )
+    .await
+    .map(|pid| pid as i64)
+}
+
+async fn executable_info(address: u64) -> Result<i64, i64> {
+    let (node, mut info) = unsafe {
+        let process = &mut PROCESSES[current()];
+        process
+            .space
+            .check_write(address, size_of::<ExecutableInfo>())?;
+        (
+            process.executable.ok_or(NO_PROCESS)?,
+            ExecutableInfo {
+                source: process.executable_source,
+                node: process.executable.ok_or(NO_PROCESS)? as u64,
+                bytes: process.executable_bytes as u64,
+                sha256: process.executable_hash,
+                ..ExecutableInfo::default()
+            },
+        )
+    };
+    info.path_len = visible_path(node, &mut info.path).await? as u64;
+    write_value(address, &info)?;
+    Ok(0)
+}
+
+async fn visible_path(node: usize, output: &mut [u8; MAX_PATH]) -> Result<usize, i64> {
+    let _namespace = if node >= 64 || root() >= 64 {
+        Some(crate::storage::lease().await)
+    } else {
+        None
+    };
+    let mut len = fs::node_path(node, output).await?;
+    if jailed() {
+        let mut root_path = [0; MAX_PATH];
+        let root_len = fs::node_path(root(), &mut root_path).await?;
+        if len < root_len
+            || output[..root_len] != root_path[..root_len]
+            || len > root_len && root_len != 1 && output[root_len] != b'/'
+        {
+            return Err(PERMISSION);
+        }
+        if len == root_len {
+            output[0] = b'/';
+            len = 1;
+        } else if root_len != 1 {
+            output.copy_within(root_len..len, 0);
+            len -= root_len;
+        }
+    }
+    output[len..].fill(0);
+    Ok(len)
+}
+
+fn observable(process: &Process) -> bool {
+    process.pid != 0
+        && !matches!(
+            process.state,
+            State::Free | State::Reserved | State::Zombie | State::Stopping
+        )
+        && process.pending_exit.is_none()
+        && visible(process)
+}
+
+fn observation_allowed(process: &Process) -> bool {
+    let caller = identity();
+    caller.uid == 0 || caller.uid == process.identity.uid
+}
+
+async fn observation_syscall(frame: Frame) -> Result<i64, i64> {
+    if frame.r10 != 0 {
+        return Err(INVALID);
+    }
+    if frame.rdx == PROCESS_BOOT_INFO {
+        if frame.rdi != 0 {
+            return Err(INVALID);
+        }
+        let id = crate::security::boot_id()?;
+        write_value(
+            frame.rsi,
+            &KernelBootInfo {
+                monotonic_ms: crate::clock::millis(),
+                id,
+            },
+        )?;
+        return Ok(1);
+    }
+    if !matches!(frame.rdx, PROCESS_SNAPSHOT_INDEX | PROCESS_SNAPSHOT_PID) {
+        return Err(INVALID);
+    }
+    unsafe {
+        PROCESSES[current()]
+            .space
+            .check_write(frame.rsi, size_of::<ProcessSnapshot>())?
+    };
+    let index = unsafe {
+        if frame.rdx == PROCESS_SNAPSHOT_INDEX {
+            let Some((index, _)) = PROCESSES
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| observable(p) && observation_allowed(p))
+                .nth(frame.rdi as usize)
+            else {
+                return Ok(0);
+            };
+            index
+        } else {
+            let index = PROCESSES
+                .iter()
+                .position(|p| p.pid == frame.rdi && observable(p))
+                .ok_or(NO_PROCESS)?;
+            if !observation_allowed(&PROCESSES[index]) {
+                return Err(PERMISSION);
+            }
+            index
+        }
+    };
+    let (pid, birth, cwd) = unsafe {
+        let process = &PROCESSES[index];
+        (process.pid, process.birth_ms, process.cwd)
+    };
+    fs::retain(cwd);
+    let mut path = [0; MAX_PATH];
+    let resolved = visible_path(cwd, &mut path).await;
+    fs::release(cwd);
+    unsafe {
+        let process = &PROCESSES[index];
+        if process.pid != pid || process.birth_ms != birth || !observable(process) {
+            return Err(NO_PROCESS);
+        }
+        if !observation_allowed(process) {
+            return Err(PERMISSION);
+        }
+        if process.cwd != cwd {
+            return Err(BUSY);
+        }
+        let len = resolved?;
+        let info = ProcessSnapshot {
+            pid,
+            parent: visible_parent(process),
+            uid: process.identity.uid as u64,
+            gid: process.identity.gid as u64,
+            birth_ms: birth,
+            observed_ms: crate::clock::millis(),
+            cwd_len: len as u64,
+            name: process.name,
+            argv: process.argv,
+            environment: process.environment,
+            cwd: path,
+        };
+        write_value(frame.rsi, &info)?;
+    }
+    Ok(1)
 }
 
 fn live_count() -> u64 {
@@ -813,21 +1742,27 @@ fn read_value<T: Copy + Default>(address: u64) -> Result<T, i64> {
         unsafe { slice::from_raw_parts_mut(&mut value as *mut T as *mut u8, size_of::<T>()) };
     unsafe {
         PROCESSES[current()].space.read(address, bytes)?;
+        TASKS[current_task()].io_byte = bytes.first().copied();
     }
     Ok(value)
 }
 
-fn finish(code: i64) {
-    finish_process(current(), code);
+fn finish(status: WaitStatus) {
+    finish_process(current(), status);
 }
 
-fn finish_process(owner: usize, code: i64) {
+fn finish_process(owner: usize, status: WaitStatus) {
+    let code = status.status as i64;
     unsafe {
         let pid = PROCESSES[owner].pid;
         if pid == 1 {
             panic!("init exited with status {}", code);
         }
         account_all();
+        console_context_changing(pid);
+        if CONSOLE_PRIMARY == pid {
+            CONSOLE_PRIMARY = 0;
+        }
         // A parked remote owns no task-stack pointer or user translation.
         // Invalidate its lease before slots, frames or descriptors can be reused.
         for cpu in 0..crate::smp::count() {
@@ -843,17 +1778,27 @@ fn finish_process(owner: usize, code: i64) {
         retire_graphical_console(pid);
         crate::graphical_console::retire(pid);
         if CONSOLE_CONTROLLER == pid {
+            CONSOLE_EPOCH = CONSOLE_EPOCH
+                .checked_add(1)
+                .expect("Console epoch exhausted");
             CONSOLE_CONTROLLER = 0;
             CONSOLE_PID = 0;
             descriptor::reset_console();
         } else if CONSOLE_PID == pid {
+            CONSOLE_EPOCH = CONSOLE_EPOCH
+                .checked_add(1)
+                .expect("Console epoch exhausted");
             CONSOLE_PID = CONSOLE_CONTROLLER;
             descriptor::reset_console();
         }
         descriptor::release(&mut PROCESSES[owner].fds);
         fs::release(PROCESSES[owner].cwd);
         fs::release(PROCESSES[owner].root);
+        if let Some(node) = PROCESSES[owner].executable.take() {
+            fs::release(node);
+        }
         PROCESSES[owner].code = code;
+        PROCESSES[owner].exit_status = status;
         PROCESSES[owner].state = State::Zombie;
         let now = crate::clock::micros();
         for task in TASKS
@@ -880,9 +1825,13 @@ fn finish_process(owner: usize, code: i64) {
                 && PROCESSES[task.owner].pid == parent
                 && task.waiting == pid
             {
-                task.frame.rax = code as u64;
+                task.frame.rax = if task.wait_extended {
+                    WAIT_EXT
+                } else {
+                    code as u64
+                };
                 task.state = State::Ready;
-                reap = true;
+                reap |= !task.wait_extended;
             }
         }
         for process in PROCESSES.iter_mut() {
@@ -895,11 +1844,87 @@ fn finish_process(owner: usize, code: i64) {
             }
         }
         PROCESSES[owner].reap = reap;
+        if let Some(index) = PROCESSES
+            .iter()
+            .position(|p| p.pid == parent && p.state != State::Free)
+        {
+            notify(index, SIGNAL_CHLD);
+        }
     }
 }
 
 fn begin_exit(code: i64) {
-    begin_process_exit(current(), code);
+    begin_process_exit(current(), normal_status(code));
+}
+
+fn normal_status(code: i64) -> WaitStatus {
+    WaitStatus {
+        status: code as u64,
+        kind: WAIT_EXITED,
+        detail: 0,
+    }
+}
+
+fn signal_status(signal: u64) -> WaitStatus {
+    WaitStatus {
+        status: 128 + signal,
+        kind: WAIT_SIGNALED,
+        detail: signal,
+    }
+}
+
+fn clear_extended_wait(index: usize) {
+    unsafe {
+        let task = &mut TASKS[current_task()];
+        if task.wait_extended && PROCESSES[index].waiter == task.tid {
+            PROCESSES[index].waiter = 0;
+        }
+        task.wait_extended = false;
+        task.waiting = 0;
+    }
+}
+
+fn wait_extended(pid: u64, address: u64, c: u64, d: u64) -> Result<i64, i64> {
+    unsafe {
+        if c != 0 || d != 0 {
+            return Err(INVALID);
+        }
+        let parent = PROCESSES[current()].pid;
+        let tid = TASKS[current_task()].tid;
+        let index = PROCESSES
+            .iter()
+            .position(|p| p.state != State::Free && p.pid == pid && p.parent == parent)
+            .ok_or(NO_PROCESS)?;
+        if PROCESSES[index].waiter != 0
+            && !(PROCESSES[index].waiter == tid && TASKS[current_task()].wait_extended)
+        {
+            return Err(BUSY);
+        }
+        if let Err(error) = PROCESSES[current()]
+            .space
+            .check_write(address, size_of::<WaitStatus>())
+        {
+            clear_extended_wait(index);
+            return Err(error);
+        }
+        if PROCESSES[index].state == State::Zombie {
+            let result = write_value(address, &PROCESSES[index].exit_status);
+            clear_extended_wait(index);
+            result?;
+            PROCESSES[index].reap = true;
+        } else if PROCESSES[current()].signals != 0 {
+            clear_extended_wait(index);
+            return Err(INTERRUPTED);
+        } else {
+            PROCESSES[index].waiter = tid;
+            let task = &mut TASKS[current_task()];
+            task.wait_extended = true;
+            task.waiting = pid;
+            task.state = State::Waiting;
+            task.frame.rip -= 2;
+        }
+        Ok(0)
+    }
 }
 
 fn retire_graphical_console(pid: u64) {
@@ -914,21 +1939,24 @@ fn retire_graphical_console(pid: u64) {
                 if PROCESSES[index].state == State::Zombie {
                     PROCESSES[index].reap = true;
                 } else if PROCESSES[index].pending_exit.is_none() {
-                    begin_process_exit(index, 137);
+                    begin_process_exit(index, signal_status(SIGNAL_KILL));
                 }
             }
         }
     }
 }
 
-fn begin_process_exit(owner: usize, code: i64) {
+fn begin_process_exit(owner: usize, status: WaitStatus) {
     unsafe {
+        if PROCESSES[owner].pending_exit.is_some() {
+            return;
+        }
         if PROCESSES[owner].job == 0 {
-            finish_process(owner, code);
+            finish_process(owner, status);
             return;
         }
         account_all();
-        PROCESSES[owner].pending_exit = Some(code);
+        PROCESSES[owner].pending_exit = Some(status);
         let active = PROCESSES[owner].job;
         for task in TASKS.iter_mut() {
             if task.owner == owner && task.state != State::Free && task.tid != active {
@@ -1026,7 +2054,7 @@ fn thread_exit(code: i64) {
             .iter()
             .any(|t| t.owner == current() && !matches!(t.state, State::Free | State::Zombie))
         {
-            finish(0);
+            finish(normal_status(0));
         }
     }
 }
@@ -1159,12 +2187,342 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         return Err(PERMISSION);
     }
     match frame.rax {
+        THREAD_DETACH => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            detach(a)
+        }
+        FD_DUP => {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            unsafe { descriptor::dup(&mut PROCESSES[current()].fds, a) }
+        }
         FD_COUNT => {
             if a != 0 || b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
             }
             Ok(unsafe { descriptor::count(&PROCESSES[current()].fds) })
         }
+        LOCAL_SHUTDOWN => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            unsafe {
+                descriptor::local_shutdown(&PROCESSES[current()].fds, a, b)?;
+            }
+            Ok(0)
+        }
+        LOCAL_PAIR | LOCAL_LISTEN | LOCAL_CONNECT | LOCAL_ACCEPT | LOCAL_PEER => {
+            let peer = unsafe {
+                LocalPeer {
+                    pid: PROCESSES[current()].pid,
+                    uid: identity().uid,
+                    gid: identity().gid,
+                }
+            };
+            let jail = unsafe { PROCESSES[current()].jail };
+            match frame.rax {
+                LOCAL_PAIR => {
+                    if b != 0 || c != 0 || d != 0 {
+                        return Err(INVALID);
+                    }
+                    unsafe {
+                        PROCESSES[current()]
+                            .space
+                            .check_write(a, size_of::<[u64; 2]>())?;
+                    }
+                    let pair =
+                        unsafe { descriptor::local_pair(&mut PROCESSES[current()].fds, peer)? };
+                    write_value(a, &pair)?;
+                    Ok(0)
+                }
+                LOCAL_PEER => {
+                    if c != 0 || d != 0 {
+                        return Err(INVALID);
+                    }
+                    let peer = unsafe { descriptor::local_peer(&PROCESSES[current()].fds, a)? };
+                    write_value(b, &peer)?;
+                    Ok(0)
+                }
+                LOCAL_ACCEPT => {
+                    if b != 0 || c != 0 || d != 0 {
+                        return Err(INVALID);
+                    }
+                    if unsafe { PROCESSES[current()].signals != 0 } {
+                        return Err(INTERRUPTED);
+                    }
+                    unsafe { descriptor::local_accept(&mut PROCESSES[current()].fds, a) }
+                }
+                _ => {
+                    if d != 0 || frame.rax == LOCAL_CONNECT && c != 0 {
+                        return Err(INVALID);
+                    }
+                    let (path, _lease) = read_path(a, b, &mut path_buffer).await?;
+                    unsafe {
+                        if frame.rax == LOCAL_LISTEN {
+                            descriptor::local_listen(
+                                &mut PROCESSES[current()].fds,
+                                path,
+                                c,
+                                jail,
+                                peer,
+                            )
+                        } else {
+                            descriptor::local_connect(
+                                &mut PROCESSES[current()].fds,
+                                path,
+                                jail,
+                                peer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        LOCAL_SEND | LOCAL_RECV => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            if unsafe { PROCESSES[current()].signals != 0 } {
+                return Err(INTERRUPTED);
+            }
+            let mut request = read_value::<LocalMessage>(b)?;
+            let len = usize::try_from(request.length).map_err(|_| TOO_LARGE)?;
+            if len > 4096 || request.count > LOCAL_RIGHTS as u64 {
+                return Err(TOO_LARGE);
+            }
+            let mut bytes = [0; 4096];
+            if frame.rax == LOCAL_SEND {
+                unsafe {
+                    PROCESSES[current()]
+                        .space
+                        .read(request.buffer, &mut bytes[..len])?;
+                }
+                unsafe {
+                    descriptor::local_send(
+                        &PROCESSES[current()].fds,
+                        a,
+                        &bytes[..len],
+                        &request.rights[..request.count as usize],
+                    )
+                    .map(|n| n as i64)
+                }
+            } else {
+                unsafe {
+                    PROCESSES[current()]
+                        .space
+                        .check_write(b, size_of::<LocalMessage>())?;
+                    PROCESSES[current()]
+                        .space
+                        .check_write(request.buffer, len)?;
+                    let transfer =
+                        descriptor::local_recv_transfer(&PROCESSES[current()].fds, a, len);
+                    let (len, count) = descriptor::local_recv(
+                        &mut PROCESSES[current()].fds,
+                        a,
+                        &mut bytes[..len],
+                        &mut request.rights[..request.count as usize],
+                    )?;
+                    let copied = PROCESSES[current()]
+                        .space
+                        .write(request.buffer, &bytes[..len]);
+                    request.length = len as u64;
+                    request.count = count as u64;
+                    let copied = copied.and_then(|_| write_value(b, &request));
+                    if let Err(error) = copied {
+                        if let Some(transfer) = transfer {
+                            console_discarded(transfer);
+                        }
+                        for &fd in &request.rights[..count] {
+                            descriptor::close(&mut PROCESSES[current()].fds, fd)
+                                .expect("rollback received descriptor");
+                        }
+                        return Err(error);
+                    }
+                    if let Some(transfer) = transfer {
+                        console_received(transfer);
+                    }
+                    Ok(len as i64)
+                }
+            }
+        }
+        PTY_OPEN => unsafe {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            PROCESSES[current()]
+                .space
+                .check_write(a, size_of::<PtyPair>())?;
+            let owner = PROCESSES[current()].pid;
+            let pair = descriptor::pty_open(&mut PROCESSES[current()].fds, owner)?;
+            write_value(a, &pair)?;
+            Ok(0)
+        },
+        PTY_SLAVE => unsafe {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let owner = PROCESSES[current()].pid;
+            descriptor::pty_slave(&mut PROCESSES[current()].fds, a, owner)
+        },
+        FD_FLAGS => unsafe {
+            if d != 0 || c > 1 {
+                return Err(INVALID);
+            }
+            descriptor::flags(
+                &PROCESSES[current()].fds,
+                a,
+                if c == 0 { None } else { Some(b) },
+            )
+        },
+        TTY_GET | TTY_SET | TTY_SIZE_GET | TTY_SIZE_SET | TTY_CONTROL => {
+            if d != 0 {
+                return Err(INVALID);
+            }
+            let fds = unsafe { PROCESSES[current()].fds };
+            let endpoint = descriptor::pty_index(&fds, a);
+            if frame.rax == TTY_GET || frame.rax == TTY_SET {
+                if c != 0 {
+                    return Err(INVALID);
+                }
+                if frame.rax == TTY_GET {
+                    let termios = match endpoint {
+                        Ok((index, _)) => crate::pty::get(index),
+                        Err(_) if descriptor::console(&fds, a)? => {
+                            if terminal_cooked() {
+                                Termios::COOKED
+                            } else {
+                                Termios::RAW
+                            }
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    write_value(b, &termios)?;
+                } else {
+                    let termios = read_value::<Termios>(b)?;
+                    match endpoint {
+                        Ok((index, _)) => crate::pty::set(index, termios)?,
+                        Err(_) if descriptor::console(&fds, a)? => {
+                            if termios != Termios::RAW && termios != Termios::COOKED {
+                                return Err(UNAVAILABLE);
+                            }
+                            terminal_mode_fd(u64::from(termios == Termios::COOKED), a)?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                return Ok(0);
+            }
+            if endpoint.is_err() && descriptor::console(&fds, a)? {
+                if graphical_console() {
+                    return Err(UNAVAILABLE);
+                }
+                if c != 0 {
+                    return Err(INVALID);
+                }
+                match frame.rax {
+                    TTY_SIZE_GET => write_value(b, &crate::native_console::size()?)?,
+                    TTY_SIZE_SET => return Err(UNAVAILABLE),
+                    _ => return Err(UNAVAILABLE),
+                }
+                return Ok(0);
+            }
+            let (index, master) = endpoint?;
+            match frame.rax {
+                TTY_SIZE_GET => {
+                    if c != 0 {
+                        return Err(INVALID);
+                    }
+                    write_value(b, &crate::pty::size(index))?;
+                }
+                TTY_SIZE_SET => {
+                    if c != 0 {
+                        return Err(INVALID);
+                    }
+                    crate::pty::resize(index, read_value(b)?)?;
+                }
+                _ => {
+                    let (session, foreground) = crate::pty::control(index);
+                    let info = session_info(0)?;
+                    match b {
+                        0 => {
+                            if c != 0 {
+                                return Err(INVALID);
+                            }
+                            if master || info.pid != info.session || info.tty != 0 {
+                                return Err(PERMISSION);
+                            }
+                            crate::pty::attach(index, info.session, info.group)?;
+                            unsafe {
+                                PROCESSES[current()].controlling_tty = crate::pty::token(index);
+                            }
+                        }
+                        1 => {
+                            if c != 0 {
+                                return Err(INVALID);
+                            }
+                            return Ok(foreground as i64);
+                        }
+                        2 => {
+                            if info.session != session
+                                || info.tty != crate::pty::token(index)
+                                || !unsafe {
+                                    PROCESSES.iter().any(|p| {
+                                        p.state != State::Free
+                                            && p.session == session
+                                            && p.process_group == c
+                                    })
+                                }
+                            {
+                                return Err(PERMISSION);
+                            }
+                            crate::pty::foreground(index, c);
+                        }
+                        _ => return Err(INVALID),
+                    }
+                }
+            }
+            Ok(0)
+        }
+        PROCESS_SESSION => {
+            if d != 0 {
+                return Err(INVALID);
+            }
+            if a == 1 {
+                write_value(c, &session_info(b)?)?;
+                Ok(0)
+            } else {
+                session_change(a, b, c)
+            }
+        }
+        PROCESS_SIGNAL => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            signal_send(a as i64, b)
+        }
+        SIGNAL_MASK => unsafe {
+            if c != 0
+                || d != 0
+                || (a | b) & !SIGNAL_SUPPORTED != 0
+                || (a | b) & (1 << SIGNAL_KILL) != 0
+                || a & b != 0
+            {
+                return Err(INVALID);
+            }
+            PROCESSES[current()].signal_queue = a;
+            PROCESSES[current()].signal_ignore = b;
+            PROCESSES[current()].signals &= a;
+            Ok(0)
+        },
+        SIGNAL_TAKE => unsafe {
+            if a != 0 || b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            Ok(core::mem::take(&mut PROCESSES[current()].signals) as i64)
+        },
         FD_POLL => {
             if d != 0 || b > MAX_FDS as u64 || (c as i64) < -1 {
                 return Err(INVALID);
@@ -1173,25 +2531,41 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let mut records = [PollFd::default(); MAX_FDS];
             let mut bytes = [0; size_of::<PollFd>() * MAX_FDS];
             unsafe {
-                PROCESSES[current()].space.check_write(a, len * size_of::<PollFd>())?;
-                PROCESSES[current()].space.read(a, &mut bytes[..len * size_of::<PollFd>()])?;
-                ptr::copy_nonoverlapping(bytes.as_ptr(), records.as_mut_ptr().cast(), len * size_of::<PollFd>());
+                PROCESSES[current()]
+                    .space
+                    .check_write(a, len * size_of::<PollFd>())?;
+                PROCESSES[current()]
+                    .space
+                    .read(a, &mut bytes[..len * size_of::<PollFd>()])?;
+                ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    records.as_mut_ptr().cast(),
+                    len * size_of::<PollFd>(),
+                );
                 let task_index = current_task();
+                if PROCESSES[current()].signals != 0 {
+                    TASKS[task_index].poll_active = false;
+                    return Err(INTERRUPTED);
+                }
                 let mut count = 0;
                 for record in &mut records[..len] {
                     if record.events & !(POLL_READ | POLL_WRITE) != 0 {
                         return Err(INVALID);
                     }
-                    record.revents = poll_events(current(), record.fd)
-                        & (record.events | POLL_HUP | POLL_ERROR | POLL_INVALID);
+                    record.revents = poll_requested_events(current(), record.fd, record.events);
                     count += usize::from(record.revents != 0);
                 }
                 let task = &mut TASKS[task_index];
                 let timeout = task.poll_active
-                    && task.poll_deadline.is_some_and(|t| crate::clock::millis() >= t);
+                    && task
+                        .poll_deadline
+                        .is_some_and(|t| crate::clock::millis() >= t);
                 if count != 0 || c == 0 || timeout {
                     task.poll_active = false;
-                    let data = slice::from_raw_parts(records.as_ptr().cast::<u8>(), len * size_of::<PollFd>());
+                    let data = slice::from_raw_parts(
+                        records.as_ptr().cast::<u8>(),
+                        len * size_of::<PollFd>(),
+                    );
                     PROCESSES[current()].space.write(a, data)?;
                     return Ok(count as i64);
                 }
@@ -1208,22 +2582,6 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 Err(WOULD_BLOCK)
             }
         }
-        FD_FLAGS => unsafe {
-            if d != 0 || c > 1 {
-                return Err(INVALID);
-            }
-            descriptor::flags(
-                &PROCESSES[current()].fds,
-                a,
-                if c == 0 { None } else { Some(b) },
-            )
-        },
-        THREAD_DETACH => {
-            if b != 0 || c != 0 || d != 0 {
-                return Err(INVALID);
-            }
-            detach(a)
-        }
         VM_LIMIT => {
             crate::access::admin()?;
             if b != 0 || c != 0 || d != 0 {
@@ -1231,6 +2589,12 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             unsafe { PROCESSES[current()].space.set_limit(a)? };
             Ok(0)
+        }
+        VM_GET_LIMIT => {
+            if a != 0 || b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            Ok(unsafe { PROCESSES[current()].space.limit() } as i64)
         }
         VM_RESERVE => {
             if c != 0 || d != 0 {
@@ -1266,8 +2630,32 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let mut argv = ArgVector::EMPTY;
             argv.push("sh", MAX_ARGC)?;
             crate::graphical_console::open(pid)?;
-            match spawn_with("sh", "sh", &argv, pid, None, true, false).await {
-                Ok(child) => Ok(child as i64),
+            let index = crate::graphical_console::pty()?;
+            let directory = cwd();
+            fs::retain(directory);
+            match spawn_configured(
+                "sh",
+                "sh",
+                &argv,
+                pid,
+                None,
+                true,
+                Some(SpawnSettings {
+                    environment: None,
+                    cwd: directory,
+                    index: Some(index),
+                    new_session: true,
+                    generic: false,
+                }),
+                crate::elf::Profile::LIGHT,
+                false,
+            )
+            .await
+            {
+                Ok(child) => {
+                    crate::graphical_console::started();
+                    Ok(child as i64)
+                }
                 Err(error) => {
                     crate::graphical_console::release();
                     Err(error)
@@ -1291,7 +2679,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 unsafe {
                     PROCESSES[current()].space.check_write(a, length)?;
                 }
-                let count = crate::graphical_console::output(&mut bytes[..length]);
+                let count = crate::graphical_console::output(&mut bytes[..length])?;
                 unsafe {
                     PROCESSES[current()].space.write(a, &bytes[..count])?;
                 }
@@ -1421,9 +2809,14 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         AUDIO_OPEN | AUDIO_WRITE | AUDIO_STATUS | AUDIO_CONTROL | AUDIO_CLOSE => {
             crate::access::admin()?;
             let pid = unsafe { PROCESSES[current()].pid };
-            if d != 0 { return Err(INVALID); }
+            if d != 0 {
+                return Err(INVALID);
+            }
             match frame.rax {
-                AUDIO_OPEN => { crate::audio::open(pid, a, b, c)?; Ok(0) }
+                AUDIO_OPEN => {
+                    crate::audio::open(pid, a, b, c)?;
+                    Ok(0)
+                }
                 AUDIO_WRITE => {
                     if c != 0 || b == 0 || b > AUDIO_MAX_SAMPLES as u64 || b & 1 != 0 {
                         return Err(INVALID);
@@ -1431,24 +2824,36 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     crate::audio::check(pid)?;
                     let mut bytes = [0u8; AUDIO_MAX_SAMPLES * 2];
                     let bytes = &mut bytes[..b as usize * 2];
-                    unsafe { PROCESSES[current()].space.read(a, bytes)?; }
+                    unsafe {
+                        PROCESSES[current()].space.read(a, bytes)?;
+                    }
                     crate::audio::write(pid, bytes).map(|count| count as i64)
                 }
                 AUDIO_STATUS => {
-                    if b != 0 || c != 0 { return Err(INVALID); }
+                    if b != 0 || c != 0 {
+                        return Err(INVALID);
+                    }
                     crate::audio::check(pid)?;
-                    unsafe { PROCESSES[current()].space.check_write(a, size_of::<AudioStatus>())?; }
+                    unsafe {
+                        PROCESSES[current()]
+                            .space
+                            .check_write(a, size_of::<AudioStatus>())?;
+                    }
                     let info = crate::audio::status(pid)?;
                     write_value(a, &info)?;
                     Ok(0)
                 }
                 AUDIO_CONTROL => {
-                    if c != 0 { return Err(INVALID); }
+                    if c != 0 {
+                        return Err(INVALID);
+                    }
                     crate::audio::control(pid, a, b)?;
                     Ok(0)
                 }
                 _ => {
-                    if a != 0 || b != 0 || c != 0 { return Err(INVALID); }
+                    if a != 0 || b != 0 || c != 0 {
+                        return Err(INVALID);
+                    }
                     crate::audio::close(pid)?;
                     Ok(0)
                 }
@@ -1536,10 +2941,40 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                     return Err(BUSY);
                 }
                 // Allocate before changing anything: failure leaves the caller intact.
-                let fds = descriptor::initial()?;
+                let terminal = match descriptor::pty_index(&PROCESSES[index].fds, 0) {
+                    Ok((pty, false))
+                        if crate::pty::token(pty) == PROCESSES[index].controlling_tty =>
+                    {
+                        Some(pty)
+                    }
+                    Ok(_) | Err(NOT_TTY | BAD_FD) => None,
+                    Err(error) => return Err(error),
+                };
+                let mut fds = match terminal {
+                    Some(pty) => descriptor::pty_initial(pty)?,
+                    None => descriptor::initial()?,
+                };
+                if let Some(pty) = terminal {
+                    if let Err(error) = crate::pty::jail_session(
+                        pty,
+                        PROCESSES[index].session,
+                        PROCESSES[index].process_group,
+                        pid,
+                    ) {
+                        descriptor::release(&mut fds);
+                        return Err(error);
+                    }
+                }
                 let node = stat.node as usize;
                 fs::retain(node);
                 fs::retain(node);
+                console_context_changing(pid);
+                if CONSOLE_PRIMARY == pid {
+                    CONSOLE_PRIMARY = 0;
+                }
+                if CONSOLE_INIT == pid {
+                    CONSOLE_INIT = 0;
+                }
                 socket::release(pid);
                 crate::display::retire(pid);
                 crate::audio::retire(pid);
@@ -1552,7 +2987,16 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 PROCESSES[index].root = node;
                 PROCESSES[index].identity = next;
                 PROCESSES[index].jail = pid;
+                PROCESSES[index].session = pid;
+                PROCESSES[index].process_group = pid;
+                PROCESSES[index].controlling_tty = terminal.map_or(0, crate::pty::token);
+                PROCESSES[index].signals = 0;
+                PROCESSES[index].signal_queue = 0;
+                PROCESSES[index].signal_ignore = 0;
                 if CONSOLE_CONTROLLER == pid {
+                    CONSOLE_EPOCH = CONSOLE_EPOCH
+                        .checked_add(1)
+                        .expect("Console epoch exhausted");
                     CONSOLE_CONTROLLER = 0;
                     CONSOLE_PID = 0;
                     PROCESSES[index].terminal_mode = TERMINAL_RAW;
@@ -1579,6 +3023,24 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 return Err(INVALID);
             }
             let caller = PROCESSES[current()].pid;
+            if let Ok((index, false)) = descriptor::pty_index(&PROCESSES[current()].fds, 0) {
+                let session = PROCESSES[current()].session;
+                if caller != session {
+                    return Err(PERMISSION);
+                }
+                let pid = if a == 0 { caller } else { a };
+                let target = PROCESSES
+                    .iter()
+                    .find(|p| {
+                        p.pid == pid
+                            && p.session == session
+                            && (p.pid == caller || p.parent == caller)
+                            && p.state != State::Free
+                    })
+                    .ok_or(NO_PROCESS)?;
+                crate::pty::foreground(index, target.process_group);
+                return Ok(0);
+            }
             let (controller, selected) = console_context();
             if controller != 0 && controller != caller {
                 return Err(PERMISSION);
@@ -1599,6 +3061,12 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 crate::graphical_console::select(caller, pid);
                 return Ok(0);
             }
+            if controller == 0 && (caller != CONSOLE_PRIMARY || !console_live(CONSOLE_PRIMARY)) {
+                return Err(PERMISSION);
+            }
+            let epoch = CONSOLE_EPOCH.checked_add(1).ok_or(TOO_LARGE)?;
+            console_revoke();
+            CONSOLE_EPOCH = epoch;
             CONSOLE_CONTROLLER = caller;
             if selected != pid {
                 descriptor::reset_console();
@@ -1616,6 +3084,13 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             if a != 0 || b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
             }
+            if descriptor::pty_index(&PROCESSES[current()].fds, 0).is_ok() {
+                terminal_notifications();
+                let bit = 1 << SIGNAL_INT;
+                let cancelled = PROCESSES[current()].signals & bit != 0;
+                PROCESSES[current()].signals &= !bit;
+                return Ok(i64::from(cancelled));
+            }
             if PROCESSES[current()].pid != console_context().0 {
                 return Err(PERMISSION);
             }
@@ -1625,14 +3100,15 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             if b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
             }
-            if !descriptor::console(&PROCESSES[current()].fds, 0)? {
+            if !descriptor::terminal(&PROCESSES[current()].fds, 0)? {
                 return Err(BAD_FD);
             }
-            let mode = if console_input() {
-                u64::from(terminal_cooked())
-            } else {
-                PROCESSES[current()].terminal_mode
-            };
+            let mode =
+                if descriptor::pty_index(&PROCESSES[current()].fds, 0).is_ok() || console_input() {
+                    u64::from(terminal_cooked())
+                } else {
+                    PROCESSES[current()].terminal_mode
+                };
             write_value(a, &TerminalInfo { mode })?;
             Ok(0)
         },
@@ -1649,7 +3125,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 PROCESSES[current()].space.check_write(b, len)?;
                 PROCESSES[current()].fds
             };
-            if !descriptor::console(&fds, a)? {
+            if !descriptor::terminal(&fds, a)? {
                 return Err(BAD_FD);
             }
             let deadline = crate::clock::millis() + d;
@@ -1772,6 +3248,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         },
         WRITE | FD_WRITE => {
+            if unsafe { PROCESSES[current()].signals != 0 } {
+                return Err(INTERRUPTED);
+            }
             let mut buffer = [0; FILE_CAPACITY];
             let (fd, address, length) = if frame.rax == WRITE {
                 (1, a, b)
@@ -1793,7 +3272,10 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             unsafe {
                 let fds = PROCESSES[current()].fds;
                 // READ_KEY is the original raw API, including for ABI-1 TUIs.
-                if descriptor::console(&fds, 0)? && console_input() && terminal_cooked() {
+                if descriptor::terminal(&fds, 0)?
+                    && terminal_cooked()
+                    && (descriptor::pty_index(&fds, 0).is_ok() || console_input())
+                {
                     terminal_mode(TERMINAL_RAW)?;
                 }
                 match descriptor::read(fds, 0, &mut byte).await? {
@@ -1803,6 +3285,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
         }
         FD_READ => {
+            if unsafe { PROCESSES[current()].signals != 0 } {
+                return Err(INTERRUPTED);
+            }
             let mut buffer = [0; FILE_CAPACITY];
             let len = usize::try_from(c).map_err(|_| TOO_LARGE)?.min(buffer.len());
             unsafe {
@@ -1814,11 +3299,33 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
         }
         FD_OPEN => {
+            let mode = if c & OPEN_MODE != 0 {
+                Some(d)
+            } else if d == 0 {
+                None
+            } else {
+                return Err(INVALID);
+            };
+            fs::open_flags(c, mode)?;
             let (path, _namespace) = read_path(a, b, &mut path_buffer).await?;
             let mut fds = unsafe { PROCESSES[current()].fds };
-            let result = descriptor::open(&mut fds, path, c).await;
+            let result = descriptor::open(&mut fds, path, c, mode).await;
             unsafe { PROCESSES[current()].fds = fds };
             result
+        }
+        FD_NULL => unsafe {
+            if b != 0 || c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            descriptor::null(&mut PROCESSES[current()].fds, a)
+        },
+        FD_CHMOD => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let fds = unsafe { PROCESSES[current()].fds };
+            descriptor::chmod(fds, a, b).await?;
+            Ok(0)
         }
         FD_CLOSE => unsafe {
             descriptor::close(&mut PROCESSES[current()].fds, a)?;
@@ -1860,7 +3367,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             i64::try_from(unsafe { PROCESSES[current()].pid }).map_err(|_| INVALID)
         }
         FD_CONSOLE => unsafe {
-            Ok(i64::from(descriptor::console(
+            Ok(i64::from(descriptor::terminal(
                 &PROCESSES[current()].fds,
                 a,
             )?))
@@ -1880,6 +3387,9 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             };
             if identity().uid != 0 && identity() != next {
                 return Err(PERMISSION);
+            }
+            if identity() != next {
+                console_context_changing(unsafe { PROCESSES[current()].pid });
             }
             if next.uid != 0 {
                 crate::display::retire(unsafe { PROCESSES[current()].pid });
@@ -1951,47 +3461,17 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         EXIT => {
-            finish(a as u8 as i64);
+            finish(normal_status(a as u8 as i64));
             Ok(0)
         }
-        SPAWN | SPAWN_IO => {
-            let mut buffer = [0; MAX_ARGS];
-            let command = read_text(a, b, &mut buffer)?;
-            let parent = unsafe { PROCESSES[current()].pid };
-            let stdio = if frame.rax == SPAWN_IO {
-                Some(read_value::<[u64; 3]>(c)?)
-            } else {
-                None
-            };
-            Ok(spawn_io(command, parent, stdio).await? as i64)
-        }
-        SPAWN_VECTOR | LINUX_SPAWN => {
-            if b != 0 || c != 0 || d != 0 {
-                return Err(INVALID);
-            }
-            let request = read_value::<SpawnVector>(a)?;
-            let mut raw = [0; MAX_ARGS];
-            let command = read_text(request.command, request.command_len, &mut raw)?;
-            let mut path = [0; MAX_PATH];
-            let program = read_text(request.program, request.program_len, &mut path)?;
-            let argv = read_value::<ArgVector>(request.argv)?;
-            argv.validate(MAX_ARGC)?;
-            let stdio = if request.stdio == 0 {
-                None
-            } else {
-                Some(read_value::<[u64; 3]>(request.stdio)?)
-            };
-            let parent = unsafe { PROCESSES[current()].pid };
-            Ok(spawn_with(
-                program, command, &argv, parent, stdio, false, frame.rax == LINUX_SPAWN,
-            ).await? as i64)
-        }
-        GET_ARGV | GET_ENV => unsafe {
+        GET_ARGV | GET_ENV | GET_ENV_EXT => unsafe {
             if b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
             }
             if frame.rax == GET_ARGV {
                 write_value(a, &PROCESSES[current()].argv)?;
+            } else if frame.rax == GET_ENV {
+                write_value(a, &PROCESSES[current()].environment.legacy()?)?;
             } else {
                 write_value(a, &PROCESSES[current()].environment)?;
             }
@@ -2009,9 +3489,31 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 }
                 None
             };
-            unsafe { PROCESSES[current()].environment.set(name, value)? };
+            unsafe {
+                let mut legacy = PROCESSES[current()].environment.legacy()?;
+                legacy.set(name, value)?;
+                PROCESSES[current()].environment = legacy.extended()?;
+            }
             Ok(0)
         }
+        ENV_UPDATE_EXT => {
+            let mut name = [0; 32];
+            let name = read_text(a, b, &mut name)?;
+            let mut bytes = [0; 128];
+            let value = if c == 0 {
+                if d != 0 {
+                    return Err(INVALID);
+                }
+                None
+            } else {
+                Some(read_text(c, d, &mut bytes)?)
+            };
+            unsafe {
+                PROCESSES[current()].environment.set(name, value)?;
+            }
+            Ok(0)
+        }
+        WAIT_EXT => wait_extended(a, b, c, d),
         WAIT => unsafe {
             let parent = PROCESSES[current()].pid;
             let index = PROCESSES
@@ -2457,28 +3959,46 @@ fn schedule() -> *const Frame {
         let cpu = crate::smp::cpu();
         reap();
         let next = loop {
+            terminal_notifications();
             let now = crate::clock::millis();
             for task in TASKS.iter_mut() {
+                if task.state == State::Waiting
+                    && task.wait_extended
+                    && PROCESSES[task.owner].signals != 0
+                {
+                    task.frame.rax = WAIT_EXT;
+                    task.state = State::Ready;
+                }
                 if task.state == State::Polling
-                    && (task.poll_deadline.is_some_and(|end| now >= end)
-                        || task.poll_fds[..task.poll_count].iter().any(|p| {
-                            poll_events(task.owner, p.fd)
-                                & (p.events | POLL_HUP | POLL_ERROR | POLL_INVALID) != 0
-                        }))
+                    && (PROCESSES[task.owner].signals != 0
+                        || task.poll_deadline.is_some_and(|end| now >= end)
+                        || task.poll_fds[..task.poll_count]
+                            .iter()
+                            .any(|p| poll_requested_events(task.owner, p.fd, p.events) != 0))
                 {
                     task.state = State::Ready;
                 }
                 if task.state == State::Blocked
-                    && (task.io_write
-                        || console_for(task.owner)
-                        || !descriptor::console(&PROCESSES[task.owner].fds, task.io_fd)
-                            .unwrap_or(false))
-                    && descriptor::ready(
-                        &PROCESSES[task.owner].fds,
-                        task.io_fd,
-                        task.io_write,
-                        PROCESSES[task.owner].graphical_console != 0,
-                    )
+                    && (PROCESSES[task.owner].signals != 0
+                        || (task.io_write
+                            || console_fd_for(task.owner, task.io_fd)
+                            || descriptor::pty_index(&PROCESSES[task.owner].fds, task.io_fd)
+                                .is_ok()
+                            || !descriptor::console(&PROCESSES[task.owner].fds, task.io_fd)
+                                .unwrap_or(false))
+                            && if let (Some(byte), Ok((index, master))) = (
+                                task.io_byte.filter(|_| task.io_write),
+                                descriptor::pty_index(&PROCESSES[task.owner].fds, task.io_fd),
+                            ) {
+                                crate::pty::write_ready(index, master, byte)
+                            } else {
+                                descriptor::ready(
+                                    &PROCESSES[task.owner].fds,
+                                    task.io_fd,
+                                    task.io_write,
+                                    PROCESSES[task.owner].graphical_console != 0,
+                                )
+                            })
                 {
                     task.state = State::Ready;
                 }
@@ -2597,7 +4117,25 @@ unsafe fn poll_job(index: usize) {
         } else {
             TASKS[index].frame
         };
-        crate::jobs::install(index, syscall(frame));
+        // Isolate copied spawn records from every unrelated file-I/O poll frame.
+        if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
+            crate::jobs::install(index, observation_syscall(frame));
+        } else if matches!(
+            frame.rax,
+            SPAWN_GENERIC
+                | EXECUTABLE_INFO
+                | SPAWN_PTY
+                | SPAWN_PTY_EXT
+                | SPAWN
+                | SPAWN_IO
+                | SPAWN_VECTOR
+                | SPAWN_PROFILE_VECTOR
+                | LINUX_SPAWN
+        ) {
+            crate::jobs::install(index, process_syscall(frame));
+        } else {
+            crate::jobs::install(index, syscall(frame));
+        }
     }
     if let core::task::Poll::Ready(result) = crate::jobs::poll(index) {
         PROCESSES[current()].job = 0;
@@ -2608,7 +4146,12 @@ unsafe fn poll_job(index: usize) {
         } else {
             TASKS[index].frame
         };
-        if result != WOULD_BLOCK || !matches!(frame.rax, WRITE | FD_WRITE | FD_READ) {
+        if result != WOULD_BLOCK
+            || !matches!(
+                frame.rax,
+                WRITE | FD_WRITE | FD_READ | LOCAL_SEND | LOCAL_RECV | LOCAL_ACCEPT
+            )
+        {
             if let Some(start) = TASKS[index].io_start.take() {
                 let elapsed = crate::clock::micros().saturating_sub(start);
                 let metrics = &mut PROCESSES[current()].metrics;
@@ -2620,7 +4163,11 @@ unsafe fn poll_job(index: usize) {
         if result == WOULD_BLOCK && frame.rax == FD_POLL {
             TASKS[index].state = State::Polling;
             TASKS[index].frame.rip -= 2;
-        } else if result == WOULD_BLOCK && matches!(frame.rax, WRITE | FD_WRITE | FD_READ)
+        } else if result == WOULD_BLOCK
+            && matches!(
+                frame.rax,
+                WRITE | FD_WRITE | FD_READ | LOCAL_SEND | LOCAL_RECV | LOCAL_ACCEPT
+            )
             && descriptor::blocking(
                 &PROCESSES[current()].fds,
                 if frame.rax == WRITE { 1 } else { frame.rdi },
@@ -2628,7 +4175,7 @@ unsafe fn poll_job(index: usize) {
         {
             TASKS[index].state = State::Blocked;
             TASKS[index].io_fd = if frame.rax == WRITE { 1 } else { frame.rdi };
-            TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE);
+            TASKS[index].io_write = matches!(frame.rax, WRITE | FD_WRITE | LOCAL_SEND);
             TASKS[index].frame.rip -= 2;
             if frame.vector == 129 && PROCESSES[current()].abi == Abi::Darwin {
                 TASKS[index].frame.rax = crate::macho::WRITE;
@@ -2753,7 +4300,9 @@ fn linux_trap(frame: &Frame) {
                 return;
             }
             if frame.rax != 3
-                && frame.rsi.checked_add(frame.rdx)
+                && frame
+                    .rsi
+                    .checked_add(frame.rdx)
                     .is_none_or(|end| end > memory::USER_LIMIT)
             {
                 TASKS[current_task()].frame.rax = (-14i64) as u64;
@@ -2892,7 +4441,14 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
                 frame.error
             );
         }
-        begin_exit(128 + frame.vector as i64);
+        begin_process_exit(
+            current(),
+            WaitStatus {
+                status: 128 + frame.vector,
+                kind: WAIT_FAULTED,
+                detail: frame.vector,
+            },
+        );
     }
     unsafe {
         if TASKS[current_task()].state == State::Running {
@@ -2907,12 +4463,88 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
 
 pub fn start() -> ! {
     let pid = crate::jobs::boot(spawn("/bin/init", 0)).expect("load /bin/init");
+    unsafe { CONSOLE_INIT = pid };
     log!("minik: starting init pid={} in ring 3\n", pid);
     crate::smp::timer_init();
     crate::smp::start_aps();
+    crate::native_console::init();
     unsafe { arch::enter_user(schedule()) }
 }
 
 pub fn secondary_start() -> ! {
     unsafe { arch::enter_user(schedule()) }
+}
+
+pub fn physical_console_cooked() -> bool {
+    selected_cooked(unsafe { CONSOLE_PID })
+}
+
+fn session_info(target: u64) -> Result<SessionInfo, i64> {
+    unsafe {
+        let p = if target == 0 {
+            &PROCESSES[current()]
+        } else {
+            PROCESSES
+                .iter()
+                .find(|p| p.pid == target && p.state != State::Free && visible(p))
+                .ok_or(NO_PROCESS)?
+        };
+        Ok(SessionInfo {
+            pid: p.pid,
+            parent: visible_parent(p),
+            session: p.session,
+            group: p.process_group,
+            tty: p.controlling_tty,
+        })
+    }
+}
+
+fn session_change(action: u64, target: u64, group: u64) -> Result<i64, i64> {
+    unsafe {
+        let caller = current();
+        if action == 0 {
+            if target != 0 || group != 0 {
+                return Err(INVALID);
+            }
+            if PROCESSES[caller].pid == PROCESSES[caller].process_group {
+                return Err(PERMISSION);
+            }
+            console_context_changing(PROCESSES[caller].pid);
+            let p = &mut PROCESSES[caller];
+            p.session = p.pid;
+            p.process_group = p.pid;
+            p.controlling_tty = 0;
+            return Ok(p.pid as i64);
+        }
+        if action != 2 {
+            return Err(INVALID);
+        }
+        let index = if target == 0 {
+            caller
+        } else {
+            PROCESSES
+                .iter()
+                .position(|p| p.pid == target && p.state != State::Free && visible(p))
+                .ok_or(NO_PROCESS)?
+        };
+        let p = &PROCESSES[index];
+        if (index != caller && p.parent != PROCESSES[caller].pid)
+            || p.session != PROCESSES[caller].session
+            || p.pid == p.session
+        {
+            return Err(PERMISSION);
+        }
+        let group = if group == 0 { p.pid } else { group };
+        if group != p.pid
+            && !PROCESSES.iter().any(|other| {
+                other.state != State::Free
+                    && other.session == p.session
+                    && other.process_group == group
+            })
+        {
+            return Err(PERMISSION);
+        }
+        PROCESSES[index].process_group = group;
+        Ok(0)
+    }
 }

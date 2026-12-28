@@ -48,16 +48,87 @@ frames, task quotas and descriptor/socket state have been reclaimed before
 return. There is no zombie-status retention after successful poll/reap.
 Original `WAIT` behavior is unchanged.
 
-Console ownership is **opt-in**. A shell must call `console_owner(0)` before
-spawning background work. The first controller retains exclusive transfer
-authority; only its live direct child can be selected. That child's live
-descendants inherit input eligibility, allowing `sh -> pkg -> interactive app`,
-but siblings and their descendants do not. Selecting the controller itself
-allows only the controller, not its background children. Retiring ancestors
-and reparented orphans lose input eligibility. Selected-child retirement
-restores the controller; controller retirement clears the policy. This affects
-console reads only, not output or reads from pipes/files. It is not a POSIX
-terminal/session or a multi-shell terminal multiplexer.
+The physical Console initially belongs to init's live primary child. The shell
+claims its controller with `console_owner(0)`; only that controller can select
+itself or a live direct child. Selected-child retirement restores the controller.
+Physical input now belongs to the **selected PID and Console open-file
+description**, not every descendant holding an inherited descriptor. This is
+an intentional authority tightening: a physical-console launcher must explicitly
+delegate input rather than rely on `sh -> launcher -> app` ancestry. Output and
+ordinary file/pipe reads are unaffected.
+
+The existing graphical-console transport retains its separate controller and
+descendant rules. This change does not add a graphical PTY or make the two
+transports interchangeable.
+
+## Bounded LocalFD transport and physical Console loans
+
+`user::pty` exposes the following typed calls. Despite the module name, this
+layer does not yet allocate PTY endpoints.
+
+| ID | Operation |
+| --- | --- |
+| 275-276 `TTY_GET`, `TTY_SET` | Read/set the 24-byte `Termios` record for a terminal descriptor |
+| 282 `PROCESS_SESSION` | Read the 40-byte `SessionInfo`, create a session, or set a process group |
+| 287 `LOCAL_PAIR` | Allocate a connected local stream pair |
+| 288-290 `LOCAL_LISTEN`, `LOCAL_CONNECT`, `LOCAL_ACCEPT` | Bounded jail-scoped named local connections |
+| 291-292 `LOCAL_SEND`, `LOCAL_RECV` | Transfer bytes and up to four descriptor rights |
+| 293 `LOCAL_PEER` | Read the 16-byte creation-time peer identity |
+| 294 `FD_DUP` | Duplicate a descriptor while retaining its open-file description |
+
+The arena has 16 connections, 4096 bytes per direction, 16 queued rights records
+per direction, eight listeners and at most eight pending connections per
+listener. The existing per-process descriptor limit and 128-description pool
+remain bounded. Exhaustion and invalid arguments return explicit ABI errors;
+receiving into an insufficient descriptor table does not consume the message
+or activate a loan. Local streams are not network sockets or a complete POSIX
+socket implementation. Closing an endpoint is supported; syscall 301 half-close
+is not part of this layer.
+
+`SessionInfo` reports real inherited PID, parent, session, group and terminal
+identity. Session/group changes are validated against live processes and jail
+visibility, not fabricated successful results. The physical terminal accepts
+only the exact `Termios::RAW` and `Termios::COOKED` presets (`min=1`, `time=0`);
+other configurations return `UNAVAILABLE`. Non-terminal descriptors return
+`NOT_TTY`. The legacy scalar terminal ABI above is unchanged.
+
+A selected physical-console process may send its Console description through
+LocalFD. A loan becomes active **only after a successful checked receive** by
+the intended process. While active, only that PID using that same open-file
+description can consume input; the issuer, other inherited aliases, siblings
+and unrelated descriptions cannot. Duplicate aliases do not create another
+principal. Issuer, receiver and controller must remain live with the recorded
+UID/GID, session, jail and controller epoch.
+
+Death, successful identity/session/jail changes, controller replacement,
+transport closure or loss of the receiver's last matching alias revoke the
+loan and restore saved Console mode/open-file flags. Failed operations and
+genuine no-op context changes do not revoke it. Pending rights retain their
+FIFO/generation identity: a stale queued transfer cannot revive an earlier
+loan after revocation or descriptor-slot reuse.
+
+The physical framebuffer mirrors the existing bounded ANSI grid and consumes
+real PS/2 input when no GUI owns the display. GUI acquisition/release resets
+keyboard parser state; the adapter yields while the GUI owns the framebuffer.
+UART remains available. This is not a new window manager, full terminal
+emulator, resize service, signal subsystem or graphical PTY.
+
+### Console regression gate
+
+After building `build/console-runtime.iso` and its matching
+`target/console-runtime` user library, `tools/console-runtime-gate.py` builds
+private fixture-SH variants against the current kernel and ABI. It changes no
+production ISO or source disk. Run both controller-context variants on 2 and
+4 CPUs with UART and real PS/2 delivery. The fixture checks exclusive reads,
+open-file aliases, FIFO/preflight behavior, live context revocation, read-only
+rights, death and exact resource reclamation. Every run must halt with status
+33 and report 65536-byte dispatch stacks with at least 8192 bytes of margin.
+The fixture uses actual endpoint close, not unsupported half-close 301.
+
+The accepted initial eight-case matrix retained at least 27728 bytes of stack
+margin with 128 MiB RAM. Its dedicated arenas occupy 157824 bytes for local
+connections, 1984 for listeners and 11752 for the physical grid; default user
+quotas and stack sizes were not increased.
 
 ## Arguments and inherited environment
 
@@ -95,9 +166,10 @@ ABI-1 payloads. The shell's `terminal cooked` selects an inherited default for
 new launches; its prompt editor always stays raw. See [shell rules](../user/SHELL.md)
 for quoting, PATH, EOF and all-stage cancellation. Mode is caller-owned, requires
 a console stdin, and cooked selection requires an existing controller.
-Ineligible background callers can change only their own inherited default,
-not the selected owner's mode/input. Eligible descendants share their selected
-ancestor's console mode; selecting raw preserves old READ_KEY/TUI behavior.
+Physical mode changes require the authorized Console description; ineligible
+callers cannot change the selected owner's mode/input. Graphical-console
+descendants retain their transport's existing inherited-mode behavior.
+Selecting raw preserves READ_KEY/TUI byte semantics for eligible callers.
 After explicit cooked opt-in, an old binary becomes raw on its first READ_KEY,
 not its first screen paint; earlier Ctrl-C remains a cooked cancellation.
 Controller polling never consumes raw keys. Ordinary cooked bytes are buffered
@@ -118,7 +190,7 @@ cannot consume the previous controller's pending line.
 caller, or its own inherited mode when ineligible; it requires console stdin.
 Save/query/restore uses this actual mode, not a termios emulation. There is no
 kernel screen-dimension or resize API: UART does not know host window size.
-ANSI is passed through, not parsed by the kernel.
+ANSI is passed through on UART and mirrored by the bounded physical grid.
 
 `terminal::read_timeout(fd, bytes, milliseconds)` is console-only and honors
 the current mode. Limits are 4096 bytes and 60000 ms; timeout 0 is nonblocking.

@@ -355,6 +355,10 @@ impl AddressSpace {
         self.limit - self.count
     }
 
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
     pub fn owned(&self) -> u64 {
         self.count as u64
     }

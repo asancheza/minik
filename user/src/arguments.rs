@@ -18,6 +18,41 @@ pub fn environment() -> Result<EnvVector> {
     Ok(vector)
 }
 
+pub fn environment_extended() -> Result<crate::EnvVectorExt> {
+    let mut vector = crate::EnvVectorExt::EMPTY;
+    crate::result(unsafe {
+        crate::raw_syscall(crate::GET_ENV_EXT, &mut vector as *mut _ as u64, 0, 0, 0)
+    })?;
+    vector.validate(crate::MAX_ENV_EXT)?;
+    Ok(vector)
+}
+
+pub fn env_set_extended(name: &str, value: &str) -> Result<()> {
+    crate::result(unsafe {
+        crate::raw_syscall(
+            crate::ENV_UPDATE_EXT,
+            name.as_ptr() as u64,
+            name.len() as u64,
+            value.as_ptr() as u64,
+            value.len() as u64,
+        )
+    })
+    .map(|_| ())
+}
+
+pub fn env_unset_extended(name: &str) -> Result<()> {
+    crate::result(unsafe {
+        crate::raw_syscall(
+            crate::ENV_UPDATE_EXT,
+            name.as_ptr() as u64,
+            name.len() as u64,
+            0,
+            0,
+        )
+    })
+    .map(|_| ())
+}
+
 pub fn env_set(name: &str, value: &str) -> Result<()> {
     crate::result(unsafe {
         crate::raw_syscall(
@@ -50,19 +85,37 @@ pub fn spawn_vector(
     argv: &ArgVector,
     stdio: Option<[u64; 3]>,
 ) -> Result<u64> {
-    spawn_vector_call(crate::SPAWN_VECTOR, program, command, argv, stdio)
+    spawn_vector_call(program, command, argv, stdio, crate::SPAWN_VECTOR, 0)
 }
 
 pub fn spawn_linux(program: &str, argv: &ArgVector, stdio: Option<[u64; 3]>) -> Result<u64> {
-    spawn_vector_call(crate::LINUX_SPAWN, program, program, argv, stdio)
+    spawn_vector_call(program, program, argv, stdio, crate::LINUX_SPAWN, 0)
 }
 
-fn spawn_vector_call(
-    number: u64,
+pub fn spawn_profile_vector(
     program: &str,
     command: &str,
     argv: &ArgVector,
     stdio: Option<[u64; 3]>,
+    profile: u64,
+) -> Result<u64> {
+    spawn_vector_call(
+        program,
+        command,
+        argv,
+        stdio,
+        crate::SPAWN_PROFILE_VECTOR,
+        profile,
+    )
+}
+
+fn spawn_vector_call(
+    program: &str,
+    command: &str,
+    argv: &ArgVector,
+    stdio: Option<[u64; 3]>,
+    call: u64,
+    profile: u64,
 ) -> Result<u64> {
     argv.validate(MAX_ARGC)?;
     let request = SpawnVector {
@@ -73,7 +126,7 @@ fn spawn_vector_call(
         argv: argv as *const _ as u64,
         stdio: stdio.as_ref().map_or(0, |fds| fds.as_ptr() as u64),
     };
-    crate::result(unsafe { crate::raw_syscall(number, &request as *const _ as u64, 0, 0, 0) })
+    crate::result(unsafe { crate::raw_syscall(call, &request as *const _ as u64, profile, 0, 0) })
         .map(|pid| pid as u64)
 }
 

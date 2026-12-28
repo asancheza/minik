@@ -14,6 +14,7 @@ pub fn init() {
 }
 
 pub fn write(bytes: &[u8]) {
+    crate::native_console::write(bytes);
     for &byte in bytes {
         if byte == b'\n' {
             put(b'\r');

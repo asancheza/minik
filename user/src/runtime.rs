@@ -48,6 +48,59 @@ pub fn cpu_info(index: usize) -> Result<Option<RuntimeCpuInfo>> {
     .map(|found| (found != 0).then_some(info))
 }
 
+fn snapshot(target: u64, mode: u64, info: &mut ProcessSnapshot) -> Result<bool> {
+    let found = result(unsafe {
+        raw_syscall(RUNTIME_PROCESS_INFO, target, info as *mut _ as u64, mode, 0)
+    })?;
+    if found == 0 {
+        return Ok(false);
+    }
+    if found != 1 {
+        return Err(INVALID);
+    }
+    info.argv.validate(MAX_ARGC)?;
+    info.environment.validate(MAX_ENV_EXT)?;
+    if info.pid == 0
+        || info.birth_ms > info.observed_ms
+        || info.cwd_len == 0
+        || info.cwd_len > MAX_PATH as u64
+        || info.cwd[0] != b'/'
+    {
+        return Err(INVALID);
+    }
+    core::str::from_utf8(&info.cwd[..info.cwd_len as usize]).map_err(|_| INVALID)?;
+    Ok(true)
+}
+
+pub fn process_snapshot(index: usize, info: &mut ProcessSnapshot) -> Result<bool> {
+    snapshot(index as u64, PROCESS_SNAPSHOT_INDEX, info)
+}
+
+pub fn process_snapshot_pid(pid: u64, info: &mut ProcessSnapshot) -> Result<()> {
+    if snapshot(pid, PROCESS_SNAPSHOT_PID, info)? {
+        Ok(())
+    } else {
+        Err(NO_PROCESS)
+    }
+}
+
+pub fn boot_info() -> Result<KernelBootInfo> {
+    let mut info = KernelBootInfo::default();
+    let found = result(unsafe {
+        raw_syscall(
+            RUNTIME_PROCESS_INFO,
+            0,
+            &mut info as *mut _ as u64,
+            PROCESS_BOOT_INFO,
+            0,
+        )
+    })?;
+    if found != 1 {
+        return Err(INVALID);
+    }
+    Ok(info)
+}
+
 pub fn memory_info() -> Result<RuntimeMemoryInfo> {
     let mut info = RuntimeMemoryInfo::default();
     result(unsafe { raw_syscall(RUNTIME_MEMORY_INFO, &mut info as *mut _ as u64, 0, 0, 0) })?;

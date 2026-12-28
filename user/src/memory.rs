@@ -5,6 +5,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 static CURRENT_LIMIT: AtomicUsize = AtomicUsize::new(512);
 static RESERVED_PAGES: AtomicUsize = AtomicUsize::new(0);
 
+pub fn page_limit() -> Result<usize> {
+    result(unsafe { raw_syscall(VM_GET_LIMIT, 0, 0, 0, 0) })
+}
+
 /// Successful VM reservations include pages that have not faulted into RAM yet.
 pub fn reserved_pages() -> usize {
     RESERVED_PAGES.load(Ordering::Acquire)

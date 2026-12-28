@@ -200,6 +200,234 @@ fn close(fd: u64) {
     os::require(os::close(fd), "sh: close");
 }
 
+pub struct TerminalInput {
+    bytes: [u8; 8192],
+    start: usize,
+    end: usize,
+}
+
+impl TerminalInput {
+    pub const EMPTY: Self = Self {
+        bytes: [0; 8192],
+        start: 0,
+        end: 0,
+    };
+
+    pub fn pop(&mut self) -> Option<u8> {
+        if self.start == self.end {
+            return None;
+        }
+        let byte = self.bytes[self.start];
+        self.start += 1;
+        Some(byte)
+    }
+
+    fn recover(&mut self, slave: u64, pending: Option<u8>) -> Result<()> {
+        let remaining = self.end - self.start;
+        let tail = self.bytes.len() - remaining;
+        self.bytes.copy_within(self.start..self.end, tail);
+        let limit = tail
+            .checked_sub(usize::from(pending.is_some()))
+            .ok_or(os::TOO_LARGE)?;
+        let mut used = 0;
+        loop {
+            if used == limit {
+                let mut extra = [0];
+                if os::read(slave, &mut extra)? != 0 {
+                    return Err(os::TOO_LARGE);
+                }
+                break;
+            }
+            match os::read(slave, &mut self.bytes[used..limit])? {
+                0 => break,
+                count => used += count,
+            }
+        }
+        if let Some(byte) = pending {
+            self.bytes[used] = byte;
+            used += 1;
+        }
+        self.bytes.copy_within(tail..tail + remaining, used);
+        self.start = 0;
+        self.end = used + remaining;
+        Ok(())
+    }
+}
+
+struct TerminalChild {
+    master: Option<u64>,
+    slave: Option<u64>,
+    pid: Option<u64>,
+}
+
+impl Drop for TerminalChild {
+    fn drop(&mut self) {
+        for fd in [self.slave.take(), self.master.take()]
+            .into_iter()
+            .flatten()
+        {
+            if let Err(error) = os::close(fd) {
+                os::eprintln!("sh: terminal cleanup: {}", os::error_message(error));
+            }
+        }
+        if let Some(pid) = self.pid.take() {
+            match os::runtime::wait_poll(pid) {
+                Ok(Some(_)) => return,
+                Ok(None) => {}
+                Err(error) => {
+                    os::eprintln!("sh: terminal child status: {}", os::error_message(error));
+                    return;
+                }
+            }
+            if let Err(error) = os::runtime::kill(pid) {
+                os::eprintln!(
+                    "sh: terminal child termination: {}",
+                    os::error_message(error)
+                );
+            }
+            if let Err(error) = os::wait(pid) {
+                os::eprintln!("sh: terminal child cleanup: {}", os::error_message(error));
+            }
+        }
+    }
+}
+
+pub fn foreground_terminal(command: &str, cooked: bool, queued: &mut TerminalInput) -> Result<i32> {
+    let (stages, count) = parse(command)?;
+    let direct = count == 1 && stages[0].count == 0;
+    let argv = if direct {
+        stage_arguments(command)?
+    } else {
+        let mut argv = os::ArgVector::EMPTY;
+        for argument in ["/bin/sh", "-c", command] {
+            argv.push(argument, os::MAX_ARGC)?;
+        }
+        argv
+    };
+    let environment = os::environment_extended()?;
+    let path = environment.get("PATH").unwrap_or("/bin");
+    if path.split(':').count() > 8 {
+        return Err(os::TOO_LARGE);
+    }
+    let mut directory = [0; os::MAX_PATH];
+    let cwd = os::getcwd(&mut directory)?;
+    let size = os::pty::size(0)?;
+    let pair = os::pty::open()?;
+    let mut child = TerminalChild {
+        master: Some(pair.master),
+        slave: Some(pair.slave),
+        pid: None,
+    };
+    os::pty::set(
+        pair.slave,
+        if cooked {
+            os::Termios::COOKED
+        } else {
+            os::Termios::RAW
+        },
+    )?;
+    os::pty::resize(pair.master, size)?;
+    os::pty::flags(pair.master, Some(os::FD_NONBLOCK))?;
+    let pid = resolve(argv.iter().next().ok_or(INVALID)?, path, |program| {
+        os::pty::spawn_command_extended(
+            program,
+            if direct { command } else { "/bin/sh" },
+            &argv,
+            &environment,
+            cwd,
+            pair.slave,
+        )
+    })?;
+    child.pid = Some(pid);
+    let mut input = [0; 1];
+    let mut pending = false;
+    let outcome = (|| {
+        let mut output = [0; 512];
+        let mut open = true;
+        loop {
+            let status = os::runtime::wait_poll(pid)?;
+            if status.is_some() {
+                child.pid = None;
+            }
+            while open {
+                match os::read(pair.master, &mut output) {
+                    Ok(0) => open = false,
+                    Ok(count) => os::write_all(1, &output[..count])?,
+                    Err(os::WOULD_BLOCK) => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            if let Some(status) = status {
+                return i32::try_from(status).map_err(|_| os::INVALID);
+            }
+            if !pending {
+                if let Some(byte) = queued.pop() {
+                    input[0] = byte;
+                    pending = true;
+                }
+            }
+            let mut fds = [
+                os::PollFd {
+                    fd: if open && !pending { 0 } else { -1 },
+                    events: os::POLL_READ,
+                    revents: 0,
+                },
+                os::PollFd {
+                    fd: if open { pair.master as i64 } else { -1 },
+                    events: os::POLL_READ | if pending { os::POLL_WRITE } else { 0 },
+                    revents: 0,
+                },
+            ];
+            os::pty::poll(&mut fds, 20)?;
+            if fds
+                .iter()
+                .any(|fd| fd.revents & (os::POLL_ERROR | os::POLL_INVALID) != 0)
+            {
+                return Err(os::BROKEN_PIPE);
+            }
+            if fds[1].revents & os::POLL_HUP != 0 {
+                open = false;
+                while let count @ 1.. = os::read(pair.master, &mut output)? {
+                    os::write_all(1, &output[..count])?;
+                }
+                continue;
+            }
+            if pending {
+                match os::write_fd(pair.master, &input) {
+                    Ok(1) => pending = false,
+                    Ok(_) => return Err(os::BROKEN_PIPE),
+                    Err(os::WOULD_BLOCK) => {}
+                    Err(os::TTY_HANGUP) => open = false,
+                    Err(error) => return Err(error),
+                }
+            } else if fds[0].revents & os::POLL_READ != 0 {
+                match os::read(0, &mut input) {
+                    Ok(0) => return Err(os::BROKEN_PIPE),
+                    Ok(_) => pending = true,
+                    Err(os::WOULD_BLOCK) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    })();
+    // Hang up the private job before recovering its unread terminal input.
+    let restored = os::close(child.master.take().expect("owned terminal master"))
+        .and_then(|_| queued.recover(pair.slave, pending.then_some(input[0])));
+    drop(child);
+    if let Err(error) = restored {
+        os::eprintln!("sh: terminal input recovery: {}", os::error_message(error));
+        if outcome.is_ok() {
+            return Err(error);
+        }
+    }
+    outcome.map(|status| {
+        if status != 0 {
+            os::println!("sh: exit status {}", status);
+        }
+        status
+    })
+}
+
 #[derive(Clone, Copy)]
 pub struct Pipeline {
     pub pids: [u64; STAGES],
@@ -330,7 +558,7 @@ impl Pipeline {
 
 pub fn spawn(text: &str) -> Result<Pipeline> {
     let (stages, count) = parse(text)?;
-    let environment = os::environment()?;
+    let environment = os::environment_extended()?;
     let path = environment.get("PATH").unwrap_or("/bin");
     if path.split(':').count() > 8 {
         return Err(os::TOO_LARGE);
@@ -368,26 +596,9 @@ pub fn spawn(text: &str) -> Result<Pipeline> {
             }
             let argv = stage_arguments(stage.command)?;
             let program = argv.iter().next().ok_or(INVALID)?;
-            if program.contains('/') {
+            resolve(program, path, |program| {
                 os::spawn_vector(program, stage.command, &argv, Some(stdio))
-            } else {
-                let mut result = Err(os::NOT_FOUND);
-                for directory in path.split(':') {
-                    let mut candidate = os::buffer::Buffer::<{ os::MAX_PATH }>::default();
-                    write!(
-                        candidate,
-                        "{}/{}",
-                        if directory.is_empty() { "." } else { directory },
-                        program
-                    )
-                    .map_err(|_| os::TOO_LARGE)?;
-                    result = os::spawn_vector(candidate.text(), stage.command, &argv, Some(stdio));
-                    if result != Err(os::NOT_FOUND) {
-                        break;
-                    }
-                }
-                result
-            }
+            })
         })();
         if let Some(fd) = previous.take() {
             close(fd);
@@ -421,6 +632,27 @@ pub fn spawn(text: &str) -> Result<Pipeline> {
         return Err(error);
     }
     Ok(pipeline)
+}
+
+fn resolve<T>(program: &str, path: &str, mut spawn: impl FnMut(&str) -> Result<T>) -> Result<T> {
+    if program.contains('/') {
+        return spawn(program);
+    }
+    for directory in path.split(':') {
+        let mut candidate = os::buffer::Buffer::<{ os::MAX_PATH }>::default();
+        write!(
+            candidate,
+            "{}/{}",
+            if directory.is_empty() { "." } else { directory },
+            program
+        )
+        .map_err(|_| os::TOO_LARGE)?;
+        match spawn(candidate.text()) {
+            Err(os::NOT_FOUND) => {}
+            result => return result,
+        }
+    }
+    Err(os::NOT_FOUND)
 }
 
 fn stage_arguments(text: &str) -> Result<os::ArgVector> {

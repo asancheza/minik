@@ -21,6 +21,67 @@ static mut OWNER: u64 = 0;
 static mut ORIGINAL_CONFIG: u8 = 0;
 static mut INPUT: Option<Parser> = None;
 
+static mut CONSOLE_READY: bool = false;
+
+pub fn console_dimensions() -> Option<(u64, u64)> {
+    unsafe { (!BUFFER.is_null() && OWNER == 0).then_some((INFO.width, INFO.height)) }
+}
+
+pub fn console_pixel(x: u64, y: u64, rgb: u32) {
+    unsafe {
+        if OWNER == 0 && !BUFFER.is_null() && x < INFO.width && y < INFO.height {
+            let native = ((rgb >> 16 & 255) << INFO.red_shift)
+                | ((rgb >> 8 & 255) << INFO.green_shift)
+                | ((rgb & 255) << INFO.blue_shift);
+            BUFFER
+                .add((y * INFO.pitch + x * 4) as usize)
+                .cast::<u32>()
+                .write_volatile(native);
+        }
+    }
+}
+
+pub fn console_key() -> Option<Event> {
+    if console_dimensions().is_none() {
+        return None;
+    }
+    unsafe {
+        if !CONSOLE_READY {
+            let result = (|| {
+                drain()?;
+                command(0x20)?;
+                let original = receive(false)?;
+                config((original | 0x40) & !0x11)?;
+                device(false, 0xf4)?;
+                drain()
+            })();
+            CONSOLE_READY = true;
+            if let Err(error) = result {
+                crate::log!("console: PS/2 unavailable ({})\n", error);
+                return None;
+            }
+            INPUT = Some(Parser::default());
+        }
+        let parser = INPUT.as_mut()?;
+        for _ in 0..64 {
+            let status = inb(0x64);
+            if status & 1 == 0 {
+                break;
+            }
+            let value = inb(0x60);
+            let event = if status & 0xc0 != 0 {
+                Some(parser.loss())
+            } else {
+                parser.byte(status & 32 != 0, value)
+            };
+            if event.is_some() {
+                return event;
+            }
+        }
+    }
+    None
+}
+
 pub fn init(map: &boot::MemoryMap, direct: u64) {
     let Some(fb) = boot::framebuffer() else {
         crate::log!("display: no Limine framebuffer; serial only\n");
@@ -161,10 +222,11 @@ fn config(value: u8) -> Result<(), i64> {
 
 fn restore() -> Result<(), i64> {
     // Always attempt both controller restoration and disabling mouse reports.
+    let pending = drain();
     let mouse = device(true, 0xf5);
     let restored = config(unsafe { ORIGINAL_CONFIG });
     let drained = drain();
-    mouse.and(restored).and(drained)
+    pending.and(mouse).and(restored).and(drained)
 }
 
 pub fn acquire(pid: u64) -> Result<DisplayInfo, i64> {
@@ -193,6 +255,7 @@ pub fn acquire(pid: u64) -> Result<DisplayInfo, i64> {
             return Err(error);
         }
         INPUT = Some(Parser::default());
+        crate::native_console::reset_keys();
         OWNER = pid;
         crate::log!("display: acquired pid={} polled PS/2\n", pid);
         Ok(INFO)
@@ -281,8 +344,13 @@ pub fn release(pid: u64) -> Result<(), i64> {
     unsafe {
         OWNER = 0;
         INPUT = None;
+        CONSOLE_READY = false;
+        crate::native_console::reset_keys();
     }
     let result = restore();
+    if result.is_ok() {
+        let _ = console_key();
+    }
     crate::log!(
         "display: released pid={} input-cleanup={}\n",
         pid,

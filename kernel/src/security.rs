@@ -2,6 +2,20 @@ use crate::io::{inb, outb};
 use core::arch::{asm, x86_64::__cpuid};
 use minik_abi::UNAVAILABLE;
 
+static mut BOOT_ID: Option<[u8; 16]> = None;
+
+pub fn init_boot_id() {
+    let mut id = [0; 16];
+    match random(&mut id) {
+        Ok(()) => unsafe { BOOT_ID = Some(id) },
+        Err(error) => crate::log!("boot identity: unavailable (error {})\n", error),
+    }
+}
+
+pub fn boot_id() -> Result<[u8; 16], i64> {
+    unsafe { BOOT_ID.ok_or(UNAVAILABLE) }
+}
+
 pub fn random(output: &mut [u8]) -> Result<(), i64> {
     if unsafe { __cpuid(1) }.ecx & (1 << 30) == 0 {
         return Err(UNAVAILABLE);
