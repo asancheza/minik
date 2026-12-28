@@ -353,15 +353,25 @@ def main():
             keys(monitor, "meta_l", "8")
             guest.until("terminal: ready", timeout=120)
             guest.until("minik> ", timeout=120)
+            guest.until("minikwm: repaint complete", timeout=120)
+            before_alert = screenshot(monitor, root / "03a-before-attention.ppm")
+            uncovered = pixel(before_alert, 920 * scale, 70 * scale)
             bell(1, 0)
             alert = shot("03-terminal-attention", lambda im:
                          label(im, "Terminal requested attention", 926, 51, (242, 242, 245)))
+            assert pixel(alert, 920 * scale, 70 * scale) != uncovered
             terminal = gui["terminal"]
             font = terminal["native_font"](16 * scale)
             rows = terminal["framebuffer_rows"](
                 alert, "Terminal BEL from native audioprobe", font, scale=scale)
             assert rows, "native Terminal did not visibly render the real child process output"
             result["native_bel_output_framebuffer_rows"] = rows
+            read_for(guest, 3.2)
+            shot("03b-attention-expired", lambda im:
+                 pixel(im, 920 * scale, 70 * scale) == uncovered)
+            result["attention_expiry_restored_underlying_pixel"] = {
+                "logical_point": [920, 70], "rgb": uncovered
+            }
             panel()
             click(950, 230)
             guest.until("controls: focus=Manual quiet=0", timeout=120)
