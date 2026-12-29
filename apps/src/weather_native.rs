@@ -287,6 +287,7 @@ extern "C" fn run(argument: usize) -> i64 {
         *shared.job().result.get() = Some(result);
     }
     shared.job().done.store(true, Ordering::Release);
+    os::display::notify();
     0
 }
 pub struct Session {

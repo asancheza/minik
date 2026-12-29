@@ -40,6 +40,8 @@ pub struct DesktopWait {
     /// In/out PollFd array, using the existing descriptor readiness flags.
     pub fds: u64,
     pub count: u64,
+    /// Readiness mask (1/2/4/8). Deadline bit8 is mandatory.
+    pub events: u64,
 }
 pub const DESKTOP_READY_INPUT: u64 = 1;
 pub const DESKTOP_READY_COMPLETION: u64 = 2;

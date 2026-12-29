@@ -278,6 +278,7 @@ extern "C" fn run(argument: usize) -> i64 {
     }
     // The GUI may acquire the immutable input, but never a decoder or TLS context.
     job.done.store(true, Ordering::Release);
+    os::display::notify();
     0
 }
 
