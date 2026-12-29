@@ -30,6 +30,14 @@ def editor_exit_output(body):
     return body[:-len("minik> ")]
 
 
+def assert_disabled_reload_interval(trace):
+    assert b"edit=true status=ENTER: FETCH" in trace, "URL editing was not observed"
+    assert b"menu: open=Some(0) app=Browser" in trace, "menu opening was not observed"
+    assert trace.count(b"menu: open=Some(2) app=Browser") >= 2, "disabled popup did not remain open"
+    assert b"menu: open=None app=Browser" not in trace, "interval extends beyond the open popup"
+    assert b"browser: starting owned worker" not in trace, "disabled Reload started a worker"
+
+
 def verify_combined_disk(path, seal, edited):
     import minikfs5 as fs
 
@@ -413,12 +421,12 @@ def main():
         wait_since("video-ui: closed; decoder released", start)
 
         opened = open_app("Browser")
+        editing = len(guest.transcript)
         keys(monitor, "ctrl", "l")
-        start = menu_execute(2, disabled=True)
+        wait_since("edit=true status=ENTER: FETCH", editing)
+        menu_execute(2, disabled=True)
         read_for(guest, .2)
-        trace = guest.transcript[start:].decode(errors="replace")
-        assert "browser: starting owned worker" not in trace
-        assert "menu: open=Some(2) app=Browser" in trace
+        assert_disabled_reload_interval(bytes(guest.transcript[editing:]))
         screenshot(monitor, root / "combined-02-browser-reload-disabled.ppm")
         keys(monitor, "esc")
         keys(monitor, "esc")
