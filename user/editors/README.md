@@ -160,7 +160,59 @@ save failures. Captures are `build/editors-guest-1.log` (122,379 bytes) and
 `build/editors-guest-readonly-1.log` (39,408 bytes), each below the 512 KiB cap.
 No host timeout allowance or device/action bound was increased.
 
-CPUs 2/4, native EOF/deadline edge cases, broader DAC/jail/quota tests, and
-actual guest peak heap remain unperformed. The optional DAC helper is prepared
+For this earlier CPU=1 UART target, CPUs 2/4, native EOF/deadline edge cases,
+broader DAC/jail/quota tests, and actual guest peak heap remain unperformed.
+The optional DAC helper is prepared
 but deliberately not invoked by the default guest proof. Host checks alone
 cannot establish native behavior.
+
+### Corrected combined NORMAL2 qualification
+
+The separately authorized corrected combined run passed with source
+`c666584c4775a2e93ce1a3f31a696eb1c7cdf1dd`, NORMAL2, 128 MiB,
+scale 1 and the default CPU model. Its exact source, binary and evidence
+identities are recorded in [the scoped acceptance record](combined-normal2-acceptance.json).
+It used all three separately rebuilt editors from source
+`44aa484d7fca7a68483516dd448e4112cd54a723`, not the original
+executables predating the PTY helper. One guest, with no retry, exercised quiet
+startup and six master-audio phases, three core desktop lifecycles and a fourth
+editor lifecycle. These include native Video, Browser, Office and Preview,
+controls/widgets, Terminal, Focus, workspace retention and Music Apple.
+
+Actual framebuffer glyph/caret scenes and native 96-byte saved-file readbacks
+passed for Nano, Vim and Kilo, followed by visible shell return and functional
+cooked/raw round trips. Each of the four desktop closes recovered the exact
+**27,391-page post-quiet baseline**; six real process snapshots recovered only
+the original init and shell. This is not a cold baseline or direct editor
+termios measurement before the shell restores its mode.
+
+The stopped MinikFS5 image validated exactly 69 files: the 68-file private
+input with three edited notes, plus the native Office MDOC with `hello` and
+normal styles. All other file bytes, extents, bitmap, checksums and absence
+of orphans were checked. Fresh final-HALT dispatch-stack reports left
+16,272 bytes on CPU 0 and 17,840 bytes on CPU 1, each within the unchanged
+65,536-byte budget; the unchanged halt oracle required QEMU exit 33 and no
+panic/canary failure. Private captured PCM establishes guest audio behavior,
+not physical speakers, gap-free playback or latency.
+
+A **new offline-only production64 candidate** reuses that exact ISO, kernel,
+WM and three rebuilt editor executables. Against the original production64,
+only the three editor payloads change; its inventory, inode order, lengths,
+ownership/modes, extent allocation and entire filesystem metadata prefix
+remain identical. It retains quiet `/data/minikwm --desktop-profile apps`
+startup, the `web-fonts`/`messages-async` RICH113CA profile, all five external
+notices and their original provenance. It excludes the probe, test notes
+and generated MDOC. All 64 files were extracted and compared; this newly
+assembled companion was **not booted**, installed in UTM or published.
+
+Historical failed gates remain unchanged. This corrected combined result
+does not establish four-CPU/HiDPI coverage, later PDF/media changes,
+modern-media support, fast Apple HTML loading or universal web fidelity,
+host speakers, latency, RSS, cold-start behavior, broader DAC/jail/quota
+coverage or actual application peak heap. The combined Nano saved capture
+contains a transient quit/discard footer: it is functional evidence, not a
+definitive saved-state gallery frame. Stable saved-state captures from the
+separately qualified standalone run are identified in the acceptance record;
+the independently published site-only gallery is imported locally as a
+separate documentation commit. Production preparation does not publish an
+OS image or change the tested runtime source.

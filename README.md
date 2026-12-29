@@ -114,6 +114,11 @@ native nano editing. `/data/minikwm browser` provides an own native graphical
 HTTP(S) text browser with focused PS/2 URL entry, real links, back/reload and
 scrolling. It is not Chromium, X11 or a POSIX PTY. Original serial boots remain unchanged.
 
+The [corrected combined NORMAL2 qualification](user/editors/README.md#corrected-combined-normal2-qualification)
+covers quiet startup, desktop controls and three core desktop lifecycles plus
+native Nano/Vim/Kilo editing in one isolated 128 MiB guest. This is scoped
+functional evidence, not universal web fidelity, host-audio or UTM acceptance.
+
 [Native video](docs/media.md) adds a bounded MPEG-1 software player, trusted
 local/HTTPS clip loading, and a clear MPEG-TS HLS VOD subset with measured
 adaptive downloads. The optional `mediaprobe` provides genuine native display

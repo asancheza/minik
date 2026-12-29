@@ -1,0 +1,125 @@
+{
+  "scope": "New corrected combined NORMAL2 functional qualification only; historical failed gates remain unchanged.",
+  "tested_source": "c666584c4775a2e93ce1a3f31a696eb1c7cdf1dd",
+  "local_integration": {
+    "branch": "main",
+    "previous_clean_head": "b6f8e1dbaa1a583482adfed02e29212a012aebd6",
+    "method": "FF-only to tested_source; all 622 frozen checkout source bindings matched before documentation-only changes.",
+    "documentation_commit_is_not_a_new_runtime_build": true
+  },
+  "native_profile": {
+    "mode": "NORMAL2",
+    "memory_mib": 128,
+    "framebuffer_scale": 1,
+    "cpu_model": "default",
+    "runtime_profile": "RICH113CA",
+    "features": ["web-fonts", "messages-async"],
+    "modern-media": false,
+    "guest_invocations": 1,
+    "retries": 0,
+    "own_guests_remaining": 0
+  },
+  "runtime_identities": {
+    "runtime_source": "1155f01482b6c394e4dba6e0b371621211cf6758",
+    "editor_source": "44aa484d7fca7a68483516dd448e4112cd54a723",
+    "kernel_extraction_source": "fbef7c958faa4f6f7b3cd815031cc4e8bca8c5a4",
+    "iso_sha256": "d4db612dd9f705aaa08c5e11760a69e29670c7764de0b85f0b6d3a0610116025",
+    "kernel_sha256": "c1d02db98cd5908cdf6ef0f5d236018f008fbb02462756e5f18d129159a7d906",
+    "wm_sha256": "45e3e9fd595b0d678fbc67b1207ef4911458d43fffb7cd1d2cfa6e762ca06b8b",
+    "nano_sha256": "d63788868b0b9d3de7c287c77237cdc30dae1fa7b4fef76e0590493c76d8a162",
+    "vim_sha256": "b32efffbfcb384fb726df5b16979293fd391a76267172b82d4db3714325ef420",
+    "kilo_sha256": "9654ac97e4d9e85a5a437592320c159d5a834ccea84dd1a0d822041cded10230"
+  },
+  "external_evidence": {
+    "path_base": "Repository root; these are private sibling-worktree paths, not published assets.",
+    "offline_manifest": {
+      "path": "../copilot-worktrees/minik-combined-offline-20261228/build/combined-offline/combined-v1/manifest.json",
+      "sha256": "92c0c24b2bdb403842b829172c1f720848ef27dbf166487f4cf1e49ab249b4e4"
+    },
+    "offline_handoff": {
+      "path": "../copilot-worktrees/minik-combined-offline-20261228/build/combined-offline/handoff.json",
+      "sha256": "014981b40da7aaf712c15948e312c3d46a0f630453255c6e8e0b3e2fac4f4fd2"
+    },
+    "native_review": {
+      "path": "../copilot-worktrees/minik-combined-offline-20261228/build/combined-native-auth1-20261228/review.json",
+      "sha256": "792ace7f3ed56d196f47f9599694309435867c7fc6e0ce077499ddb967d4ca71"
+    },
+    "native_proof": {
+      "path": "../copilot-worktrees/minik-combined-offline-20261228/build/combined-native-auth1-20261228/run/proof.json",
+      "sha256": "bb17ad8b9425894a5983fc76d5a56d02c6baecba01be0476b8024add7e508b2f"
+    },
+    "native_serial": {
+      "path": "../copilot-worktrees/minik-combined-offline-20261228/build/combined-native-auth1-20261228/run/serial.log",
+      "sha256": "c74e99e7a28b8a29787f6ddec57cd422e307e227d29f84c7b67a2051e8f557ad"
+    }
+  },
+  "native_scope": {
+    "quiet_startup_and_master_pcm_phases": 6,
+    "core_desktop_lifecycles": 3,
+    "separate_editor_lifecycle": 1,
+    "editor_glyph_caret_scenes": 15,
+    "editors_exact_saved_bytes_each": 96,
+    "mode_evidence": "Actual raw editor keys and retained cooked shell round trips; not direct termios before shell restores it.",
+    "reclamation_baseline": "Exact post-quiet baseline, not cold",
+    "post_quiet_free_pages": 27391,
+    "desktop_closes_recovering_baseline": 4,
+    "exact_init_shell_process_snapshots": 6,
+    "stopped_v5_files": 69,
+    "stopped_v5_sha256": "443912c06ca4d82aefa95f06dc866c7706d35ec733e0e583deefb7a6cc3fa356",
+    "stopped_v5_scope": "Private68 input; three edited notes; native Office hello MDOC with normal styles; every other payload unchanged; full extents/bitmap/checksums/no-orphan validation.",
+    "fresh_halt_dispatch_stacks": [
+      {"cpu": 0, "used": 49264, "budget": 65536, "margin": 16272},
+      {"cpu": 1, "used": 47696, "budget": 65536, "margin": 17840}
+    ],
+    "qemu_exit_code": 33,
+    "private_master_pcm_peaks": [12000, 9177, 0, 0, 7624, 12000],
+    "private_focus_pcm_samples_abs_over_100": 143738,
+    "host_speaker_or_latency_acceptance": false
+  },
+  "new_production64": {
+    "validation": "Offline-only; new companion NOT booted. Identical accepted runtime binary identities do not qualify this fresh64 disk as a new native run.",
+    "manifest": {
+      "path": "../copilot-worktrees/minik-combined-offline-20261228/build/production64-corrected-c666584-20261228/bundle/manifest.json",
+      "sha256": "e8c3874bf66cbf199e92212658eab10db4805c8902d60d4c366cdc89948bea1a"
+    },
+    "companion_sha256": "ba8c850f26aa67a49aef008b53531ec4081246579bc6020c3d411e81fa48483c",
+    "original_production_manifest_sha256": "861829b7d5bde67fb29e6e0c34566d154374ab7471e863a68d1276d5812a5695",
+    "files_extracted_and_compared": 64,
+    "changed_payloads_only": ["/data/kilo", "/data/nano", "/data/vim"],
+    "all_original_inode_metadata_and_metadata_prefix_identical": true,
+    "external_notices_preserved": 5,
+    "startup": "/data/minikwm --desktop-profile apps\n",
+    "diagnostic_trace": false,
+    "probe_notes_and_generated_mdoc_excluded": true,
+    "new_builds_guests_or_iso_packaging": 0,
+    "original_runtime_artifacts_overwritten": false,
+    "utm_installation_or_website_publication_or_push": false
+  },
+  "gallery_scope": {
+    "combined_nano_saved": "Transient quit/discard footer; functional proof only, not a definitive gallery frame.",
+    "preferred_saved_scenes": {
+      "base_path": "../copilot-worktrees/minik-cli-kernel-candidate-20261228/build/cli-kernel-candidate/native-newkernel-auth1/run",
+      "nano-saved.png": "3b4e0079676a330151c138feb710aebb7d4af435d259e453c2dbe8e7bf63a93f",
+      "vim-saved.png": "9d4bcc7b0d175bdf91434988366c4c05b5799d77834bf81607f640348d2ebb4e",
+      "kilo-saved.png": "2a085b973ce7ca9e81e0f17cbcf462d1c16b5939c4bc096d207c03ae9e8985b6"
+    },
+    "website_published_by_this_unit": false,
+    "local_site_only_import": {
+      "published_commit": "ebe9fbedfe3eb50b96907f61e7026bf9027db856",
+      "scope": "Parent-authorized separate local documentation-only cherry-pick after the acceptance checkpoint; no OS ancestry import, CSS draft, new website publication or push.",
+      "published_html_sha256": "d5733d3d1dd9102f346e3481ac6ed74716a10d15556030656bf7898b07411f32",
+      "published_provenance_json_sha256": "56cd21960f3deb33ea1c9abb23616ecfb33206350529e0465cead024663aa504",
+      "resulting_local_documentation_head": "Recorded in the private final integration handoff, not a new tested runtime identity."
+    }
+  },
+  "not_established": [
+    "Historical failed gate success or historical failure causality",
+    "Fresh production64 boot or UTM installation",
+    "Four-CPU or HiDPI acceptance",
+    "Later PDF/media changes or modern-media support",
+    "Fast Apple HTML loading or universal website fidelity",
+    "Physical host speakers, gap-free audio or latency",
+    "RSS, cold baseline or measured application peak heap",
+    "Broader DAC/jail/quota or native EOF/deadline edge-case coverage"
+  ]
+}
