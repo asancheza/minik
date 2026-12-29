@@ -56,6 +56,8 @@ pub mod tetris;
 pub mod ui;
 pub mod utilities;
 pub mod web;
+pub mod whiteboard;
+pub mod whiteboard_client;
 pub mod wm;
 pub mod world;
 

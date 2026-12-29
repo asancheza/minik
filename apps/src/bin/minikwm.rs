@@ -45,6 +45,8 @@ mod trash;
 mod video;
 #[path = "minikwm/widgets.rs"]
 mod widgets;
+#[path = "minikwm/whiteboard_view.rs"]
+mod whiteboard_view;
 
 struct Output<'a> {
     lease: &'a Display,
@@ -639,6 +641,7 @@ struct Content {
     video: Option<NativeModel<video::Video>>,
     music: Option<music_view::Music>,
     notes: Option<notes_view::Notes>,
+    whiteboard: Option<whiteboard_view::Whiteboard>,
     calendar: Option<NativeModel<calendar_view::CalendarView>>,
     activity: Option<NativeModel<activity_view::Activity>>,
     photos: Option<photos_view::Photos>,
@@ -674,6 +677,9 @@ fn shortcut_modal(desktop: &Desktop, content: &Content) -> bool {
         || (desktop.visible(desktop.focused())
             && desktop.apps[desktop.focused()] == App::Notes
             && content.notes.as_ref().is_some_and(|notes| notes.modal()))
+        || (desktop.visible(desktop.focused())
+            && desktop.apps[desktop.focused()] == App::Whiteboard
+            && content.whiteboard.as_ref().is_some_and(|board| board.modal()))
 }
 impl Content {
     fn arcade_key(&mut self, key: GameKey, now: u64) -> bool {
@@ -1146,6 +1152,10 @@ fn render_pixels(
                         .filter(|_| desktop.apps[id] == App::Notes)
                     {
                         row.client(r, |row| notes.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(board) = content.whiteboard.as_ref().filter(|_| desktop.apps[id] == App::Whiteboard) {
+                        row.client(r, |row| board.draw(row, r, content.settings.prefs.light));
                         continue;
                     }
                     if let Some(calendar) = content
@@ -1715,6 +1725,7 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
         core::ptr::addr_of_mut!((*pointer).video).write(None);
         core::ptr::addr_of_mut!((*pointer).music).write(None);
         core::ptr::addr_of_mut!((*pointer).notes).write(None);
+        core::ptr::addr_of_mut!((*pointer).whiteboard).write(None);
         core::ptr::addr_of_mut!((*pointer).calendar).write(None);
         core::ptr::addr_of_mut!((*pointer).activity).write(None);
         core::ptr::addr_of_mut!((*pointer).photos).write(None);
@@ -1933,6 +1944,7 @@ fn open_application(
         App::Mail => c.mail.is_some(),
         App::Music => c.music.is_some(),
         App::Notes => c.notes.is_some(),
+        App::Whiteboard => c.whiteboard.is_some(),
         App::Calendar => c.calendar.is_some(),
         App::Activity => c.activity.is_some(),
         App::Photos => c.photos.is_some(),
@@ -1971,6 +1983,7 @@ fn open_application(
             App::Mail => c.mail = Some(mail::Mail::new(options.mail_client)?),
             App::Music => c.music = Some(music_view::Music::new(options.profile)),
             App::Notes => c.notes = Some(notes_view::Notes::new()?),
+            App::Whiteboard => c.whiteboard = Some(whiteboard_view::Whiteboard::new()?),
             App::Calendar => {
                 let mut model = create_calendar()?;
                 model.load();
@@ -2017,6 +2030,12 @@ fn open_application(
                 y: 96,
                 w: 780,
                 h: 520,
+            },
+            App::Whiteboard => Rect {
+                x: 16,
+                y: 48,
+                w: (display.info.width as i32 / c.scale - 32).clamp(320, 980),
+                h: (display.info.height as i32 / c.scale - 144).clamp(220, 600),
             },
             App::Notes => Rect {
                 x: 100,
@@ -2197,6 +2216,7 @@ fn menu_action(
                     App::Store => c.store.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Music => c.music.as_ref().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Notes => c.notes.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
+                    App::Whiteboard => c.whiteboard.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes, d.windows[id]),
                     App::Photos => c.photos.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Browser => {
                         let browser = c.browser.as_mut().ok_or(os::UNAVAILABLE)?;
@@ -2256,6 +2276,10 @@ fn menu_action(
             );
         }
         Action::Quit => {
+            if c.whiteboard.as_mut().is_some_and(|board| !board.close()) {
+                open_application(App::Whiteboard, c, d, console, options, display)?;
+                return Ok(false);
+            }
             if let Some(notes) = &mut c.notes {
                 if !notes.close() {
                     open_application(App::Notes, c, d, console, options, display)?;
@@ -2749,12 +2773,24 @@ fn run() -> os::Result<()> {
             let active = d.active();
             let buttons = d.buttons;
             let preferences_before = c.settings.prefs;
+            if let Some(board) = &mut c.whiteboard {
+                if !d.visible_app(App::Whiteboard) || d.apps[d.focused()] != App::Whiteboard
+                    || c.launcher.open || c.search.open || c.menu.open.is_some()
+                {
+                    board.cancel_pointer();
+                }
+            }
             c.files_app.layout(d.windows[1]);
             if event.kind == 1 {
                 only_cursor = false;
                 let mut bytes = [0; 8];
                 let count = keyboard.key(event.key, &mut bytes);
                 if event.key == 68 {
+                    if c.whiteboard.as_mut().is_some_and(|board| !board.close()) {
+                        open_application(App::Whiteboard, &mut c, &mut d, &mut console, &options, &display)?;
+                        dirty = Some(d.windows[d.focused()]);
+                        continue;
+                    }
                     if let Some(notes) = &mut c.notes {
                         if !notes.close() {
                             open_application(
@@ -3092,6 +3128,11 @@ fn run() -> os::Result<()> {
                         let r = d.windows[d.focused()];
                         dirty = Some(if address_only { video::Video::address_damage(r) } else { r });
                     }
+                } else if d.apps[d.focused()] == App::Whiteboard && d.visible(d.focused()) {
+                    if event.key & 128 == 0 {
+                        c.whiteboard.as_mut().expect("whiteboard").key(event.key as u16, &bytes[..count], d.windows[d.focused()]);
+                        dirty = Some(dirty.map_or(d.windows[d.focused()], |r| r.union(d.windows[d.focused()])));
+                    }
                 } else if d.apps[d.focused()] == App::Notes && d.focused() >= 2 && !d.hidden[d.focused()] {
                     if event.key & 128 == 0 {
                         let notes = c.notes.as_mut().expect("notes");
@@ -3367,6 +3408,18 @@ fn run() -> os::Result<()> {
                         dirty = Some(d.windows[d.focused()]);
                     }
                 }
+                if let Some(board) = &mut c.whiteboard {
+                    if !d.visible_app(App::Whiteboard) || d.apps[d.focused()] != App::Whiteboard
+                        || menu_capture || space_capture || c.launcher.open || c.search.open
+                        || c.menu.open.is_some() || d.drag.is_some()
+                    {
+                        board.cancel_pointer();
+                    } else if board.dragging() {
+                        board.pointer(d.windows[d.focused()], d.x, d.y, d.buttons & 1 != 0, buttons & 1 != 0);
+                        only_cursor = false;
+                        dirty = Some(dirty.map_or(d.windows[d.focused()], |r| r.union(d.windows[d.focused()])));
+                    }
+                }
                 if d.buttons & !buttons != 0 {
                     if space_capture {
                         let target = space_target.expect("captured workspace button") as u8;
@@ -3584,6 +3637,14 @@ fn run() -> os::Result<()> {
                                     d.minimize(id);
                                     os::println!("music-ui: closed; decoder/audio released");
                                 }
+                                0 if manager && id >= 2 && d.apps[d.focused()] == App::Whiteboard => {
+                                    if c.whiteboard.as_mut().expect("whiteboard").close() {
+                                        c.whiteboard = None;
+                                        d.minimize(id);
+                                    } else {
+                                        dirty = Some(r);
+                                    }
+                                }
                                 0 if manager && id >= 2 && d.apps[d.focused()] == App::Notes => {
                                     if c.notes.as_mut().expect("notes").close() {
                                         c.notes = None;
@@ -3669,6 +3730,9 @@ fn run() -> os::Result<()> {
                             if d.apps[d.focused()] == App::Arcade {
                                 c.arcade_pointer(game_rect(r), d.x, d.y, d.buttons & !buttons, now);
                             }
+                            if d.apps[d.focused()] == App::Whiteboard {
+                                c.whiteboard.as_mut().expect("whiteboard").pointer(r, d.x, d.y, d.buttons & 1 != 0, buttons & 1 != 0);
+                            }
                             if d.apps[d.focused()] == App::Notes {
                                 let notes = c.notes.as_mut().expect("notes");
                                 notes.layout(r);
@@ -3713,6 +3777,7 @@ fn run() -> os::Result<()> {
                 pointer_remainder = (0, 0);
                 keyboard = Keyboard::default();
                 hotkeys = minik_apps::quick_search::Hotkeys::default();
+                if let Some(board) = &mut c.whiteboard { board.cancel_pointer(); }
                 if c.search.open {
                     let area = c.search.damage();
                     c.search.open = false;

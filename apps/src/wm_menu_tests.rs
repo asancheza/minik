@@ -24,7 +24,7 @@ impl Row<'_> {
 }
 mod launcher {
     use super::*;
-    pub const APPS: [App; 22] = minik_apps::wm::APPS;
+    pub const APPS: [App; minik_apps::wm::APPS.len()] = minik_apps::wm::APPS;
     pub fn icon_draw(row: &mut Row<'_>, app: App, _: Rect) {
         row.marks.push(app);
     }

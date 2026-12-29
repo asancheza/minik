@@ -166,7 +166,7 @@ Arrow keys and Enter activate controls; Escape closes it. The panel fits within
 the 1280x800 logical desktop at both native scale1 and 2560x1600 scale2.
 The existing UTC clock, Settings, Appearance, desktop widgets and Music actions
 remain available.
-Controls use the shared 23-window desktop and its stable per-application IDs.
+Controls use the shared 24-window desktop and its stable per-application IDs.
 Opening the panel or receiving Terminal attention does not switch the focused
 client, replace another application's window, or move it to a different Space.
 
@@ -406,10 +406,73 @@ behavior are unchanged; no kernel quota or stack limit is increased.
 blue corner, green border, blended red/blue center and rounded PNG pixels.
 It retains the unchanged-document render assertion and existing memory limits.
 
+## Whiteboard (local-only, HOST-checked source)
+
+Whiteboard is a built-in Minik window available from Applications and F4 search,
+not a browser page, Miro integration or online service. It adds sticky notes,
+text, rectangles, ovals, directional arrows and freehand strokes. Choose a tool
+and drag in the canvas; a click creates a default-sized object. Select picks the
+topmost object for moving or Delete. Notes and text accept typing immediately;
+Enter edits a selected note/text/shape, Enter adds a line, Backspace erases from
+the end and Escape finishes. Editing is append/backspace, not a cursor-based
+word processor. Arrow endpoints are geometric, not live object attachments.
+
+Pan drags the canvas. The +/- buttons and PageUp/PageDown zoom between 25% and
+200%; Home resets the view. Outside text editing, +/- and 0 also zoom/reset.
+Hit testing and painting share the same world/screen transforms. Toolbars and
+status remain outside the canvas clip; compact labels fit 320-pixel windows.
+Text stays at the desktop's small logical font size while object bounds scale.
+Focus, Space, popup and input-loss transitions cancel active gestures. Hidden
+windows do not capture input or schedule background repaints.
+
+New/Open/Save are available in the toolbar and File menu. Ctrl-N/O/S and
+Meta-N/O/S invoke those same handlers; Ctrl-A or File > Save board as chooses a
+different path. The path prompt defaults to `/data/whiteboard.mboard`, typing
+replaces its initial value, Enter commits and Escape cancels. Different
+`.mboard` paths hold independent boards; parent directories must already exist.
+Open validates the complete record before replacing the current board.
+New/Open on an unsaved board requires repeating the action to discard, or
+Ctrl-S first to retain it. Close and desktop quit similarly retain an unsaved
+board on the first attempt; Escape cancels, Save retains it, and repeating
+Close/Quit explicitly discards it. Minimize/Space changes keep the live board.
+
+Saves reuse `office_storage` staged writes and flushes, never destination
+truncation. New paths use no-replace rename; an existing file must be opened
+first. Replacing the opened file verifies its last fingerprint. Write, flush,
+format, changed-file, path and capacity errors are visible and keep the live
+board. A failure after rename remembers the committed identity for retry; no
+stronger power-loss guarantee than the existing VFS helper is claimed.
+The versioned `MWBOARD1` binary format stores every object's geometry, text and
+stroke points. Reopening resets the viewport, not the document.
+
+Limits are 64 objects, 64 sampled points per stroke, 192 printable ASCII/newline
+bytes and eight explicit lines per text object, world origins within +/-30000
+and extents/relative stroke coordinates within +/-4096. Stroke/text/object
+limits show a notice instead of growing storage. Reads reject files over
+64 KiB, unknown versions/kinds, invalid geometry/text, truncation and trailing
+bytes without destroying the open board. Models and two bounded I/O buffers
+are initialized directly in a lazy mapping (under 192 KiB total), released on
+close, not copied through `Content` or placed on its 64 KiB stack. No kernel,
+quota, stack, Store limit, modern-media flag or dependency changes are needed.
+There is no collaboration, networking, autosave, undo, external-image import or
+export service.
+
+HOST coverage: `CARGO_BUILD_JOBS=2 cargo test -p minik-apps --lib whiteboard`
+exercises the model, zoom/hit tests, editing, movement, limits and responsive
+geometry. `CARGO_BUILD_JOBS=2 python3 tools/test-whiteboard-host.py` compiles the
+actual adapter and staged-write helper against explicit host filesystem,
+memory and drawing stubs. It checks save/reopen, retained state after corrupt
+and oversized input, conflicting files, failed writes/final flush, cleanup and
+clip bounds at scale1/2. Those checks are not native syscall, permission,
+framebuffer, runtime-stack, performance or combined-memory qualification.
+The direct macOS WM check lacks its target-gated native modules/dependencies;
+the Minik-cfg HOST type-check additionally requires the existing freestanding
+TLS build inputs. No OS/guest execution or native captures accompany this work.
+
 ## Application launcher and dock
 
 `/data/minikwm --desktop-profile apps` opens the native application grid. The
-current 22-entry `wm::APPS` registry uses five columns.
+current 23-entry `wm::APPS` registry uses five columns.
 F1 or Applications in the Minik system menu opens it; arrows select, Enter opens and Escape
 dismisses. The bottom dock provides native application shortcuts, with labels
 and focused/visible indicators. It retains actual game/mail models and restarts
@@ -418,7 +481,7 @@ Its centered width adapts to smaller displays; narrow slots use compact labels
 without allocating a framebuffer cache.
 These open the actual frontend, not a store, installer or mock application.
 
-Models are created lazily and use 23 fixed window descriptors, one per App
+Models are created lazily and use 24 fixed window descriptors, one per App
 including Welcome. Each has its own rectangle, hidden state and Space.
 One common order drives native and independent-client painting, body/title
 hit-testing, focus and keyboard delivery. Switching Spaces preserves this order,
@@ -517,11 +580,13 @@ as the client's own keyboard shortcuts; there is no new capability-reporting
 protocol or bypass of those prompts. Read-only/input-mode restrictions remain
 the client's responsibility and can produce its existing explicit notices.
 Unsupported items are grey and cannot activate by click, Enter or shortcut;
-Files/Notes/GUI close-guard modals also block app commands. Browser reload and
+Files/Notes/GUI close-guard modals and Whiteboard path prompts also block app
+commands. Browser reload and
 page navigation are disabled while editing its address. Minimize works for
 registered independent clients as with their existing title-bar button;
-zoom/fullscreen remain built-in-only. No application/window registry, GUI
-channel count, kernel ABI or resource ceiling changes.
+zoom/fullscreen remain built-in-only. Menu routing does not change GUI channel
+counts, the kernel ABI or resource ceilings; Whiteboard adds its own registry
+entry as described above.
 The system menu opens Applications/Settings and requires a second explicit
 confirmation to quit; cancelling preserves the desktop and unsent work.
 F10 remains the legacy direct exit.

@@ -110,6 +110,11 @@ fn local_shortcuts(app: App) -> &'static [(u16, &'static str, Action)] {
             (24, "Meta+O   Open path", Action::ClientKey(0, b"\x0f")),
             (31, "Meta+S   Save", Action::ClientKey(0, b"\x13")),
         ],
+        App::Whiteboard => &[
+            (49, "Meta+N   New board", Action::Key(0, b"\x0e")),
+            (24, "Meta+O   Open board", Action::Key(0, b"\x0f")),
+            (31, "Meta+S   Save board", Action::Key(0, b"\x13")),
+        ],
         App::Notes => &[
             (49, "Meta+N   New note", Action::Key(0, b"\x0e")),
             (31, "Meta+S   Save note", Action::Key(0, b"\x13")),
@@ -248,6 +253,13 @@ impl Menu {
                     ("Save", Action::ClientKey(0, b"\x13")),
                     ("Minimize window (keep draft)", Action::Hide),
                 ],
+                App::Whiteboard => &[
+                    ("New board", Action::Key(0, b"\x0e")),
+                    ("Open local board...", Action::Key(0, b"\x0f")),
+                    ("Save board", Action::Key(0, b"\x13")),
+                    ("Save board as...", Action::Key(0, b"\x01")),
+                    ("Minimize window (keep board)", Action::Hide),
+                ],
                 App::Notes => &[
                     ("New note", Action::Key(0, b"\x0e")),
                     ("Save note", Action::Key(0, b"\x13")),
@@ -303,6 +315,11 @@ impl Menu {
                     ("Copy (not supported)", Action::Unavailable),
                     ("Paste (not supported)", Action::Unavailable),
                 ],
+                App::Whiteboard => &[
+                    ("Edit selected text", Action::Key(0, b"\r")),
+                    ("Delete selected object", Action::Key(0x153, b"")),
+                    ("Finish text edit / cancel", Action::Key(0, b"\x1b")),
+                ],
                 App::Notes => &[
                     ("Search notes", Action::Key(0, b"\x06")),
                     ("Focus note list", Action::Key(0, b"\x0c")),
@@ -336,6 +353,13 @@ impl Menu {
                 ],
                 _ => &[("No edit commands for this app", Action::Unavailable)],
             },
+            Some(4) if app == App::Whiteboard => &[
+                ("Zoom canvas in", Action::Key(0x149, b"")),
+                ("Zoom canvas out", Action::Key(0x151, b"")),
+                ("Reset canvas view", Action::Key(0x147, b"")),
+                ("Zoom / restore window", Action::Zoom),
+                ("Fullscreen / restore", Action::Fullscreen),
+            ],
             Some(4) if app == App::Browser => &[
                 ("Page up", Action::Key(0x149, b"")),
                 ("Page down", Action::Key(0x151, b"")),
