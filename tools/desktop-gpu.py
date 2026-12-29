@@ -87,6 +87,7 @@ def main():
         assert mode and tuple(map(int,mode.groups()))!=(2560,1600)
         image=screenshot(qmp,root/"cpu-after-gpu.ppm")
         assert image[:2]==tuple(map(int,mode.groups()))
+        cpu_palette_counts = visible["require_minik_pixels"](image)
         key(qmp,"f10")
         guest.until("minik> ",timeout=120)
         assert free_pages(guest.command("mem"))==baseline
@@ -105,6 +106,7 @@ def main():
                  "visible_output":"actual GTK presented pixels captured from private Xvfb; not resource readback",
                  "visible_window_palette_counts":visible_counts,
                  "visible_pixels_changed_after_input":changed_pixels,
+                 "cpu_fallback_window_palette_counts":cpu_palette_counts,
                  "paint_trace":paints,
                  "timing_scope":"guest input dequeue to fenced present; not physical input arrival",
                  "submission_scope":"spans-ok counts successful block upload syscalls, not all syscalls",
