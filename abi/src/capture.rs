@@ -1,7 +1,7 @@
 //! Opt-in, display-owner-only PCM capture. No device addresses cross this ABI.
-pub const AUDIO_CAPTURE_OPEN: u64 = 299;
-pub const AUDIO_CAPTURE_READ: u64 = 300;
-pub const AUDIO_CAPTURE_CLOSE: u64 = 301;
+pub const AUDIO_CAPTURE_OPEN: u64 = 309;
+pub const AUDIO_CAPTURE_READ: u64 = 310;
+pub const AUDIO_CAPTURE_CLOSE: u64 = 311;
 pub const CAPTURE_INTERNAL: u64 = 1;
 pub const CAPTURE_MICROPHONE: u64 = 2;
 pub const CAPTURE_BOTH: u64 = 3;
