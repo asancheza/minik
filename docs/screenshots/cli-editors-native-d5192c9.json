@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "captured_on": "2026-12-28",
+  "status": "SCOPED_STANDALONE_NATIVE_CLI_CAPTURE",
+  "source": "d5192c90e2759a17187ac1823b341864fd28d085",
+  "editor_source": "44aa484d7fca7a68483516dd448e4112cd54a723",
+  "runtime_source": "1155f01482b6c394e4dba6e0b371621211cf6758",
+  "source_commit_url": null,
+  "source_note": "Local accepted development inputs; no public OS commit link asserted.",
+  "review_sha256": "86a54cdebed1eebc049a08022d2aa289b6d2b6573e205123eef5e3f2ddedd100",
+  "input_manifest_sha256": "8a6b90631a8d224ac6305b267a45ca999a0a4eb86aca6999b7434c3717b350c3",
+  "proof_sha256": "1f11237fe64d05073bbbc6be6224e9f8a63dcc7f778668e826135a30b6e8e381",
+  "iso_sha256": "d4db612dd9f705aaa08c5e11760a69e29670c7764de0b85f0b6d3a0610116025",
+  "kernel_sha256": "c1d02db98cd5908cdf6ef0f5d236018f008fbb02462756e5f18d129159a7d906",
+  "wm_sha256": "45e3e9fd595b0d678fbc67b1207ef4911458d43fffb7cd1d2cfa6e762ca06b8b",
+  "profile": {
+    "cpus": 2,
+    "ram_mib": 128,
+    "scale": 1,
+    "display": [
+      1280,
+      800
+    ],
+    "default_editor_pages": 512
+  },
+  "rendering": "Actual saved-editor native framebuffer PNGs, byte-exact to retained PPM; no host text rendering, drawing, resizing or cropping.",
+  "images": [
+    {
+      "application": "nano",
+      "file": "terminal-native-nano-d5192c9.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 17065,
+      "sha256": "3b4e0079676a330151c138feb710aebb7d4af435d259e453c2dbe8e7bf63a93f",
+      "raw_ppm_sha256": "8b513d6c590860db3b18241294eb5c6a936675cb3ce71265c52739318d625354",
+      "lossless_native_framebuffer": true,
+      "scene": "saved",
+      "source_capture_name": "nano-saved.png",
+      "expected_glyph_rows": [
+        1
+      ],
+      "editor_sha256": "d63788868b0b9d3de7c287c77237cdc30dae1fa7b4fef76e0590493c76d8a162"
+    },
+    {
+      "application": "vim",
+      "file": "terminal-native-vim-d5192c9.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 12800,
+      "sha256": "9d4bcc7b0d175bdf91434988366c4c05b5799d77834bf81607f640348d2ebb4e",
+      "raw_ppm_sha256": "19c1401a689347be73b85c7a7a06724264d9c7e5487669eab24b4d3c95253ae8",
+      "lossless_native_framebuffer": true,
+      "scene": "saved",
+      "source_capture_name": "vim-saved.png",
+      "expected_glyph_rows": [
+        0
+      ],
+      "editor_sha256": "b32efffbfcb384fb726df5b16979293fd391a76267172b82d4db3714325ef420"
+    },
+    {
+      "application": "kilo",
+      "file": "terminal-native-kilo-d5192c9.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 13443,
+      "sha256": "2a085b973ce7ca9e81e0f17cbcf462d1c16b5939c4bc096d207c03ae9e8985b6",
+      "raw_ppm_sha256": "4be996feb82cecebf59e9a4feeb528156733c2a7d9833d6cf9e6fca24bbe33c0",
+      "lossless_native_framebuffer": true,
+      "scene": "saved",
+      "source_capture_name": "kilo-saved.png",
+      "expected_glyph_rows": [
+        0
+      ],
+      "editor_sha256": "9654ac97e4d9e85a5a437592320c159d5a834ccea84dd1a0d822041cded10230"
+    }
+  ],
+  "verified_scope": [
+    "Three editors opened, edited and saved in the standalone native CLI run.",
+    "Saved96-byte files read back exactly; actual shell return and clean guest HALT.",
+    "Each displayed PNG losslessly matches its original native PPM."
+  ],
+  "limits": [
+    "Standalone CLI run, not a combined desktop/media or HiDPI capture.",
+    "No performance, physical-speaker, browser-speed or all-profile stack-safety claim.",
+    "Private notes, raw serial, disk, audio probes and input archives are not published.",
+    "Historical host-rasterized nano/kilo images remain separately labeled."
+  ]
+}
