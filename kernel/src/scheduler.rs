@@ -20,6 +20,26 @@ impl Class {
         }
     }
 
+    pub fn donate(classes: &mut [Class], blockers: &[u32]) {
+        assert_eq!(classes.len(), blockers.len());
+        assert!(classes.len() <= 32);
+        for _ in 0..classes.len() {
+            let mut changed = false;
+            for waiter in 0..classes.len() {
+                for holder in 0..classes.len() {
+                    if blockers[waiter] & (1 << holder) != 0 {
+                        let inherited = classes[holder].inherit(classes[waiter]);
+                        changed |= inherited != classes[holder];
+                        classes[holder] = inherited;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     pub fn value(self) -> u64 {
         match self {
             Self::Normal => 0,
@@ -261,5 +281,12 @@ mod tests {
         );
         assert_eq!(Class::Normal.inherit(Class::Background), Class::Normal);
         assert_eq!(Class::from_u64(3), None);
+        let configured = [Class::Background, Class::Background, Class::Interactive];
+        let mut effective = configured;
+        Class::donate(&mut effective, &[0, 1 << 0, 1 << 1]);
+        assert_eq!(effective, [Class::Interactive; 3]);
+        effective = configured;
+        Class::donate(&mut effective, &[0; 3]);
+        assert_eq!(effective, configured);
     }
 }

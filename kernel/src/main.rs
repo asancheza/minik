@@ -25,6 +25,7 @@ mod graphical_console;
 mod groups;
 mod io;
 mod irq;
+mod job_policy;
 mod jobs;
 mod linux;
 mod macho;

@@ -76,7 +76,6 @@ struct Process {
     root: usize,
     jail: u64,
     identity: Identity,
-    job: u64,
     pending_exit: Option<WaitStatus>,
     abi: Abi,
     session: u64,
@@ -122,7 +121,6 @@ impl Process {
         root: 0,
         jail: 0,
         identity: crate::access::ROOT,
-        job: 0,
         pending_exit: None,
         abi: Abi::Minik,
         session: 0,
@@ -150,6 +148,9 @@ impl Process {
 
 struct Task {
     scheduling: crate::scheduler::TaskState,
+    job_domain: crate::job_policy::Domain,
+    job_order: u64,
+    waiting_job: u64,
     fs_base: u64,
     clear_tid: u64,
     tid: u64,
@@ -184,6 +185,9 @@ struct Task {
 impl Task {
     const EMPTY: Self = Self {
         scheduling: crate::scheduler::TaskState::NEW,
+        job_domain: crate::job_policy::Domain::Exclusive,
+        job_order: 0,
+        waiting_job: 0,
         fs_base: 0,
         clear_tid: 0,
         tid: 0,
@@ -252,6 +256,7 @@ static mut SCHEDULING: [SchedulerInfo; crate::smp::MAX_CPUS] = [SchedulerInfo {
 }; crate::smp::MAX_CPUS];
 static mut NEXT_PID: u64 = 1;
 static mut NEXT_TID: u64 = 1;
+static mut NEXT_JOB_ORDER: u64 = 1;
 static mut RUN_STARTS: [Option<u64>; crate::smp::MAX_CPUS] = [None; crate::smp::MAX_CPUS];
 static mut USER_RUN: [bool; crate::smp::MAX_CPUS] = [false; crate::smp::MAX_CPUS];
 static mut CPU_USER: [u64; crate::smp::MAX_CPUS] = [0; crate::smp::MAX_CPUS];
@@ -989,6 +994,12 @@ pub fn job_identity() -> u64 {
         u64::MAX
     } else {
         unsafe { TASKS[current_task()].tid }
+    }
+}
+
+pub fn job_waiting_for(owner: u64) {
+    if current_task() != NO_TASK_INDEX {
+        unsafe { TASKS[current_task()].waiting_job = owner };
     }
 }
 
@@ -1893,6 +1904,7 @@ fn finish(status: WaitStatus) {
 fn finish_process(owner: usize, status: WaitStatus) {
     let code = status.status as i64;
     unsafe {
+        assert!(!active_jobs(owner), "teardown before syscall drain");
         let pid = PROCESSES[owner].pid;
         if pid == 1 {
             panic!("init exited with status {}", code);
@@ -2097,15 +2109,14 @@ fn begin_process_exit(owner: usize, status: WaitStatus) {
         if PROCESSES[owner].pending_exit.is_some() {
             return;
         }
-        if PROCESSES[owner].job == 0 {
+        if !active_jobs(owner) {
             finish_process(owner, status);
             return;
         }
         account_all();
         PROCESSES[owner].pending_exit = Some(status);
-        let active = PROCESSES[owner].job;
         for task in TASKS.iter_mut() {
-            if task.owner == owner && task.state != State::Free && task.tid != active {
+            if task.owner == owner && task.state != State::Free && !task.job_started {
                 task.state = State::Stopping;
             }
         }
@@ -2121,6 +2132,37 @@ fn begin_process_exit(owner: usize, status: WaitStatus) {
             PROCESSES[owner].pid
         );
     }
+}
+
+unsafe fn active_jobs(owner: usize) -> bool {
+    TASKS
+        .iter()
+        .any(|task| task.owner == owner && task.job_started)
+}
+
+fn native_job_domain(number: u64, handle: u64) -> crate::job_policy::Domain {
+    use crate::job_policy::Domain;
+    match number {
+        SOCKET_CONNECT | SOCKET_SEND | SOCKET_RECV => Domain::Socket(handle),
+        WRITE | FD_READ | FD_WRITE | FD_SEEK | FD_TRUNCATE | FD_SYNC => Domain::OwnedIo,
+        MONOTONIC_MS | UNIX_TIME | SELF_PID | TASK_ID | CPU_CURRENT | YIELD | SLEEP_MS
+        | FUTEX_WAIT | FUTEX_WAKE | TASK_SCHEDULING | SCHEDULER_INFO | DISPLAY_SPAN
+        | DISPLAY_INPUT | DISPLAY_BLOCK | DESKTOP_WAIT | GPU_UPLOAD | GPU_UPLOAD_BLOCK
+        | GPU_PRESENT | GPU_READBACK => Domain::Leaf,
+        _ => Domain::Exclusive,
+    }
+}
+
+unsafe fn job_snapshot() -> [Option<crate::job_policy::Job>; MAX_TASKS] {
+    core::array::from_fn(|index| {
+        let task = &TASKS[index];
+        (task.state == State::Kernel).then_some(crate::job_policy::Job {
+            owner: task.owner,
+            order: task.job_order,
+            domain: task.job_domain,
+            active: task.job_started,
+        })
+    })
 }
 
 fn thread_create(entry: u64, argument: u64, trampoline: u64, reserved: u64) -> Result<i64, i64> {
@@ -2200,7 +2242,7 @@ fn thread_exit(code: i64) {
             .iter()
             .any(|t| t.owner == current() && !matches!(t.state, State::Free | State::Zombie))
         {
-            finish(normal_status(0));
+            begin_exit(0);
         }
     }
 }
@@ -3723,7 +3765,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             Ok(0)
         }
         EXIT => {
-            finish(normal_status(a as u8 as i64));
+            begin_exit(a as u8 as i64);
             Ok(0)
         }
         GET_ARGV | GET_ENV | GET_ENV_EXT => unsafe {
@@ -4278,11 +4320,26 @@ fn schedule() -> *const Frame {
             let cursor = CURSORS[cpu];
             let mut candidates = [None; MAX_TASKS];
             let service_us = crate::clock::micros();
+            let jobs = job_snapshot();
+            let mut classes =
+                core::array::from_fn::<_, MAX_TASKS, _>(|index| TASKS[index].scheduling.class);
+            let blockers = core::array::from_fn::<_, MAX_TASKS, _>(|waiter| {
+                let mut mask = 0u32;
+                for holder in 0..MAX_TASKS {
+                    if TASKS[holder].job_started
+                        && (TASKS[waiter].waiting_job == TASKS[holder].tid
+                            || matches!((jobs[holder], jobs[waiter]), (Some(a), Some(b)) if holder != waiter && crate::job_policy::blocks(a, b)))
+                    {
+                        mask |= 1 << holder;
+                    }
+                }
+                mask
+            });
+            crate::scheduler::Class::donate(&mut classes, &blockers);
             for index in 0..MAX_TASKS {
                 let owner = TASKS[index].owner;
                 let kernel = TASKS[index].state == State::Kernel;
-                let head_of_line =
-                    kernel && PROCESSES[owner].job != 0 && PROCESSES[owner].job != TASKS[index].tid;
+                let head_of_line = kernel && !crate::job_policy::admitted(index, &jobs);
                 let ready = !head_of_line
                     && (TASKS[index].state == State::Ready
                         && PROCESSES[owner].pending_exit.is_none()
@@ -4293,19 +4350,8 @@ fn schedule() -> *const Frame {
                     .scheduling
                     .eligible(service_us, ready, head_of_line);
                 if ready {
-                    let mut class = TASKS[index].scheduling.class;
-                    if kernel && TASKS[index].job_started {
-                        // A queued interactive syscall donates to its lease holder,
-                        // never to unrelated work or beyond the process's quota.
-                        for waiter in TASKS
-                            .iter()
-                            .filter(|task| task.owner == owner && task.state == State::Kernel)
-                        {
-                            class = class.inherit(waiter.scheduling.class);
-                        }
-                    }
                     candidates[index] = Some(crate::scheduler::Candidate {
-                        class,
+                        class: classes[index],
                         since: TASKS[index]
                             .scheduling
                             .ready_since
@@ -4345,11 +4391,11 @@ fn schedule() -> *const Frame {
             // No subsystem references or active user CR3 survive gate release.
             let delay = TASKS
                 .iter()
-                .filter(|task| {
-                    task.state == State::Kernel
-                        && (PROCESSES[task.owner].job == 0 || PROCESSES[task.owner].job == task.tid)
+                .enumerate()
+                .filter(|(index, task)| {
+                    task.state == State::Kernel && crate::job_policy::admitted(*index, &jobs)
                 })
-                .map(|task| task.poll_at.saturating_sub(crate::clock::millis()).max(1))
+                .map(|(_, task)| task.poll_at.saturating_sub(crate::clock::millis()).max(1))
                 .min()
                 .unwrap_or(10);
             crate::smp::idle(delay);
@@ -4415,14 +4461,16 @@ unsafe fn poll_job(index: usize) {
         TASKS[index].io_start = Some(now);
     }
     if !TASKS[index].job_started {
-        assert_eq!(PROCESSES[current()].job, 0);
-        PROCESSES[current()].job = TASKS[index].tid;
+        assert!(
+            crate::job_policy::admitted(index, &job_snapshot()),
+            "conflicting syscall admission"
+        );
         TASKS[index].job_started = true;
         install_job(index, linux_abi, is_darwin);
     }
     if let core::task::Poll::Ready(result) = crate::jobs::poll(index) {
-        PROCESSES[current()].job = 0;
         TASKS[index].job_started = false;
+        TASKS[index].waiting_job = 0;
         let result = result.unwrap_or_else(|error| if is_darwin { -error } else { error });
         let would_block = result == if is_darwin { -35 } else { WOULD_BLOCK };
         let frame = io_frame;
@@ -4470,10 +4518,22 @@ unsafe fn poll_job(index: usize) {
                 TASKS[index].state = State::Ready;
             }
         }
-        if let Some(code) = PROCESSES[current()].pending_exit.take() {
-            finish(code);
+        if PROCESSES[current()].pending_exit.is_some() {
+            TASKS[index].state = State::Stopping;
+            if !active_jobs(current()) {
+                let code = PROCESSES[current()]
+                    .pending_exit
+                    .take()
+                    .expect("retirement status");
+                finish(code);
+            }
         }
     } else {
+        assert_ne!(
+            TASKS[index].job_domain,
+            crate::job_policy::Domain::Leaf,
+            "leaf syscall suspended"
+        );
         if TASKS[index].io_start.is_some() {
             TASKS[index].io_pending = Some(crate::clock::micros());
         }
@@ -4662,6 +4722,16 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
                 .scheduling
                 .syscall_since
                 .get_or_insert(crate::smp::entry_us(crate::smp::cpu()));
+            let task = &mut TASKS[current_task()];
+            task.job_domain = if frame.vector == 128 && abi == Abi::Minik {
+                native_job_domain(frame.rax, frame.rdi)
+            } else {
+                crate::job_policy::Domain::Exclusive
+            };
+            task.job_order = NEXT_JOB_ORDER;
+            NEXT_JOB_ORDER = NEXT_JOB_ORDER
+                .checked_add(1)
+                .expect("syscall order exhausted");
         }
     }
     if frame.vector == 129 && abi == Abi::Darwin {

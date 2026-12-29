@@ -27,21 +27,34 @@ Bootstrap alone drives futures synchronously before
 tasks/APs start. CPU charges include actual polls, not blocked wall time,
 and polls obey the same ancestor group eligibility checks as user dispatch.
 
-There is deliberately **one active syscall job per process**, identified by
-its monotonic task ID. Other sibling syscalls queue, rather than borrowing
-mutable process state concurrently. This includes sibling diagnostics and
-console calls; independent processes' console, pipes, RAMFS, clocks, CPU and
-memory diagnostics do not acquire the disk transaction lease. User-mode
-sibling instructions can continue until exit/fault starts retirement.
-No new public call, structure, limit, or nonblocking API is introduced.
+Native jobs now have explicit admission domains, independent of the global gate.
+FD read/write/seek/truncate/sync and `WRITE` retain copied descriptor tables,
+owned buffers and the existing per-OFD/FS leases; these jobs can overlap while
+suspended. Native socket connect/send/recv can overlap on **distinct handles**;
+one active operation per process/handle remains enforced. Stable owning PID,
+monotonic socket handles and the process mutation barrier pin those indices.
+No native socket close/new/bind, FD table mutation, VM mutation, identity change,
+spawn, or compatibility syscall bypasses that barrier. An earlier queued
+exclusive mutation prevents admission of later shared jobs, while already
+started jobs continue to drain. Unknown calls default to exclusive.
+
+An audited native leaf set (clocks/IDs/yield/sleep/futex, scheduling diagnostics
+and bounded display/render calls) can progress beside these owned I/O jobs.
+Every leaf poll must complete synchronously; suspension is fatal. Copyin/copyout
+may prepare demand pages under the gate, but never runs beside a suspended
+exclusive future that might retain a process/address-space borrow.
+There is **no** early unlock around references, descriptor tables, GPU work,
+or DMA. Linux/Darwin adapters remain process-exclusive. This is safe sibling
+I/O interleaving, not parallel kernel execution or a generally reentrant syscall
+implementation; user TLS/request libraries may still impose their own limits.
 
 Exit or fault immediately quiesces peers, invalidates the process's remote
 CPU leases, and prevents any further sibling user returns. If a job is
-pending, it **drains before teardown**: a transaction is not dropped or
+pending, **all started jobs drain before teardown**: a transaction is not dropped or
 replayed halfway through a commit. Its result is discarded in favor of the
 process's exit/fault status. Queued, unstarted jobs are discarded. Descriptors,
-sockets, address spaces and task/process slots remain owned until the active
-job and its destructors finish. No suspended future can target a reused
+sockets, address spaces and task/process slots remain owned until all active
+jobs and their destructors finish. No suspended future can target a reused
 process/task/address-space slot. Retirement latency includes an active
 operation's timeouts/streamed work and any prior bounded domain queue.
 
@@ -68,8 +81,8 @@ DMA quarantine/device failure after ambiguous timeout remain intact.
 
 Network operations retain bounded job-owned buffers and socket indices.
 Socket handles and owning PIDs are monotonic; only the owning process can
-close them, and process serialization/retirement prevents reuse while its
-job is pending. ARP, TCP ACK/window/receive/close waits yield between polls.
+close them, and exclusive close plus drain-all retirement prevents reuse while
+any owning job is pending. ARP, TCP ACK/window/receive/close waits yield between polls.
 The single ICMP pending record has a FIFO ownership lease instead of being
 overwritten by concurrent pings. Existing timeout=0, blocking deadlines,
 partial send results and error propagation remain the synchronous ABI.
@@ -160,9 +173,10 @@ dispatch or a bounded syscall poll, not a promise of proportional CPU time.
 Tasks observed eligible for 100 ms take oldest-ready precedence, including
 background work. Eligibility still requires every ancestor CPU quota.
 Sleeping tasks, unexpired I/O retries and tasks queued behind their process's
-active syscall job cannot gain service merely by aging. A queued higher-class
-sibling temporarily donates its class to that process's active job; configured
-classes do not change and donation does not bypass quotas or device deadlines.
+active conflicting jobs cannot gain service merely by aging. Queued higher-class
+tasks temporarily donate to their active blockers, transitively across
+task-ID-owned OFD/FS mutex wait chains. Configured classes do not change and
+donation does not bypass quotas or device deadlines.
 The global ticket gate remains FIFO and non-preemptible.
 
 `SCHEDULER_INFO` (312) takes `(logical_cpu, output, 0, 0)` and returns 1 for an
@@ -185,6 +199,15 @@ are unchanged. `python3 tools/test-scheduler.py` exercises the actual policy
 with deterministic HOST timestamps; this is not Native latency evidence.
 
 ## Focused regressions
+
+`python3 tools/test-scheduler.py` additionally runs the actual fixed-slot
+executor with hardware sources disabled and deterministic job admission tests:
+distinct socket handles, shared I/O, mutation barriers, FIFO domain leases,
+transitive priority donation and completion-only destruction.
+`tools/scheduling.py --cpus 1 2 4` is the Native gate for class/default/latency
+ABI, second-handle receive completion before the first handle is released,
+drain-all sibling exit/fault, stale handles and exact frame reclamation.
+Source/HOST success does not imply this Native gate has run.
 
 `tools/io-progress.py --cpus 1 2 4` holds one native TCP receive per CPU,
 then requires unrelated MicroPython user/console progress before any peer

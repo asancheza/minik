@@ -32,10 +32,15 @@ mod shellterminal_tests;
 mod smp_tests;
 #[path = "../threadprobe.rs"]
 mod thread_tests;
+#[path = "../schedulingprobe.rs"]
+mod scheduling_tests;
 
 fn main() -> i32 {
     let mut buffer = [0; os::MAX_ARGS];
     let args = os::require(os::args(&mut buffer), "probe: args");
+    if args.split_whitespace().nth(1).is_some_and(|mode| mode.starts_with("scheduling")) {
+        return scheduling_tests::run(args);
+    }
     if args.split_whitespace().nth(1).is_some_and(|s| s.starts_with("app-runtime")) {
         return app_runtime_tests::run(args);
     }

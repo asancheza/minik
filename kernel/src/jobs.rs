@@ -167,11 +167,13 @@ pub async unsafe fn acquire(mutex: *mut Mutex) -> Guard {
             if (*mutex).serving == ticket {
                 break;
             }
+            crate::process::job_waiting_for((*mutex).owner);
             cooperate().await;
         }
         assert_eq!((*mutex).depth, 0);
         (*mutex).owner = owner;
     }
+    crate::process::job_waiting_for(0);
     (*mutex).depth += 1;
     Guard(mutex)
 }
