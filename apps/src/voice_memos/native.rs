@@ -149,7 +149,7 @@ impl Client {
             Err(e) => return Err(e),
         }
         Self::check_storage()?;
-        self.model.limit = frame_limit(os::file_limit(ROOT)?);
+        self.model.limit = frame_limit(Self::storage_capacity()?);
         self.model.count = 0;
         self.model.selected = None;
         self.model.offset = 0;
@@ -226,6 +226,33 @@ impl Client {
             Ok(()) => Err(os::INVALID),
         }
     }
+    fn storage_capacity() -> os::Result<usize> {
+        let now = os::monotonic_ms()?;
+        for nonce in 0..8 {
+            let mut path = Text::<127>::default();
+            write!(path, "{ROOT}/capacity-{now}-{nonce}.pending").map_err(|_| os::TOO_LARGE)?;
+            let file = match os::open_mode(
+                path.as_str(),
+                os::OPEN_CREATE | os::OPEN_WRITE | os::OPEN_EXCLUSIVE,
+                0o600,
+            ) {
+                Ok(fd) => File(fd),
+                Err(os::EXISTS) => continue,
+                Err(e) => return Err(e),
+            };
+            // FILE_LIMIT rejects directories; query only our exclusively created file.
+            let capacity = os::file_limit(path.as_str());
+            drop(file);
+            let cleanup = os::unlink(path.as_str());
+            if let Err(e) = cleanup {
+                os::eprintln!("voice-memos: capacity probe cleanup {}", e);
+            }
+            let capacity = capacity?;
+            cleanup?;
+            return Ok(capacity);
+        }
+        Err(os::EXISTS)
+    }
     fn stop_playback(&mut self) {
         self.output = None;
         self.playback = None;
@@ -279,7 +306,7 @@ impl Client {
         Self::check_storage()?;
         self.stop_playback();
         self.scanner = None;
-        let limit = frame_limit(os::file_limit(ROOT)?);
+        let limit = frame_limit(Self::storage_capacity()?);
         if limit == 0 {
             return Err(os::TOO_LARGE);
         }
@@ -795,6 +822,75 @@ mod tests {
         c.action(action, 5);
     }
     #[test]
+    fn host_capacity_queries_owned_regular_files_not_the_directory() {
+        os::reset();
+        let mut c = client();
+        assert_eq!(c.model.limit, frame_limit(2 * 1024 * 1024));
+        assert_eq!(os::open_fds(), 0);
+        assert!(os::with(|s| s.files.is_empty() && s.capture_attempts == 0));
+        assert!(os::with(|s| !s.capacity_queries.is_empty()
+            && s.capacity_queries.iter().all(|(_, regular)| *regular)));
+        assert_eq!(os::file_limit(ROOT), Err(os::IS_DIR));
+        assert_eq!(os::file_limit("/missing/probe"), Err(os::NOT_FOUND));
+        os::with(|s| {
+            s.capacity_queries.clear();
+            s.limit = HEADER + 64 * 4;
+        });
+        act(&mut c, Action::Record);
+        assert_eq!(c.model.limit, 64);
+        assert_eq!(c.model.mode, Mode::Recording);
+        assert!(os::with(|s| s.capacity_queries.iter().all(|(_, regular)| *regular)));
+        drop(c);
+        assert_eq!(os::open_fds(), 0);
+        assert!(os::with(|s| s.files.is_empty() && !s.input_owned));
+    }
+    #[test]
+    fn host_capacity_probe_failures_prevent_microphone_acquisition() {
+        for failure in 0..3 {
+            os::reset();
+            let mut c = client();
+            os::with(|s| match failure {
+                0 => s.create_error = Some(os::DISK_IO),
+                1 => s.capacity_error = Some(os::DISK_IO),
+                _ => s.unlink_error = Some(os::DISK_IO),
+            });
+            act(&mut c, Action::Record);
+            assert!(c.model.status.as_str().contains("(-81). Mic off"));
+            assert!(c.draft.is_none());
+            assert!(os::with(|s| s.capture_attempts == 0 && !s.input_owned));
+            assert_eq!(os::with(|s| s.files.len()), usize::from(failure == 2));
+            drop(c);
+            assert_eq!(os::open_fds(), 0);
+        }
+    }
+    #[test]
+    fn host_capacity_probe_collisions_preserve_existing_files_and_remain_bounded() {
+        for count in [1, 8] {
+            os::reset();
+            os::create(ROOT, true).unwrap();
+            os::with(|s| {
+                for nonce in 0..count {
+                    s.files.insert(
+                        std::format!("{ROOT}/capacity-{}-{nonce}.pending", s.now),
+                        std::vec![1, 2, 3],
+                    );
+                }
+            });
+            let existing = os::with(|s| s.files.clone());
+            let c = client();
+            if count == 1 {
+                assert_eq!(c.model.limit, frame_limit(2 * 1024 * 1024));
+            } else {
+                assert_eq!(c.model.limit, 0);
+                assert!(c.model.status.as_str().contains("(-7). Mic off"));
+            }
+            assert_eq!(os::with(|s| s.files.clone()), existing);
+            assert!(os::with(|s| s.capture_attempts == 0));
+            drop(c);
+            assert_eq!(os::open_fds(), 0);
+        }
+    }
+    #[test]
     fn host_fixture_capture_pause_busy_resume_save_restart_and_playback() {
         os::reset();
         let mut c = client();
@@ -977,6 +1073,7 @@ mod tests {
         act(&mut c, Action::Record);
         assert!(c.draft.is_none());
         assert!(!os::with(|s| s.input_owned));
+        assert_eq!(os::with(|s| s.capture_attempts), 0);
         assert_eq!(os::with(|s| s.files.len()), 0);
     }
 }

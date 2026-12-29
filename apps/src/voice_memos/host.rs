@@ -12,6 +12,7 @@ pub mod os {
     pub const INVALID: i64 = -1;
     pub const NOT_FOUND: i64 = -2;
     pub const TOO_LARGE: i64 = -4;
+    pub const IS_DIR: i64 = -6;
     pub const EXISTS: i64 = -7;
     pub const WOULD_BLOCK: i64 = -11;
     pub const TIMED_OUT: i64 = -13;
@@ -21,6 +22,8 @@ pub mod os {
     pub const FS_VERSION: i64 = -83;
     pub const OPEN_READ: u64 = 1;
     pub const OPEN_WRITE: u64 = 2;
+    pub const OPEN_CREATE: u64 = 4;
+    pub const OPEN_EXCLUSIVE: u64 = 32;
     pub const FD_TRUNCATE: u64 = 232;
     pub const CAPTURE_MICROPHONE: u64 = 2;
     pub const AUDIO_PLAY: u64 = 1;
@@ -61,6 +64,11 @@ pub mod os {
         directory: bool,
         pub now: u64,
         pub limit: usize,
+        pub capacity_queries: Vec<(String, bool)>,
+        pub capacity_error: Option<i64>,
+        pub create_error: Option<i64>,
+        pub unlink_error: Option<i64>,
+        pub capture_attempts: usize,
         pub input_owned: bool,
         pub output_owned: bool,
         pub packets: VecDeque<AudioPacket>,
@@ -133,14 +141,52 @@ pub mod os {
             Ok(s.next_fd)
         })
     }
+    pub fn open_mode(path: &str, flags: u64, mode: u64) -> Result<u64> {
+        assert_eq!(flags, OPEN_WRITE | OPEN_CREATE | OPEN_EXCLUSIVE);
+        assert_eq!(mode, 0o600);
+        with(|s| {
+            if s.files.contains_key(path) || (path == super::super::ROOT && s.directory) {
+                return Err(EXISTS);
+            }
+            if path.rsplit_once('/').map(|(parent, _)| parent) != Some(super::super::ROOT)
+                || !s.directory
+            {
+                return Err(NOT_FOUND);
+            }
+            if let Some(error) = s.create_error {
+                return Err(error);
+            }
+            s.files.insert(path.to_string(), Vec::new());
+            s.next_fd += 1;
+            s.fds.insert(s.next_fd, (path.to_string(), 0));
+            Ok(s.next_fd)
+        })
+    }
     pub fn close(fd: u64) -> Result<()> {
         with(|s| s.fds.remove(&fd).map(|_| ()).ok_or(INVALID))
     }
     pub fn chmod_fd(_: u64, _: u64) -> Result<()> {
         Ok(())
     }
-    pub fn file_limit(_: &str) -> Result<usize> {
-        Ok(with(|s| s.limit))
+    pub fn file_limit(path: &str) -> Result<usize> {
+        with(|s| {
+            let regular = s.files.contains_key(path);
+            s.capacity_queries.push((path.to_string(), regular));
+            if path == super::super::ROOT && s.directory {
+                return Err(IS_DIR);
+            }
+            if !regular
+                && !(s.directory
+                    && path.rsplit_once('/').map(|(parent, _)| parent)
+                        == Some(super::super::ROOT))
+            {
+                return Err(NOT_FOUND);
+            }
+            if let Some(error) = s.capacity_error {
+                return Err(error);
+            }
+            Ok(s.limit)
+        })
     }
     pub fn read(fd: u64, bytes: &mut [u8]) -> Result<usize> {
         with(|s| {
@@ -184,7 +230,12 @@ pub mod os {
         })
     }
     pub fn unlink(path: &str) -> Result<()> {
-        with(|s| s.files.remove(path).map(|_| ()).ok_or(NOT_FOUND))
+        with(|s| {
+            if let Some(error) = s.unlink_error {
+                return Err(error);
+            }
+            s.files.remove(path).map(|_| ()).ok_or(NOT_FOUND)
+        })
     }
     pub fn rename_no_replace(from: &str, to: &str) -> Result<()> {
         with(|s| {
@@ -256,6 +307,7 @@ pub mod os {
             pub fn open(source: u64) -> Result<Self> {
                 assert_eq!(source, CAPTURE_MICROPHONE);
                 with(|s| {
+                    s.capture_attempts += 1;
                     if s.input_owned {
                         Err(BUSY)
                     } else {

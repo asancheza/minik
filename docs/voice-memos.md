@@ -46,6 +46,11 @@ including clients sharing MinikWM's PID.
 
 The duration limit is the actual `file_limit` minus the 44-byte WAV header,
 divided by four bytes per stereo frame, also bounded by RIFF's 32-bit size.
+At load and before recording, capacity is queried on an exclusively created
+mode-0600 regular `.pending` probe, never the library directory. The descriptor
+is closed and cleanup attempted even if the query fails. At most eight names
+are tried; existing files are never replaced. Probe creation, capacity or
+cleanup errors are reported and prevent microphone acquisition.
 There is no arbitrary application duration cap or process quota increase.
 The supported v4 2 MiB limit gives 524277 frames, about **10.9 seconds per
 note**. A filesystem with a larger reported file limit permits proportionally
