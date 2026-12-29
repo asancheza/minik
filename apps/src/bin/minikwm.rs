@@ -59,6 +59,8 @@ mod composition;
 mod layers;
 #[path = "minikwm/cursor_backing.rs"]
 mod cursor_backing;
+#[path = "minikwm/invalidation.rs"]
+mod invalidation;
 
 struct CursorBacking {
     address: u64,
@@ -141,6 +143,7 @@ struct Output<'a> {
     pending: core::cell::RefCell<PendingInput>,
     paint_trace: PaintTrace,
     last_input: core::cell::Cell<Option<(u64, u64)>>,
+    invalidation: core::cell::RefCell<invalidation::Frame>,
 }
 struct PendingInput {
     events: [os::DisplayInput; 64],
@@ -158,6 +161,7 @@ impl<'a> Output<'a> {
             scale,
             paint_trace: PaintTrace::new(args.split_whitespace().any(|arg| arg == "--trace")),
             last_input: core::cell::Cell::new(None),
+            invalidation: core::cell::RefCell::new(invalidation::Frame::new()),
             recorder: core::cell::RefCell::new(recorder_view::Recorder::new()),
             upload: core::cell::RefCell::new(Upload::new()?),
             cursor_backing: core::cell::RefCell::new(CursorBacking::new()?),
@@ -939,7 +943,17 @@ fn paint<T>(
     compose: impl FnOnce() -> os::Result<T>,
     present: impl FnOnce() -> os::Result<()>,
 ) -> os::Result<T> {
+    {
+        let mut frame = display.invalidation.borrow_mut();
+        frame.completion(os::display::completion_epoch());
+        frame.note(invalidation::Source::Paint);
+    }
     let ticket = if let Some(id) = display.paint_trace.begin() {
+        let frame = display.invalidation.borrow().snapshot();
+        os::println!(
+            "wm: invalidation id={} unknown={} windows={} placement={} sources={}",
+            id, frame.unknown, frame.windows, frame.placement, frame.sources
+        );
         os::println!(
             "wm: paint-begin id={} reason={} logical={},{},{},{} scale={} backend={}",
             id, reason.label(), dirty.x, dirty.y, dirty.w, dirty.h, content.scale,
@@ -3076,6 +3090,7 @@ fn run() -> os::Result<()> {
     let (mut wait_calls, mut waited_ms, mut wait_report_at) = (0u64, 0u64, 0u64);
     loop {
         let completion_epoch = os::display::completion_epoch();
+        display.invalidation.borrow_mut().begin(completion_epoch);
         let poll = os::monotonic_ms()?;
         let interval = poll.saturating_sub(last_poll);
         last_poll = poll;
@@ -3099,6 +3114,7 @@ fn run() -> os::Result<()> {
             let Some(event) = display.input()? else {
                 break;
             };
+            display.invalidation.borrow_mut().note(invalidation::Source::Input);
             if trace {
                 let sequence = display.last_input.get().map_or(1, |(seq, _)| seq.saturating_add(1));
                 let now = os::monotonic_ms()?;
@@ -3634,7 +3650,7 @@ fn run() -> os::Result<()> {
                         if weather.widget_input.dragging() { weather.save(); }
                         weather.widget_input.cancel();
                     }
-                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
+                    display.invalidation.borrow_mut().pointer(&mut d, dx / i64::from(scale), dy / i64::from(scale), 0);
                     d.buttons = event.buttons;
                     if d.buttons & !buttons & 1 != 0 {
                         c.menu.close();
@@ -3650,7 +3666,7 @@ fn run() -> os::Result<()> {
                     continue;
                 }
                 if c.search.open {
-                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
+                    display.invalidation.borrow_mut().pointer(&mut d, dx / i64::from(scale), dy / i64::from(scale), 0);
                     d.buttons = event.buttons;
                     let changed = cursor.union(d.cursor());
                     if d.buttons & !buttons != 0 {
@@ -3701,7 +3717,7 @@ fn run() -> os::Result<()> {
                     let external_damage = c.external.damage(width, &d);
                     let external_state = c.external.visual_state(&d);
                     let captured_buttons = if c.external.panel { 0 } else { event.buttons };
-                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), captured_buttons);
+                    display.invalidation.borrow_mut().pointer(&mut d, dx / i64::from(scale), dy / i64::from(scale), captured_buttons);
                     d.buttons = event.buttons;
                     c.external.pointer(
                         d.x,
@@ -3749,10 +3765,10 @@ fn run() -> os::Result<()> {
                 let space_capture = d.fullscreen.is_none() && space_target.is_some();
                 if menu_capture || space_capture {
                     // Popups own the press; do not focus or drag the window beneath them.
-                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
+                    display.invalidation.borrow_mut().pointer(&mut d, dx / i64::from(scale), dy / i64::from(scale), 0);
                     d.buttons = event.buttons;
                 } else {
-                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), event.buttons);
+                    display.invalidation.borrow_mut().pointer(&mut d, dx / i64::from(scale), dy / i64::from(scale), event.buttons);
                 }
                 if buttons != d.buttons || old != d.windows || focus != d.focused() {
                     only_cursor = false;
@@ -3820,6 +3836,7 @@ fn run() -> os::Result<()> {
                     && !menu_capture
                     && !c.launcher.open
                 {
+                    display.invalidation.borrow_mut().window(App::Arcade, invalidation::Source::AppInput);
                     if c.arcade_pointer(game_rect(d.windows[d.focused()]), d.x, d.y, 0, os::monotonic_ms()?) {
                         only_cursor = false;
                         dirty = Some(d.windows[d.focused()]);
@@ -3830,6 +3847,7 @@ fn run() -> os::Result<()> {
                     || menu_capture || space_capture || c.launcher.open || c.search.open
                     || c.menu.open.is_some() || d.drag.is_some();
                 if let Some(board) = &mut c.whiteboard {
+                    display.invalidation.borrow_mut().window(App::Whiteboard, invalidation::Source::AppInput);
                     if cancel_whiteboard_pointer {
                         board.cancel_pointer();
                     } else if board.dragging() {
@@ -4387,16 +4405,14 @@ fn run() -> os::Result<()> {
                     h: 20,
                 };
                 let mut overflow = false;
-                for &byte in &bytes[..count] {
-                    grid.feed(byte, |reply| {
-                        if pending_len + reply.len() <= pending.len() {
-                            pending[pending_len..pending_len + reply.len()].copy_from_slice(reply);
-                            pending_len += reply.len();
-                        } else {
-                            overflow = true;
-                        }
-                    });
-                }
+                display.invalidation.borrow_mut().terminal(grid, &bytes[..count], |reply| {
+                    if pending_len + reply.len() <= pending.len() {
+                        pending[pending_len..pending_len + reply.len()].copy_from_slice(reply);
+                        pending_len += reply.len();
+                    } else {
+                        overflow = true;
+                    }
+                });
                 if grid.bells != bells
                     && c.widgets.attention.observe(grid.bells, os::monotonic_ms()?)
                 {
@@ -4504,7 +4520,8 @@ fn run() -> os::Result<()> {
             only_cursor = false;
         }
         if let Some(browser) = &mut c.browser {
-            if browser.tick(now) && d.visible_app(App::Browser) && d.visible_app(App::Browser) {
+            let changed = display.invalidation.borrow_mut().browser(|| browser.tick(now));
+            if changed && d.visible_app(App::Browser) && d.visible_app(App::Browser) {
                 only_cursor = false;
                 dirty = Some(dirty.map_or(d.windows[App::Browser.window_id()], |r| r.union(d.windows[App::Browser.window_id()])));
             }

@@ -25,6 +25,7 @@ def main():
     args = parser.parse_args()
     root = args.source_root.resolve()
     native = (root / "apps/src/bin/minikwm.rs").read_text()
+    observed_browser = block(native, "if let Some(browser) = &mut c.browser {\n            let changed = display.invalidation")
     page = (root / "apps/src/bin/minikwm/browser.rs").read_text()
     worker = (root / "apps/src/bin/minikwm/browser_worker.rs").read_text()
     models = native[native.index("struct NativeModel<T>"):native.index("impl Drop for Content")]
@@ -68,7 +69,7 @@ def main():
 '''
     source = r'''
 #![allow(dead_code)]
-use minik_apps::wm::Rect;
+use minik_apps::wm::{App,Desktop,Rect};
 pub use os::{UNAVAILABLE,TIMED_OUT};
 pub use std::{println,eprintln};
 pub type Result<T,E=i64>=core::result::Result<T,E>;
@@ -80,6 +81,10 @@ pub fn monotonic_ms()->Result<u64>{Ok(NOW.load(core::sync::atomic::Ordering::Acq
 pub unsafe fn raw_syscall(_:u64,_:u64,_:u64,_:u64,_:u64)->i64 {panic!("unexpected HOST socket I/O")}
 pub mod thread {pub fn id()->u64{1} pub fn sleep_ms(_:u64)->super::Result<()>{Ok(())}}
 #[path="REQUEST_PATH"] mod native_request;
+#[path="CONSOLE_PATH"] mod console;
+#[path="UI_PATH"] mod ui;
+use console::RgbGrid as Grid;
+#[path="INVALIDATION_PATH"] mod invalidation;
 #[macro_export] macro_rules! host_log { ($($t:tt)*) => { eprintln!($($t)*) }; }
 mod os {
     pub use crate::host_log as eprintln;
@@ -219,8 +224,11 @@ mod os {
         }
     }
 }
-''' .replace("BUFFER_PATH", str(root / "user/src/buffer.rs")).replace(
-    "REQUEST_PATH", str(root / "user/src/request.rs")) + models + r'''
+''' .replace("BUFFER_PATH", str(root / "user/src/buffer.rs")) \
+    .replace("REQUEST_PATH", str(root / "user/src/request.rs")) \
+    .replace("CONSOLE_PATH", str(root / "apps/src/console.rs")) \
+    .replace("UI_PATH", str(root / "apps/src/ui.rs")) \
+    .replace("INVALIDATION_PATH", str(root / "apps/src/bin/minikwm/invalidation.rs")) + models + r'''
 mod browser {
     use super::{NativeModel,os};
     use os::http::Error;
@@ -661,6 +669,72 @@ fn web_font_profile_rejection_precedes_allocation() {
             .filter(|paint|paint.text_node!=NONE)
             .all(|paint|!p.engine.text(paint.text).contains("Current")));
     }
+''' + r'''
+use super::{App,Desktop,Rect,invalidation};
+struct ObservedContent {browser:Option<Browser>}
+struct ObservedOutput {invalidation:core::cell::RefCell<invalidation::Frame>}
+fn observed_browser_poll(c:&mut ObservedContent,d:&Desktop,display:&ObservedOutput,now:u64)->(Option<Rect>,bool) {
+    let mut dirty:Option<Rect>=None;
+    let mut only_cursor=true;
+''' + observed_browser + r'''
+    (dirty,only_cursor)
+}
+#[test]
+fn hidden_browser_timer_and_async_publication_are_observed_before_visibility() {
+    os::memory::reset(0,"");
+    os::request::set_error(0);
+    let mut b=Browser::new(true,1).unwrap();
+    {
+        let p=worker::page_mut(&mut b);
+        p.code=200;
+        p.current.write_str("https://clock.test/").unwrap();
+        p.engine.parse_markup(b"<p>Clock</p>",false,os::html::entity).unwrap();
+        p.vm.set_clock(1000).unwrap();
+        p.vm.run_external_classic(&mut p.engine,b"let calls=0;setTimeout(()=>calls++,10);").unwrap();
+    }
+    let mut c=ObservedContent{browser:Some(b)};
+    let display=ObservedOutput{invalidation:core::cell::RefCell::new(invalidation::Frame::new())};
+    let mut d=Desktop::new(1280,800);
+    assert!(!d.visible_app(App::Browser));
+    for (dx,dy,buttons) in [(-256,80,0),(0,0,1),(12,9,1)] {
+        display.invalidation.borrow_mut().pointer(&mut d,dx,dy,buttons);
+    }
+    assert_ne!(display.invalidation.borrow().snapshot().placement,0);
+    let (dirty,only_cursor)=observed_browser_poll(&mut c,&d,&display,1010);
+    assert!(dirty.is_none() && only_cursor);
+    let state=display.invalidation.borrow().snapshot();
+    assert!(state.unknown);
+    assert_ne!(state.windows & (1<<App::Browser.window_id()),0);
+    assert_ne!(state.sources & (1<<invalidation::Source::Pointer as u16),0);
+    {
+        let p=worker::page_mut(c.browser.as_mut().unwrap());
+        p.vm.run_external_classic(&mut p.engine,b"if(calls!==1){missing();}").unwrap();
+    }
+    display.invalidation.borrow_mut().begin(10);
+    worker::begin_clock_job(c.browser.as_mut().unwrap());
+    worker::finish_clock_job(c.browser.as_mut().unwrap());
+    display.invalidation.borrow_mut().completion(11);
+    let (dirty,only_cursor)=observed_browser_poll(&mut c,&d,&display,5001);
+    assert!(dirty.is_none() && only_cursor);
+    assert_eq!(c.browser.as_ref().unwrap().wake_deadline(5001),6001);
+    let state=display.invalidation.borrow().snapshot();
+    assert!(state.unknown);
+    assert_ne!(state.windows & (1<<App::Browser.window_id()),0);
+    assert_ne!(state.sources & (1<<invalidation::Source::Completion as u16),0);
+    {
+        let p=worker::page_mut(c.browser.as_mut().unwrap());
+        p.vm.set_clock(5001).unwrap();
+        p.vm.run_external_classic(&mut p.engine,b"setTimeout(()=>calls++,1);").unwrap();
+    }
+    d.open_app(App::Browser.window_id(),App::Browser);
+    let (dirty,only_cursor)=observed_browser_poll(&mut c,&d,&display,5002);
+    assert_eq!(dirty,Some(d.windows[App::Browser.window_id()]));
+    assert!(!only_cursor);
+    drop(c);
+    let state=os::memory::STATE.lock().unwrap();
+    assert!(state.live.is_empty());
+    assert_eq!(state.allocated,state.unmapped);
+}
 }
 ''' + block(native, "fn create_browser(profile: bool, scale: i32)")
     with tempfile.TemporaryDirectory(prefix="minik-browser-constructor-") as directory:
