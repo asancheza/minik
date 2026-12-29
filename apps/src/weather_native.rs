@@ -367,6 +367,10 @@ impl Session {
         }
     }
     pub fn can_quit(&mut self) -> bool {
+        if self.widget_input.dragging() {
+            self.save();
+            self.widget_input.cancel();
+        }
         let saving = self.dirty
             || self
                 .job

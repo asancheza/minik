@@ -2218,7 +2218,10 @@ fn menu_action(
         Action::MoveWorkspace(target) => move_workspace(c, d, target),
         Action::Widgets => {
             c.widgets.visible = !c.widgets.visible;
-            if let Some(weather) = &mut c.weather { weather.widget_input.cancel(); }
+            if let Some(weather) = &mut c.weather {
+                if weather.widget_input.dragging() { weather.save(); }
+                weather.widget_input.cancel();
+            }
         }
         Action::Recorder => display.recorder.borrow_mut().toggle(),
         Action::Theme => c.settings.toggle_appearance(),
