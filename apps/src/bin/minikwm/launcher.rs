@@ -298,6 +298,7 @@ pub fn icon_plate(row: &mut Row<'_>, app: Option<App>, r: Rect) {
         Some(App::Notes) => (0xffd55e, 0xe9ab27),
         Some(App::Whiteboard) => (0x78bfc9, 0x357d91),
         Some(App::VoiceMemos) => (0x454549, 0x18181b),
+        Some(App::Weather) => (0x6bbfd4, 0x284766),
         Some(App::Calendar) => (0xf5b96c, 0xd86f54),
         Some(App::Activity) => (0x7ebfba, 0x397b96),
         Some(App::Photos) => (0x7ebfdb, 0x3b588a),
@@ -623,6 +624,11 @@ pub fn icon_draw(row: &mut Row<'_>, app: App, icon: Rect) {
                 0xffffff,
                 255,
             );
+        }
+        App::Weather => {
+            row.icon_round(Rect { x: x + 17, y: y + 3, w: 17, h: 17 }, 8, 0xf6d580, 255);
+            row.icon_round(Rect { x: x + 3, y: y + 15, w: 31, h: 13 }, 6, 0xf0f6ff, 255);
+            row.icon_round(Rect { x: x + 10, y: y + 9, w: 17, h: 18 }, 8, 0xf0f6ff, 255);
         }
         App::Whiteboard => {
             row.rect(Rect { x: x + 3, y: y + 5, w: 31, h: 24 }, 0xf3f5f8);

@@ -1,5 +1,80 @@
 # MinikWM native desktop v1
 
+## Weather app and desktop widget (source / HOST qualified)
+
+Open **Applications > Weather**. Click the search field (or `/` / Meta+L),
+type a city, and press Enter. Choose one of up to five results with the pointer
+or `1`-`5`; country and administrative region disambiguate matching names.
+Up to four cities are saved. Selecting a saved city changes both the app and
+its widget. **C / F** (or `U` / Meta+U) converts temperatures locally without
+another request. **Reload** (`R` / Meta+R) respects the refresh limit;
+Escape cancels network work and returns to saved locations.
+
+**Pin** (`P` / Meta+P, also in View) places Weather on the current workspace.
+It uses the existing desktop widget layer and global **Meta+W / Control
+Center Widgets** visibility toggle, not another compositor or widget service.
+The existing telemetry panel remains unchanged. Drag the Weather header,
+resize from its bottom-right corner, or close it with its own `x`. The widget
+is clamped to the usable display; it appears only on its saved workspace,
+behind windows and outside fullscreen. Clicking its body without dragging
+opens Weather with the same city. Closing the app retains the shared cache
+for a pinned widget; without a visible widget it cancels pending network work.
+Minimize/zoom/fullscreen and application workspaces use the normal WM paths.
+
+Preferences are separate from desktop Preferences: `/data/weather.json`
+stores cities, selection, units and widget placement/workspace. Bounded raw
+provider responses and receipt timestamps are saved as
+`/data/weather-ID.cache`. All reads, staged writes, flushes, DNS and HTTPS
+run in one bounded worker, never in the WM paint/input path. Storage reuses
+the existing fingerprint-checked `office_storage` staged writer. Invalid
+preferences are reported and preserved, not silently replaced. Unsaved
+changes and failed cache writes remain visible; `S` or File > Retry saving
+preferences retries a failed preference write. F10/menu Quit waits for queued
+preference writes rather than abandoning them; Escape can cancel a network
+load that is ahead of the save. A reported failed save does not trap the user
+in the desktop.
+
+The app and widget share one request/model, four cache slots and one worker.
+Successful forecasts refresh no faster than once per 15 minutes per city;
+errors/cancellation impose a 60-second retry gate, with a two-second global
+request-start gate. Search occurs only on Enter, never per keystroke/frame.
+The existing `minik_user::http` HTTPS client and `request::Control` enforce
+certificate checks, no API redirects, cancellation and a 25-second network
+scope; the existing process-wide network lease can report busy if Browser
+owns it. Responses are limited to 16 KiB, 512 JSON tokens, 24 hours and seven
+days. Null/malformed/unsupported data, HTTP/TLS failures and offline states
+are errors, not invented weather. Old cached data remains labelled cached/
+stale, with source and receipt time. All forecast times/days are explicitly
+**UTC**; conditions are weather-model estimates, not station observations.
+At compact sizes detail is reduced to fit. Names are stored as UTF-8; glyphs
+outside the existing desktop atlas use its normal fallback.
+
+Provider documentation/terms checked 2026-12-29:
+[forecast API](https://open-meteo.com/en/docs),
+[city search](https://open-meteo.com/en/docs/geocoding-api),
+[licence and model sources](https://open-meteo.com/en/licence),
+[service terms](https://open-meteo.com/en/terms).
+Data credits are **Open-Meteo / GeoNames**, CC BY, with
+[CC BY 4.0 terms](https://creativecommons.org/licenses/by/4.0/).
+The keyless **free service is non-commercial only**, including private
+personal use; the data licence is not permission to use that service in a
+commercial product. No paid endpoint, key, IP geolocation or automatic
+location collection is configured.
+
+`cargo test --offline -p minik-apps --lib weather --jobs 2` exercises real,
+identified response fixtures, strict errors, C/F conversion, request gates,
+cancellation/late completion, shared cache, persisted settings, real app/
+widget layout, selection/input and pointer bounds. The fixtures and full
+source URLs/credits are in `apps/assets/weather/NOTICE`; no fixture is linked
+as a native runtime fallback. `cargo run --offline -p minik-apps --example
+weather-host --jobs 2 -- normal 1080 900 OUTPUT.ppm` renders the actual
+Weather primitives with the bundled glyph rasterizer. Modes `widget`,
+`empty` and `error` are explicit HOST fixtures, not a fake native gallery.
+Native-target Rust metadata for the full WM is checked separately. Native
+C/TLS linking, guest HTTPS, actual PS/2/compositor operation, VFS durability,
+quota/reclamation and reboot/workspace roundtrips still require coordinated
+native qualification. No ISO/VM/release artifact is produced by these checks.
+
 ## Arcade classics (source / HOST checks only)
 
 The existing desktop Arcade selector now contains thirteen games, including

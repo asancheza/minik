@@ -657,6 +657,7 @@ struct Content {
     notes: Option<notes_view::Notes>,
     whiteboard: Option<whiteboard_view::Whiteboard>,
     voice_memos: Option<voice_memos_view::VoiceMemos>,
+    weather: Option<NativeModel<minik_apps::weather_native::Session>>,
     calendar: Option<NativeModel<calendar_view::CalendarView>>,
     activity: Option<NativeModel<activity_view::Activity>>,
     photos: Option<photos_view::Photos>,
@@ -980,6 +981,13 @@ fn render_pixels(
                     content
                         .widgets
                         .draw(&mut row, width, content.settings.prefs.accent_color());
+                    if content.widgets.visible {
+                        if let Some(weather) = &content.weather {
+                            if weather.model.settings.widget && weather.model.settings.workspace == desktop.workspace {
+                                minik_apps::weather_view::draw_widget(&mut row, &weather.model);
+                            }
+                        }
+                    }
                 }
                 row.rounded(
                     Rect {
@@ -1170,6 +1178,10 @@ fn render_pixels(
                         .filter(|_| desktop.apps[id] == App::Notes)
                     {
                         row.client(r, |row| notes.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(weather) = content.weather.as_ref().filter(|_| desktop.apps[id] == App::Weather) {
+                        row.client(r, |row| minik_apps::weather_view::draw(row, &weather.model, r));
                         continue;
                     }
                     if let Some(board) = content.whiteboard.as_ref().filter(|_| desktop.apps[id] == App::Whiteboard) {
@@ -1752,6 +1764,7 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
         core::ptr::addr_of_mut!((*pointer).notes).write(None);
         core::ptr::addr_of_mut!((*pointer).whiteboard).write(None);
         core::ptr::addr_of_mut!((*pointer).voice_memos).write(None);
+        core::ptr::addr_of_mut!((*pointer).weather).write(None);
         core::ptr::addr_of_mut!((*pointer).calendar).write(None);
         core::ptr::addr_of_mut!((*pointer).activity).write(None);
         core::ptr::addr_of_mut!((*pointer).photos).write(None);
@@ -1883,6 +1896,10 @@ struct AppOptions<'a> {
     mail_client: &'a str,
 }
 fn switch_workspace(c: &mut Content, d: &mut Desktop, target: u8) {
+    if let Some(weather) = &mut c.weather {
+        if weather.widget_input.dragging() { weather.save(); }
+        weather.widget_input.cancel();
+    }
     d.switch_workspace(target);
     c.external.sync(d, c.scale, c.settings.prefs.light);
 }
@@ -1972,6 +1989,7 @@ fn open_application(
         App::Notes => c.notes.is_some(),
         App::Whiteboard => c.whiteboard.is_some(),
         App::VoiceMemos => c.voice_memos.is_some(),
+        App::Weather => c.weather.is_some(),
         App::Calendar => c.calendar.is_some(),
         App::Activity => c.activity.is_some(),
         App::Photos => c.photos.is_some(),
@@ -2012,6 +2030,7 @@ fn open_application(
             App::Notes => c.notes = Some(notes_view::Notes::new()?),
             App::Whiteboard => c.whiteboard = Some(whiteboard_view::Whiteboard::new()?),
             App::VoiceMemos => c.voice_memos = Some(voice_memos_view::VoiceMemos::new()?),
+            App::Weather => c.weather = Some(NativeModel::new(minik_apps::weather_native::Session::new())?),
             App::Calendar => {
                 let mut model = create_calendar()?;
                 model.load();
@@ -2070,6 +2089,12 @@ fn open_application(
                 y: 64,
                 w: 980,
                 h: 600,
+            },
+            App::Weather => Rect {
+                x: 24,
+                y: 48,
+                w: (display.info.width as i32 / c.scale - 48).clamp(240, 1040),
+                h: (display.info.height as i32 / c.scale - 140).clamp(220, 760),
             },
             App::Calendar | App::Activity => Rect {
                 x: 100,
@@ -2191,7 +2216,10 @@ fn menu_action(
         }
         Action::Workspace(target) => switch_workspace(c, d, target),
         Action::MoveWorkspace(target) => move_workspace(c, d, target),
-        Action::Widgets => c.widgets.visible = !c.widgets.visible,
+        Action::Widgets => {
+            c.widgets.visible = !c.widgets.visible;
+            if let Some(weather) = &mut c.weather { weather.widget_input.cancel(); }
+        }
         Action::Recorder => display.recorder.borrow_mut().toggle(),
         Action::Theme => c.settings.toggle_appearance(),
         Action::OpenMusic => open_application(App::Music, c, d, console, options, display)?,
@@ -2247,6 +2275,12 @@ fn menu_action(
                     App::Notes => c.notes.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Whiteboard => c.whiteboard.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes, d.windows[id]),
                     App::VoiceMemos => c.voice_memos.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes, d.windows[id]),
+                    App::Weather => {
+                        let weather = c.weather.as_mut().ok_or(os::UNAVAILABLE)?;
+                        let pinned = weather.model.settings.widget;
+                        weather.key(key, bytes, d.workspace);
+                        if !pinned && weather.model.settings.widget { c.widgets.visible = true; }
+                    }
                     App::Photos => c.photos.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Browser => {
                         let browser = c.browser.as_mut().ok_or(os::UNAVAILABLE)?;
@@ -2308,6 +2342,10 @@ fn menu_action(
         Action::Quit => {
             if c.voice_memos.as_mut().is_some_and(|memos| !memos.close()) {
                 open_application(App::VoiceMemos, c, d, console, options, display)?;
+                return Ok(false);
+            }
+            if c.weather.as_mut().is_some_and(|weather| !weather.can_quit()) {
+                open_application(App::Weather, c, d, console, options, display)?;
                 return Ok(false);
             }
             if c.whiteboard.as_mut().is_some_and(|board| !board.close()) {
@@ -2390,6 +2428,7 @@ fn run() -> os::Result<()> {
         );
     }
     let mut c = content(&display, scale)?;
+    c.weather = Some(NativeModel::new(minik_apps::weather_native::Session::new())?);
     let saved_background = c.settings.prefs.backgrounds[0];
     c.active_background = saved_background;
     if saved_background >= 3 && !args.split_whitespace().any(|arg| arg == "--wallpaper") {
@@ -2827,6 +2866,11 @@ fn run() -> os::Result<()> {
                         dirty = Some(d.windows[d.focused()]);
                         continue;
                     }
+                    if c.weather.as_mut().is_some_and(|weather| !weather.can_quit()) {
+                        open_application(App::Weather, &mut c, &mut d, &mut console, &options, &display)?;
+                        dirty = Some(d.windows[d.focused()]);
+                        continue;
+                    }
                     if c.whiteboard.as_mut().is_some_and(|board| !board.close()) {
                         open_application(App::Whiteboard, &mut c, &mut d, &mut console, &options, &display)?;
                         dirty = Some(d.windows[d.focused()]);
@@ -3174,6 +3218,12 @@ fn run() -> os::Result<()> {
                         c.voice_memos.as_mut().expect("voice memos").key(event.key as u16, &bytes[..count], d.windows[d.focused()]);
                         dirty = Some(dirty.map_or(d.windows[d.focused()], |r| r.union(d.windows[d.focused()])));
                     }
+                } else if d.apps[d.focused()] == App::Weather && d.visible(d.focused()) {
+                    let weather = &mut **c.weather.as_mut().expect("weather");
+                    let pinned = weather.model.settings.widget;
+                    weather.key(event.key as u16, &bytes[..count], d.workspace);
+                    if !pinned && weather.model.settings.widget { c.widgets.visible = true; }
+                    dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
                 } else if d.apps[d.focused()] == App::Whiteboard && d.visible(d.focused()) {
                     if event.key & 128 == 0 {
                         c.whiteboard.as_mut().expect("whiteboard").key(event.key as u16, &bytes[..count], d.windows[d.focused()]);
@@ -3437,6 +3487,40 @@ fn run() -> os::Result<()> {
                 }
                 if buttons != d.buttons || old != d.windows || focus != d.focused() {
                     only_cursor = false;
+                }
+                let weather_capture = c.weather.as_ref().is_some_and(|weather| {
+                    d.fullscreen.is_none() && c.widgets.visible
+                        && weather.model.settings.widget && weather.model.settings.workspace == d.workspace
+                        && !menu_capture && !space_capture && !c.launcher.open && !c.search.open
+                        && (weather.widget_input.dragging()
+                            || (weather.model.settings.bounds.contains(d.x, d.y)
+                                && !d.order.iter().any(|id| d.visible(*id) && d.windows[*id].contains(d.x, d.y))))
+                });
+                if weather_capture {
+                    d.drag = None;
+                    let weather = &mut **c.weather.as_mut().expect("weather");
+                    let action = weather.widget_input.pointer(&mut weather.model, d.x, d.y,
+                        d.buttons & 1 != 0, buttons & 1 != 0, width, height);
+                    if action == minik_apps::weather_view::WidgetAction::Save { weather.save(); }
+                    if action == minik_apps::weather_view::WidgetAction::Open {
+                        if let Err(error) = open_application(App::Weather, &mut c, &mut d, &mut console, &options, &display) {
+                            c.launcher.error(App::Weather, error);
+                        }
+                    }
+                    if action != minik_apps::weather_view::WidgetAction::None {
+                        only_cursor = false;
+                        dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
+                    } else {
+                        let area = cursor.union(d.cursor());
+                        dirty = Some(dirty.map_or(area, |r| r.union(area)));
+                    }
+                    continue;
+                }
+                if let Some(weather) = &mut c.weather {
+                    if weather.widget_input.dragging() {
+                        weather.save();
+                        weather.widget_input.cancel();
+                    }
                 }
                 let context = menu_context(&d, &c, width);
                 let previous_menu = c.menu.open;
@@ -3702,6 +3786,11 @@ fn run() -> os::Result<()> {
                                     d.minimize(id);
                                     os::println!("music-ui: closed; decoder/audio released");
                                 }
+                                0 if manager && id >= 2 && d.apps[d.focused()] == App::Weather => {
+                                    let widget_active = c.widgets.visible && c.weather.as_ref().expect("weather").model.settings.widget;
+                                    c.weather.as_mut().expect("weather").close(widget_active);
+                                    d.close(id);
+                                }
                                 0 if manager && id >= 2 && d.apps[d.focused()] == App::Whiteboard => {
                                     if c.whiteboard.as_mut().expect("whiteboard").close() {
                                         c.whiteboard = None;
@@ -3809,6 +3898,16 @@ fn run() -> os::Result<()> {
                             if d.apps[d.focused()] == App::VoiceMemos && d.buttons & !buttons & 1 != 0 {
                                 c.voice_memos.as_mut().expect("voice memos").click(d.x, d.y, r);
                             }
+                            if d.apps[d.focused()] == App::Weather {
+                                let weather = c.weather.as_mut().expect("weather");
+                                if let Some(action) = minik_apps::weather_view::Layout::new(r).hit(&weather.model, d.x, d.y) {
+                                    weather.action(action, d.workspace);
+                                    if action == minik_apps::weather_view::Action::Pin {
+                                        c.widgets.visible = true;
+                                    }
+                                    dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
+                                }
+                            }
                             if d.apps[d.focused()] == App::Notes {
                                 let notes = c.notes.as_mut().expect("notes");
                                 notes.layout(r);
@@ -3862,6 +3961,10 @@ fn run() -> os::Result<()> {
                 if let Some(browser) = &mut c.browser {
                     browser.input_loss();
                     dirty = Some(dirty.map_or(d.windows[d.focused()], |r| r.union(d.windows[d.focused()])));
+                }
+                if let Some(weather) = &mut c.weather {
+                    if weather.widget_input.dragging() { weather.save(); }
+                    weather.widget_input.cancel();
                 }
                 os::eprintln!(
                     "minikwm: input loss count={} (drag cancelled)",
@@ -4112,6 +4215,16 @@ fn run() -> os::Result<()> {
                 only_cursor = false;
                 let area = d.windows[App::VoiceMemos.window_id()];
                 dirty = Some(dirty.map_or(area, |r| r.union(area)));
+            }
+        }
+        let weather_widgets_visible = c.widgets.visible;
+        if let Some(weather) = &mut c.weather {
+            let widget_active = weather_widgets_visible && weather.model.settings.widget
+                && weather.model.settings.workspace == d.workspace && d.fullscreen.is_none();
+            let active = d.visible_app(App::Weather) || widget_active;
+            if weather.service(now, active, width, height) {
+                only_cursor = false;
+                dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
             }
         }
         let widget_update = c.widgets.sample(now, trace)?;

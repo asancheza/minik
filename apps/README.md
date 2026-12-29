@@ -54,6 +54,13 @@ failed construction; reopening does not accumulate abandoned mappings.
 errors and exact reclamation against the rich build without applying the
 default profile's smaller script-source limits to it.
 
+**Weather** is an additional built-in native WM client in Applications, with
+manual city search, shared Open-Meteo forecast cache, C/F units and a pinnable
+desktop widget on the existing widget layer. It does not change the signed
+optional-application catalog. See [Weather in the desktop guide](../docs/minikwm.md#weather-app-and-desktop-widget-source--host-qualified)
+for non-commercial service terms, credits, controls, persistence and the
+explicit HOST/native qualification boundary.
+
 ### Photos landscape assets
 
 The current native Photos frontend opens `/data/photos`. Stage the six numbered

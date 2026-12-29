@@ -58,6 +58,10 @@ pub mod ui;
 pub mod utilities;
 pub mod voice_memos;
 pub mod web;
+pub mod weather;
+pub mod weather_view;
+#[cfg(target_os = "none")]
+pub mod weather_native;
 pub mod whiteboard;
 pub mod whiteboard_client;
 pub mod wm;

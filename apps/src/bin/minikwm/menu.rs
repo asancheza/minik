@@ -119,6 +119,12 @@ fn local_shortcuts(app: App) -> &'static [(u16, &'static str, Action)] {
             (24, "Meta+O   Open path", Action::ClientKey(0, b"\x0f")),
             (31, "Meta+S   Save", Action::ClientKey(0, b"\x13")),
         ],
+        App::Weather => &[
+            (38, "Meta+L   Search city", Action::Key(0, b"\x0c")),
+            (19, "Meta+R   Refresh weather", Action::Key(0, b"\x12")),
+            (25, "Meta+P   Pin / remove widget", Action::Key(0, b"\x10")),
+            (22, "Meta+U   Celsius / Fahrenheit", Action::Key(0, b"\x15")),
+        ],
         App::Whiteboard => &[
             (49, "Meta+N   New board", Action::Key(0, b"\x0e")),
             (24, "Meta+O   Open board", Action::Key(0, b"\x0f")),
@@ -263,6 +269,12 @@ impl Menu {
                     ("Save", Action::ClientKey(0, b"\x13")),
                     ("Minimize window (keep draft)", Action::Hide),
                 ],
+                App::Weather => &[
+                    ("Search city...", Action::Key(0, b"\x0c")),
+                    ("Refresh weather", Action::Key(0, b"\x12")),
+                    ("Cancel request", Action::Key(0, b"\x1b")),
+                    ("Retry saving preferences", Action::Key(0, b"\x13")),
+                ],
                 App::Whiteboard => &[
                     ("New board", Action::Key(0, b"\x0e")),
                     ("Open local board...", Action::Key(0, b"\x0f")),
@@ -363,6 +375,13 @@ impl Menu {
                 ],
                 _ => &[("No edit commands for this app", Action::Unavailable)],
             },
+            Some(4) if app == App::Weather => &[
+                ("Celsius / Fahrenheit", Action::Key(0, b"\x15")),
+                ("Pin / remove Weather widget", Action::Key(0, b"\x10")),
+                ("Show / hide widgets", Action::Widgets),
+                ("Zoom / restore window", Action::Zoom),
+                ("Fullscreen / restore", Action::Fullscreen),
+            ],
             Some(4) if app == App::Whiteboard => &[
                 ("Zoom canvas in", Action::Key(0x149, b"")),
                 ("Zoom canvas out", Action::Key(0x151, b"")),
