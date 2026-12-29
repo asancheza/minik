@@ -4276,30 +4276,7 @@ unsafe fn poll_job(index: usize) {
         assert_eq!(PROCESSES[current()].job, 0);
         PROCESSES[current()].job = TASKS[index].tid;
         TASKS[index].job_started = true;
-        let frame = TASKS[index].frame;
-        // Isolate copied spawn records from every unrelated file-I/O poll frame.
-        if linux_abi {
-            crate::jobs::install(index, linux::syscall(frame));
-        } else if is_darwin {
-            darwin::install(index, frame);
-        } else if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
-            crate::jobs::install(index, observation_syscall(frame));
-        } else if matches!(
-            frame.rax,
-            SPAWN_GENERIC
-                | EXECUTABLE_INFO
-                | SPAWN_PTY
-                | SPAWN_PTY_EXT
-                | SPAWN
-                | SPAWN_IO
-                | SPAWN_VECTOR
-                | SPAWN_PROFILE_VECTOR
-                | LINUX_SPAWN
-        ) {
-            crate::jobs::install(index, process_syscall(frame));
-        } else {
-            crate::jobs::install(index, syscall(frame));
-        }
+        install_job(index, linux_abi, is_darwin);
     }
     if let core::task::Poll::Ready(result) = crate::jobs::poll(index) {
         PROCESSES[current()].job = 0;
@@ -4363,6 +4340,34 @@ unsafe fn poll_job(index: usize) {
     charge_cpu(cpu, crate::clock::micros());
     CURRENT_TASKS[cpu] = NO_TASK_INDEX;
     CURRENTS[cpu] = MAX_PROCESSES;
+}
+
+// Release future-construction scratch before polling the installed job.
+#[inline(never)]
+unsafe fn install_job(index: usize, linux_abi: bool, is_darwin: bool) {
+    let frame = TASKS[index].frame;
+    if linux_abi {
+        crate::jobs::install(index, linux::syscall(frame));
+    } else if is_darwin {
+        darwin::install(index, frame);
+    } else if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
+        crate::jobs::install(index, observation_syscall(frame));
+    } else if matches!(
+        frame.rax,
+        SPAWN_GENERIC
+            | EXECUTABLE_INFO
+            | SPAWN_PTY
+            | SPAWN_PTY_EXT
+            | SPAWN
+            | SPAWN_IO
+            | SPAWN_VECTOR
+            | SPAWN_PROFILE_VECTOR
+            | LINUX_SPAWN
+    ) {
+        crate::jobs::install(index, process_syscall(frame));
+    } else {
+        crate::jobs::install(index, syscall(frame));
+    }
 }
 
 unsafe fn reap() {
