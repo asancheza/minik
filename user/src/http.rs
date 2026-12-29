@@ -305,6 +305,7 @@ struct Head<'a> {
     chunked: bool,
     location: Option<&'a str>,
     no_referrer: bool,
+    persistent: bool,
 }
 
 fn header(line: &str) -> Result<(&str, &str)> {
@@ -332,9 +333,11 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>> {
     let text = core::str::from_utf8(data).map_err(|_| Error::Response)?;
     let mut lines = text.split("\r\n");
     let mut status = lines.next().ok_or(Error::Response)?.splitn(3, ' ');
-    if !matches!(status.next(), Some("HTTP/1.1" | "HTTP/1.0")) {
-        return Err(Error::Response);
-    }
+    let http11 = match status.next() {
+        Some("HTTP/1.1") => true,
+        Some("HTTP/1.0") => false,
+        _ => return Err(Error::Response),
+    };
     let code = status.next().ok_or(Error::Response)?;
     if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Error::Response);
@@ -349,7 +352,9 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>> {
         chunked: false,
         location: None,
         no_referrer: false,
+        persistent: http11,
     };
+    let mut close = false;
     for line in lines {
         if line.is_empty() {
             break;
@@ -378,11 +383,28 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>> {
             head.no_referrer |= value
                 .split(',')
                 .any(|policy| policy.trim().eq_ignore_ascii_case("no-referrer"));
+        } else if name.eq_ignore_ascii_case("connection") {
+            for token in value.split(',').map(str::trim) {
+                if token.is_empty()
+                    || !token.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+                    })
+                {
+                    return Err(Error::Response);
+                }
+                close |= token.eq_ignore_ascii_case("close");
+                head.persistent |= token.eq_ignore_ascii_case("keep-alive");
+            }
         }
     }
     if head.chunked && head.length.is_some() {
         return Err(Error::Response);
     }
+    if head.status == 204 && (head.chunked || head.length.is_some_and(|length| length != 0)) {
+        return Err(Error::Response);
+    }
+    head.persistent &= !close
+        && (head.chunked || head.length.is_some() || matches!(head.status, 204 | 304));
     Ok(head)
 }
 
@@ -505,9 +527,18 @@ pub struct Response<'a> {
     body_len: usize,
     pub status: u16,
     pub url: Url,
+    connection: Option<&'a mut Option<Connection>>,
 }
 
 impl Response<'_> {
+    /// Release the idle transport before borrowing the process-exclusive TLS scratch arena.
+    /// The response buffers remain valid; no subsequent request can overlap this borrow.
+    pub fn release_connection(&mut self) -> Result<()> {
+        if let Some(connection) = self.connection.as_mut().and_then(|idle| idle.take()) {
+            connection.close()?;
+        }
+        Ok(())
+    }
     pub fn headers(&self) -> &[u8] {
         &self.headers[..self.header_len]
     }
@@ -534,6 +565,28 @@ pub struct Client {
     headers: &'static mut [u8],
     body: &'static mut [u8],
     memory_reserve: usize,
+    keep_alive: bool,
+    connection: Option<Connection>,
+}
+
+// One idle origin per exclusively borrowed Client, not a process-global cache.
+// TLS must be freed before its socket, including on every early return.
+struct Connection {
+    tls: Option<crate::tls::Tls>,
+    socket: Socket,
+    origin: Url,
+}
+
+impl Connection {
+    fn close(mut self) -> Result<()> {
+        let tls_result = match self.tls.as_mut() {
+            Some(tls) => tls.close(),
+            None => Ok(()),
+        };
+        drop(self.tls);
+        let socket_result = self.socket.close().map_err(Error::from);
+        tls_result.and(socket_result)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -555,6 +608,7 @@ fn request_head(
     url: &Url,
     api: Option<&Request<'_>>,
     referrer: Option<&Url>,
+    keep_alive: bool,
     out: &mut impl Write,
 ) -> Result<()> {
     if let Some(api) = api {
@@ -596,7 +650,12 @@ fn request_head(
     if url.port != url.default_port() {
         write!(out, ":{}", url.port)?;
     }
-    out.write_str("\r\nUser-Agent: Minik/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")?;
+    out.write_str("\r\nUser-Agent: Minik/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\n")?;
+    out.write_str(if keep_alive {
+        "Connection: keep-alive\r\n"
+    } else {
+        "Connection: close\r\n"
+    })?;
     if let Some(source) = referrer.filter(|source| source.same_origin(url)) {
         write!(
             out,
@@ -628,6 +687,21 @@ fn request_head(
 }
 
 impl Client {
+    /// Opt in only with exclusive process TLS ownership. Other clients default to
+    /// closing each request; the current TLS bridge admits just one live session.
+    pub fn set_keep_alive(&mut self, enabled: bool) {
+        if !enabled {
+            self.connection = None;
+        }
+        self.keep_alive = enabled;
+    }
+
+    pub fn close_idle_connections(&mut self) -> Result<()> {
+        if let Some(connection) = self.connection.take() {
+            connection.close()?;
+        }
+        Ok(())
+    }
     /// Reserve reusable, process-lifetime TLS storage before loading rich caches.
     pub fn preallocate_tls_workspace(&mut self) -> Result<()> {
         crate::tls::preallocate_workspace()
@@ -660,6 +734,8 @@ impl Client {
             headers: &mut headers[..HEADER_LIMIT],
             memory_reserve: body.len(),
             body,
+            keep_alive: false,
+            connection: None,
         })
     }
 
@@ -675,16 +751,25 @@ impl Client {
             headers,
             body,
             memory_reserve: 0,
+            keep_alive: false,
+            connection: None,
         })
     }
 
     pub fn get(&mut self, input: &str) -> Result<Response<'_>> {
-        fetch(self.headers, self.body, input, self.memory_reserve)
+        fetch(
+            self.headers,
+            self.body,
+            input,
+            self.memory_reserve,
+            self.keep_alive.then_some(&mut self.connection),
+        )
     }
     /// Conservative resource context: same-origin origin only, no credentials/query/fragment.
     /// Pass None when the document or resource forbids a referrer.
     pub fn get_resource(&mut self, input: &str, referrer: Option<&str>) -> Result<Response<'_>> {
         let mut offset = 0;
+        let mut connection = self.keep_alive.then_some(&mut self.connection);
         let (status, url, header_len, body_len) = fetch_with::<2048>(
             self.headers,
             input,
@@ -694,6 +779,7 @@ impl Client {
             None,
             None,
             referrer,
+            connection.as_deref_mut(),
             |bytes| {
                 self.body[offset..offset + bytes.len()].copy_from_slice(bytes);
                 offset += bytes.len();
@@ -707,6 +793,7 @@ impl Client {
             body_len,
             status,
             url,
+            connection,
         })
     }
 
@@ -718,9 +805,11 @@ impl Client {
         body: &'a mut [u8],
     ) -> Result<Response<'a>> {
         if body.is_empty() || body.len() > STREAM_LIMIT {
+            self.connection = None;
             return Err(Error::Limit);
         }
         let mut offset = 0;
+        let mut connection = self.keep_alive.then_some(&mut self.connection);
         let (status, url, header_len, body_len) = fetch_with::<2048>(
             self.headers,
             input,
@@ -730,6 +819,7 @@ impl Client {
             None,
             None,
             referrer,
+            connection.as_deref_mut(),
             |bytes| {
                 body[offset..offset + bytes.len()].copy_from_slice(bytes);
                 offset += bytes.len();
@@ -743,10 +833,12 @@ impl Client {
             body_len,
             status,
             url,
+            connection,
         })
     }
 
     pub fn request(&mut self, input: &str, request: &Request<'_>) -> Result<Response<'_>> {
+        self.close_idle_connections()?;
         let mut offset = 0;
         let (status, url, header_len, body_len) = fetch_with::<8192>(
             self.headers,
@@ -756,6 +848,7 @@ impl Client {
             self.memory_reserve,
             None,
             Some(request),
+            None,
             None,
             |bytes| {
                 self.body[offset..offset + bytes.len()].copy_from_slice(bytes);
@@ -770,13 +863,14 @@ impl Client {
             body_len,
             status,
             url,
+            connection: None,
         })
     }
 }
 
 pub fn get(input: &str) -> Result<Response<'static>> {
     let client = Client::new()?;
-    fetch(client.headers, client.body, input, client.memory_reserve)
+    fetch(client.headers, client.body, input, client.memory_reserve, None)
 }
 
 fn fetch<'a>(
@@ -784,6 +878,7 @@ fn fetch<'a>(
     body: &'a mut [u8],
     input: &str,
     memory_reserve: usize,
+    mut connection: Option<&'a mut Option<Connection>>,
 ) -> Result<Response<'a>> {
     let mut offset = 0;
     let (status, url, header_len, body_len) = fetch_with::<1536>(
@@ -795,6 +890,7 @@ fn fetch<'a>(
         None,
         None,
         None,
+        connection.as_deref_mut(),
         |bytes| {
             body[offset..offset + bytes.len()].copy_from_slice(bytes);
             offset += bytes.len();
@@ -808,6 +904,7 @@ fn fetch<'a>(
         body_len,
         status,
         url,
+        connection,
     })
 }
 
@@ -839,6 +936,7 @@ pub fn stream_get_resolved(
         Some(200),
         None,
         None,
+        None,
         sink,
     )?;
     Ok((length, url))
@@ -859,43 +957,56 @@ fn fetch_with<const REQUEST_BYTES: usize>(
     expected_status: Option<u16>,
     api: Option<&Request<'_>>,
     referrer: Option<&str>,
+    mut idle: Option<&mut Option<Connection>>,
     mut sink: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<(u16, Url, usize, usize)> {
+    // Taking the lease first invalidates it on URL, validation, cancellation or I/O errors.
+    let mut cached = idle.as_mut().and_then(|slot| slot.take());
     let mut url = Url::parse(input)?;
     // Ordinary GETs retain their smaller frame on the native 64-KiB stack.
     let mut request = Buffer::<REQUEST_BYTES>::default();
     let mut referrer = referrer.map(Url::parse).transpose()?;
-    request_head(&url, api, referrer.as_ref(), &mut request)?;
+    request_head(&url, api, referrer.as_ref(), idle.is_some(), &mut request)?;
     for redirects in 0..=5 {
         crate::request::stage(1, url.host.text())?;
-        let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
-        let socket = Socket::new(TCP)?;
-        crate::request::stage(2, url.host.text())?;
-        socket.connect(peer, TIMEOUT)?;
-        let mut tls = if url.secure {
-            crate::request::stage(3, url.host.text())?;
-            Some(crate::tls::Tls::open(
-                socket.handle(),
-                url.host.text(),
-                memory_reserve,
-            )?)
-        } else {
-            None
+        if cached.as_ref().is_some_and(|connection| !connection.origin.same_origin(&url)) {
+            cached = None;
+        }
+        let mut connection = match cached.take() {
+            Some(connection) => connection,
+            None => {
+                let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
+                let socket = Socket::new(TCP)?;
+                crate::request::stage(2, url.host.text())?;
+                socket.connect(peer, TIMEOUT)?;
+                let tls = if url.secure {
+                    crate::request::stage(3, url.host.text())?;
+                    Some(crate::tls::Tls::open(
+                        socket.handle(),
+                        url.host.text(),
+                        memory_reserve,
+                    )?)
+                } else {
+                    None
+                };
+                Connection { tls, socket, origin: url.resolve("/")? }
+            }
         };
         crate::request::stage(4, url.host.text())?;
-        match &mut tls {
+        // Never replay: send_all may have written a partial request before failing.
+        match &mut connection.tls {
             Some(tls) => tls.send_all(request.bytes())?,
-            None => socket.send_all(request.bytes(), TIMEOUT)?,
+            None => connection.socket.send_all(request.bytes(), TIMEOUT)?,
         }
         if let Some(api) = api {
-            match &mut tls {
+            match &mut connection.tls {
                 Some(tls) => tls.send_all(api.body)?,
-                None => socket.send_all(api.body, TIMEOUT)?,
+                None => connection.socket.send_all(api.body, TIMEOUT)?,
             }
         }
         let mut reader = Reader {
-            socket: &socket,
-            tls: &mut tls,
+            socket: &connection.socket,
+            tls: &mut connection.tls,
             buffer: [0; 1024],
             offset: 0,
             length: 0,
@@ -928,14 +1039,11 @@ fn fetch_with<const REQUEST_BYTES: usize>(
                 return Err(Error::Downgrade);
             }
             redirect_referrer(&mut referrer, &url, &next, head.no_referrer);
-            if let Some(tls) = &mut tls {
-                tls.close()?;
-            }
-            drop(tls);
-            socket.close()?;
+            // Redirect bodies are not consumed; never return this transport to the pool.
+            connection.close()?;
             url = next;
             request.clear();
-            request_head(&url, None, referrer.as_ref(), &mut request)?;
+            request_head(&url, None, referrer.as_ref(), idle.is_some(), &mut request)?;
             continue;
         }
         let status = head.status;
@@ -944,11 +1052,19 @@ fn fetch_with<const REQUEST_BYTES: usize>(
         }
         crate::request::stage(6, url.host.text())?;
         let body_len = transfer_body(&mut reader, &head, limit, &mut sink)?;
-        if let Some(tls) = &mut tls {
-            tls.close()?;
+        if reader.offset != reader.length {
+            return Err(Error::Response);
         }
-        drop(tls);
-        socket.close()?;
+        crate::request::check()?;
+        if head.persistent {
+            if let Some(slot) = idle.as_mut() {
+                // Retain only the origin, not request credentials or private paths.
+                connection.origin = url.resolve("/")?;
+                **slot = Some(connection);
+                return Ok((status, url, header_len, body_len));
+            }
+        }
+        connection.close()?;
         return Ok((status, url, header_len, body_len));
     }
     Err(Error::Redirects)
@@ -972,7 +1088,7 @@ mod resource_tests {
         ] {
             let target = Url::parse(target).unwrap();
             let mut out = Buffer::<2048>::default();
-            request_head(&target, None, Some(&source), &mut out).unwrap();
+            request_head(&target, None, Some(&source), false, &mut out).unwrap();
             if let Some(origin) = expected {
                 assert!(out
                     .text()
@@ -986,7 +1102,7 @@ mod resource_tests {
                     && !out.text().contains("fragment")
             );
             out.clear();
-            request_head(&target, None, None, &mut out).unwrap();
+            request_head(&target, None, None, false, &mut out).unwrap();
             assert!(!out.text().contains("Referer:"));
         }
         assert!(Url::parse("https://user:secret@example.com/private").is_err());
@@ -997,7 +1113,7 @@ mod resource_tests {
             Url::parse("https://example.com/wss/fonts?families=SF+Pro,v3|SF+Pro+Icons,v3&x=%20")
                 .unwrap();
         let mut out = Buffer::<2048>::default();
-        request_head(&url, None, None, &mut out).unwrap();
+        request_head(&url, None, None, false, &mut out).unwrap();
         assert!(out
             .text()
             .starts_with("GET /wss/fonts?families=SF+Pro,v3%7CSF+Pro+Icons,v3&x=%20 HTTP/1.1"));
@@ -1017,7 +1133,7 @@ mod resource_tests {
                 redirect_referrer(&mut source, &b, &a, false);
             }
             let mut out = Buffer::<2048>::default();
-            request_head(&a, None, source.as_ref(), &mut out).unwrap();
+            request_head(&a, None, source.as_ref(), false, &mut out).unwrap();
             assert!(!out.text().contains("Referer:") && !out.text().contains("secret"));
         }
     }

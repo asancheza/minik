@@ -26,7 +26,7 @@ mod body_progress_tests {
   let mut tls=None;
   let mut reader=Reader {socket:&socket,tls:&mut tls,buffer:[0;1024],
    offset:0,length:0,received:0,reads:0,receive_limit:16384};
-  let head=Head {status:200,length,chunked,location:None,no_referrer:false};
+  let head=Head {status:200,length,chunked,location:None,no_referrer:false,persistent:false};
   let mut accepted=Vec::new();
   let result=transfer_body(&mut reader,&head,8192,|part| {
    if accepted.len()>=reject {return Err(Error::Limit);}
@@ -88,6 +88,7 @@ mod dns {
 mod request {
  std::thread_local! {static RECEIVED:core::cell::Cell<usize>=const {core::cell::Cell::new(0)};}
  pub fn stage(_:u8,_:&str)->Result<(),i64>{panic!("guest-only request stage")}
+ pub fn check()->Result<(),i64>{panic!("guest-only request check")}
  pub fn response(_:u16,_:Option<usize>){panic!("guest-only response progress")}
  pub fn received(bytes:usize){RECEIVED.with(|value|value.set(value.get()+bytes));}
  pub fn take_received()->usize{RECEIVED.with(|value|value.replace(0))}
@@ -108,6 +109,10 @@ mod tls {
         subprocess.run(["rustc", "--test", "--edition=2021", str(source),
                         "-o", str(binary)], cwd=ROOT, check=True)
         subprocess.run([str(binary)], check=True)
+        subprocess.run(["rustc", "--test", "--edition=2021",
+                        str(ROOT / "tools/http-keepalive-host.rs"),
+                        "-o", str(binary)], cwd=ROOT, check=True)
+        subprocess.run([str(binary), "--nocapture"], check=True)
 
 
 if __name__ == "__main__":

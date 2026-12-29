@@ -513,6 +513,25 @@ budget error rather than demand-faulting the browser. A failed navigation
 retains the previous page and editable URL. Use the explicit desktop profile
 for larger responses; its buffered response ceiling remains 256KiB.
 Other HTTP clients using `Client::with_buffers` retain their 256KiB ceiling.
+Browser explicitly opts into HTTP/1.x persistence: its exclusively owned Client
+retains at most one idle connection, keyed by scheme, hostname and port, only
+after a fully consumed Content-Length/chunked/no-body response. EOF framing,
+`Connection: close`, redirects with undrained bodies, malformed framing, limits,
+cancellation and I/O errors retire it. A failed send/read is reported, never
+silently replayed, including on an expired server-side keep-alive connection.
+Default clients, explicit API requests and standalone streams still close each
+request; only the default-trust GET path can retain a TLS session.
+Images release the connection before borrowing TLS scratch without invalidating
+their response buffers. Every Browser worker releases idle transport before
+publishing completion, including error/cancellation paths: an idle visible
+Browser cannot retain the process-exclusive TLS lease needed by another app.
+This is sequential connection reuse, not parallel HTTPS: the current TLS bridge
+and task-scoped request control still admit one owning task. Resource order,
+visible-image priority, memory/receive/deadline limits and verification policy
+are unchanged. `tools/test-http-request.py` checks real loopback TCP reuse
+(seven mixed-framing requests on one connection versus close-by-default),
+origin/client isolation, retirement, cancellation and non-replay; it does not
+emulate successful TLS or establish native website latency.
 Image admission accounts for resident document/response pages and a runtime
 reserve. Explicit cache/mapping failures remain visible in the page status.
 Use the desktop profile for large documents together with images.

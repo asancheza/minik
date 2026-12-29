@@ -363,7 +363,8 @@ impl Page {
         } else {
             LINKS
         };
-        let client = os::http::Client::with_bounded_buffers(&mut arenas.headers, &mut arenas.body)?;
+        let mut client = os::http::Client::with_bounded_buffers(&mut arenas.headers, &mut arenas.body)?;
+        client.set_keep_alive(true);
         let storage = engine::js::Storage::new(
             &mut arenas.objects,
             &mut arenas.properties,

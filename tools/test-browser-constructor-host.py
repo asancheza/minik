@@ -42,7 +42,7 @@ def main():
     ))
     shared = "struct Shared(NonNull<Job>);\n" + "\n".join(block(worker, anchor) for anchor in (
         "enum Command {", "struct Job {", "impl Shared {",
-        "impl Drop for Shared {", "fn complete_resources(",
+        "impl Drop for Shared {", "fn complete_resources(", 'extern "C" fn run(',
     ))
     initialized = re.findall(r"addr_of_mut!\(\(\*pointer\)\.(\w+)\)", constructors)
     if initialized:
@@ -99,13 +99,31 @@ mod os {
     pub mod request {
         pub use crate::native_request::cpu_only;
         static ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
+        static ENTER_ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
+        static ACTIVE:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
         pub struct Control(core::sync::atomic::AtomicBool);
         impl Control {
             pub fn new()->Self {Self(core::sync::atomic::AtomicBool::new(false))}
             pub fn cancel(&self) {self.0.store(true,core::sync::atomic::Ordering::Release)}
             pub fn cancelled(&self)->bool {self.0.load(core::sync::atomic::Ordering::Acquire)}
             pub fn stage(&self)->&'static str {"HOST"}
+            pub fn enter(&self,_:u64)->super::Result<Scope<'_>> {
+                let error=ENTER_ERROR.load(core::sync::atomic::Ordering::Acquire);
+                if error!=0 {return Err(error)}
+                assert!(!ACTIVE.swap(true,core::sync::atomic::Ordering::AcqRel));
+                Ok(Scope(self))
+            }
         }
+        pub struct Scope<'a>(&'a Control);
+        impl Scope<'_> {
+            pub fn reserve_completion<T>(&self,_:u64,work:impl FnOnce()->T)->T {work()}
+        }
+        impl Drop for Scope<'_> {
+            fn drop(&mut self) {ACTIVE.store(false,core::sync::atomic::Ordering::Release)}
+        }
+        pub fn active()->bool {ACTIVE.load(core::sync::atomic::Ordering::Acquire)}
+        pub fn set_enter_error(e:i64) {ENTER_ERROR.store(e,core::sync::atomic::Ordering::Release)}
+        pub fn check_work()->super::Result<()> {check()}
         pub fn phase(_:u8) {}
         pub fn check()->super::Result<()> {
             let e=ERROR.load(core::sync::atomic::Ordering::Acquire);
@@ -170,15 +188,25 @@ mod os {
         }}
         impl From<i64> for Error {fn from(e:i64)->Self {Self::System(e)}}
         impl From<core::fmt::Error> for Error {fn from(_:core::fmt::Error)->Self {Self::Limit}}
-        pub struct Client {headers:&'static mut [u8],body:&'static mut [u8],tls:Option<u64>}
+        pub struct Client {
+            headers:&'static mut [u8],body:&'static mut [u8],tls:Option<u64>,
+            pub idle:bool,pub cleanups:usize,pub cleanup_in_scope:bool,pub fail_cleanup:bool,
+        }
         impl Client {
+            pub fn set_keep_alive(&mut self,_:bool) {}
             pub fn with_bounded_buffers(headers:&'static mut [u8],body:&'static mut [u8])->Result<Self,Error> {
                 super::memory::fail_stage("client")?;
-                Ok(Self{headers,body,tls:None})
+                Ok(Self{headers,body,tls:None,idle:false,cleanups:0,cleanup_in_scope:false,fail_cleanup:false})
             }
             pub fn preallocate_tls_workspace(&mut self)->Result<(),Error> {
                 super::memory::fail_stage("tls")?;
                 self.tls=Some(super::memory::reserve(2,3)?);Ok(())
+            }
+            pub fn close_idle_connections(&mut self)->Result<(),Error> {
+                self.idle=false;
+                self.cleanups+=1;
+                self.cleanup_in_scope=super::request::active();
+                if self.fail_cleanup {Err(Error::System(super::UNAVAILABLE))} else {Ok(())}
             }
         }
         impl Drop for Client {
@@ -267,6 +295,13 @@ mod browser {
         if error!=0 {os::request::set_error(error)}
     }
     fn refresh_images(&mut self) {self.refresh_images_with_fonts(true)}
+    fn navigate(&mut self,url:&str)->Result<(),Error> {
+        self.client.idle=true;
+        if url.contains("error") {Err(Error::Limit)} else {Ok(())}
+    }
+    fn key(&mut self,_:u64,_:&[u8]) {self.client.idle=true;}
+    fn click(&mut self,_:i32,_:i32,_:crate::Rect) {self.client.idle=true;}
+    fn viewport(&mut self,_:crate::Rect) {self.client.idle=true;}
     fn load_scripts(&mut self) {
         SCRIPT_CALLS.fetch_add(1,core::sync::atomic::Ordering::AcqRel);
     }
@@ -286,6 +321,8 @@ mod worker {
     use core::fmt::Write;
     use crate::Rect;
     use minik_apps::browser::Preview;
+    const LOAD_BUDGET_MS:u64=30_000;
+    const COMPLETION_BUDGET_MS:u64=5_000;
     pub(super) struct PreviewSink(NonNull<Job>);
 ''' + shared + wrapper + r'''
     pub(super) fn page(b:&Browser)->&Page {b.page.as_ref().unwrap()}
@@ -312,6 +349,15 @@ mod worker {
         job.job().done.store(true,Ordering::Release);
         job.job().control.cancel();
         job.take_page().unwrap()
+    }
+    pub(super) fn execute(p:NativeModel<Page>,cancel:bool,error:bool)->NativeModel<Page> {
+        let mut url=Buffer::<URL>::default();
+        url.write_str(if error {"https://error.test/"} else {"https://ok.test/"}).unwrap();
+        let shared=Shared::new(p,Command::Url(url)).ok().unwrap();
+        if cancel {shared.job().control.cancel()}
+        assert_eq!(run(shared.worker_reference()),0);
+        assert!(!os::request::active(),"scope outlived worker retirement");
+        shared.take_page().unwrap()
     }
 }
 pub use worker::Browser;
@@ -382,6 +428,29 @@ fn worker_deadlines_do_not_wrap_long_guest_uptime_into_the_vm_clock_or_spin_on_f
     drop(b);
     let state=os::memory::STATE.lock().unwrap();
     assert!(state.live.is_empty());assert_eq!(state.allocated,state.unmapped);
+}
+#[test]
+fn worker_always_releases_idle_transport_before_publication_and_scope_retirement() {
+    for (cancel,error,start_failure,cleanup_failure) in [
+        (false,false,false,false),(false,true,false,false),(true,false,false,false),
+        (false,false,true,false),(true,false,false,true),
+    ] {
+        os::memory::reset(0,"");
+        os::request::set_error(0);
+        let mut page=Page::new(true,1).unwrap();
+        page.client.idle=true;
+        page.client.fail_cleanup=cleanup_failure;
+        if start_failure {os::request::set_enter_error(os::INVALID)}
+        let page=worker::execute(page,cancel,error);
+        os::request::set_enter_error(0);
+        assert!(!page.client.idle,"visible idle Browser retained transport");
+        assert_eq!(page.client.cleanups,1);
+        assert_eq!(page.client.cleanup_in_scope,!start_failure,
+            "cleanup lost cancellation/deadline scope");
+        drop(page);
+        let state=os::memory::STATE.lock().unwrap();
+        assert!(state.live.is_empty());assert_eq!(state.allocated,state.unmapped);
+    }
 }
 #[test]
 fn mapped_constructor_defaults_reopen_and_drop_last() {

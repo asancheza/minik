@@ -173,7 +173,8 @@ extern "C" fn run(argument: usize) -> i64 {
     let page = unsafe { (*job.page.get()).as_mut().expect("exclusive page") };
     let interrupted_generation = (page.page_error == Some(minik_apps::engine::Error::Interrupted))
         .then_some(page.document_generation);
-    match job.control.enter(LOAD_BUDGET_MS) {
+    let scope = job.control.enter(LOAD_BUDGET_MS);
+    match &scope {
         Ok(scope) => {
             page.preview_sink = Some(PreviewSink(shared.0));
             page.engine.set_work_check(Some(|| os::request::check_work().is_ok()));
@@ -199,7 +200,6 @@ extern "C" fn run(argument: usize) -> i64 {
             complete_resources(page, &job.control, expired, interrupted_generation);
             page.preview_sink = None;
             page.engine.set_work_check(None);
-            drop(scope);
             if job.control.cancelled() {
                 // Single-arena storage cannot retain the old paint tree.
                 // Discard all effects of an abandoned load, including timers.
@@ -212,13 +212,19 @@ extern "C" fn run(argument: usize) -> i64 {
             write!(
                 page.status,
                 "ERROR: LOADER START: {} ({})",
-                os::error_message(error),
+                os::error_message(*error),
                 error
             )
             .expect("bounded error");
             os::eprintln!("browser: loader start {}", error);
         }
     }
+    // The TLS bridge is process-exclusive. A visible, idle Browser must never
+    // retain its lease while another native app needs TLS or image scratch.
+    if let Err(error) = page.client.close_idle_connections() {
+        os::eprintln!("browser: idle HTTP cleanup: {}", error);
+    }
+    drop(scope);
     // No access to page or its backing mappings after this publication.
     job.done.store(true, Ordering::Release);
     os::display::notify();
