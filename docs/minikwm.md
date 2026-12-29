@@ -398,9 +398,14 @@ Rule admission also records conservative tag/id/class and custom-property masks.
 They reject only impossible candidates before the existing exact selector and
 cascade logic; list alternatives, specificity and media rules are unchanged.
 Node masks are recomputed from the current DOM, including after script mutations.
-The metadata costs 16 bytes per admitted rule without raising any capacity or
-process quota. This avoids repeatedly parsing unrelated selectors, especially
-during inherited custom-property lookups.
+Four conservative selector-list groups retain alternative-specific rejection
+instead of collapsing every list to one usually empty intersection. The metadata
+costs 40 bytes per admitted rule without raising any capacity or process quota.
+A 128-entry, 2560-byte cache additionally memoizes unexpanded custom-property
+bindings (including absent ones) only during a single cascade. Exact node/name
+checks make collisions misses, and every cascade clears it, so DOM, inline-style
+and viewport changes cannot reuse old bindings. Fallbacks and cycle/depth checks
+are still evaluated per expression. This avoids repeated ancestor/rule scans.
 A font-resource timeout keeps an already valid first paint when its metrics
 have not changed; changed metrics require a complete new layout. Successful
 completion is labelled `PARTIAL VISUAL: RESOURCE DEADLINE`, retaining the

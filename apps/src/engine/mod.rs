@@ -333,7 +333,7 @@ pub struct Rule {
     selector: Span,
     declarations: Span,
     media: Media,
-    subject_mask: u64,
+    subject_masks: [u64; 4],
     custom_properties: u64,
 }
 #[derive(Clone, Copy)]
@@ -362,7 +362,7 @@ impl Rule {
         selector: Span { start: 0, len: 0 },
         declarations: Span { start: 0, len: 0 },
         media: Media::ALL,
-        subject_mask: 0,
+        subject_masks: [0; 4],
         custom_properties: 0,
     };
 }
@@ -509,6 +509,10 @@ pub struct Engine<'a> {
     selector_exhausted: core::cell::Cell<bool>,
     work_check: Option<fn() -> bool>,
     work_interrupted: core::cell::Cell<bool>,
+    scoped_properties: [core::cell::Cell<css::ScopedProperty>; 128],
+    scoped_properties_active: bool,
+    #[cfg(test)]
+    scoped_properties_disabled: bool,
     fixed_paint: bool,
     paint_stacking: u128,
     context_stacking: u128,
@@ -559,6 +563,10 @@ impl<'a> Engine<'a> {
             selector_exhausted: core::cell::Cell::new(false),
             work_check: None,
             work_interrupted: core::cell::Cell::new(false),
+            scoped_properties: [const { core::cell::Cell::new(css::ScopedProperty::EMPTY) }; 128],
+            scoped_properties_active: false,
+            #[cfg(test)]
+            scoped_properties_disabled: false,
             fixed_paint: false,
             paint_stacking: 0,
             context_stacking: 0,
