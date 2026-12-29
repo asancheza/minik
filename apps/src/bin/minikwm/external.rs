@@ -1,4 +1,4 @@
-use super::{os, ui, App, Desktop, NativeModel, Rect, Row};
+use super::{os, App, Desktop, NativeModel, Rect, Row};
 use core::fmt::Write;
 use minik_gui::{self as gui, Event, Frame, GuardEvent, Header, Op, View};
 
@@ -301,7 +301,7 @@ impl Channel {
         }
         Ok(())
     }
-    fn pump(&mut self, now: u64, budget: &mut ReadBudget) -> os::Result<bool> {
+    fn pump(&mut self, now: u64, budget: &mut ReadBudget, trace: bool) -> os::Result<bool> {
         if let Some(status) = os::runtime::wait_poll(self.pid)? {
             self.reaped = true;
             os::println!(
@@ -484,7 +484,9 @@ impl Channel {
                                 .expect("validated retained GUI frame"),
                             )
                         };
-                        let damage = frame.damage(previous.as_ref());
+                        let surface_updated = self.surface.as_ref()
+                            .is_some_and(|s| s.staging.is_some_and(|staging| staging.complete()));
+                        let damage = frame.damage_with_surface_update(previous.as_ref(), surface_updated);
                         let changed = !damage.regions().is_empty();
                         self.frame_damage = damage;
                         if let Some(surface) = &mut self.surface {
@@ -497,6 +499,14 @@ impl Channel {
                         self.awaiting = false;
                         self.receiving = None;
                         self.header_len = 0;
+                        if trace {
+                            os::println!(
+                                "wm: commit pid={} generation={} sequence={} surface-new={} damage-count={} damage={}",
+                                self.pid, h.generation, h.sequence, surface_updated,
+                                self.frame_damage.regions().len(),
+                                minik_apps::paint_trace::Regions(self.frame_damage.regions())
+                            );
+                        }
                         os::println!(
                             "gui: frame pid={} sequence={} bytes={} latency-ms={} repaint={} focused={}",
                             self.pid,
@@ -973,7 +983,7 @@ impl Host {
         }
         changed
     }
-    pub fn pump(&mut self, now: u64, desktop: &mut Desktop) -> bool {
+    pub fn pump(&mut self, now: u64, desktop: &mut Desktop, trace: bool) -> bool {
         let mut changed = false;
         let mut budget = ReadBudget {
             calls: 4,
@@ -989,7 +999,7 @@ impl Host {
                 channel.guard,
                 gui::CloseGuard::Requested | gui::CloseGuard::Waiting
             );
-            match channel.pump(now, &mut budget) {
+            match channel.pump(now, &mut budget, trace) {
                 Ok(repaint) => {
                     changed |= repaint;
                     if requested
@@ -1181,12 +1191,23 @@ impl Host {
                 })
         })
     }
+    pub fn trace_paint(&self, id: u64, desktop: &Desktop) {
+        for (index, channel) in self.channels.iter().enumerate() {
+            if let Some(c) = channel.as_ref().filter(|_| desktop.visible(APPS[index].window_id())) {
+                os::println!(
+                    "wm: paint-context id={} pid={} config-generation={} credit-sequence={} awaiting={} retained={}",
+                    id, c.pid, c.generation, c.sequence, c.awaiting, c.frame_len != 0
+                );
+            }
+        }
+    }
     pub fn draw(
         &self,
         index: usize,
         row: &mut Row<'_>,
         desktop: &Desktop,
         frame: Option<&Frame<'_>>,
+        sample_trace: Option<&minik_apps::paint_trace::Trace>,
     ) {
         if let Some(c) = &self.channels[index] {
             if desktop.visible(APPS[index].window_id()) {
@@ -1262,7 +1283,7 @@ impl Host {
                                 color,
                                 u16::from(size),
                             ),
-                            Op::Tile(b, bytes) => tile(row, rect(b), bytes),
+                            Op::Tile(b, bytes) => tile(row, rect(b), bytes, None),
                             Op::Surface(b) => {
                                 let s = c.surface.as_ref().expect("validated GUI surface");
                                 tile(
@@ -1271,6 +1292,7 @@ impl Host {
                                     &s.pages.bytes()[s.front * 131072
                                         ..s.front * 131072
                                             + usize::from(b.w) * usize::from(b.h) * 2],
+                                    sample_trace,
                                 );
                             }
                             Op::ScaledSurface { destination, width, height } => {
@@ -1278,7 +1300,8 @@ impl Host {
                                 tile_scaled(row, rect(destination), width, height,
                                     &s.pages.bytes()[s.front * 131072
                                         ..s.front * 131072
-                                            + usize::from(width) * usize::from(height) * 2]);
+                                            + usize::from(width) * usize::from(height) * 2],
+                                    sample_trace);
                             }
                         }
                     }
@@ -1321,28 +1344,12 @@ fn panel_rect(width: i32) -> Rect {
         h: 94 + APPLICATIONS.len() as i32 * 38,
     }
 }
-fn tile(row: &mut Row<'_>, r: Rect, bytes: &[u8]) {
-    if row.y < r.y || row.y >= r.y + r.h {
-        return;
-    }
-    let y = (row.y - r.y) as usize;
-    for x in r.x.max(row.x / row.scale)
-        ..(r.x + r.w).min((row.x + row.pixels.len() as i32 + row.scale - 1) / row.scale)
-    {
-        let at = (y * r.w as usize + (x - r.x) as usize) * 2;
-        row.alpha(x, ui::rgb565(get16(bytes, at)), 255);
-    }
+fn tile(row: &mut Row<'_>, r: Rect, bytes: &[u8], trace: Option<&minik_apps::paint_trace::Trace>) {
+    tile_scaled(row, r, r.w as u16, r.h as u16, bytes, trace);
 }
-fn tile_scaled(row: &mut Row<'_>, r: Rect, width: u16, height: u16, bytes: &[u8]) {
-    if row.y < r.y || row.y >= r.y + r.h {
-        return;
-    }
-    for x in r.x.max(row.x / row.scale)
-        ..(r.x + r.w).min((row.x + row.pixels.len() as i32 + row.scale - 1) / row.scale)
-    {
-        let at = gui::surface_sample_offset(
-            (width, height), (r.w as u16, r.h as u16), ((x-r.x) as u16, (row.y-r.y) as u16),
-        ).expect("validated scaled GUI surface pixel");
-        row.alpha(x, ui::rgb565(get16(bytes, at)), 255);
-    }
+fn tile_scaled(row: &mut Row<'_>, r: Rect, width: u16, height: u16, bytes: &[u8],
+    trace: Option<&minik_apps::paint_trace::Trace>) {
+    minik_apps::retained_surface::surface_row_traced(r, (width, height), bytes, row.y,
+        row.x..row.x + row.pixels.len() as i32, row.scale, trace,
+        |x, color| row.alpha(x, color, 255));
 }

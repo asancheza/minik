@@ -134,6 +134,79 @@ registry are unchanged. Focused tests cover source bounds, truncated records,
 missing capability, mixed references, edge sampling, proportional layout,
 scroll transforms, retained damage and the legacy geometry guard.
 
+The integrated retained-damage follow-up adds
+`Frame::damage_with_surface_update`; the original `damage()` remains
+conservative. Only the host's validated, complete staging state before commit
+controls whether an identical Surface operation invalidates its destination.
+No upload plus an identical operation retains the body; every complete upload
+invalidates it, including identical dimensions/operations. Geometry, removal,
+reordering and view/background changes retain conservative damage. The shared
+RGB565 row sampler clips before reading source pixels. This changes neither
+wire records nor capabilities, storage or receive budgets. Host damage/pixel
+tests include replay beneath a changed overlay and a real 480x439 Preview
+path-key frame: 600 damaged pixels excluding the 162864-pixel document body.
+This is frame-local damage, not a global WM or latency measurement. The host
+tests are not native validation of this experiment; the native proofs below
+and their frozen ELFs predate it.
+
+The separate private diagnostic extension uses the existing WM `--trace`.
+Every WM render entry, including video, cursor and widget paths, receives a
+monotonic paint id and a call-site reason. `wm: commit` reports the actual
+validated FRAME generation/sequence, complete-staging upload flag and local
+damage boxes after commit. Paint-context credit sequences/config generations
+are explicitly **not** committed-frame identities: correlate each PID with its
+latest preceding commit record. Context lists candidate visible channels, not
+proof that an occluded channel was sampled.
+
+`wm: paint-end` appears only after successful composition and `present()`.
+Its physical pixels/spans count only successful span submissions; its retained
+surface samples count actual RGB565 decoder iterations, including repeated
+physical rows and chunk-edge resampling. Inline Tile operations are excluded.
+These are not unique pixels, DRAM bytes or displayed frames. Failed composition
+or presentation preserves the original error and emits a failed record rather
+than a successful end. Compose-submit milliseconds exclude begin/context/end
+logging, but include tracing work during composition; CPU present is a no-op
+and GPU present acknowledges submission, not scanout or input-to-paint latency.
+The older `gui: paint` area counter still covers requested logical rectangles
+only in its external fast path.
+
+The host diagnostic state is 40 bytes; its optional id/time ticket and final
+counter copy add 24 bytes each. A compile-time assertion bounds those records
+to 128 bytes. No Row/Channel fields, protocol records, heap, caches, rings or
+limits are added. Disabled tracing has no new logging, clock calls or per-pixel
+accounting: the uncounted sampler is a compile-time specialization. It is not
+free: source-level overhead remains one enable check and final active check per
+render, a sampler lookup per general render, one active check per successful
+span, an optional-trace dispatch per tile/surface row and one trace check per
+validated FRAME, plus scalar arguments/calls. Native instruction cost and affected
+runtime stack chains remain unqualified.
+Focused host tests cover success/error ordering, disabled accounting, actual
+clipped samples and unchanged pixels at scales 1/2. The isolated `b6e0077` source
+was compiled and linked offline with both WM and the real kernel: nine measured
+layouts were unchanged, WM text grew by 6096 bytes and data/BSS were unchanged.
+That source-build evidence does not qualify this combined main revision.
+The historical native diagnostic attempt did not complete its strict UART
+acceptance; no successful redraw, lifecycle or performance qualification is
+claimed here. The 64 KiB stack limit is unchanged.
+
+The sampler and its compositor regressions live in the app-only
+`retained_surface` module. The existing RGB565 conversion remains shared in
+`ui.rs`, which the kernel's native console includes directly as `font`.
+That file must not depend on WM geometry, MGUI or paint tracing. A WM-only
+link using a previously built kernel does not verify this shared-source boundary.
+The host compile-smoke includes the real production `ui.rs` without any
+substitute WM/trace modules or external GUI crate:
+
+```text
+mkdir -p build/ui-include-smoke
+rustc --edition 2021 --crate-type lib --emit metadata \
+  tools/ui-include-smoke.rs --out-dir build/ui-include-smoke
+```
+
+The same smoke rejects the pre-separation `6794080` and `d6461d4` sources
+with unresolved WM/GUI dependencies (also tracing in `d6461d4`); after the
+separation it passes. This is a host inclusion check, not a native kernel build.
+
 ## Build and staging
 
 `make pdf-preview` builds the separate native package; `make optional-apps`

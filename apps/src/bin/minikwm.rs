@@ -5,6 +5,7 @@ use minik_apps::console::{
     Keyboard, RgbGrid as Grid, RgbScrollback as Scrollback, COLORS, COLS, ROWS,
 };
 use minik_apps::graphical_games::{GameKey, MinesWidget, Painter, TetrisWidget};
+use minik_apps::paint_trace::{Reason as PaintReason, Trace as PaintTrace};
 use minik_apps::ui;
 use minik_apps::wm::{glyph, App, Desktop, Rect};
 use minik_user::{self as os, buffer::Buffer, display::Display};
@@ -49,6 +50,7 @@ struct Output<'a> {
     info: os::DisplayInfo,
     gpu: Option<(os::graphics::Compositor<'a>, os::GpuTexture)>,
     pending: core::cell::RefCell<PendingInput>,
+    paint_trace: PaintTrace,
 }
 struct PendingInput {
     events: [os::DisplayInput; 64],
@@ -61,6 +63,7 @@ impl<'a> Output<'a> {
             lease,
             info: lease.info,
             gpu: None,
+            paint_trace: PaintTrace::new(args.split_whitespace().any(|arg| arg == "--trace")),
             pending: core::cell::RefCell::new(PendingInput {
                 events: [os::DisplayInput::default(); 64],
                 head: 0,
@@ -144,14 +147,16 @@ impl<'a> Output<'a> {
         Ok(())
     }
     fn span(&self, x: u64, y: u64, pixels: &mut [u32]) -> os::Result<()> {
-        if let Some((gpu, texture)) = &self.gpu {
-            for pixel in pixels.iter_mut() {
-                *pixel |= 0xff000000;
+        self.paint_trace.span(pixels.len(), || {
+            if let Some((gpu, texture)) = &self.gpu {
+                for pixel in pixels.iter_mut() {
+                    *pixel |= 0xff000000;
+                }
+                gpu.upload(texture.handle, x, y, pixels)
+            } else {
+                self.lease.span(x, y, pixels)
             }
-            gpu.upload(texture.handle, x, y, pixels)
-        } else {
-            self.lease.span(x, y, pixels)
-        }
+        })
     }
     fn present(&self) -> os::Result<()> {
         if let Some((gpu, texture)) = &self.gpu {
@@ -781,7 +786,74 @@ fn opaque_window_span(r: Rect, y: i32, scale: i32) -> Option<(i32, i32)> {
     };
     Some(((r.x + inset) * scale, (r.x + r.w - inset) * scale))
 }
+fn paint<T>(
+    display: &Output<'_>,
+    desktop: &Desktop,
+    content: &Content,
+    dirty: Rect,
+    reason: PaintReason,
+    compose: impl FnOnce() -> os::Result<T>,
+    present: impl FnOnce() -> os::Result<()>,
+) -> os::Result<T> {
+    let ticket = if let Some(id) = display.paint_trace.begin() {
+        os::println!(
+            "wm: paint-begin id={} reason={} logical={},{},{},{} scale={} backend={}",
+            id, reason.label(), dirty.x, dirty.y, dirty.w, dirty.h, content.scale,
+            if display.gpu.is_some() { "gpu" } else { "cpu" }
+        );
+        content.external.trace_paint(id, desktop);
+        let started = os::monotonic_ms().map_err(|error| {
+            let _ = display.paint_trace.submit(|| Err::<(), _>(error), || Ok(()));
+            os::eprintln!("wm: paint-failed id={} stage=clock-start error={}", id, error);
+            error
+        })?;
+        Some((id, started))
+    } else {
+        None
+    };
+    let (result, counts) = display.paint_trace.submit(compose, present);
+    match result {
+        Ok(value) => {
+            if let Some((id, started)) = ticket {
+                let finished = os::monotonic_ms().map_err(|error| {
+                    os::eprintln!(
+                        "wm: paint-failed id={} stage=clock-end error={} spans-ok={} physical-pixels-ok={} retained-surface-samples={}",
+                        id, error, counts.spans, counts.physical_pixels, counts.surface_samples
+                    );
+                    error
+                })?;
+                os::println!(
+                    "wm: paint-end id={} compose-submit-ms={} spans-ok={} physical-pixels-ok={} retained-surface-samples={}",
+                    id, finished.saturating_sub(started), counts.spans,
+                    counts.physical_pixels, counts.surface_samples
+                );
+            }
+            Ok(value)
+        }
+        Err(failure) => {
+            if let Some((id, _)) = ticket {
+                os::eprintln!(
+                    "wm: paint-failed id={} stage={} error={} spans-ok={} physical-pixels-ok={} retained-surface-samples={}",
+                    id, failure.stage.label(), failure.error, counts.spans,
+                    counts.physical_pixels, counts.surface_samples
+                );
+            }
+            Err(failure.error)
+        }
+    }
+}
 fn render(
+    display: &Output<'_>,
+    desktop: &Desktop,
+    content: &Content,
+    dirty: Rect,
+    reason: PaintReason,
+) -> os::Result<()> {
+    paint(display, desktop, content, dirty, reason,
+        || render_pixels(display, desktop, content, dirty),
+        || display.present())
+}
+fn render_pixels(
     display: &Output<'_>,
     desktop: &Desktop,
     content: &Content,
@@ -792,6 +864,7 @@ fn render(
     let width = display.info.width as i32 / scale;
     let height = display.info.height as i32 / scale;
     let external_frame = content.external.frames();
+    let sample_trace = display.paint_trace.sampler();
     let left = dirty.x.max(0) * scale;
     let right = (dirty.x + dirty.w).min(width) * scale;
     let (pw, ph) = content.wallpaper_dimensions;
@@ -926,7 +999,7 @@ fn render(
                     continue;
                 }
                 if let Some(index) = content.external.slot(id) {
-                    content.external.draw(index, &mut row, desktop, external_frame[index].as_ref());
+                    content.external.draw(index, &mut row, desktop, external_frame[index].as_ref(), sample_trace);
                     continue;
                 }
                 let r = desktop.windows[id];
@@ -1465,7 +1538,7 @@ fn render(
             x += count as i32;
         }
     }
-    display.present()
+    Ok(())
 }
 #[derive(Default)]
 struct VideoPerformance {
@@ -1541,6 +1614,25 @@ fn render_video_frame(
     content: &Content,
 ) -> os::Result<(u64, u64)> {
     let started = os::monotonic_ms()?;
+    let mut finished = started;
+    let window = desktop.windows[App::Video.window_id()];
+    let submitted = paint(
+        display, desktop, content, content.video.as_ref().expect("video").picture(window),
+        PaintReason::Video,
+        || render_video_pixels(display, desktop, content),
+        || {
+            display.present()?;
+            finished = os::monotonic_ms()?;
+            Ok(())
+        },
+    )?;
+    Ok((submitted.saturating_sub(started), finished.saturating_sub(submitted)))
+}
+fn render_video_pixels(
+    display: &Output<'_>,
+    desktop: &Desktop,
+    content: &Content,
+) -> os::Result<u64> {
     let video = content.video.as_ref().expect("video");
     let window = desktop.windows[App::Video.window_id()];
     let image = video.picture(window);
@@ -1571,12 +1663,7 @@ fn render_video_frame(
             x += count as i32;
         }
     }
-    let submitted = os::monotonic_ms()?;
-    display.present()?;
-    Ok((
-        submitted.saturating_sub(started),
-        os::monotonic_ms()?.saturating_sub(submitted),
-    ))
+    os::monotonic_ms()
 }
 
 // Initialize directly in the arena: constructing and copying Content exceeds
@@ -1963,7 +2050,7 @@ fn open_application(
         c.browser.as_mut().expect("browser").viewport(d.windows[id]);
     }
     if app == App::Video && !existing {
-        render(display, d, c, d.windows[id])?;
+        render(display, d, c, d.windows[id], PaintReason::Loading)?;
         c.video.as_mut().expect("video").load();
     }
     c.launcher.clear();
@@ -2111,6 +2198,7 @@ fn menu_action(
                                     w: display.info.width as i32 / c.scale,
                                     h: display.info.height as i32 / c.scale,
                                 },
+                                PaintReason::Loading,
                             )?;
                         }
                         c.browser
@@ -2490,6 +2578,7 @@ fn run() -> os::Result<()> {
             w: width,
             h: height,
         },
+        PaintReason::Startup,
     )?;
     if trace {
         report_memory("ready")?;
@@ -2539,7 +2628,7 @@ fn run() -> os::Result<()> {
     if video_mode {
         os::println!("video: loading in retained desktop window");
         c.video.as_mut().expect("video").load();
-        render(&display, &d, &c, d.windows[d.focused()])?;
+        render(&display, &d, &c, d.windows[d.focused()], PaintReason::Loading)?;
         if trace {
             report_memory("video-requested")?;
         }
@@ -2578,9 +2667,9 @@ fn run() -> os::Result<()> {
             .filter(|arg| !arg.starts_with("--"))
         {
             c.browser.as_mut().expect("browser").loading();
-            render(&display, &d, &c, d.windows[d.focused()])?;
+            render(&display, &d, &c, d.windows[d.focused()], PaintReason::Loading)?;
             c.browser.as_mut().expect("browser").initial(url);
-            render(&display, &d, &c, d.windows[d.focused()])?;
+            render(&display, &d, &c, d.windows[d.focused()], PaintReason::Navigation)?;
         }
     }
     let mut video_controls = 0u64;
@@ -3000,7 +3089,7 @@ fn run() -> os::Result<()> {
                 } else if d.apps[d.focused()] == App::Mail && d.focused() >= 2 {
                     if c.mail.as_ref().expect("mail").will_load(&bytes[..count]) {
                         c.mail.as_mut().expect("mail").loading();
-                        render(&display, &d, &c, d.windows[d.focused()])?;
+                        render(&display, &d, &c, d.windows[d.focused()], PaintReason::Loading)?;
                     }
                     c.mail
                         .as_mut()
@@ -3030,7 +3119,7 @@ fn run() -> os::Result<()> {
                         && c.browser.as_ref().expect("browser").will_load(bytes);
                     if loading {
                         c.browser.as_mut().expect("browser").loading();
-                        render(&display, &d, &c, d.windows[d.focused()])?;
+                        render(&display, &d, &c, d.windows[d.focused()], PaintReason::Loading)?;
                     }
                     if c.browser.as_mut().expect("browser").key(event.key, bytes) {
                         let r = d.windows[d.focused()];
@@ -3494,7 +3583,7 @@ fn run() -> os::Result<()> {
                             d.windows[d.focused()],
                         ) {
                             c.browser.as_mut().expect("browser").loading();
-                            render(&display, &d, &c, d.windows[d.focused()])?;
+                            render(&display, &d, &c, d.windows[d.focused()], PaintReason::Loading)?;
                         }
                         c.browser
                             .as_mut()
@@ -3555,7 +3644,7 @@ fn run() -> os::Result<()> {
                             if d.apps[d.focused()] == App::Mail {
                                 if c.mail.as_ref().expect("mail").will_load_click(d.x, d.y, r) {
                                     c.mail.as_mut().expect("mail").loading();
-                                    render(&display, &d, &c, r)?;
+                                    render(&display, &d, &c, r, PaintReason::Loading)?;
                                 }
                                 c.mail.as_mut().expect("mail").click(d.x, d.y, r);
                             }
@@ -3903,14 +3992,14 @@ fn run() -> os::Result<()> {
                 performance.frames += 1;
                 if now.saturating_sub(video_controls) >= 250 {
                     let compose = os::monotonic_ms()?;
-                    render(&display, &d, &c, video::Video::controls(d.windows[App::Video.window_id()]))?;
+                    render(&display, &d, &c, video::Video::controls(d.windows[App::Video.window_id()]), PaintReason::VideoControls)?;
                     performance.compose_ms += os::monotonic_ms()?.saturating_sub(compose);
                     video_controls = now;
                 }
                 let cursor_dirty = dirty.take().is_some();
                 if cursor_dirty {
-                    render(&display, &d, &c, cursor_start)?;
-                    render(&display, &d, &c, d.cursor())?;
+                    render(&display, &d, &c, cursor_start, PaintReason::CursorOld)?;
+                    render(&display, &d, &c, d.cursor(), PaintReason::CursorNew)?;
                     performance.cursor_paints += 1;
                 }
                 if trace && cursor_dirty {
@@ -4023,7 +4112,7 @@ fn run() -> os::Result<()> {
         let external_damage = c.external.damage(width, &d);
         let external_state = c.external.visual_state(&d);
         let external_active = d.active();
-        if c.external.pump(os::monotonic_ms()?, &mut d) {
+        if c.external.pump(os::monotonic_ms()?, &mut d, trace) {
             if trace {
                 report_memory("gui-frame")?;
             }
@@ -4047,7 +4136,7 @@ fn run() -> os::Result<()> {
                         dirty = Some(other.union(area));
                         only_cursor = false;
                     } else {
-                        render(&display, &d, &c, area)?;
+                        render(&display, &d, &c, area, PaintReason::ExternalDamage)?;
                         regions += 1;
                         pixels += area.w * area.h;
                     }
@@ -4065,10 +4154,10 @@ fn run() -> os::Result<()> {
         }
         if let Some(dirty) = dirty {
             if only_cursor && pointer_event {
-                render(&display, &d, &c, cursor_start)?;
-                render(&display, &d, &c, d.cursor())?;
+                render(&display, &d, &c, cursor_start, PaintReason::CursorOld)?;
+                render(&display, &d, &c, d.cursor(), PaintReason::CursorNew)?;
             } else {
-                render(&display, &d, &c, dirty)?;
+                render(&display, &d, &c, dirty, PaintReason::Dirty)?;
             }
             if trace {
                 if only_cursor && pointer_event {
@@ -4111,7 +4200,7 @@ fn run() -> os::Result<()> {
             })
         {
             let start = os::monotonic_ms()?;
-            render(&display, &d, &c, widget_area)?;
+            render(&display, &d, &c, widget_area, PaintReason::Widget)?;
             performance.compose_ms += os::monotonic_ms()?.saturating_sub(start);
         }
         let external_damage = c.external.damage(width, &d);

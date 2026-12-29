@@ -687,6 +687,15 @@ impl<'a> Frame<'a> {
     }
     /// Conservative damage between validated retained lists, including erased pixels.
     pub fn damage(&self, previous: Option<&Frame<'_>>) -> Damage {
+        self.damage_with_surface_update(previous, true)
+    }
+    /// Only a host retaining the committed pixels may pass false. A validated
+    /// complete staged transfer must pass true, even when its dimensions match.
+    pub fn damage_with_surface_update(
+        &self,
+        previous: Option<&Frame<'_>>,
+        surface_updated: bool,
+    ) -> Damage {
         let mut damage = Damage::new();
         let Some(previous) =
             previous.filter(|old| old.view == self.view && old.background == self.background)
@@ -758,9 +767,10 @@ impl<'a> Frame<'a> {
                 for op in a.into_iter().chain(b) {
                     damage.add(op.bounds());
                 }
-            } else if let Some(Op::Surface(area) | Op::ScaledSurface { destination: area, .. }) = b {
-                // Surface pixels are committed separately from the retained list.
-                damage.add(area);
+            } else if surface_updated {
+                if let Some(Op::Surface(area) | Op::ScaledSurface { destination: area, .. }) = b {
+                    damage.add(area);
+                }
             }
         }
         damage

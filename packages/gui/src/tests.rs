@@ -7,6 +7,99 @@ const VIEW: View = View {
     focused: true,
 };
 
+fn retained_frame<'a>(
+    bytes: &'a mut [u8], view: View, background: u32, ops: &[Op<'_>],
+) -> Frame<'a> {
+    let mut canvas = Canvas::new(bytes, view, background).unwrap();
+    for op in ops {
+        canvas.push(*op).unwrap();
+    }
+    Frame::validate(canvas.finish(), view).unwrap()
+}
+
+#[test]
+fn host_retained_surface_damage_distinguishes_complete_upload_from_no_upload() {
+    let area = Box2 { x: 20, y: 80, w: 64, h: 48 };
+    for op in [Op::Surface(area), Op::ScaledSurface {
+        destination: area, width: 2, height: 2,
+    }] {
+        let mut bytes = [0; 256];
+        let frame = retained_frame(&mut bytes, VIEW, 0, &[op]);
+        assert!(frame.damage_with_surface_update(Some(&frame), false).regions().is_empty());
+        assert_eq!(frame.damage_with_surface_update(Some(&frame), true).regions(), &[area]);
+        assert_eq!(frame.damage(Some(&frame)).regions(), &[area]);
+        assert_eq!(frame.damage_with_surface_update(None, false).regions(),
+            &[Box2 { x: 0, y: 0, w: VIEW.width, h: VIEW.height }]);
+    }
+}
+
+#[test]
+fn retained_surface_preview_path_key_excludes_the_162864_pixel_body() {
+    let view = View { width: 480, height: 439, ..VIEW };
+    let body = Box2 { x: 8, y: 80, w: 464, h: 351 };
+    let surface = Op::ScaledSurface { destination: body, width: 256, height: 194 };
+    let path = |text| Op::Text { x: 8, y: 40, size: 12, color: 0x2469bc, text };
+    let mut before = [0; 512];
+    let mut after = [0; 512];
+    let old = retained_frame(&mut before, view, 0x20242c, &[path("preview.pdf"), surface]);
+    let new = retained_frame(&mut after, view, 0x20242c, &[path("previewx.pdf"), surface]);
+    new.validate_surface(CAP_SCALED_SURFACE, Some((256, 194))).unwrap();
+    let damage = new.damage_with_surface_update(Some(&old), false);
+    assert_eq!(damage.regions(), &[Box2 { x: 64, y: 40, w: 40, h: 15 }]);
+    assert_eq!(damage.regions().iter()
+        .map(|r| u32::from(r.w)*u32::from(r.h)).sum::<u32>(), 600);
+    assert!(new.damage_with_surface_update(Some(&old), true).regions().contains(&body));
+}
+
+#[test]
+fn retained_surface_does_not_hide_chrome_geometry_removal_reorder_or_view_damage() {
+    let body = Box2 { x: 20, y: 80, w: 64, h: 48 };
+    let moved = Box2 { x: 30, y: 100, w: 80, h: 60 };
+    for surface in [Op::Surface(body), Op::ScaledSurface {
+        destination: body, width: 2, height: 2,
+    }] {
+        let text = |value| Op::Text { x: 8, y: 20, size: 8, color: 0xffffff, text: value };
+        let mut old_bytes = [0; 512];
+        let old = retained_frame(&mut old_bytes, VIEW, 0, &[text("file"), surface]);
+        let mut new_bytes = [0; 512];
+        let key = retained_frame(&mut new_bytes, VIEW, 0, &[text("filex"), surface]);
+        assert_eq!(key.damage_with_surface_update(Some(&old), false).regions(),
+            &[Box2 { x: 28, y: 20, w: 5, h: 10 }]);
+        let changed = match surface {
+            Op::Surface(_) => Op::Surface(moved),
+            _ => Op::ScaledSurface { destination: moved, width: 2, height: 2 },
+        };
+        for ops in [
+            &[text("file"), changed][..],
+            &[text("file")][..],
+            &[surface, text("file")][..],
+            &[text("file"), Op::ScaledSurface { destination: body, width: 3, height: 2 }][..],
+        ] {
+            let current = retained_frame(&mut new_bytes, VIEW, 0, ops);
+            let damage = current.damage_with_surface_update(Some(&old), false);
+            let areas = if ops.contains(&changed) { &[body, moved][..] } else { &[body][..] };
+            for area in areas {
+                for (x, y) in [(area.x, area.y), (area.x+area.w-1, area.y+area.h-1)] {
+                    assert!(damage.regions().iter()
+                        .any(|r| r.x <= x && r.y <= y && r.x+r.w > x && r.y+r.h > y));
+                }
+            }
+        }
+        for view in [
+            View { focused: false, ..VIEW }, View { width: 320, ..VIEW },
+            View { height: 400, ..VIEW }, View { scale: 2, ..VIEW },
+            View { light: true, ..VIEW },
+        ] {
+            let current = retained_frame(&mut new_bytes, view, 0, &[text("file"), surface]);
+            assert_eq!(current.damage_with_surface_update(Some(&old), false).regions(),
+                &[Box2 { x: 0, y: 0, w: view.width, h: view.height }]);
+        }
+        let current = retained_frame(&mut new_bytes, VIEW, 1, &[text("file"), surface]);
+        assert_eq!(current.damage_with_surface_update(Some(&old), false).regions(),
+            &[Box2 { x: 0, y: 0, w: VIEW.width, h: VIEW.height }]);
+    }
+}
+
 #[test]
 fn retained_damage_erases_old_text_without_invalidating_unchanged_paper() {
     let mut before = [0; 1024];
