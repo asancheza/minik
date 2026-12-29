@@ -109,28 +109,32 @@ def main():
     parser.add_argument("--scale", type=int, choices=(1, 2), required=True)
     parser.add_argument("--cpus", type=int, choices=(2, 4), required=True)
     parser.add_argument("--absent", action="store_true")
-    parser.add_argument("--seed", type=Path, help="stopped full-payload disk with matching .json seal")
+    parser.add_argument("--seed", type=Path, required=True,
+                        help="stopped full-payload disk with matching .json seal; no formatter guest")
     parser.add_argument("--music-apple", action="store_true",
                         help="also qualify all 12 Music tracks with the real Apple worker")
     parser.add_argument("--combined", action="store_true",
                         help="also exercise the composed native menus, Video and Preview")
     parser.add_argument("--cli-handoff", type=Path,
-                        help="sealed offline editor recipes; normal2 combined gate only")
+                        help="sealed combined capsule sharing the tested CLI workload; normal2 only")
     args = parser.parse_args()
     if args.combined:
         assert args.seed and not args.absent
+    cli_checks = framer_type = None
     if args.cli_handoff:
-        assert args.combined and args.scale == 1 and args.cpus == 2
-        assert digest(args.cli_handoff / "cli-combined-offline-handoff.json") == (
-            "374b2858372b515a4aca1f217b4c8144e28fc7132f0f82c47dfcd9925fa2d77f")
-        assert digest(args.cli_handoff / "cli-command-boundary.py") == (
-            "61a81ae937b0c284006cad607427a77a084c63d3872ace5d5e70a6d065620bbb")
+        assert args.combined and args.music_apple and args.scale == 1 and args.cpus == 2
+        cli_checks = runpy.run_path(str(ROOT / "tools/native-editors.py"))
+        cli_manifest = cli_checks["validate_inputs"](args.cli_handoff.resolve())
+        assert cli_manifest["combined_preparation"]["full_controller_required"] is True
+        assert digest(args.iso) == cli_manifest["iso_sha256"]
+        assert args.seed.resolve() == (args.cli_handoff / "seed.img").resolve()
+        framer_type = runpy.run_path(str(args.cli_handoff / "framer.py"))["SerialCommandFramer"]
     if args.music_apple:
         assert args.seed and args.scale == 1 and args.cpus == 2 and not args.absent
     root = args.evidence.resolve()
     root.mkdir(parents=True, exist_ok=False)
     scale = args.scale
-    blank, disk = root / "blank.img", root / "private.img"
+    disk = root / "private.img"
     video = ("-vga", "none", "-device", "VGA,vgamem_mb=32")
     seed_seal = None
     if args.seed:
@@ -142,25 +146,10 @@ def main():
             assert seed_seal["binaries"][name] == digest(args.out / name), name
         if args.music_apple:
             assert seed_seal["music_tracks"] == 12 and seed_seal["accepted_payloads"] == 64
+        if cli_checks:
+            assert seed_seal["expected_files_sha256"] == cli_manifest["disk_files_sha256"]
+            cli_checks["verify_disk"](seed, cli_manifest, edited=False)
         shutil.copyfile(seed, disk)
-    else:
-        provision(blank)
-        guest = Minik(iso=args.iso.resolve(), disk=blank, cpus=args.cpus,
-                      network=False, qemu_args=video)
-        try:
-            boot = guest.until("minik> ", timeout=120)
-            assert f"display: Limine {1280 * scale}x{800 * scale} " in boot, boot
-            guest.halt()
-        finally:
-            (root / "format.log").write_bytes(guest.transcript)
-            guest.close()
-        upgrade(blank, disk, version=5, additions=[
-            *[f"/data/{name}={args.out.resolve() / name}" for name in ("minikwm", "audioprobe")],
-            *[f"/data/{name}={ROOT / 'apps/assets' / name}" for name in
-              ("mono-large.bin", "inter-gray-32.bin", "earthrise.mwp")],
-            f"/data/music/final-bell.mp2={ROOT / 'apps/music/final-bell.mp2'}",
-            f"/data/music/NOTICE={ROOT / 'apps/music/NOTICE'}",
-        ])
     wav = root / "capture.wav"
     guest = Minik(iso=args.iso.resolve(), disk=disk, cpus=args.cpus,
                   network=not args.absent, capture=str(root / "network.pcap"),
@@ -174,6 +163,8 @@ def main():
               "music_sha256": digest(ROOT / "apps/music/final-bell.mp2")}
     if seed_seal:
         result["prepared_seed"] = seed_seal
+    if cli_checks:
+        result["combined_inputs_manifest_sha256"] = digest(args.cli_handoff / "manifest.json")
     atlas = (ROOT / "apps/assets/inter-gray.bin").read_bytes()
     glyphs = ((ROOT / "apps/assets/inter-gray-32.bin").read_bytes()
               if scale == 2 else atlas[95:])
@@ -485,110 +476,14 @@ def main():
 
     def combined_editors():
         result["stage"] = "combined-native-editors"
-        handoff = json.loads((args.cli_handoff / "cli-combined-offline-handoff.json").read_text())
-        framer_type = runpy.run_path(str(args.cli_handoff / "cli-command-boundary.py"))["SerialCommandFramer"]
-        keys(monitor, "f11")
-        guest.until("fullscreen=true frame complete", timeout=120)
-        start = len(guest.transcript)
-        keys(monitor, "ret")
-        wait_since("minik> ", start)
-        framer = framer_type(gui["terminal_output"], bytes(guest.transcript))
-        cursor = len(guest.transcript)
+        result["editors"] = {}
         records = {"scope": "Global exact reclamation at WM close ONLY; no cold/hot "
-                   "history equality or native warmup claim.", "apps": {}}
+                   "history equality or native warmup claim.", "apps": result["editors"]}
         result["native_editors"] = records
-
-        def observe():
-            nonlocal cursor
-            read_for(guest, .1)
-            framer.feed(guest.transcript[cursor:])
-            cursor = len(guest.transcript)
-
-        def wait_output(marker):
-            deadline = time.monotonic() + 120
-            while True:
-                observe()
-                active = framer.active_output()
-                if active is not None and marker in active:
-                    return active
-                assert time.monotonic() < deadline, marker
-                assert framer.poll() is None, "editor exited before its required output"
-
-        def complete(interactive=False):
-            nonlocal framer
-            deadline = time.monotonic() + 120
-            while True:
-                observe()
-                if interactive:
-                    body = editor_exit_output(framer.active_output())
-                    if body is not None:
-                        # These sealed note fixtures never print a shell prompt. Curses
-                        # restoration can precede the new prompt without a raw newline.
-                        framer = framer_type(gui["terminal_output"], bytes(guest.transcript))
-                        return body
-                body = framer.poll()
-                if body is not None:
-                    return body
-                assert time.monotonic() < deadline, "new actual shell prompt missing"
-
-        def command(value):
-            framer.begin(value)
-            text(monitor, value + "\r")
-            return complete()
-
-        command("terminal raw")
-        records["graphical_memory_before_editors"] = command("mem")
-        font = gui["terminal"]["native_font"]()
-        for recipe in handoff["scenes"]:
-            name = recipe["name"]
-            result["stage"] = "combined-native-editor-" + name
-            framer.begin(recipe["launch"])
-            text(monitor, recipe["launch"] + "\r")
-            wait_output(recipe["readiness"])
-            text(monitor, "iX" if name == "vim" else "X")
-            if name == "vim":
-                keys(monitor, "esc")
-            row = 1 if name == "nano" else 0
-            caret = (0, 0) if name == "vim" else (1, row)
-
-            def scene():
-                image = screenshot(monitor, root / f"combined-cli-{name}.ppm")
-                found = gui["terminal"]["framebuffer_rows"](
-                    image, recipe["pixel_marker"], font, left=16, top=48, cursor=caret)
-                assert row in found, (name, found)
-                return found
-
-            deadline = time.monotonic() + 10
-            while True:
-                observe()
-                image = screenshot(monitor, root / f"combined-cli-{name}-edited.ppm")
-                found = gui["terminal"]["framebuffer_rows"](
-                    image, recipe["pixel_marker"], font, left=16, top=48, cursor=caret)
-                if row in found:
-                    break
-                assert time.monotonic() < deadline, (name, "edited real glyphs missing")
-            if name == "nano":
-                keys(monitor, "ctrl", "o")
-                wait_output("Write to File:")
-                keys(monitor, "ret")
-                wait_output("Wrote")
-            elif name == "vim":
-                text(monitor, ":w\r")
-                wait_output("written")
-            else:
-                keys(monitor, "ctrl", "s")
-                wait_output("written to disk")
-            observe()
-            rows = scene()
-            if name == "vim":
-                text(monitor, ":q\r")
-            else:
-                keys(monitor, "ctrl", "x" if name == "nano" else "q")
-            complete(interactive=True)
-            output = command(recipe["readback"])
-            assert handoff["fixtures"]["expected_saved_editor_text"] in output, output
-            records["apps"][name] = {"real_glyph_rows": rows, "saved_readback": output,
-                                     "graphical_memory_after": command("mem")}
+        cli_checks["exercise_editors"](
+            guest, monitor, root, framer_type, result, wait_since, memory_snapshots=True)
+        records["graphical_memory_before_editors"] = result.pop("graphical_memory_before_editors")
+        result.pop("editors")
         keys(monitor, "f11")
         guest.until("fullscreen=false frame complete", timeout=120)
 
@@ -816,12 +711,23 @@ def main():
                 wait_since("applications: menu=false", start)
                 keys(monitor, "meta_l", "8")
                 wait_since("terminal: ready", start)
+                wait_since("grid=80x24", start)
+                assert re.search(rb"terminal: ready pid=\d+ grid=80x24", guest.transcript[start:])
                 guest.until("minik> ", timeout=120)
                 combined_editors()
                 result["native_editors"]["reclaimed_free_pages"] = stop()
+            halt_start = len(guest.transcript)
             guest.halt()
+            if cli_checks:
+                result["dispatch_stacks"] = cli_checks["verify_halt"](guest.transcript, halt_start)
+                result["clean_guest_halt"] = True
     except BaseException as error:
         result.update(status="FAIL", error=f"{type(error).__name__}: {error}")
+        if monitor:
+            try:
+                screenshot(monitor, root / "failure.ppm")
+            except (OSError, RuntimeError, ValueError, AssertionError) as capture_error:
+                result["failure_capture_error"] = f"{type(capture_error).__name__}: {capture_error}"
         (root / "failure.json").write_text(json.dumps(result, indent=2) + "\n")
         raise
     finally:
@@ -829,22 +735,27 @@ def main():
         if monitor:
             monitor.close()
         guest.close()
-    if args.combined:
-        result["stopped_disk"] = verify_combined_disk(
-            disk, seed_seal, ["nano", "vim", "kilo"] if args.cli_handoff else [])
-    if not args.absent:
-        with wave.open(str(wav), "rb") as stream:
-            assert (stream.getframerate(), stream.getnchannels(), stream.getsampwidth()) == (48000, 2, 2)
-            samples = array.array("h", stream.readframes(stream.getnframes()))
-        assert wav.read_bytes()[36:40] == b"data", "unexpected WAV chunk layout"
-        peaks = master_peaks(samples, phase_ranges)
-        active = pcm_segment(samples, result["focus_pcm_file_range"])
-        nonzero = sum(abs(value) > 100 for value in active)
-        assert nonzero > 10000, "Music did not continue producing real PCM during Focus"
-        result.update(master_pcm_phase_peaks=peaks, master_pcm_file_ranges=phase_ranges,
-                      focus_real_music_nonzero_samples=nonzero,
-                      physical_host_speakers="not verified; private guest WAV only")
-    assert b"MINIK PANIC" not in guest.transcript and b"user panic:" not in guest.transcript
+    try:
+        if args.combined:
+            result["stopped_disk"] = verify_combined_disk(
+                disk, seed_seal, ["nano", "vim", "kilo"] if args.cli_handoff else [])
+        if not args.absent:
+            with wave.open(str(wav), "rb") as stream:
+                assert (stream.getframerate(), stream.getnchannels(), stream.getsampwidth()) == (48000, 2, 2)
+                samples = array.array("h", stream.readframes(stream.getnframes()))
+            assert wav.read_bytes()[36:40] == b"data", "unexpected WAV chunk layout"
+            peaks = master_peaks(samples, phase_ranges)
+            active = pcm_segment(samples, result["focus_pcm_file_range"])
+            nonzero = sum(abs(value) > 100 for value in active)
+            assert nonzero > 10000, "Music did not continue producing real PCM during Focus"
+            result.update(master_pcm_phase_peaks=peaks, master_pcm_file_ranges=phase_ranges,
+                          focus_real_music_nonzero_samples=nonzero,
+                          physical_host_speakers="not verified; private guest WAV only")
+        assert b"MINIK PANIC" not in guest.transcript and b"user panic:" not in guest.transcript
+    except BaseException as error:
+        result.update(status="FAIL", error=f"{type(error).__name__}: {error}")
+        (root / "failure.json").write_text(json.dumps(result, indent=2) + "\n")
+        raise
     result.update(status="PASS", stage="complete")
     (root / "proof.json").write_text(json.dumps(result, indent=2) + "\n")
     print(root / "proof.json")

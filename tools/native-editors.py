@@ -136,6 +136,119 @@ def verify_halt(transcript, start):
     return result
 
 
+def exercise_editors(guest, monitor, evidence, framer_type, result, wait,
+                     memory_snapshots=False):
+    keys(monitor, "f11")
+    guest.until("fullscreen=true frame complete", timeout=120)
+    start = len(guest.transcript)
+    keys(monitor, "ret")
+    wait("minik> ", start)
+    framer = framer_type(gui["terminal_output"], bytes(guest.transcript))
+    cursor = len(guest.transcript)
+
+    def observe():
+        nonlocal cursor
+        read_for(guest, .1)
+        framer.feed(guest.transcript[cursor:])
+        cursor = len(guest.transcript)
+
+    def complete(interactive=False):
+        nonlocal framer
+        deadline = time.monotonic() + 120
+        while True:
+            observe()
+            body = (control["editor_exit_output"](framer.active_output())
+                    if interactive else framer.poll())
+            if body is not None:
+                if interactive:
+                    framer = framer_type(gui["terminal_output"], bytes(guest.transcript))
+                return body
+            assert time.monotonic() < deadline, "new actual shell prompt missing"
+
+    def command(value):
+        framer.begin(value)
+        text(monitor, value + "\r")
+        return complete()
+
+    def output(marker):
+        deadline = time.monotonic() + 120
+        while True:
+            observe()
+            active = framer.active_output()
+            if active is not None and marker in active:
+                return active
+            ended = framer.poll()
+            assert ended is None, ("child exited before required output", marker, ended)
+            assert time.monotonic() < deadline, marker
+
+    font = gui["terminal"]["native_font"]()
+
+    def glyphs(name, marker, row=None, caret=None):
+        deadline = time.monotonic() + 15
+        while True:
+            observe()
+            image = screenshot(monitor, evidence / (name + ".ppm"))
+            assert image[:2] == (1280, 800)
+            found = gui["terminal"]["framebuffer_rows"](
+                image, marker, font, left=16, top=48, cursor=caret)
+            if found and (row is None or row in found):
+                return found
+            assert time.monotonic() < deadline, (name, marker, found)
+
+    command("terminal cooked")
+    assert command("terminal") == "terminal cooked\n"
+    if memory_snapshots:
+        result["graphical_memory_before_editors"] = command("mem")
+    for name in ("nano", "vim", "kilo"):
+        result["stage"] = "editor-" + name
+        launch = (f"/data/vim -u NONE -i NONE -T ansi /data/{name}-note.txt"
+                  if name == "vim" else f"/data/{name} /data/{name}-note.txt")
+        framer.begin(launch)
+        text(monitor, launch + "\r")
+        output("Minik native notes")
+        row = 1 if name == "nano" else 0
+        initial = glyphs(name + "-opened", "Minik native notes", row, (0, row))
+        text(monitor, "iX" if name == "vim" else "X")
+        if name == "vim":
+            keys(monitor, "esc")
+        caret = (0, 0) if name == "vim" else (1, row)
+        edited = glyphs(name + "-edited", "XMinik native notes", row, caret)
+        if name == "nano":
+            keys(monitor, "ctrl", "o")
+            output("Write to File:")
+            keys(monitor, "ret")
+            output("Wrote")
+        elif name == "vim":
+            text(monitor, ":w\r")
+            output("written")
+        else:
+            keys(monitor, "ctrl", "s")
+            output(KILO_SAVED)
+        saved = glyphs(name + "-saved", "XMinik native notes", row, caret)
+        if name == "vim":
+            text(monitor, ":q\r")
+        else:
+            keys(monitor, "ctrl", "x" if name == "nano" else "q")
+        complete(interactive=True)
+        readback = command(f"cat /data/{name}-note.txt")
+        assert readback == "X" + NOTE, readback
+        assert command("terminal") == "terminal cooked\n"
+        marker = name + "-returned-to-shell"
+        assert command("echo " + marker) == marker + "\n"
+        shell_rows = glyphs(name + "-shell-return", marker)
+        prompt_rows = glyphs(name + "-shell-prompt", "minik> ")
+        result["editors"][name] = {
+            "launch": launch, "opened_rows": initial, "edited_rows": edited,
+            "saved_rows": saved, "saved_readback_exact": readback,
+            "actual_prompt_rows": prompt_rows, "actual_shell_output_rows": shell_rows,
+            "mode_scope": "Raw editor keys work and shell cooked setting retained; "
+                          "not a direct kernel termios snapshot before shell restoration."}
+        if memory_snapshots:
+            result["editors"][name]["graphical_memory_after"] = command("mem")
+    command("terminal raw")
+    assert command("terminal") == "terminal raw\n"
+
+
 def run(directory, evidence, manifest):
     evidence.mkdir(parents=True, exist_ok=False)
     disk = evidence / "private.img"
@@ -188,111 +301,7 @@ def run(directory, evidence, manifest):
         wait("grid=80x24", start)
         assert re.search(rb"terminal: ready pid=\d+ grid=80x24", guest.transcript[start:])
         guest.until("minik> ", timeout=120)
-        keys(monitor, "f11")
-        guest.until("fullscreen=true frame complete", timeout=120)
-        start = len(guest.transcript)
-        keys(monitor, "ret")
-        wait("minik> ", start)
-        framer = framer_type(gui["terminal_output"], bytes(guest.transcript))
-        cursor = len(guest.transcript)
-
-        def observe():
-            nonlocal cursor
-            read_for(guest, .1)
-            framer.feed(guest.transcript[cursor:])
-            cursor = len(guest.transcript)
-
-        def complete(interactive=False):
-            nonlocal framer
-            deadline = time.monotonic() + 120
-            while True:
-                observe()
-                body = (control["editor_exit_output"](framer.active_output())
-                        if interactive else framer.poll())
-                if body is not None:
-                    if interactive:
-                        framer = framer_type(gui["terminal_output"], bytes(guest.transcript))
-                    return body
-                assert time.monotonic() < deadline, "new actual shell prompt missing"
-
-        def command(value):
-            framer.begin(value)
-            text(monitor, value + "\r")
-            return complete()
-
-        def output(marker):
-            deadline = time.monotonic() + 120
-            while True:
-                observe()
-                active = framer.active_output()
-                if active is not None and marker in active:
-                    return active
-                ended = framer.poll()
-                assert ended is None, ("child exited before required output", marker, ended)
-                assert time.monotonic() < deadline, marker
-
-        font = gui["terminal"]["native_font"]()
-
-        def glyphs(name, marker, row=None, caret=None):
-            deadline = time.monotonic() + 15
-            while True:
-                observe()
-                image = screenshot(monitor, evidence / (name + ".ppm"))
-                assert image[:2] == (1280, 800)
-                found = gui["terminal"]["framebuffer_rows"](
-                    image, marker, font, left=16, top=48, cursor=caret)
-                if found and (row is None or row in found):
-                    return found
-                assert time.monotonic() < deadline, (name, marker, found)
-
-        command("terminal cooked")
-        assert command("terminal") == "terminal cooked\n"
-        for name in ("nano", "vim", "kilo"):
-            result["stage"] = "editor-" + name
-            launch = (f"/data/vim -u NONE -i NONE -T ansi /data/{name}-note.txt"
-                      if name == "vim" else f"/data/{name} /data/{name}-note.txt")
-            framer.begin(launch)
-            text(monitor, launch + "\r")
-            output("Minik native notes")
-            row = 1 if name == "nano" else 0
-            initial = glyphs(name + "-opened", "Minik native notes", row, (0, row))
-            text(monitor, "iX" if name == "vim" else "X")
-            if name == "vim":
-                keys(monitor, "esc")
-            caret = (0, 0) if name == "vim" else (1, row)
-            edited = glyphs(name + "-edited", "XMinik native notes", row, caret)
-            if name == "nano":
-                keys(monitor, "ctrl", "o")
-                output("Write to File:")
-                keys(monitor, "ret")
-                output("Wrote")
-            elif name == "vim":
-                text(monitor, ":w\r")
-                output("written")
-            else:
-                keys(monitor, "ctrl", "s")
-                output(KILO_SAVED)
-            saved = glyphs(name + "-saved", "XMinik native notes", row, caret)
-            if name == "vim":
-                text(monitor, ":q\r")
-            else:
-                keys(monitor, "ctrl", "x" if name == "nano" else "q")
-            complete(interactive=True)
-            readback = command(f"cat /data/{name}-note.txt")
-            assert readback == "X" + NOTE, readback
-            assert command("terminal") == "terminal cooked\n"
-            marker = name + "-returned-to-shell"
-            assert command("echo " + marker) == marker + "\n"
-            shell_rows = glyphs(name + "-shell-return", marker)
-            prompt_rows = glyphs(name + "-shell-prompt", "minik> ")
-            result["editors"][name] = {
-                "launch": launch, "opened_rows": initial, "edited_rows": edited,
-                "saved_rows": saved, "saved_readback_exact": readback,
-                "actual_prompt_rows": prompt_rows, "actual_shell_output_rows": shell_rows,
-                "mode_scope": "Raw editor keys work and shell cooked setting retained; "
-                              "not a direct kernel termios snapshot before shell restoration."}
-        command("terminal raw")
-        assert command("terminal") == "terminal raw\n"
+        exercise_editors(guest, monitor, evidence, framer_type, result, wait)
         result["stage"] = "reclaim"
         keys(monitor, "f11")
         guest.until("fullscreen=false frame complete", timeout=120)
