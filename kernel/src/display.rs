@@ -300,6 +300,40 @@ pub fn write(span: DisplaySpan, pixels: &[u8]) {
     }
 }
 
+pub fn validate_block(pid: u64, block: DisplayBlock) -> Result<(), i64> {
+    check(pid)?;
+    pixel_block_len(block.width, block.height, block.stride).ok_or(INVALID)?;
+    let info = unsafe { INFO };
+    if block.x.checked_add(block.width).is_none_or(|end| end > info.width)
+        || block.y.checked_add(block.height).is_none_or(|end| end > info.height)
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+pub fn write_block(pid: u64, block: DisplayBlock, pixels: &[u32]) -> Result<(), i64> {
+    validate_block(pid, block)?;
+    if Some(pixels.len()) != pixel_block_len(block.width, block.height, block.stride) {
+        return Err(INVALID);
+    }
+    for row in 0..block.height {
+        let start = (row * block.stride) as usize;
+        let source = &pixels[start..start + block.width as usize];
+        let bytes = unsafe {
+            core::slice::from_raw_parts(source.as_ptr().cast::<u8>(), source.len() * 4)
+        };
+        write(DisplaySpan { x: block.x, y: block.y + row, count: block.width, pixels: 0 }, bytes);
+    }
+    Ok(())
+}
+
+/// The controller remains polled. Readiness never consumes a byte or packet.
+pub fn input_ready(pid: u64) -> Result<bool, i64> {
+    check(pid)?;
+    Ok(unsafe { inb(0x64) } & 1 != 0)
+}
+
 pub fn input(pid: u64) -> Result<Option<DisplayInput>, i64> {
     check(pid)?;
     let parser = unsafe { INPUT.as_mut().ok_or(UNAVAILABLE)? };

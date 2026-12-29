@@ -34,6 +34,29 @@ impl Display {
         result(unsafe { raw_syscall(DISPLAY_INPUT, &mut event as *mut _ as u64, 0, 0, 0) })
             .map(|n| if n == 0 { None } else { Some(event) })
     }
+
+    pub fn block(&self, x: u64, y: u64, width: u64, height: u64, stride: u64, pixels: &[u32]) -> Result<()> {
+        let length = crate::pixel_block_len(width, height, stride).ok_or(INVALID)?;
+        if pixels.len() < length {
+            return Err(INVALID);
+        }
+        let request = crate::DisplayBlock { x, y, width, height, stride, pixels: pixels.as_ptr() as u64 };
+        result(unsafe { raw_syscall(crate::DISPLAY_BLOCK, &request as *const _ as u64, 0, 0, 0) }).map(|_| ())
+    }
+
+    pub fn wait(
+        &self, deadline_ms: u64, completion: Option<(&core::sync::atomic::AtomicU32, u32)>,
+        fds: &mut [crate::PollFd],
+    ) -> Result<u64> {
+        let (futex_ptr, futex_expected) = completion.map_or((0, 0), |(word, expected)| {
+            (word as *const _ as u64, u64::from(expected))
+        });
+        let request = crate::DesktopWait {
+            deadline_ms, futex_ptr, futex_expected, fds: fds.as_mut_ptr() as u64, count: fds.len() as u64,
+        };
+        result(unsafe { raw_syscall(crate::DESKTOP_WAIT, &request as *const _ as u64, 0, 0, 0) })
+            .map(|flags| flags as u64)
+    }
 }
 
 impl Drop for Display {

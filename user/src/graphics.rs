@@ -58,6 +58,7 @@ impl<'a> Compositor<'a> {
         if layers.len() > GPU_MAX_LAYERS || clear > 0xff_ffff {
             return Err(INVALID);
         }
+
         let request = GpuFrame {
             layers: layers.as_ptr() as u64,
             count: layers.len() as u64,
@@ -65,6 +66,19 @@ impl<'a> Compositor<'a> {
         };
         result(unsafe { raw_syscall(GPU_PRESENT, &request as *const _ as u64, 0, 0, 0) })
             .map(|_| ())
+    }
+
+    pub fn upload_block(
+        &self, handle: u64, x: u64, y: u64, width: u64, height: u64, stride: u64, pixels: &[u32],
+    ) -> Result<()> {
+        let length = pixel_block_len(width, height, stride).ok_or(INVALID)?;
+        if pixels.len() < length {
+            return Err(INVALID);
+        }
+        let request = GpuUploadBlock {
+            handle, x, y, width, height, stride, pixels: pixels.as_ptr() as u64,
+        };
+        result(unsafe { raw_syscall(GPU_UPLOAD_BLOCK, &request as *const _ as u64, 0, 0, 0) }).map(|_| ())
     }
 
     pub fn destroy(&self, handle: u64) -> Result<()> {

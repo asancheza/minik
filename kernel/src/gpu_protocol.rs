@@ -244,11 +244,34 @@ impl Stream {
         self.words[self.len..end].copy_from_slice(pixels);
         self.len = end;
     }
+
+    pub fn upload_block(
+        &mut self, handle: u32, x: u32, y: u32, width: u32, height: u32, pixels: &[u32],
+    ) {
+        assert_eq!(pixels.len(), width as usize * height as usize);
+        self.command(9, 0, &[handle, 0, 2, width * 4, 0, x, y, 0, width, height, 1]);
+        let header = self.len - 12;
+        self.words[header] += (pixels.len() as u32) << 16;
+        let end = self.len + pixels.len();
+        assert!(end <= self.words.len());
+        self.words[self.len..end].copy_from_slice(pixels);
+        self.len = end;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rectangular_upload_encodes_rows_and_tight_stride() {
+        let pixels = [0xff123456; 960];
+        let mut stream = Stream::new();
+        stream.upload_block(7, 11, 13, 120, 8, &pixels);
+        assert_eq!(stream.words[0], 9 | (971 << 16));
+        assert_eq!(&stream.words[1..12], &[7, 0, 2, 480, 0, 11, 13, 0, 120, 8, 1]);
+        assert_eq!(stream.len, 972);
+        assert_eq!(&stream.words[12..stream.len], &pixels);
+    }
     #[test]
     fn ratios_do_not_need_kernel_fp_state() {
         for denominator in [1, 2, 255, 2560] {

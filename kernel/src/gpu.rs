@@ -900,6 +900,58 @@ pub fn upload(pid: u64, request: GpuUpload, pixels: &[u32]) -> Result<(), i64> {
     d.submit(&stream)
 }
 
+pub fn validate_upload_block(pid: u64, request: GpuUploadBlock) -> Result<(), i64> {
+    let d = unsafe { DEVICE.as_ref().ok_or(UNAVAILABLE)? };
+    d.owned(pid)?;
+    let t = d.texture(request.handle)?;
+    pixel_block_len(request.width, request.height, request.stride).ok_or(INVALID)?;
+    if !wire::rect(t.width, t.height, request.x, request.y, request.width, request.height) {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+pub fn upload_block(pid: u64, request: GpuUploadBlock, pixels: &[u32]) -> Result<(), i64> {
+    validate_upload_block(pid, request)?;
+    if Some(pixels.len()) != pixel_block_len(request.width, request.height, request.stride) {
+        return Err(INVALID);
+    }
+    let d = unsafe { DEVICE.as_mut().ok_or(UNAVAILABLE)? };
+    let t = d.texture(request.handle)?;
+    // Keep the existing 4 KiB command/transport bound, packing several rows
+    // when possible rather than fencing every individual scanline.
+    let mut row = 0;
+    while row < request.height as usize {
+        let width = request.width as usize;
+        if width > GPU_MAX_UPLOAD {
+            let start = row * request.stride as usize;
+            for (part, pixels) in pixels[start..start + width].chunks(GPU_MAX_UPLOAD).enumerate() {
+                let mut stream = wire::Stream::new();
+                stream.upload(t.id, pixels.len() as u32,
+                    request.x as u32 + (part * GPU_MAX_UPLOAD) as u32,
+                    request.y as u32 + row as u32, pixels);
+                d.submit(&stream)?;
+            }
+            row += 1;
+        } else {
+            let rows = (GPU_MAX_UPLOAD / width).min(request.height as usize - row);
+            let mut stream = wire::Stream::new();
+            // Row padding is bounded but must never become texture data.
+            let mut packed = [0u32; GPU_MAX_UPLOAD];
+            for offset in 0..rows {
+                let start = (row + offset) * request.stride as usize;
+                packed[offset * width..(offset + 1) * width]
+                    .copy_from_slice(&pixels[start..start + width]);
+            }
+            stream.upload_block(t.id, request.x as u32, request.y as u32 + row as u32,
+                width as u32, rows as u32, &packed[..rows * width]);
+            d.submit(&stream)?;
+            row += rows;
+        }
+    }
+    Ok(())
+}
+
 pub fn present(pid: u64, clear: u64, layers: &[GpuLayer]) -> Result<(), i64> {
     let d = unsafe { DEVICE.as_mut().ok_or(UNAVAILABLE)? };
     d.owned(pid)?;

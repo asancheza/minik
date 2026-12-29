@@ -7,6 +7,7 @@ pub const GPU_PRESENT: u64 = 263;
 pub const GPU_DESTROY: u64 = 264;
 pub const GPU_CLOSE: u64 = 265;
 pub const GPU_READBACK: u64 = 266;
+pub const GPU_UPLOAD_BLOCK: u64 = 315;
 pub const GPU_VIRTUAL_2D: u64 = 1;
 pub const GPU_VIRGL: u64 = 2;
 pub const GPU_MAX_TEXTURES: usize = 8;
@@ -54,6 +55,19 @@ pub struct GpuUpload {
     pub y: u64,
     pub count: u64,
     /// Pointer to count u32 pixels, 0xAARRGGBB with straight alpha.
+    pub pixels: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct GpuUploadBlock {
+    pub handle: u64,
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    /// Source row pitch in straight-alpha 0xAARRGGBB pixels.
+    pub stride: u64,
     pub pixels: u64,
 }
 
