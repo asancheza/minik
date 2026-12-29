@@ -6,6 +6,7 @@
 mod access;
 mod arch;
 mod audio;
+mod audio_input;
 mod block;
 mod boot;
 mod clock;

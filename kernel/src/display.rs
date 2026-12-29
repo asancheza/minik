@@ -340,6 +340,7 @@ pub fn input(pid: u64) -> Result<Option<DisplayInput>, i64> {
 
 pub fn release(pid: u64) -> Result<(), i64> {
     check(pid)?;
+    crate::audio::capture_retire(pid);
     crate::gpu::retire(pid);
     unsafe {
         OWNER = 0;
