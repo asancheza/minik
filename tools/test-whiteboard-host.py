@@ -139,6 +139,69 @@ impl Row<'_> {
 }
 ''' + modules + r'''
 #[test]
+fn whiteboard_native_pen_scanlines_stay_inside_endpoints() {
+    let r=Rect{x:20,y:40,w:980,h:600};
+    let canvas=whiteboard_client::canvas(r);
+    let ink=0x42566c;
+    let mut document=Box::<whiteboard::Board>::new_uninit();
+    let mut document=unsafe { whiteboard::Board::init_at(document.as_mut_ptr()); document.assume_init() };
+    let mut board=whiteboard_view::Whiteboard::new().unwrap();
+    let mut bytes=vec![0;whiteboard::FILE_BYTES];
+    for (a,b) in [
+        ((100,200),(500,201)),
+        ((500,200),(100,201)),
+        ((-300,200),(500,201)),
+        ((900,200),(1300,201)),
+        ((100,143),(500,144)),
+        ((100,200),(101,600)),
+        ((100,200),(500,200)),
+    ] {
+        for scale in [1,2] {
+            let mut forward=None;
+            for reverse in [false,true] {
+                let (start,end)=if reverse { (b,a) } else { (a,b) };
+                document.clear();
+                let index=document.add(whiteboard::Kind::Pen,whiteboard::Point{
+                    x:start.0-canvas.x,y:start.1-canvas.y,
+                }).unwrap();
+                let pen=document.get_mut(index).unwrap();
+                pen.count=2;
+                pen.points[1]=whiteboard::Point{x:end.0-start.0,y:end.1-start.1};
+                let n=document.encode(&mut bytes).unwrap();
+                std::fs::write(path("/data/line.mboard").unwrap(),&bytes[..n]).unwrap();
+                board.key(0,b"\x0f",r);
+                board.key(0,b"/data/line.mboard",r);
+                board.key(0,b"\r",r);
+                assert!(!board.modal());
+                let mut pixels=vec![0;((r.x+r.w+40)*scale) as usize];
+                let mut painted=Vec::new();
+                for y in a.1.min(b.1)-1..=a.1.max(b.1)+1 {
+                    pixels.fill(0);
+                    board.draw(&mut Row{x:0,y,physical_y:y*scale,scale,large_font:&[],inter2:&[],pixels:&mut pixels},r,true);
+                    let xs=pixels.iter().enumerate().filter_map(|(x,color)| (*color==ink).then_some(x)).collect::<Vec<_>>();
+                    for x in &xs {
+                        let logical_x=*x as i32/scale;
+                        assert!((a.0.min(b.0)..=a.0.max(b.0)).contains(&logical_x)
+                            && (a.1.min(b.1)..=a.1.max(b.1)).contains(&y),
+                            "pen {start:?}->{end:?}, scale {scale}: colored ({logical_x},{y}) outside endpoint bbox");
+                        assert!(canvas.contains(logical_x,y),"ink escaped canvas");
+                    }
+                    for endpoint in [start,end] {
+                        if y==endpoint.1 && canvas.contains(endpoint.0,endpoint.1) {
+                            assert_eq!(pixels[(endpoint.0*scale) as usize],ink,"missing endpoint {endpoint:?}");
+                        }
+                    }
+                    painted.push(xs);
+                }
+                assert!(painted.iter().any(|xs| !xs.is_empty()),"empty pen raster");
+                if let Some(expected)=&forward {
+                    assert_eq!(&painted,expected,"reversing endpoints changed the raster");
+                } else { forward=Some(painted); }
+            }
+        }
+    }
+}
+#[test]
 fn whiteboard_native_adapter_host_io_and_clipping() {
     let r=Rect{x:20,y:40,w:480,h:320};
     let mut board=whiteboard_view::Whiteboard::new().unwrap();

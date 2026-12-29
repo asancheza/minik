@@ -399,35 +399,39 @@ impl Paint for CanvasPaint<'_, '_> {
         self.0.small_text(at.x, at.y, text, color);
     }
     fn line(&mut self, a: Point, b: Point, color: u32) {
-        // Rasterize only this scanline, avoiding squared-distance overflow for offscreen objects.
         let y = self.0.y;
         if y < a.y.min(b.y) || y > a.y.max(b.y) {
             return;
         }
-        if a.y == b.y {
-            self.0.rect(
-                Rect {
-                    x: a.x.min(b.x),
-                    y,
-                    w: (a.x - b.x).abs() + 1,
-                    h: 1,
-                },
-                color,
-            );
+        let (a, b) = if a.y <= b.y { (a, b) } else { (b, a) };
+        let min_x = i64::from(a.x.min(b.x));
+        let max_x = i64::from(a.x.max(b.x));
+        let (left, right) = if a.y == b.y {
+            (min_x, max_x)
         } else {
-            let dx = i64::from(b.x - a.x);
-            let dy = i64::from(b.y - a.y);
-            let x = i64::from(a.x) + i64::from(y - a.y) * dx / dy;
-            let width = (dx.abs() / dy.abs() + 1) as i32;
-            self.0.rect(
-                Rect {
-                    x: x as i32 - width / 2,
-                    y,
-                    w: width,
-                    h: 1,
-                },
-                color,
-            );
-        }
+            let dx = i64::from(b.x) - i64::from(a.x);
+            let dy = i64::from(b.y) - i64::from(a.y);
+            let row = (i64::from(y) - i64::from(a.y)) * 2;
+            let denominator = dy * 2;
+            // Intersect the finite segment with this row's half-pixel strip.
+            // Document/zoom bounds keep these products within i64, even offscreen.
+            let first = dx * (row - 1).max(0);
+            let last = dx * (row + 1).min(denominator);
+            (
+                i64::from(a.x) + (first.min(last) + dy).div_euclid(denominator),
+                i64::from(a.x) + (first.max(last) + dy).div_euclid(denominator),
+            )
+        };
+        let left = left.clamp(min_x, max_x);
+        let right = right.clamp(min_x, max_x);
+        self.0.rect(
+            Rect {
+                x: left as i32,
+                y,
+                w: (right - left + 1) as i32,
+                h: 1,
+            },
+            color,
+        );
     }
 }

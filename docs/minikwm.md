@@ -465,6 +465,9 @@ memory and drawing stubs. It checks save/reopen, retained state after corrupt
 and oversized input, conflicting files, failed writes/final flush, cleanup and
 clip bounds at scale1/2. Those checks are not native syscall, permission,
 framebuffer, runtime-stack, performance or combined-memory qualification.
+The adapter's pen-pixel regression also checks shallow positive/negative slopes,
+reversed endpoints and offscreen segments: scanline spans intersect the finite
+segment and cannot extend past its endpoint bounding box.
 The direct macOS WM check lacks its target-gated native modules/dependencies;
 the Minik-cfg HOST type-check additionally requires the existing freestanding
 TLS build inputs. No OS/guest execution or native captures accompany this work.
