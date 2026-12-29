@@ -47,6 +47,8 @@ mod video;
 mod widgets;
 #[path = "minikwm/whiteboard_view.rs"]
 mod whiteboard_view;
+#[path = "minikwm/voice_memos_view.rs"]
+mod voice_memos_view;
 
 struct Output<'a> {
     lease: &'a Display,
@@ -644,6 +646,7 @@ struct Content {
     music: Option<music_view::Music>,
     notes: Option<notes_view::Notes>,
     whiteboard: Option<whiteboard_view::Whiteboard>,
+    voice_memos: Option<voice_memos_view::VoiceMemos>,
     calendar: Option<NativeModel<calendar_view::CalendarView>>,
     activity: Option<NativeModel<activity_view::Activity>>,
     photos: Option<photos_view::Photos>,
@@ -682,6 +685,9 @@ fn shortcut_modal(desktop: &Desktop, content: &Content) -> bool {
         || (desktop.visible(desktop.focused())
             && desktop.apps[desktop.focused()] == App::Whiteboard
             && content.whiteboard.as_ref().is_some_and(|board| board.modal()))
+        || (desktop.visible(desktop.focused())
+            && desktop.apps[desktop.focused()] == App::VoiceMemos
+            && content.voice_memos.as_ref().is_some_and(|memos| memos.modal()))
 }
 impl Content {
     fn arcade_key(&mut self, key: GameKey, now: u64) -> bool {
@@ -1158,6 +1164,10 @@ fn render_pixels(
                     }
                     if let Some(board) = content.whiteboard.as_ref().filter(|_| desktop.apps[id] == App::Whiteboard) {
                         row.client(r, |row| board.draw(row, r, content.settings.prefs.light));
+                        continue;
+                    }
+                    if let Some(memos) = content.voice_memos.as_ref().filter(|_| desktop.apps[id] == App::VoiceMemos) {
+                        row.client(r, |row| memos.draw(row, r));
                         continue;
                     }
                     if let Some(calendar) = content
@@ -1730,6 +1740,7 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
         core::ptr::addr_of_mut!((*pointer).music).write(None);
         core::ptr::addr_of_mut!((*pointer).notes).write(None);
         core::ptr::addr_of_mut!((*pointer).whiteboard).write(None);
+        core::ptr::addr_of_mut!((*pointer).voice_memos).write(None);
         core::ptr::addr_of_mut!((*pointer).calendar).write(None);
         core::ptr::addr_of_mut!((*pointer).activity).write(None);
         core::ptr::addr_of_mut!((*pointer).photos).write(None);
@@ -1949,6 +1960,7 @@ fn open_application(
         App::Music => c.music.is_some(),
         App::Notes => c.notes.is_some(),
         App::Whiteboard => c.whiteboard.is_some(),
+        App::VoiceMemos => c.voice_memos.is_some(),
         App::Calendar => c.calendar.is_some(),
         App::Activity => c.activity.is_some(),
         App::Photos => c.photos.is_some(),
@@ -1988,6 +2000,7 @@ fn open_application(
             App::Music => c.music = Some(music_view::Music::new(options.profile)),
             App::Notes => c.notes = Some(notes_view::Notes::new()?),
             App::Whiteboard => c.whiteboard = Some(whiteboard_view::Whiteboard::new()?),
+            App::VoiceMemos => c.voice_memos = Some(voice_memos_view::VoiceMemos::new()?),
             App::Calendar => {
                 let mut model = create_calendar()?;
                 model.load();
@@ -2035,7 +2048,7 @@ fn open_application(
                 w: 780,
                 h: 520,
             },
-            App::Whiteboard => Rect {
+            App::Whiteboard | App::VoiceMemos => Rect {
                 x: 16,
                 y: 48,
                 w: (display.info.width as i32 / c.scale - 32).clamp(320, 980),
@@ -2221,6 +2234,7 @@ fn menu_action(
                     App::Music => c.music.as_ref().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Notes => c.notes.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Whiteboard => c.whiteboard.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes, d.windows[id]),
+                    App::VoiceMemos => c.voice_memos.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes, d.windows[id]),
                     App::Photos => c.photos.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Browser => {
                         let browser = c.browser.as_mut().ok_or(os::UNAVAILABLE)?;
@@ -2280,6 +2294,10 @@ fn menu_action(
             );
         }
         Action::Quit => {
+            if c.voice_memos.as_mut().is_some_and(|memos| !memos.close()) {
+                open_application(App::VoiceMemos, c, d, console, options, display)?;
+                return Ok(false);
+            }
             if c.whiteboard.as_mut().is_some_and(|board| !board.close()) {
                 open_application(App::Whiteboard, c, d, console, options, display)?;
                 return Ok(false);
@@ -2792,6 +2810,11 @@ fn run() -> os::Result<()> {
                 let mut bytes = [0; 8];
                 let count = keyboard.key(event.key, &mut bytes);
                 if event.key == 68 {
+                    if c.voice_memos.as_mut().is_some_and(|memos| !memos.close()) {
+                        open_application(App::VoiceMemos, &mut c, &mut d, &mut console, &options, &display)?;
+                        dirty = Some(d.windows[d.focused()]);
+                        continue;
+                    }
                     if c.whiteboard.as_mut().is_some_and(|board| !board.close()) {
                         open_application(App::Whiteboard, &mut c, &mut d, &mut console, &options, &display)?;
                         dirty = Some(d.windows[d.focused()]);
@@ -3133,6 +3156,11 @@ fn run() -> os::Result<()> {
                     ) {
                         let r = d.windows[d.focused()];
                         dirty = Some(if address_only { video::Video::address_damage(r) } else { r });
+                    }
+                } else if d.apps[d.focused()] == App::VoiceMemos && d.visible(d.focused()) {
+                    if event.key & 128 == 0 || event.key >= 256 {
+                        c.voice_memos.as_mut().expect("voice memos").key(event.key as u16, &bytes[..count], d.windows[d.focused()]);
+                        dirty = Some(dirty.map_or(d.windows[d.focused()], |r| r.union(d.windows[d.focused()])));
                     }
                 } else if d.apps[d.focused()] == App::Whiteboard && d.visible(d.focused()) {
                     if event.key & 128 == 0 {
@@ -3652,6 +3680,14 @@ fn run() -> os::Result<()> {
                                         dirty = Some(r);
                                     }
                                 }
+                                0 if manager && id >= 2 && d.apps[d.focused()] == App::VoiceMemos => {
+                                    if c.voice_memos.as_mut().expect("voice memos").close() {
+                                        c.voice_memos = None;
+                                        d.close(id);
+                                    } else {
+                                        dirty = Some(r);
+                                    }
+                                }
                                 0 if manager && id >= 2 && d.apps[d.focused()] == App::Notes => {
                                     if c.notes.as_mut().expect("notes").close() {
                                         c.notes = None;
@@ -3739,6 +3775,9 @@ fn run() -> os::Result<()> {
                             }
                             if d.apps[d.focused()] == App::Whiteboard {
                                 c.whiteboard.as_mut().expect("whiteboard").pointer(r, d.x, d.y, d.buttons & 1 != 0, buttons & 1 != 0);
+                            }
+                            if d.apps[d.focused()] == App::VoiceMemos && d.buttons & !buttons & 1 != 0 {
+                                c.voice_memos.as_mut().expect("voice memos").click(d.x, d.y, r);
                             }
                             if d.apps[d.focused()] == App::Notes {
                                 let notes = c.notes.as_mut().expect("notes");
@@ -4037,6 +4076,14 @@ fn run() -> os::Result<()> {
             }
         }
         let now = os::monotonic_ms()?;
+        if let Some(memos) = &mut c.voice_memos {
+            memos.service(now);
+            if memos.take_dirty() && d.visible_app(App::VoiceMemos) {
+                only_cursor = false;
+                let area = d.windows[App::VoiceMemos.window_id()];
+                dirty = Some(dirty.map_or(area, |r| r.union(area)));
+            }
+        }
         let widget_update = c.widgets.sample(now, trace)?;
         let widget_changed = widget_update.telemetry || widget_update.attention;
         if widget_update.attention && d.fullscreen.is_none() {

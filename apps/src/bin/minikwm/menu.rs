@@ -86,6 +86,13 @@ fn local_shortcuts(app: App) -> &'static [(u16, &'static str, Action)] {
             (19, "Meta+R   Repeat", Action::Key(0, b"r")),
             (31, "Meta+S   Stop", Action::Key(0, b"s")),
         ],
+        App::VoiceMemos => &[
+            (19, "Meta+R   Record microphone", Action::Key(0, b"r")),
+            (25, "Meta+P   Play / pause", Action::Key(0, b" ")),
+            (31, "Meta+S   Save recording", Action::Key(0, b"s")),
+            (49, "Meta+N   Rename recording", Action::Key(0, b"n")),
+            (38, "Meta+L   Search titles", Action::Key(0, b"/")),
+        ],
         App::Video => &[
             (38, "Meta+L   Open video URL", Action::Key(0, b"\x0c")),
             (25, "Meta+P   Play / pause", Action::Key(0, b"p")),

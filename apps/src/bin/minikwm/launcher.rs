@@ -297,6 +297,7 @@ pub fn icon_plate(row: &mut Row<'_>, app: Option<App>, r: Rect) {
         Some(App::Music) => (0xeb7696, 0x8060be),
         Some(App::Notes) => (0xffd55e, 0xe9ab27),
         Some(App::Whiteboard) => (0x78bfc9, 0x357d91),
+        Some(App::VoiceMemos) => (0x454549, 0x18181b),
         Some(App::Calendar) => (0xf5b96c, 0xd86f54),
         Some(App::Activity) => (0x7ebfba, 0x397b96),
         Some(App::Photos) => (0x7ebfdb, 0x3b588a),
@@ -367,6 +368,11 @@ pub fn icon_draw(row: &mut Row<'_>, app: App, icon: Rect) {
     let x = icon.x + (icon.w - 30) / 2;
     let y = icon.y + (icon.h - 30) / 2;
     match app {
+        App::VoiceMemos => {
+            for (i, h) in [8, 14, 24, 16, 30, 20, 10].into_iter().enumerate() {
+                row.rect(Rect { x: x + i as i32 * 4 + 1, y: y + 15 - h / 2, w: 2, h }, 0xff4048);
+            }
+        }
         App::Calculator => {
             row.icon_round(Rect { x: x + 4, y: y + 1, w: 22, h: 29 }, 3, 0x353740, 255);
             row.rect(Rect { x: x + 7, y: y + 5, w: 16, h: 6 }, 0xdce5df);

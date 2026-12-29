@@ -18,7 +18,11 @@ The independent [Minik Office client](../docs/office.md) builds as `office`,
 with actual Docs/Sheets models, native files and TXT/CSV interchange. It is
 outside the signed catalog and opens from Applications or the independent-client
 launcher (F7).
-Its staged-save policy differs from the legacy console editors described below.
+The embedded [Voice Memos client](../docs/voice-memos.md) opens from Applications
+with explicit shared native microphone capture, local WAV storage, and playback.
+Its duration is bounded by the reported filesystem file limit (about 10.9 seconds
+for v4 2 MiB files; v4/v5 is required); HOST renders are not Native mic qualification.
+Office's staged-save policy differs from the legacy console editors described below.
 `/data/minikwm browser` adds an own native HTTP(S) graphical text browser with
 PS/2 URL/link navigation, back/reload and scrolling, reusing the original
 verified network/HTML code. Its bounded synchronous loading and unsupported
