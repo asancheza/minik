@@ -125,6 +125,20 @@ These are host checks, not a new native graphical-editor pass. Vim shares
 `platform.c`, but an already linked Vim executable is unchanged; distributing
 this update in Vim requires a separate reproducible Vim rebuild and qualification.
 
+`tools/native-editors.py --inputs SEALED_DIRECTORY` only validates a separate
+three-editor candidate; it does not boot. All three rebuilt executables,
+including Vim, must be present and checked before its explicit `--run-native`
+latch can be used with separate native-run authorization. The isolated runner
+reuses the accepted WM/kernel/ISO, one private disk and one guest without a
+formatter boot. It requires actual opened/edited/saved glyph captures, native
+exact file readback, visible shell return, retained shell mode selection,
+stopped V5 exact inventory and saved notes, whole-desktop page/process
+reclamation and clean guest halt. Mode checks are functional shell/editor
+round trips, not a direct termios snapshot before the shell restores its mode.
+It does not inherit earlier core acceptance or relabel historical failed gates.
+`tools/test-native-editors.py` preflights imports and oracles with process/socket
+creation forbidden and retained real evidence; it is not native acceptance.
+
 `make check-editors-guest CPUS=1` uses the same real pyte grid and a private v4 disk
 with `build/editors/minik.iso`. Build that isolated ISO without starting guests:
 
