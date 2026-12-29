@@ -11,6 +11,7 @@ static OWNER: AtomicU64 = AtomicU64::new(0);
 
 pub struct Control {
     cancelled: AtomicBool,
+    cpu_only: AtomicBool,
     deadline: AtomicU64,
     stage: AtomicU8,
     started: AtomicU64,
@@ -24,6 +25,7 @@ impl Control {
     pub const fn new() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
+            cpu_only: AtomicBool::new(false),
             deadline: AtomicU64::new(0),
             stage: AtomicU8::new(0),
             started: AtomicU64::new(0),
@@ -115,17 +117,17 @@ pub struct Scope<'a> {
 }
 
 impl Scope<'_> {
-    /// Reserve part of the existing deadline for CPU-only completion, without
-    /// extending the job or making cancellation recoverable.
+    /// Reserve part of the resource deadline, preserving CPU-only accounting.
     pub fn reserve_completion<T>(&self, milliseconds: u64, work: impl FnOnce() -> T) -> T {
         struct Restore<'a>(&'a Control, u64);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
-                self.0.deadline.store(self.1, Ordering::Release);
+                let deadline = self.0.deadline.load(Ordering::Acquire);
+                self.0.deadline.store(deadline.saturating_add(self.1), Ordering::Release);
             }
         }
         let deadline = self._control.deadline.load(Ordering::Acquire);
-        let _restore = Restore(self._control, deadline);
+        let _restore = Restore(self._control, deadline.min(milliseconds));
         self._control
             .deadline
             .store(deadline.saturating_sub(milliseconds), Ordering::Release);
@@ -155,11 +157,56 @@ pub fn check() -> Result<()> {
         if control.cancelled() {
             return Err(crate::UNAVAILABLE);
         }
+        if control.cpu_only.load(Ordering::Acquire) {
+            return Err(crate::WOULD_BLOCK);
+        }
         if monotonic_ms()? >= control.deadline.load(Ordering::Acquire) {
             return Err(crate::TIMED_OUT);
         }
     }
     Ok(())
+}
+
+/// CPU work must supply its own operation limits; cancellation remains active.
+pub fn check_work() -> Result<()> {
+    if let Some(control) = current() {
+        if control.cancelled() {
+            return Err(crate::UNAVAILABLE);
+        }
+        if !control.cpu_only.load(Ordering::Acquire)
+            && monotonic_ms()? >= control.deadline.load(Ordering::Acquire)
+        {
+            return Err(crate::TIMED_OUT);
+        }
+    }
+    Ok(())
+}
+
+/// Run operation-bounded computation without consuming the resource deadline.
+/// Network admission is disabled inside the closure, including nested calls.
+pub fn cpu_only<T>(work: impl FnOnce() -> T) -> Result<T> {
+    let Some(control) = current() else { return Ok(work()) };
+    if control.cancelled() {
+        return Err(crate::UNAVAILABLE);
+    }
+    if control.cpu_only.load(Ordering::Acquire) {
+        return Ok(work());
+    }
+    struct Restore<'a>(&'a Control);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.0.cpu_only.store(false, Ordering::Release);
+        }
+    }
+    let started = monotonic_ms()?;
+    let restore = Restore(control);
+    control.cpu_only.store(true, Ordering::Release);
+    let result = work();
+    let elapsed = monotonic_ms()?.saturating_sub(started);
+    let deadline = control.deadline.load(Ordering::Acquire);
+    control.deadline.store(deadline.saturating_add(elapsed), Ordering::Release);
+    drop(restore);
+    Ok(result)
 }
 
 pub fn stage(value: u8, host: &str) -> Result<()> {

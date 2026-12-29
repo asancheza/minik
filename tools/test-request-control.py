@@ -23,7 +23,11 @@ static NOW:AtomicU64=AtomicU64::new(0);
 static CALLS:AtomicU64=AtomicU64::new(0);
 static RESULT:AtomicI64=AtomicI64::new(1);
 static LAST_WAIT:AtomicU64=AtomicU64::new(0);
-pub fn monotonic_ms()->Result<u64>{Ok(NOW.load(Ordering::Relaxed))}
+static CLOCK_ERROR:AtomicI64=AtomicI64::new(0);
+pub fn monotonic_ms()->Result<u64>{
+ let e=CLOCK_ERROR.load(Ordering::Relaxed);
+ if e!=0 {Err(e)} else {Ok(NOW.load(Ordering::Relaxed))}
+}
 pub struct SocketIo {pub timeout_ms:u64}
 pub mod thread {
  pub fn sleep_ms(ms:u64)->super::Result<()>{
@@ -42,7 +46,7 @@ pub unsafe fn raw_syscall(_:u64,_:u64,p:u64,_:u64,_:u64)->i64 {
  NOW.fetch_add(wait.max(1),Ordering::Relaxed);
  RESULT.load(Ordering::Relaxed)
 }
-fn reset(){NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);}
+fn reset(){NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);CLOCK_ERROR.store(0,Ordering::Relaxed);}
 #[test] fn cancellation_is_owner_scoped_and_scope_drop_releases_it() {
  reset();let c=request::Control::new();let scope=c.enter(1000).unwrap();
  let competing=request::Control::new();assert!(competing.enter(1000).is_err());
@@ -100,6 +104,72 @@ fn reset(){NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);}
  assert_eq!((p.bytes,p.resources,p.status,p.expected),(4096,2,0,0));
  request::received(22);assert_eq!(c.progress(125).bytes,4118);
  NOW.store(1100,Ordering::Relaxed);assert_eq!(request::check(),Err(TIMED_OUT));
+}
+#[test] fn bounded_cpu_work_preserves_resource_time_and_cannot_admit_network() {
+ reset();let c=request::Control::new();let scope=c.enter(1000).unwrap();
+ scope.reserve_completion(200,||{
+  NOW.store(300,Ordering::Relaxed);
+  request::cpu_only(||{
+   assert_eq!(request::check(),Err(WOULD_BLOCK));
+   let mut io=SocketIo{timeout_ms:3000};
+   assert_eq!(request::socket_io(SOCKET_RECV,0,&mut io),WOULD_BLOCK);
+   assert_eq!(CALLS.load(Ordering::Relaxed),0);
+   assert_eq!(request::check_work(),Ok(()));
+   NOW.store(1300,Ordering::Relaxed);
+   request::cpu_only(||{
+    NOW.store(2300,Ordering::Relaxed);
+    assert_eq!(request::check_work(),Ok(()));
+   }).unwrap();
+  }).unwrap();
+  assert_eq!(request::timeout(30_000),Ok(600));
+ });
+ assert_eq!(request::timeout(30_000),Ok(800));
+ assert_eq!(c.progress(2300).elapsed_ms,2200);
+ NOW.store(3100,Ordering::Relaxed);assert_eq!(request::check(),Err(TIMED_OUT));
+}
+#[test] fn expired_resources_can_finish_cpu_layout_but_are_never_revived() {
+ reset();let c=request::Control::new();let _scope=c.enter(1000).unwrap();
+ NOW.store(1200,Ordering::Relaxed);assert_eq!(request::check_work(),Err(TIMED_OUT));
+ request::cpu_only(||{
+  NOW.store(5000,Ordering::Relaxed);
+  assert_eq!(request::check_work(),Ok(()));
+  assert_eq!(request::check(),Err(WOULD_BLOCK));
+ }).unwrap();
+ assert_eq!(request::check(),Err(TIMED_OUT));
+ assert_eq!(request::check_work(),Err(TIMED_OUT));
+ c.cancel();
+ let mut ran=false;
+ assert_eq!(request::cpu_only(||ran=true),Err(UNAVAILABLE));assert!(!ran);
+}
+#[test] fn cpu_cancellation_and_unwind_restore_owner_scoped_admission() {
+ reset();let c=request::Control::new();let scope=c.enter(1000).unwrap();
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+  request::cpu_only(||{
+   std::thread::spawn(||{
+    assert_eq!(request::check(),Ok(()));
+    assert_eq!(request::check_work(),Ok(()));
+   }).join().unwrap();
+   panic!("HOST CPU unwind");
+  }).unwrap();
+ }));
+ assert!(result.is_err());assert_eq!(request::timeout(1000),Ok(1000));
+ request::cpu_only(||{
+  c.cancel();assert_eq!(request::check_work(),Err(UNAVAILABLE));
+  assert_eq!(request::check(),Err(UNAVAILABLE));
+ }).unwrap();
+ assert_eq!(request::check(),Err(UNAVAILABLE));
+ drop(scope);assert_eq!(request::cpu_only(||17),Ok(17));
+}
+#[test] fn cpu_clock_errors_propagate_and_never_leave_network_admission_disabled() {
+ reset();let c=request::Control::new();let _scope=c.enter(1000).unwrap();
+ CLOCK_ERROR.store(-99,Ordering::Relaxed);
+ let mut ran=false;
+ assert_eq!(request::cpu_only(||ran=true),Err(-99));assert!(!ran);
+ CLOCK_ERROR.store(0,Ordering::Relaxed);
+ assert_eq!(request::timeout(1000),Ok(1000));
+ assert_eq!(request::cpu_only(||CLOCK_ERROR.store(-99,Ordering::Relaxed)),Err(-99));
+ CLOCK_ERROR.store(0,Ordering::Relaxed);
+ assert_eq!(request::timeout(1000),Ok(1000));
 }
 #[test] fn progress_can_start_at_boot_zero_and_reenter_without_stale_counts() {
  reset();NOW.store(0,Ordering::Relaxed);let c=request::Control::new();

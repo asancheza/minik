@@ -534,13 +534,18 @@ impl Page {
             self.intrinsic = Some(next);
         }
         let fonts = self.fonts.borrow();
-        self.engine.layout(
-            self.width,
-            engine::Metrics {
-                fonts: Some(&**fonts),
-                ..metrics()
-            },
-        )
+        os::request::cpu_only(|| {
+            self.engine.layout(
+                self.width,
+                engine::Metrics {
+                    fonts: Some(&**fonts),
+                    ..metrics()
+                },
+            )
+        }).map_err(|error| {
+            os::eprintln!("browser: layout admission: {} ({})", os::error_message(error), error);
+            engine::Error::Interrupted
+        })?
     }
     #[inline(never)]
     fn load_visible_fonts(&mut self) -> bool {
@@ -558,12 +563,15 @@ impl Page {
         self.fonts.borrow().revision() != before
     }
     fn relayout(&mut self) {
+        self.relayout_with_fonts(true);
+    }
+    fn relayout_with_fonts(&mut self, fetch_fonts: bool) {
         os::request::phase(10);
         self.fonts.get_mut().invalidate_paints();
         self.page_error = None;
         self.engine.set_viewport(self.width, self.viewport_height);
         let mut result = self.layout_content();
-        if result.is_ok() {
+        if result.is_ok() && fetch_fonts {
             os::request::phase(11);
             let changed = self.load_visible_fonts();
             match os::request::check() {
@@ -888,11 +896,32 @@ impl Page {
             os::eprintln!("browser: {}", e);
             return Ok(());
         }
-        os::request::phase(9);
-        self.load_scripts();
+        self.finish_load()
+    }
+    fn finish_load(&mut self) -> Result<(), Error> {
         let base = os::http::Url::parse(self.current.text())?;
-        self.relayout();
-        self.refresh_images();
+        self.relayout_with_fonts(false);
+        self.refresh_images_with_fonts(false);
+        if self.page_error.is_none() {
+            os::request::phase(11);
+            if self.load_visible_fonts() {
+                self.relayout_with_fonts(false);
+            }
+        }
+        match os::request::check() {
+            Ok(()) => {
+                os::request::phase(9);
+                self.load_scripts();
+                self.relayout();
+                self.refresh_images();
+            }
+            Err(os::TIMED_OUT) => self.resources_incomplete = true,
+            Err(error) => {
+                self.page_error = Some(engine::Error::Interrupted);
+                self.engine.paint_count = 0;
+                os::eprintln!("browser: document resources: {} ({})", os::error_message(error), error);
+            }
+        }
         self.compatibility();
         self.rebuild_links(&base);
         self.memory_snapshot();
@@ -1216,11 +1245,14 @@ impl Page {
         (left < right && top < bottom).then(|| i64::from(right - left) * i64::from(bottom - top))
     }
     fn refresh_images(&mut self) {
+        self.refresh_images_with_fonts(true);
+    }
+    fn refresh_images_with_fonts(&mut self, fetch_fonts: bool) {
         if self.page_error == Some(engine::Error::Interrupted) {
             return;
         }
         os::request::phase(12);
-        if self.page_error.is_none() && self.load_visible_fonts() {
+        if fetch_fonts && self.page_error.is_none() && self.load_visible_fonts() {
             self.relayout();
         }
         let mut selected = [NONE; images::ENTRIES];
@@ -1344,7 +1376,7 @@ impl Page {
             }
         }
         if changed {
-            self.relayout();
+            self.relayout_with_fonts(fetch_fonts);
         }
         os::println!(
             "browser: images decoded={} failed={}",

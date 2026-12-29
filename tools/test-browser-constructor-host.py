@@ -33,7 +33,8 @@ def main():
     constructors += block(page, "fn from_arenas<")
     page_fields = block(page, "pub(super) struct Page {")
     page_operations = "\n".join(block(page, anchor) for anchor in (
-        "fn layout_content(", "fn relayout(", "fn complete_partial_layout(",
+        "fn layout_content(", "fn relayout(", "fn relayout_with_fonts(",
+        "fn complete_partial_layout(", "fn finish_load(",
         "fn discard_cancelled(", "fn compatibility(",
     ))
     intrinsic = "\n".join(block(page, anchor) for anchor in (
@@ -56,6 +57,17 @@ def main():
     source = r'''
 #![allow(dead_code)]
 use minik_apps::wm::Rect;
+pub use os::{UNAVAILABLE,TIMED_OUT};
+pub use std::{println,eprintln};
+pub type Result<T,E=i64>=core::result::Result<T,E>;
+pub const WOULD_BLOCK:i64=-11;
+pub const SOCKET_RECV:u64=19;
+pub struct SocketIo {pub timeout_ms:u64}
+static NOW:core::sync::atomic::AtomicU64=core::sync::atomic::AtomicU64::new(100);
+pub fn monotonic_ms()->Result<u64>{Ok(NOW.load(core::sync::atomic::Ordering::Acquire))}
+pub unsafe fn raw_syscall(_:u64,_:u64,_:u64,_:u64,_:u64)->i64 {panic!("unexpected HOST socket I/O")}
+pub mod thread {pub fn id()->u64{1} pub fn sleep_ms(_:u64)->super::Result<()>{Ok(())}}
+#[path="REQUEST_PATH"] mod native_request;
 #[macro_export] macro_rules! host_log { ($($t:tt)*) => { eprintln!($($t)*) }; }
 mod os {
     pub use crate::host_log as eprintln;
@@ -69,6 +81,7 @@ mod os {
     pub const UNAVAILABLE:i64=-23;
     pub type Result<T>=core::result::Result<T,i64>;
     pub mod request {
+        pub use crate::native_request::cpu_only;
         static ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
         pub struct Control(core::sync::atomic::AtomicBool);
         impl Control {
@@ -161,12 +174,14 @@ mod os {
         }
     }
 }
-''' .replace("BUFFER_PATH", str(root / "user/src/buffer.rs")) + models + r'''
+''' .replace("BUFFER_PATH", str(root / "user/src/buffer.rs")).replace(
+    "REQUEST_PATH", str(root / "user/src/request.rs")) + models + r'''
 mod browser {
     use super::{NativeModel,os};
     use core::fmt::Write;
     use minik_apps::{browser::{HISTORY,LINKS,URL},engine::{self,Engine,NONE}};
     use os::buffer::Buffer;
+    use os::http::Error;
     const DESKTOP_DOM:usize=8192;
     const DESKTOP_RULES:usize=6144;
     const DESKTOP_STRINGS:usize=1024*1024;
@@ -227,6 +242,15 @@ mod browser {
         let error=FONT_PHASE_ERROR.swap(0,core::sync::atomic::Ordering::AcqRel);
         if error!=0 {os::request::set_error(error)}
         false
+    }
+    fn refresh_images_with_fonts(&mut self,_:bool) {
+        if self.engine.paint_count>0 {self.images.loaded+=1}
+        let error=IMAGE_PHASE_ERROR.swap(0,core::sync::atomic::Ordering::AcqRel);
+        if error!=0 {os::request::set_error(error)}
+    }
+    fn refresh_images(&mut self) {self.refresh_images_with_fonts(true)}
+    fn load_scripts(&mut self) {
+        SCRIPT_CALLS.fetch_add(1,core::sync::atomic::Ordering::AcqRel);
     }
     fn rebuild_links(&mut self,_:&os::http::Url) {
         self.links=self.engine.nodes[..self.engine.count].iter()
@@ -328,10 +352,14 @@ fn web_font_profile_rejection_precedes_allocation() {
 }
     static LAYOUT_ALLOWED:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(true);
     static FONT_PHASE_ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
+    static IMAGE_PHASE_ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
+    static SCRIPT_CALLS:core::sync::atomic::AtomicUsize=core::sync::atomic::AtomicUsize::new(0);
     fn work_allowed()->bool {LAYOUT_ALLOWED.load(core::sync::atomic::Ordering::Acquire)}
     fn fixture()->NativeModel<Page> {
         os::memory::reset(0,"");
         os::request::set_error(0);FONT_PHASE_ERROR.store(0,core::sync::atomic::Ordering::Release);
+        IMAGE_PHASE_ERROR.store(0,core::sync::atomic::Ordering::Release);
+        SCRIPT_CALLS.store(0,core::sync::atomic::Ordering::Release);
         let mut p=Page::new(true,1).unwrap();
         p.current.write_str("https://current.test/").unwrap();p.code=200;
         p.width=600;p.viewport_height=200;
@@ -341,6 +369,45 @@ fn web_font_profile_rejection_precedes_allocation() {
         p.stylesheet_loaded=1;
         p.engine.set_work_check(Some(work_allowed));
         p
+    }
+    #[test]
+    fn expired_network_does_not_destroy_operation_bounded_css_layout() {
+        let mut p=fixture();
+        let mut html=String::from("<style>.hidden{display:none}</style><h1>Visible content</h1>");
+        for _ in 0..1250 {html.push_str("<span class='hidden'>hidden</span>")}
+        p.engine.parse_markup(html.as_bytes(),false,os::html::entity).unwrap();
+        let mut css=String::new();
+        for i in 0..3000 {css.push_str(&format!(".unused-{i}{{color:#112233}}"))}
+        css.push_str("h1{background-color:#123456}");
+        p.engine.external_stylesheet(css.as_bytes()).unwrap();
+        assert!(p.engine.count>2500 && p.engine.rule_count>3000);
+        p.engine.set_work_check(Some(||crate::native_request::check_work().is_ok()));
+        crate::NOW.store(100,core::sync::atomic::Ordering::Release);
+        let control=crate::native_request::Control::new();
+        let _scope=control.enter(1000).unwrap();
+        crate::NOW.store(1200,core::sync::atomic::Ordering::Release);
+        assert_eq!(crate::native_request::check(),Err(os::TIMED_OUT));
+        p.layout_content().unwrap();
+        assert!(p.engine.paint_count>0);
+        assert!(p.engine.paints[..p.engine.paint_count].iter().any(|paint|paint.color==0x123456));
+        assert_eq!(crate::native_request::check(),Err(os::TIMED_OUT));
+        control.cancel();
+        assert_eq!(p.layout_content(),Err(engine::Error::Interrupted));
+    }
+    #[test]
+    fn visible_resources_finish_before_scripts_and_keep_paints_on_resource_timeout() {
+        let mut p=fixture();
+        p.engine.set_work_check(Some(||os::request::check().is_ok()));
+        IMAGE_PHASE_ERROR.store(os::TIMED_OUT,core::sync::atomic::Ordering::Release);
+        p.finish_load().unwrap();
+        assert!(p.page_error.is_none() && p.resources_incomplete && p.engine.paint_count>0);
+        assert_eq!(p.images.loaded,1);
+        assert_eq!(SCRIPT_CALLS.load(core::sync::atomic::Ordering::Acquire),0);
+        assert!(p.status.text().starts_with("PARTIAL VISUAL: RESOURCE DEADLINE"));
+        os::request::set_error(0);
+        p.finish_load().unwrap();
+        assert_eq!(SCRIPT_CALLS.load(core::sync::atomic::Ordering::Acquire),1);
+        assert!(p.engine.paint_count>0 && p.links==1);
     }
     #[test]
     fn resource_deadline_before_layout_produces_visual_without_hiding_js_errors() {
