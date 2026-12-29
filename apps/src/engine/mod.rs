@@ -333,6 +333,8 @@ pub struct Rule {
     selector: Span,
     declarations: Span,
     media: Media,
+    subject_mask: u64,
+    custom_properties: u64,
 }
 #[derive(Clone, Copy)]
 struct Media {
@@ -360,6 +362,8 @@ impl Rule {
         selector: Span { start: 0, len: 0 },
         declarations: Span { start: 0, len: 0 },
         media: Media::ALL,
+        subject_mask: 0,
+        custom_properties: 0,
     };
 }
 

@@ -637,6 +637,54 @@ fn selector_list(s: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+fn key_bits(kind: u8, value: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64 ^ u64::from(kind);
+    for byte in value.bytes() {
+        let byte = if kind == b't' { byte.to_ascii_lowercase() } else { byte };
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+    (1u64 << (hash & 63)) | (1u64 << ((hash >> 32) & 63))
+}
+
+fn selector_subject_mask(selector: &str) -> u64 {
+    let mut common = u64::MAX;
+    for selector in selector_list(selector) {
+        let Some((compound, _, _)) = selector_tail(selector) else { return 0 };
+        let bytes = compound.as_bytes();
+        let mut at = 0;
+        let mut required = 0;
+        while at < bytes.len() {
+            let prefix = bytes[at];
+            if matches!(prefix, b'[' | b':') {
+                break;
+            }
+            if prefix == b'*' {
+                at += 1;
+                continue;
+            }
+            let start = at + usize::from(matches!(prefix, b'#' | b'.'));
+            let end = bytes[start..].iter()
+                .position(|b| matches!(b, b'#' | b'.' | b':' | b'['))
+                .map_or(bytes.len(), |offset| start + offset);
+            if start == end {
+                return 0;
+            }
+            let kind = match prefix { b'#' => b'i', b'.' => b'c', _ => b't' };
+            required |= key_bits(kind, &compound[start..end]);
+            at = end;
+        }
+        // Any list alternative can match; only shared necessary bits may reject.
+        common &= required;
+    }
+    common
+}
+
+fn custom_property_mask(declarations: &str) -> u64 {
+    declarations.split(';').filter_map(|declaration| declaration.split_once(':'))
+        .map(|(key, _)| key.trim()).filter(|key| key.starts_with("--"))
+        .fold(0, |mask, key| mask | key_bits(b'v', key))
+}
+
 fn attribute_selector(s: &str) -> Option<(&str, u8, &str, bool, usize)> {
     let mut quote = 0;
     let end = s
@@ -844,6 +892,8 @@ impl Engine<'_> {
                     selector,
                     declarations,
                     media: media.unwrap(),
+                    subject_mask: selector_subject_mask(self.text(selector)),
+                    custom_properties: custom_property_mask(self.text(declarations)),
                 };
                 self.rule_count += 1;
             }
@@ -894,6 +944,8 @@ impl Engine<'_> {
                 selector,
                 declarations,
                 media: media.unwrap(),
+                subject_mask: selector_subject_mask(self.text(selector)),
+                custom_properties: custom_property_mask(self.text(declarations)),
             };
             self.rule_count += 1;
         }
@@ -1192,6 +1244,20 @@ impl Engine<'_> {
         let mut remaining = 512;
         self.match_selector(node, selector, 0, &mut remaining)
     }
+    fn node_selector_mask(&self, node: u16) -> u64 {
+        let node = &self.nodes[node as usize];
+        let mut mask = 0;
+        if node.tag.len != 0 {
+            mask |= key_bits(b't', self.text(node.tag));
+        }
+        if node.id.len != 0 {
+            mask |= key_bits(b'i', self.text(node.id));
+        }
+        for class in self.text(node.class).split_whitespace() {
+            mask |= key_bits(b'c', class);
+        }
+        mask
+    }
     fn match_selector(
         &self,
         node: u16,
@@ -1270,13 +1336,17 @@ impl Engine<'_> {
         if !name.starts_with("--") {
             return None;
         }
+        let variable_mask = key_bits(b'v', name);
         let mut ancestor = node;
         let mut found = None;
         loop {
             let current = self.nodes[ancestor as usize];
+            let subject_mask = self.node_selector_mask(ancestor);
             let mut winning_rank = 0;
             for (order, rule) in self.rules[..self.rule_count].iter().enumerate() {
-                if !rule
+                if rule.custom_properties & variable_mask != variable_mask
+                    || rule.subject_mask & subject_mask != rule.subject_mask
+                    || !rule
                     .media
                     .matches(self.viewport_width, self.viewport_height)
                 {
@@ -2206,9 +2276,11 @@ impl Engine<'_> {
         }
         let mut ranks = [0u64; 65];
         let mut box_values = [Span::default(); 8];
+        let subject_mask = self.node_selector_mask(node);
         for i in 0..self.rule_count {
             let rule = self.rules[i];
-            if !rule
+            if rule.subject_mask & subject_mask != rule.subject_mask
+                || !rule
                 .media
                 .matches(self.viewport_width, self.viewport_height)
             {

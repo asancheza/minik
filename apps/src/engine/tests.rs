@@ -1,5 +1,64 @@
 extern crate std;
 #[test]
+fn rule_prechecks_preserve_lists_case_attributes_variables_and_dom_mutations() {
+    with_engine(|e, _| {
+        e.parse("<html><body><style>\
+            *{margin:0}:root{--ink:#123456;--h:20px}\
+            .zone{--h:30px}.unused{--h:99px!important}\
+            P#A.one.two:first-child{color:var(--ink);height:var(--h)}\
+            [data-label='one.two#x'].one{padding:2px}\
+            p.one,p.TWO{font-weight:600}p.TWO{color:#00aa00}\
+            #A,span.other{background:#aabbcc}\
+            .zone>p.TWO+span.other{padding:3px}\
+            p.one~span.other{color:#556677}\
+            @media(min-width:400px){.zone{--h:40px}}\
+            </style><section class='zone'>\
+            <p id='A' class='one\u{a0}two' data-label='one.two#x'>A</p>\
+            <p id='B' class='TWO'>B</p><span class='other'>C</span>\
+            </section></body></html>".as_bytes(), false, entity).unwrap();
+        let a = e.find_id("A").unwrap();
+        let b = e.find_id("B").unwrap();
+        for width in [600, 300] {
+            e.layout(width, Metrics::fixed(advance, height)).unwrap();
+            if width == 600 {
+                assert_eq!(e.nodes[a as usize].style.color, 0x123456);
+                assert_eq!(e.nodes[a as usize].style.height, Some(40));
+                assert_eq!(e.nodes[b as usize].style.color, 0x00aa00);
+            }
+            let snapshot = |e: &Engine<'_>| {
+                (
+                    std::format!("{:?}", &e.paints[..e.paint_count]),
+                    e.nodes[..e.count].iter().map(|n| std::format!(
+                        "{:?}/{:x}/{:?}/{}/{}/{:?}/{:?}", n.bounds, n.style.color,
+                        n.style.background, n.style.font_size_fixed(), n.style.font_weight,
+                        n.style.margin, n.style.padding,
+                    )).collect::<std::vec::Vec<_>>(),
+                )
+            };
+            let filtered = snapshot(e);
+            let masks = e.rules[..e.rule_count].iter()
+                .map(|r| (r.subject_mask, r.custom_properties)).collect::<std::vec::Vec<_>>();
+            assert!(masks.iter().any(|&(subject, _)| subject != 0));
+            assert!(masks.iter().any(|&(_, properties)| properties != 0));
+            for rule in &mut e.rules[..e.rule_count] {
+                rule.subject_mask = 0;
+                rule.custom_properties = u64::MAX;
+            }
+            e.layout(width, Metrics::fixed(advance, height)).unwrap();
+            assert_eq!(filtered, snapshot(e));
+            for (rule, (subject, properties)) in e.rules[..e.rule_count].iter_mut().zip(masks) {
+                rule.subject_mask = subject;
+                rule.custom_properties = properties;
+            }
+            e.set_attribute(a, "class", "other").unwrap();
+            e.set_attribute(a, "id", "Renamed").unwrap();
+            e.set_attribute(b, "class", "one").unwrap();
+            e.set_style(b, "height", "var(--h)").unwrap();
+        }
+    });
+}
+
+#[test]
 fn cooperative_work_check_interrupts_cascade_and_layout_without_poisoning_retry() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     static POLLS: AtomicUsize = AtomicUsize::new(0);

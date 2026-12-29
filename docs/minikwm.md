@@ -394,6 +394,13 @@ Initial layout and visible images now precede fonts and script resources.
 Expired resources can still finish layout from the current DOM and cached assets;
 they cannot regain network time. Loading progress reports elapsed wall time
 separately from the resource-stage limit.
+Rule admission also records conservative tag/id/class and custom-property masks.
+They reject only impossible candidates before the existing exact selector and
+cascade logic; list alternatives, specificity and media rules are unchanged.
+Node masks are recomputed from the current DOM, including after script mutations.
+The metadata costs 16 bytes per admitted rule without raising any capacity or
+process quota. This avoids repeatedly parsing unrelated selectors, especially
+during inherited custom-property lookups.
 A font-resource timeout keeps an already valid first paint when its metrics
 have not changed; changed metrics require a complete new layout. Successful
 completion is labelled `PARTIAL VISUAL: RESOURCE DEADLINE`, retaining the
