@@ -76,4 +76,11 @@ async function loadCatalog() {
   }
 }
 
+function openLinkedCatalog() {
+  const catalog = document.querySelector("details#catalog");
+  if (catalog && ["#catalog", "#tab-catalog"].includes(location.hash)) catalog.open = true;
+}
+
+openLinkedCatalog();
+window.addEventListener("hashchange", openLinkedCatalog);
 loadCatalog();

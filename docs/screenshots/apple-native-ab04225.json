@@ -1,0 +1,121 @@
+{
+  "format": 1,
+  "captured_on": "2026-12-28",
+  "scope": "A private native Browser development snapshot, not an update to main or the user's VM.",
+  "caption_es": "Apple.com en Minik: texto real obtenido por HTTPS y mostrado en la vista nativa de solo lectura (CSS/JS/imagenes incompletos).",
+  "runtime_revision": "ab04225ed1744e42cf5939e7b554b80c99618567",
+  "handoff_revision": "2864277e3b48bccdfa217b2313af305cce78e997",
+  "handoff_sha256": "c85a87a1548c03ea34292207aaf8673b441c61a5192189c60701bfcf5d13fe16",
+  "runtime_source_sha256": {
+    "apps/src/bin/minikwm/browser.rs": "f116deb95ac3d726bf7166de6fa8798ea447c5247a2b633e33ba07ee88970eab",
+    "apps/src/bin/minikwm/browser_font_rich.rs": "935d646c325bf4844a57beba18841310251bedaaf40e602351a6b8fb2775cf63",
+    "apps/src/bin/minikwm/browser_images.rs": "41db81a8ec17d2812d4e5cee8934dc16e735db19b241c04479dcc43ffe82b98f",
+    "apps/src/bin/minikwm/browser_worker.rs": "b8494f9d3486025356765455ed991c80fe2dfe8d2c3d168461f5883138705473",
+    "apps/src/browser.rs": "55bd9511cbddf0e805c63f0e44e0a8e4aac15aae237111a28a676e92a7c9e118",
+    "apps/src/engine/css.rs": "7d6e48270e1c669307e53d72b2668cadbc1d5fd97f39032b05f8ee37b7548c02",
+    "apps/src/engine/layout.rs": "c39bca726f788f994f7c551bc7c70cf755f1b6c2eb779416c689110c8ccb63d3",
+    "apps/src/engine/mod.rs": "d627e19e3107bac97cefd427d60e2397308d5223a8b566b39f13055557de25fa",
+    "apps/src/engine/tests.rs": "b59b7b85a19125db903d9beaa2ca9fb06bb8604862067f2cdfcf62b73f6316e1",
+    "user/src/http.rs": "8ad80dd3a28d31cc4a8659a0b945e88db065ac75a78ef5a1dbf8931da41cef9d",
+    "user/src/request.rs": "1d84556706321facf09748bd78546443ad3d9c20e12fe65f8cdf9d97508b6006"
+  },
+  "full_elf_sha256": "0011b9f28b9d371b65a8506cdf94636b9f22b628ddf51ac659ddc5c26e160ed0",
+  "stripped_elf_sha256": "c851301bab08a4c343f6157ff77d6c35382740be79226351062a85addd859d2d",
+  "capture": {
+    "png_sha256": "42e3d91a2e8480a523d93658d78f08f960a8366cb920a05e03f2354006c64b3b",
+    "ppm_sha256": "a7fccfdc3775aac892c6f2329a3471d80e9a2fe191572482b24e7efe7f8bcdc8",
+    "width": 1280,
+    "height": 800,
+    "capture_seconds_after_navigation": 31.269909680995625,
+    "actual_apple_text_pixels": true,
+    "native_framebuffer_not_host_render": true,
+    "requested_url": "https://www.apple.com",
+    "http_status": 200,
+    "file": "browser-apple-native-ab04225.png",
+    "cpus": 4,
+    "ram_mib": 128,
+    "rendering": "Untouched native QMP framebuffer; every decoded PNG RGB pixel matches the original PPM.",
+    "transport": "HTTPS with the native client's normal verified TLS policy; no verification bypass."
+  },
+  "acceptance": [
+    {
+      "evidence_sha256": "15e7d1a196df7b89f329124b637f2a3a9d4a20761dece790205df278141c1850",
+      "cpus": 2,
+      "ram_mib": 128,
+      "source_disk_sha256": "f98c052c99fd88fb1788bb539c3af7c1388f2a421e601b0a0aa049fc3c3ac4e2",
+      "iso_sha256": "d69682fa47a9e89ba23cb4c1cddd8d381f38d2225918c324c2b509c16ce7d6de",
+      "initial_private_disk_sha256": "0b90e4404862528a636d947fe3d7e197c4492f0c0448d4afe4a212cb5539c8fb",
+      "html_preview_seconds": 3.229273584962357,
+      "first_preview_paint_seconds": 4.062403585005086,
+      "worker_completion_seconds": 30.29920734796906,
+      "first_published_paint_seconds": 31.301256430975627,
+      "escape_retirement_seconds": 0.325925457989797,
+      "baseline_free_pages": 27428,
+      "final_free_pages": 27428,
+      "outcome": "passed native content/budget checks",
+      "physical_scroll_restore_reload_cancel_retry": true,
+      "close_during_real_apple_resource_load": true,
+      "known_browser_diagnostics": [
+        "browser: styles loaded=9 failed=0 rules=3007 nodes=2506/8192",
+        "browser: JS node 415: syntax error",
+        "browser: JS node 417: syntax error",
+        "browser: JS node 2480: syntax error",
+        "browser: JS node 2484: syntax error",
+        "browser: JS node 2500: syntax error",
+        "browser: module node 2494: syntax error",
+        "browser: layout steps=0 measured_bytes=0 error_node=65535 cache_hits=0",
+        "browser: state HTTP=200 nodes=2506 paints=0 links=0 scroll=0 document=0 viewport=446 selected=0 history=0 edit=false status=HTML TEXT FALLBACK: 30S WORK DEADLINE; CSS/JS/IMAGES INCOMPLETE; JS ERROR: unsupported syntax/API; CSS IGNORED 2061; STYLES OK 9 FAIL 0; EXTERNAL NOT LOADED 144; FONTS OK 0 FAIL 0; BITMAP FALLBACK 0; FONT CSS ERROR: unsupported font-face descriptor, local source, style or escape"
+      ]
+    },
+    {
+      "evidence_sha256": "b93366ff8f4e5592c0472919bf06e90800f92ecb3bf02f91f6203668a046b137",
+      "cpus": 4,
+      "ram_mib": 128,
+      "source_disk_sha256": "f98c052c99fd88fb1788bb539c3af7c1388f2a421e601b0a0aa049fc3c3ac4e2",
+      "iso_sha256": "d69682fa47a9e89ba23cb4c1cddd8d381f38d2225918c324c2b509c16ce7d6de",
+      "initial_private_disk_sha256": "0b90e4404862528a636d947fe3d7e197c4492f0c0448d4afe4a212cb5539c8fb",
+      "html_preview_seconds": 2.479891583963763,
+      "first_preview_paint_seconds": 4.070432834967505,
+      "worker_completion_seconds": 30.267968597006984,
+      "first_published_paint_seconds": 31.269909680995625,
+      "escape_retirement_seconds": 0.37770554196322337,
+      "baseline_free_pages": 27396,
+      "final_free_pages": 27396,
+      "outcome": "passed native content/budget checks",
+      "physical_scroll_restore_reload_cancel_retry": true,
+      "close_during_real_apple_resource_load": true,
+      "known_browser_diagnostics": [
+        "browser: styles loaded=9 failed=0 rules=3007 nodes=2506/8192",
+        "browser: JS node 415: syntax error",
+        "browser: JS node 417: syntax error",
+        "browser: JS node 2480: syntax error",
+        "browser: JS node 2484: syntax error",
+        "browser: JS node 2500: syntax error",
+        "browser: module node 2494: syntax error",
+        "browser: layout steps=0 measured_bytes=0 error_node=65535 cache_hits=0",
+        "browser: state HTTP=200 nodes=2506 paints=0 links=0 scroll=0 document=0 viewport=446 selected=0 history=0 edit=false status=HTML TEXT FALLBACK: 30S WORK DEADLINE; CSS/JS/IMAGES INCOMPLETE; JS ERROR: unsupported syntax/API; CSS IGNORED 2061; STYLES OK 9 FAIL 0; EXTERNAL NOT LOADED 144; FONTS OK 0 FAIL 0; BITMAP FALLBACK 0; FONT CSS ERROR: unsupported font-face descriptor, local source, style or escape"
+      ]
+    }
+  ],
+  "limits": [
+    "Read-only ASCII HTML-text view: at most 192 lines of 76 columns, explicitly truncated; no clickable links/forms/images in this fallback.",
+    "CSS/JS/images incomplete; unsupported Apple JavaScript and font CSS explicitly reported.",
+    "30-second cooperative work budget, not hard navigation/repaint preemption; bounded connect/send can pause WM up to about 3 seconds.",
+    "No YouTube playback claim; no user VM, original disk or ROOT modification."
+  ],
+  "read_only_text_view": {
+    "maximum_lines": 192,
+    "columns": 76,
+    "ascii": true,
+    "truncated": true,
+    "clickable_links": false,
+    "forms": false,
+    "complete_css_js_images": false
+  },
+  "additional_fixture_regression_at_capture": "Pending rerun with exact-scroll-footer assertion. First run accepted a real LOADING frame with stale SCROLL 0 footer, then sent unsupported PageUp during load. Old/new pixel predicates verified offline against actual captured controls. No runtime source change.",
+  "unchanged_limits": {
+    "ram_mib": 128,
+    "stacks_kib": 64,
+    "quotas_changed": false
+  }
+}

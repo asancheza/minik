@@ -1,0 +1,1210 @@
+limine: Loading executable `boot():/boot/minik`...
+
+MINIK 0.1 | Rust x86_64
+display: Limine 2560x1600 pitch=10240 bpp=32 RGB=16/8/0; kernel-only MMIO
+gpu: unavailable error=-23; CPU Limine path retained
+smp: 2 CPUs, xAPIC, 100 Hz local preemption, max=4
+fpu: CPU 0 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+irq: ACPI IOAPIC 0xfec00000, 24 pins, BSP LAPIC 0
+audio: AC97 unavailable (-23)
+usb: unavailable (error -23); no Wi-Fi/Bluetooth driver
+network: unavailable (error -12)
+memory: 27891 usable pages, 27534 free (4 KiB/page)
+ramfs: /bin /etc /tmp mounted
+irq: virtio-blk INTx pin=1 line=11 vector=59
+disk: virtio-blk 135181 sectors, read/write, flush
+minikfs: /data mounted (v4, 32 nodes, 2097152 bytes/file, synchronous)
+minik: starting init pid=1 in ring 3
+fpu: CPU 1 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+smp: CPU 1 LAPIC 1 online
+init: pid 1 ready; launching /bin/sh
+Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot.
+minik> mem
+pages: total=27891 free=27430 processes=3
+allocation: zeroed page, read/write OK; reclaimed on process exit
+minik> /data/minikwm --desktop-profile --trace --scale 2 --gui preview
+display: acquired pid=4 polled PS/2
+minikwm: opt-in desktop self-quota=2048 pages; kernel/global defaults unchanged
+gui: spawned pid=5 generation=1 command=/data/preview
+widgets: utc=1798497312 date=2026-12-28 weekday=1 time=22:35:12 CPUs: 2 RAM free/usable: 104/108 MiB
+minikwm: vm stage=ready limit=2048 reserved=5 content-pages=4
+minikwm: memory stage=ready aggregate-owned=855 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=500 name=minikwm (syscall193)
+minikwm: process pid=5 owned=283 name=preview (syscall193)
+windows: desktop-bytes=1920 host-bytes=616 channel-bytes=856 channel-pages=1 slots=23 clients=1 read-calls=4 payload-bytes=4096
+window: z=19 id=0 app=Settings space=1 hidden=false focused=false rect=30,64,720,490 pid=0 generation=0
+window: z=20 id=1 app=Files space=1 hidden=false focused=false rect=580,110,660,548 pid=0 generation=0
+window: z=21 id=2 app=Welcome space=1 hidden=false focused=false rect=80,460,480,240 pid=0 generation=0
+window: z=22 id=22 app=Preview space=1 hidden=false focused=true rect=440,96,482,481 pid=5 generation=1
+minikwm: scale=2 logical=1280x800 native-font=32px
+minikwm: ready 2560x1600 focus=22 pointer=640,400 (ESC exits)
+widgets: utc=1798497314 date=2026-12-28 weekday=1 time=22:35:14 CPUs: 2 RAM free/usable: 104/108 MiB
+preview: width mode requires scaled-surface and async-paint host support; raster <=256, nearest scaling
+gui: close guard pid=5
+gui: frame pid=5 sequence=1 bytes=39 latency-ms=21 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=5 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=857 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=502 name=minikwm (syscall193)
+minikwm: process pid=5 owned=283 name=preview (syscall193)
+gui: paint regions=1 pixels=211200 ms=218
+minikwm: repaint complete
+gui: alive pid=5
+widgets: utc=1798497315 date=2026-12-28 weekday=1 time=22:35:15 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=3 bytes=277 latency-ms=1527 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1066 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=529 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=6 pixels=173680 ms=255
+minikwm: repaint complete
+widgets: utc=1798497316 date=2026-12-28 weekday=1 time=22:35:16 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497317 date=2026-12-28 weekday=1 time=22:35:17 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497318 date=2026-12-28 weekday=1 time=22:35:18 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497319 date=2026-12-28 weekday=1 time=22:35:19 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497320 date=2026-12-28 weekday=1 time=22:35:20 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497321 date=2026-12-28 weekday=1 time=22:35:21 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497322 date=2026-12-28 weekday=1 time=22:35:22 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=4 bytes=277 latency-ms=1457 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=207
+minikwm: repaint complete
+widgets: utc=1798497323 date=2026-12-28 weekday=1 time=22:35:23 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=5 bytes=277 latency-ms=1430 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=216
+minikwm: repaint complete
+widgets: utc=1798497324 date=2026-12-28 weekday=1 time=22:35:24 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497325 date=2026-12-28 weekday=1 time=22:35:25 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497326 date=2026-12-28 weekday=1 time=22:35:26 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497327 date=2026-12-28 weekday=1 time=22:35:27 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497328 date=2026-12-28 weekday=1 time=22:35:28 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497329 date=2026-12-28 weekday=1 time=22:35:29 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=6 bytes=277 latency-ms=1425 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=240
+minikwm: repaint complete
+widgets: utc=1798497330 date=2026-12-28 weekday=1 time=22:35:30 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497331 date=2026-12-28 weekday=1 time=22:35:31 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=7 bytes=277 latency-ms=1422 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=216
+minikwm: repaint complete
+widgets: utc=1798497332 date=2026-12-28 weekday=1 time=22:35:32 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497333 date=2026-12-28 weekday=1 time=22:35:33 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497334 date=2026-12-28 weekday=1 time=22:35:34 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497335 date=2026-12-28 weekday=1 time=22:35:35 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497336 date=2026-12-28 weekday=1 time=22:35:36 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497337 date=2026-12-28 weekday=1 time=22:35:37 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=8 bytes=277 latency-ms=1439 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=210
+minikwm: repaint complete
+widgets: utc=1798497338 date=2026-12-28 weekday=1 time=22:35:38 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=9 bytes=277 latency-ms=1423 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=220
+minikwm: repaint complete
+widgets: utc=1798497339 date=2026-12-28 weekday=1 time=22:35:39 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497340 date=2026-12-28 weekday=1 time=22:35:40 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497341 date=2026-12-28 weekday=1 time=22:35:41 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497342 date=2026-12-28 weekday=1 time=22:35:42 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497343 date=2026-12-28 weekday=1 time=22:35:43 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497344 date=2026-12-28 weekday=1 time=22:35:44 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=10 bytes=277 latency-ms=1355 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=224
+minikwm: repaint complete
+widgets: utc=1798497345 date=2026-12-28 weekday=1 time=22:35:45 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497346 date=2026-12-28 weekday=1 time=22:35:46 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=11 bytes=277 latency-ms=1417 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=217
+minikwm: repaint complete
+widgets: utc=1798497347 date=2026-12-28 weekday=1 time=22:35:47 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497348 date=2026-12-28 weekday=1 time=22:35:48 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497349 date=2026-12-28 weekday=1 time=22:35:49 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497350 date=2026-12-28 weekday=1 time=22:35:50 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497351 date=2026-12-28 weekday=1 time=22:35:51 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497352 date=2026-12-28 weekday=1 time=22:35:52 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=12 bytes=277 latency-ms=1363 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=196
+minikwm: repaint complete
+widgets: utc=1798497353 date=2026-12-28 weekday=1 time=22:35:53 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=13 bytes=277 latency-ms=1357 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=203
+minikwm: repaint complete
+widgets: utc=1798497354 date=2026-12-28 weekday=1 time=22:35:54 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497355 date=2026-12-28 weekday=1 time=22:35:55 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497356 date=2026-12-28 weekday=1 time=22:35:56 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497357 date=2026-12-28 weekday=1 time=22:35:57 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497358 date=2026-12-28 weekday=1 time=22:35:58 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497359 date=2026-12-28 weekday=1 time=22:35:59 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=14 bytes=277 latency-ms=1316 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=252
+minikwm: repaint complete
+widgets: utc=1798497360 date=2026-12-28 weekday=1 time=22:36:00 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497361 date=2026-12-28 weekday=1 time=22:36:01 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=15 bytes=277 latency-ms=1444 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=218
+minikwm: repaint complete
+widgets: utc=1798497362 date=2026-12-28 weekday=1 time=22:36:02 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497363 date=2026-12-28 weekday=1 time=22:36:03 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497364 date=2026-12-28 weekday=1 time=22:36:04 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497365 date=2026-12-28 weekday=1 time=22:36:05 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497366 date=2026-12-28 weekday=1 time=22:36:06 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497367 date=2026-12-28 weekday=1 time=22:36:07 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=16 bytes=277 latency-ms=1336 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=213
+minikwm: repaint complete
+widgets: utc=1798497368 date=2026-12-28 weekday=1 time=22:36:08 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=17 bytes=277 latency-ms=1255 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=227
+minikwm: repaint complete
+widgets: utc=1798497369 date=2026-12-28 weekday=1 time=22:36:09 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497370 date=2026-12-28 weekday=1 time=22:36:10 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497371 date=2026-12-28 weekday=1 time=22:36:11 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497372 date=2026-12-28 weekday=1 time=22:36:12 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497373 date=2026-12-28 weekday=1 time=22:36:13 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497374 date=2026-12-28 weekday=1 time=22:36:14 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=18 bytes=277 latency-ms=1265 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=200
+minikwm: repaint complete
+widgets: utc=1798497375 date=2026-12-28 weekday=1 time=22:36:15 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=19 bytes=277 latency-ms=1251 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=201
+minikwm: repaint complete
+widgets: utc=1798497376 date=2026-12-28 weekday=1 time=22:36:16 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497377 date=2026-12-28 weekday=1 time=22:36:17 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497378 date=2026-12-28 weekday=1 time=22:36:18 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497379 date=2026-12-28 weekday=1 time=22:36:19 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497380 date=2026-12-28 weekday=1 time=22:36:20 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497381 date=2026-12-28 weekday=1 time=22:36:21 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=20 bytes=277 latency-ms=1295 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=218
+minikwm: repaint complete
+widgets: utc=1798497382 date=2026-12-28 weekday=1 time=22:36:22 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=21 bytes=277 latency-ms=1276 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=206
+minikwm: repaint complete
+widgets: utc=1798497383 date=2026-12-28 weekday=1 time=22:36:23 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497384 date=2026-12-28 weekday=1 time=22:36:24 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497385 date=2026-12-28 weekday=1 time=22:36:25 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497386 date=2026-12-28 weekday=1 time=22:36:26 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497387 date=2026-12-28 weekday=1 time=22:36:27 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497388 date=2026-12-28 weekday=1 time=22:36:28 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=22 bytes=277 latency-ms=1244 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=211
+minikwm: repaint complete
+widgets: utc=1798497389 date=2026-12-28 weekday=1 time=22:36:29 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=23 bytes=277 latency-ms=1262 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=205
+minikwm: repaint complete
+widgets: utc=1798497390 date=2026-12-28 weekday=1 time=22:36:30 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497391 date=2026-12-28 weekday=1 time=22:36:31 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497392 date=2026-12-28 weekday=1 time=22:36:32 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497393 date=2026-12-28 weekday=1 time=22:36:33 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497394 date=2026-12-28 weekday=1 time=22:36:34 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497395 date=2026-12-28 weekday=1 time=22:36:35 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=24 bytes=277 latency-ms=1297 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=222
+minikwm: repaint complete
+widgets: utc=1798497396 date=2026-12-28 weekday=1 time=22:36:36 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=25 bytes=277 latency-ms=1245 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=199
+minikwm: repaint complete
+widgets: utc=1798497397 date=2026-12-28 weekday=1 time=22:36:37 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497398 date=2026-12-28 weekday=1 time=22:36:38 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497399 date=2026-12-28 weekday=1 time=22:36:39 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497400 date=2026-12-28 weekday=1 time=22:36:40 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497401 date=2026-12-28 weekday=1 time=22:36:41 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497402 date=2026-12-28 weekday=1 time=22:36:42 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=26 bytes=277 latency-ms=1274 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=204
+minikwm: repaint complete
+widgets: utc=1798497403 date=2026-12-28 weekday=1 time=22:36:43 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497404 date=2026-12-28 weekday=1 time=22:36:44 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=27 bytes=277 latency-ms=1296 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=214
+minikwm: repaint complete
+widgets: utc=1798497405 date=2026-12-28 weekday=1 time=22:36:45 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497406 date=2026-12-28 weekday=1 time=22:36:46 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497407 date=2026-12-28 weekday=1 time=22:36:47 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497408 date=2026-12-28 weekday=1 time=22:36:48 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497409 date=2026-12-28 weekday=1 time=22:36:49 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497410 date=2026-12-28 weekday=1 time=22:36:50 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=28 bytes=277 latency-ms=1437 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=194
+minikwm: repaint complete
+widgets: utc=1798497411 date=2026-12-28 weekday=1 time=22:36:51 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=29 bytes=277 latency-ms=1388 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=202
+minikwm: repaint complete
+widgets: utc=1798497412 date=2026-12-28 weekday=1 time=22:36:52 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497413 date=2026-12-28 weekday=1 time=22:36:53 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497414 date=2026-12-28 weekday=1 time=22:36:54 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497415 date=2026-12-28 weekday=1 time=22:36:55 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497416 date=2026-12-28 weekday=1 time=22:36:56 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497417 date=2026-12-28 weekday=1 time=22:36:57 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=30 bytes=277 latency-ms=1416 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=3 pixels=166776 ms=225
+minikwm: repaint complete
+widgets: utc=1798497419 date=2026-12-28 weekday=1 time=22:36:59 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497419 date=2026-12-28 weekday=1 time=22:36:59 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=31 bytes=277 latency-ms=1435 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=212
+minikwm: repaint complete
+widgets: utc=1798497420 date=2026-12-28 weekday=1 time=22:37:00 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497421 date=2026-12-28 weekday=1 time=22:37:01 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=32 bytes=276 latency-ms=1429 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=227
+minikwm: repaint complete
+widgets: utc=1798497422 date=2026-12-28 weekday=1 time=22:37:02 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=33 bytes=276 latency-ms=1455 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=237
+minikwm: repaint complete
+widgets: utc=1798497424 date=2026-12-28 weekday=1 time=22:37:04 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497424 date=2026-12-28 weekday=1 time=22:37:04 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=34 bytes=275 latency-ms=1444 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=211
+minikwm: repaint complete
+widgets: utc=1798497425 date=2026-12-28 weekday=1 time=22:37:05 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497426 date=2026-12-28 weekday=1 time=22:37:06 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=35 bytes=275 latency-ms=1466 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=218
+minikwm: repaint complete
+widgets: utc=1798497427 date=2026-12-28 weekday=1 time=22:37:07 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497428 date=2026-12-28 weekday=1 time=22:37:08 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=36 bytes=274 latency-ms=1473 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=223
+minikwm: repaint complete
+widgets: utc=1798497429 date=2026-12-28 weekday=1 time=22:37:09 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=37 bytes=274 latency-ms=1447 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=214
+minikwm: repaint complete
+widgets: utc=1798497430 date=2026-12-28 weekday=1 time=22:37:10 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497431 date=2026-12-28 weekday=1 time=22:37:11 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=38 bytes=273 latency-ms=1506 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=217
+minikwm: repaint complete
+widgets: utc=1798497432 date=2026-12-28 weekday=1 time=22:37:12 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497433 date=2026-12-28 weekday=1 time=22:37:13 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=39 bytes=273 latency-ms=1450 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=227
+minikwm: repaint complete
+widgets: utc=1798497434 date=2026-12-28 weekday=1 time=22:37:14 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=40 bytes=272 latency-ms=1413 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=229
+minikwm: repaint complete
+widgets: utc=1798497435 date=2026-12-28 weekday=1 time=22:37:15 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497436 date=2026-12-28 weekday=1 time=22:37:16 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=41 bytes=272 latency-ms=1462 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=222
+minikwm: repaint complete
+widgets: utc=1798497437 date=2026-12-28 weekday=1 time=22:37:17 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497438 date=2026-12-28 weekday=1 time=22:37:18 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=42 bytes=271 latency-ms=1436 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=203
+minikwm: repaint complete
+widgets: utc=1798497439 date=2026-12-28 weekday=1 time=22:37:19 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=43 bytes=271 latency-ms=1380 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=203
+minikwm: repaint complete
+widgets: utc=1798497440 date=2026-12-28 weekday=1 time=22:37:20 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497441 date=2026-12-28 weekday=1 time=22:37:21 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=44 bytes=270 latency-ms=1399 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=217
+minikwm: repaint complete
+widgets: utc=1798497442 date=2026-12-28 weekday=1 time=22:37:22 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=45 bytes=270 latency-ms=1324 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=196
+minikwm: repaint complete
+widgets: utc=1798497444 date=2026-12-28 weekday=1 time=22:37:24 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497444 date=2026-12-28 weekday=1 time=22:37:24 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=46 bytes=269 latency-ms=1400 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=200
+minikwm: repaint complete
+widgets: utc=1798497445 date=2026-12-28 weekday=1 time=22:37:25 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497446 date=2026-12-28 weekday=1 time=22:37:26 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=47 bytes=269 latency-ms=1388 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=199
+minikwm: repaint complete
+widgets: utc=1798497447 date=2026-12-28 weekday=1 time=22:37:27 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=48 bytes=268 latency-ms=1377 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=195
+minikwm: repaint complete
+widgets: utc=1798497449 date=2026-12-28 weekday=1 time=22:37:29 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497450 date=2026-12-28 weekday=1 time=22:37:30 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=49 bytes=268 latency-ms=1383 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=192
+minikwm: repaint complete
+widgets: utc=1798497451 date=2026-12-28 weekday=1 time=22:37:31 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=50 bytes=267 latency-ms=1337 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=225
+minikwm: repaint complete
+widgets: utc=1798497452 date=2026-12-28 weekday=1 time=22:37:32 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497453 date=2026-12-28 weekday=1 time=22:37:33 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=51 bytes=267 latency-ms=1466 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=205
+minikwm: repaint complete
+widgets: utc=1798497454 date=2026-12-28 weekday=1 time=22:37:34 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497455 date=2026-12-28 weekday=1 time=22:37:35 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=52 bytes=266 latency-ms=1427 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=241
+minikwm: repaint complete
+widgets: utc=1798497456 date=2026-12-28 weekday=1 time=22:37:36 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497457 date=2026-12-28 weekday=1 time=22:37:37 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=53 bytes=266 latency-ms=1609 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=208
+minikwm: repaint complete
+widgets: utc=1798497458 date=2026-12-28 weekday=1 time=22:37:38 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=54 bytes=265 latency-ms=1430 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=205
+minikwm: repaint complete
+widgets: utc=1798497459 date=2026-12-28 weekday=1 time=22:37:39 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497460 date=2026-12-28 weekday=1 time=22:37:40 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=55 bytes=265 latency-ms=1426 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=211
+minikwm: repaint complete
+widgets: utc=1798497461 date=2026-12-28 weekday=1 time=22:37:41 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497462 date=2026-12-28 weekday=1 time=22:37:42 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=56 bytes=264 latency-ms=1460 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=214
+minikwm: repaint complete
+widgets: utc=1798497463 date=2026-12-28 weekday=1 time=22:37:43 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=57 bytes=264 latency-ms=1377 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=207
+minikwm: repaint complete
+widgets: utc=1798497464 date=2026-12-28 weekday=1 time=22:37:44 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497465 date=2026-12-28 weekday=1 time=22:37:45 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=58 bytes=263 latency-ms=1412 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=204
+minikwm: repaint complete
+widgets: utc=1798497466 date=2026-12-28 weekday=1 time=22:37:46 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497467 date=2026-12-28 weekday=1 time=22:37:47 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=59 bytes=263 latency-ms=1449 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=213
+minikwm: repaint complete
+widgets: utc=1798497468 date=2026-12-28 weekday=1 time=22:37:48 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=60 bytes=262 latency-ms=1434 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=231
+minikwm: repaint complete
+widgets: utc=1798497469 date=2026-12-28 weekday=1 time=22:37:49 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497470 date=2026-12-28 weekday=1 time=22:37:50 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=61 bytes=262 latency-ms=1481 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=212
+minikwm: repaint complete
+widgets: utc=1798497471 date=2026-12-28 weekday=1 time=22:37:51 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497472 date=2026-12-28 weekday=1 time=22:37:52 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=62 bytes=261 latency-ms=1416 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=207
+minikwm: repaint complete
+widgets: utc=1798497473 date=2026-12-28 weekday=1 time=22:37:53 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=63 bytes=261 latency-ms=1365 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=190
+minikwm: repaint complete
+widgets: utc=1798497474 date=2026-12-28 weekday=1 time=22:37:54 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497475 date=2026-12-28 weekday=1 time=22:37:55 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=64 bytes=260 latency-ms=1365 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=223
+minikwm: repaint complete
+widgets: utc=1798497476 date=2026-12-28 weekday=1 time=22:37:56 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=65 bytes=260 latency-ms=1354 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=194
+minikwm: repaint complete
+widgets: utc=1798497477 date=2026-12-28 weekday=1 time=22:37:57 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497478 date=2026-12-28 weekday=1 time=22:37:58 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=66 bytes=259 latency-ms=1431 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=213
+minikwm: repaint complete
+widgets: utc=1798497479 date=2026-12-28 weekday=1 time=22:37:59 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497480 date=2026-12-28 weekday=1 time=22:38:00 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=67 bytes=259 latency-ms=1356 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=194
+minikwm: repaint complete
+widgets: utc=1798497481 date=2026-12-28 weekday=1 time=22:38:01 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=68 bytes=258 latency-ms=1347 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=212
+minikwm: repaint complete
+widgets: utc=1798497482 date=2026-12-28 weekday=1 time=22:38:02 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497483 date=2026-12-28 weekday=1 time=22:38:03 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=69 bytes=258 latency-ms=1450 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=213
+minikwm: repaint complete
+widgets: utc=1798497484 date=2026-12-28 weekday=1 time=22:38:04 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=70 bytes=257 latency-ms=1389 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=216
+minikwm: repaint complete
+widgets: utc=1798497485 date=2026-12-28 weekday=1 time=22:38:05 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497486 date=2026-12-28 weekday=1 time=22:38:06 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=71 bytes=257 latency-ms=1414 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=206
+minikwm: repaint complete
+widgets: utc=1798497487 date=2026-12-28 weekday=1 time=22:38:07 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497488 date=2026-12-28 weekday=1 time=22:38:08 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=72 bytes=256 latency-ms=1466 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=204
+minikwm: repaint complete
+widgets: utc=1798497489 date=2026-12-28 weekday=1 time=22:38:09 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=73 bytes=256 latency-ms=1406 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=204
+minikwm: repaint complete
+widgets: utc=1798497490 date=2026-12-28 weekday=1 time=22:38:10 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497491 date=2026-12-28 weekday=1 time=22:38:11 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=74 bytes=255 latency-ms=1438 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=212
+minikwm: repaint complete
+widgets: utc=1798497492 date=2026-12-28 weekday=1 time=22:38:12 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497493 date=2026-12-28 weekday=1 time=22:38:13 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=75 bytes=255 latency-ms=1459 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=213
+minikwm: repaint complete
+widgets: utc=1798497494 date=2026-12-28 weekday=1 time=22:38:14 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=76 bytes=284 latency-ms=1416 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=166464 ms=220
+minikwm: repaint complete
+widgets: utc=1798497495 date=2026-12-28 weekday=1 time=22:38:15 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497496 date=2026-12-28 weekday=1 time=22:38:16 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=77 bytes=284 latency-ms=1444 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=208
+minikwm: repaint complete
+widgets: utc=1798497497 date=2026-12-28 weekday=1 time=22:38:17 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497498 date=2026-12-28 weekday=1 time=22:38:18 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=78 bytes=255 latency-ms=1453 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=166464 ms=218
+minikwm: repaint complete
+widgets: utc=1798497499 date=2026-12-28 weekday=1 time=22:38:19 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=79 bytes=255 latency-ms=1428 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=208
+minikwm: repaint complete
+widgets: utc=1798497500 date=2026-12-28 weekday=1 time=22:38:20 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497501 date=2026-12-28 weekday=1 time=22:38:21 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=80 bytes=256 latency-ms=1420 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=208
+minikwm: repaint complete
+widgets: utc=1798497502 date=2026-12-28 weekday=1 time=22:38:22 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497503 date=2026-12-28 weekday=1 time=22:38:23 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=81 bytes=256 latency-ms=1414 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=204
+minikwm: repaint complete
+widgets: utc=1798497504 date=2026-12-28 weekday=1 time=22:38:24 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=82 bytes=257 latency-ms=1404 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=206
+minikwm: repaint complete
+widgets: utc=1798497505 date=2026-12-28 weekday=1 time=22:38:25 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497506 date=2026-12-28 weekday=1 time=22:38:26 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=83 bytes=257 latency-ms=1416 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=203
+minikwm: repaint complete
+widgets: utc=1798497507 date=2026-12-28 weekday=1 time=22:38:27 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497508 date=2026-12-28 weekday=1 time=22:38:28 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=84 bytes=258 latency-ms=1428 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=237
+minikwm: repaint complete
+widgets: utc=1798497509 date=2026-12-28 weekday=1 time=22:38:29 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=85 bytes=258 latency-ms=1434 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=211
+minikwm: repaint complete
+widgets: utc=1798497510 date=2026-12-28 weekday=1 time=22:38:30 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497511 date=2026-12-28 weekday=1 time=22:38:31 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=86 bytes=259 latency-ms=1429 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=212
+minikwm: repaint complete
+widgets: utc=1798497512 date=2026-12-28 weekday=1 time=22:38:32 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497513 date=2026-12-28 weekday=1 time=22:38:33 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=87 bytes=259 latency-ms=1458 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=215
+minikwm: repaint complete
+widgets: utc=1798497514 date=2026-12-28 weekday=1 time=22:38:34 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=88 bytes=260 latency-ms=1435 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=237
+minikwm: repaint complete
+widgets: utc=1798497515 date=2026-12-28 weekday=1 time=22:38:35 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497516 date=2026-12-28 weekday=1 time=22:38:36 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=89 bytes=260 latency-ms=1534 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=204
+minikwm: repaint complete
+widgets: utc=1798497517 date=2026-12-28 weekday=1 time=22:38:37 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497518 date=2026-12-28 weekday=1 time=22:38:38 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=90 bytes=261 latency-ms=1459 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=219
+minikwm: repaint complete
+widgets: utc=1798497519 date=2026-12-28 weekday=1 time=22:38:39 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=91 bytes=261 latency-ms=1410 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=220
+minikwm: repaint complete
+widgets: utc=1798497520 date=2026-12-28 weekday=1 time=22:38:40 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497521 date=2026-12-28 weekday=1 time=22:38:41 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=92 bytes=262 latency-ms=1452 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=220
+minikwm: repaint complete
+widgets: utc=1798497522 date=2026-12-28 weekday=1 time=22:38:42 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497523 date=2026-12-28 weekday=1 time=22:38:43 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=93 bytes=262 latency-ms=1500 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=211
+minikwm: repaint complete
+widgets: utc=1798497524 date=2026-12-28 weekday=1 time=22:38:44 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=94 bytes=263 latency-ms=1428 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=235
+minikwm: repaint complete
+widgets: utc=1798497525 date=2026-12-28 weekday=1 time=22:38:45 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497526 date=2026-12-28 weekday=1 time=22:38:46 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=95 bytes=263 latency-ms=1392 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=187
+minikwm: repaint complete
+widgets: utc=1798497527 date=2026-12-28 weekday=1 time=22:38:47 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497528 date=2026-12-28 weekday=1 time=22:38:48 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=96 bytes=264 latency-ms=1435 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=197
+minikwm: repaint complete
+widgets: utc=1798497529 date=2026-12-28 weekday=1 time=22:38:49 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=97 bytes=264 latency-ms=1387 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=226
+minikwm: repaint complete
+widgets: utc=1798497530 date=2026-12-28 weekday=1 time=22:38:50 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497531 date=2026-12-28 weekday=1 time=22:38:51 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=98 bytes=265 latency-ms=1420 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=200
+minikwm: repaint complete
+widgets: utc=1798497532 date=2026-12-28 weekday=1 time=22:38:52 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497533 date=2026-12-28 weekday=1 time=22:38:53 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=99 bytes=265 latency-ms=1403 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=207
+minikwm: repaint complete
+widgets: utc=1798497534 date=2026-12-28 weekday=1 time=22:38:54 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=100 bytes=266 latency-ms=1394 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=212
+minikwm: repaint complete
+widgets: utc=1798497535 date=2026-12-28 weekday=1 time=22:38:55 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497536 date=2026-12-28 weekday=1 time=22:38:56 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=101 bytes=266 latency-ms=1431 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=200
+minikwm: repaint complete
+widgets: utc=1798497537 date=2026-12-28 weekday=1 time=22:38:57 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497538 date=2026-12-28 weekday=1 time=22:38:58 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=102 bytes=267 latency-ms=1448 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=202
+minikwm: repaint complete
+widgets: utc=1798497539 date=2026-12-28 weekday=1 time=22:38:59 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=103 bytes=267 latency-ms=1342 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=206
+minikwm: repaint complete
+widgets: utc=1798497540 date=2026-12-28 weekday=1 time=22:39:00 CPUs: 2 RAM free/usable: 103/108 MiB
+widgets: utc=1798497541 date=2026-12-28 weekday=1 time=22:39:01 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=104 bytes=268 latency-ms=1394 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=2 pixels=162984 ms=194
+minikwm: repaint complete
+widgets: utc=1798497542 date=2026-12-28 weekday=1 time=22:39:02 CPUs: 2 RAM free/usable: 103/108 MiB
+gui: frame pid=5 sequence=105 bytes=268 latency-ms=1373 repaint=true focused=true
+minikwm: vm stage=gui-frame limit=2048 reserved=69 content-pages=4
+minikwm: memory stage=gui-frame aggregate-owned=1091 (syscall195)
+minikwm: process pid=1 owned=30 name=init (syscall193)
+minikwm: process pid=2 owned=42 name=sh (syscall193)
+minikwm: process pid=4 owned=554 name=minikwm (syscall193)
+minikwm: process pid=5 owned=465 name=preview (syscall193)
+gui: paint regions=1 pixels=162864 ms=183
+minikwm: repaint complete
+widgets: utc=1798497543 date=2026-12-28 weekday=1 time=22:39:03 CPUs: 2 RAM free/usable: 103/108 MiB

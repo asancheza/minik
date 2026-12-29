@@ -1,0 +1,141 @@
+{
+  "format": 1,
+  "rendered_on": "2026-12-28",
+  "new_guest_started": false,
+  "framebuffer_available": false,
+  "guest": {
+    "architecture": "x86_64",
+    "cpus": 2,
+    "memory_mib": 256,
+    "environment": "Historical private QEMU full-system Minik guest; NOT QEMU-user",
+    "source_revision": "804535c53838fb02be7e0d80f7027dd8ac9fe0a2",
+    "iso_sha256": "f74e75435e87defaccbacd38c54814a316edc71dbbc828db9ac05af648e072f7",
+    "kernel_sha256": "bf589d0a3875d88f49b78fef028314851cb6d27966bac825c953b93c503b4b0b",
+    "recorded_base_revision": "851cc7ec7324faa59838531d9c600ea7ae9b4583",
+    "source_identification": "Every saved source-manifest entry matches frozen snapshot and qualified Git commit; SOURCE_SHA is not claimed embedded",
+    "source_manifest_sha256": "82063c8a562dcae2a52d3b3809fdf5a30b661a6dcea4483dfe3d32274c56b430",
+    "source_manifest_entries": 48,
+    "profile": "runtime"
+  },
+  "rendering": {
+    "source": "compat-serial-renderer.cjs",
+    "sha256": "f8583161824934bc7ad1d949ff4513974a8f00bb29fdf7bbf7f809aa988646f2",
+    "derived_from": "https://github.com/asancheza/minik/blob/044bb10e863299f59669e4377b45b9e2cadea76e/tools/render-native-captures.cjs",
+    "derived_from_sha256": "78c7119e0ebd7806d09da5768cb33b8c3e7e24e796ea46705de31a6111e16181",
+    "input": "compat-serial-input.json",
+    "input_sha256": "079f0b25c0d35871437d413dafd1a4a16a77ab906fb42c7d78c662e7fe6cf9df",
+    "columns": 80,
+    "rows": 20,
+    "presentation": "Host-reflowed recorded ASCII text; these are not captured guest framebuffer cells or a claimed guest terminal size",
+    "annotations": "Header/footer are explicit host labels outside recorded text; no synthetic prompt or output",
+    "browser": "Host Chrome 159.0.8154.113",
+    "playwright": "1.66.1",
+    "device_scale_factor": 2,
+    "image_width": 1600,
+    "image_height": 960,
+    "reproduce": "Install playwright@1.66.1 with existing host Chrome, then: node compat-serial-renderer.cjs compat-serial-input.json OUTPUT_DIRECTORY"
+  },
+  "evidence": {
+    "full_log": "compat-linux-abi-node-version-full.log",
+    "full_log_sha256": "2698d174f3bc697a75c9b065b8dd238b96a75c14e45898d84fe625914e0eb929",
+    "contiguous_excerpt": "compat-linux-abi-node-version-excerpt.txt",
+    "contiguous_excerpt_sha256": "bd69482789f46073ebdd71490ec20f07855a1e19227842da9769e50723bc43cd",
+    "contiguous_excerpt_original_lines": [
+      26,
+      127
+    ],
+    "rendered_original_lines": [
+      [
+        26,
+        26
+      ],
+      [
+        126,
+        127
+      ]
+    ],
+    "omitted_diagnostic_lines": [
+      [
+        27,
+        125
+      ]
+    ]
+  },
+  "screenshots": [
+    {
+      "name": "Linux ABI - Node --version only",
+      "file": "compat-linux-abi-node-version.png",
+      "width": 1600,
+      "height": 960,
+      "sha256": "1c71c8341101b0c19e7298ac0bf6a02fa72020c0535283b68324c1a925325ac5"
+    }
+  ],
+  "program_binaries_redistributed": false,
+  "command": "control linux-profile runtime /data/ld.so --library-path /data/lib /data/node --version",
+  "observed_stdout": "v26.15.1",
+  "typed_wait": {
+    "kind": 0,
+    "status": 0,
+    "detail": 0
+  },
+  "node_sha256": "6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33",
+  "loader_sha256": "0eae8509658fdb9310562b8814c198bff579f0314b1dcd4500d1556bf4cc7d0e",
+  "libraries": [
+    {
+      "name": "ld-linux-x86-64.so.2",
+      "path": "/usr/x86_64-linux-gnu/lib/ld-linux-x86-64.so.2",
+      "bytes": 210968,
+      "sha256": "0eae8509658fdb9310562b8814c198bff579f0314b1dcd4500d1556bf4cc7d0e"
+    },
+    {
+      "name": "libatomic.so.1",
+      "path": "/usr/x86_64-linux-gnu/lib/libatomic.so.1",
+      "bytes": 30640,
+      "sha256": "bf63642020fddbfe1d9c32b696a6c3236930f65cea4b71e7bc104860e42e4738"
+    },
+    {
+      "name": "libdl.so.2",
+      "path": "/usr/x86_64-linux-gnu/lib/libdl.so.2",
+      "bytes": 14480,
+      "sha256": "34bb01d5940796d75ea9321cf48e19a85cad6871bbde8509701f91380fc24bcf"
+    },
+    {
+      "name": "libm.so.6",
+      "path": "/usr/x86_64-linux-gnu/lib/libm.so.6",
+      "bytes": 907784,
+      "sha256": "fde7697486e8344e462965e9a169becd1151b048bd9dea3aa217ff53d20d6fa1"
+    },
+    {
+      "name": "libstdc++.so.6",
+      "path": "/usr/x86_64-linux-gnu/lib/libstdc++.so.6",
+      "bytes": 2189920,
+      "sha256": "26e4058e17ca711131888c2205ffe090b90919eb4d97cd8edead991d994ff893"
+    },
+    {
+      "name": "libgcc_s.so.1",
+      "path": "/usr/x86_64-linux-gnu/lib/libgcc_s.so.1",
+      "bytes": 125176,
+      "sha256": "40f9add26ba9228136d3dd0da675055548fe194eb755241802199ef85e14ef56"
+    },
+    {
+      "name": "libpthread.so.0",
+      "path": "/usr/x86_64-linux-gnu/lib/libpthread.so.0",
+      "bytes": 14480,
+      "sha256": "c057dd68e33ddc99d2d9a18db8a8abb07953017a17b411ada367165b083e8b4a"
+    },
+    {
+      "name": "libc.so.6",
+      "path": "/usr/x86_64-linux-gnu/lib/libc.so.6",
+      "bytes": 1922136,
+      "sha256": "e6c2bc323402cbc223e3326c674063bb90c5db61496ce5c38e07ac2265bb5b8f"
+    }
+  ],
+  "javascript_verified": false,
+  "javascript_failure": "CSPRNG assertion / SIGABRT134 in the same full log; do not imply JS or Claude/Cursor support",
+  "limits": [
+    "Version output and status zero only; NOT working JavaScript, Claude or Cursor",
+    "Historical experimental 256 MiB profile, NOT the default 128 MiB profile or current UTM",
+    "Linux user-binary ABI compatibility inside Minik, not a Linux kernel/OS or QEMU-user",
+    "Intervening diagnostics are omitted only from the illustrative image; the complete original record preserves them and the subsequent JavaScript failure"
+  ]
+}

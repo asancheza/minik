@@ -1,0 +1,580 @@
+limine: Loading executable `boot():/boot/minik`...
+
+MINIK 0.1 | Rust x86_64
+display: Limine 1280x800 pitch=5120 bpp=32 RGB=16/8/0; kernel-only MMIO
+gpu: unavailable error=-23; CPU Limine path retained
+smp: 2 CPUs, xAPIC, 100 Hz local preemption, max=4
+fpu: CPU 0 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+irq: ACPI IOAPIC 0xfec00000, 24 pins, BSP LAPIC 0
+audio: AC97 unavailable (-23)
+usb: unavailable (error -23); no Wi-Fi/Bluetooth driver
+network: unavailable (error -12)
+memory: 27910 usable pages, 27553 free (4 KiB/page)
+ramfs: /bin /etc /tmp mounted
+irq: virtio-blk INTx pin=1 line=11 vector=59
+disk: virtio-blk 131078 sectors, read/write, flush
+minikfs: explicitly provisioned new image
+minikfs: /data mounted (v3, 32 nodes, 2097152 bytes/file, synchronous)
+minik: starting init pid=1 in ring 3
+fpu: CPU 1 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+smp: CPU 1 LAPIC 1 online
+init: pid 1 ready; launching /bin/sh
+Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot.
+minik> halt
+smp: CPU 0 dispatch stack used=40608 budget=65536 margin=24928
+smp: CPU 1 dispatch stack used=40608 budget=65536 margin=24928
+minik: halted
+limine: Loading executable `boot():/boot/minik`...
+
+MINIK 0.1 | Rust x86_64
+display: Limine 1280x800 pitch=5120 bpp=32 RGB=16/8/0; kernel-only MMIO
+gpu: unavailable error=-23; CPU Limine path retained
+smp: 2 CPUs, xAPIC, 100 Hz local preemption, max=4
+fpu: CPU 0 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+irq: ACPI IOAPIC 0xfec00000, 24 pins, BSP LAPIC 0
+audio: AC97 unavailable (-23)
+usb: unavailable (error -23); no Wi-Fi/Bluetooth driver
+network: unavailable (error -12)
+memory: 27894 usable pages, 27537 free (4 KiB/page)
+ramfs: /bin /etc /tmp mounted
+irq: virtio-blk INTx pin=1 line=11 vector=59
+disk: virtio-blk 131078 sectors, read/write, flush
+minikfs: /data mounted (v3, 32 nodes, 2097152 bytes/file, synchronous)
+minik: starting init pid=1 in ring 3
+fpu: CPU 1 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+smp: CPU 1 LAPIC 1 online
+init: pid 1 ready; launching /bin/sh
+Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot.
+minik> cd /data
+minik> mem
+pages: total=27894 free=27433 processes=3
+allocation: zeroed page, read/write OK; reclaimed on process exit
+minik> write /tmp/darwin-case /data/mac-true
+minik> source /tmp/darwin-case
+minik> write /tmp/darwin-case /data/mac-true-x64
+minik> source /tmp/darwin-case
+minik> write /tmp/darwin-case /data/mac-false
+minik> source /tmp/darwin-case
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-false-x64
+minik> source /tmp/darwin-case
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-echo compat echo
+minik> source /tmp/darwin-case
+compat echo
+minik> write /tmp/darwin-case /data/mac-echo-x64 compat echo
+minik> source /tmp/darwin-case
+compat echo
+minik> write /tmp/darwin-case /data/mac-echo -n no-newline
+minik> source /tmp/darwin-case
+no-newlineminik> write /tmp/darwin-case /data/mac-echo-x64 -n no-newline
+minik> source /tmp/darwin-case
+no-newlineminik> write /tmp/darwin-case /data/mac-pwd
+minik> source /tmp/darwin-case
+/data
+minik> write /tmp/darwin-case /data/mac-pwd-x64
+minik> source /tmp/darwin-case
+/data
+minik> write /tmp/darwin-case /data/mac-pwd -P
+minik> source /tmp/darwin-case
+/data
+minik> write /tmp/darwin-case /data/mac-pwd-x64 -P
+minik> source /tmp/darwin-case
+/data
+minik> write /tmp/darwin-case /data/mac-pwd -L
+minik> source /tmp/darwin-case
+/data
+minik> write /tmp/darwin-case /data/mac-pwd-x64 -L
+minik> source /tmp/darwin-case
+/data
+minik> write /tmp/darwin-case /data/mac-dirname /usr/local/bin/
+minik> source /tmp/darwin-case
+/usr/local
+minik> write /tmp/darwin-case /data/mac-dirname-x64 /usr/local/bin/
+minik> source /tmp/darwin-case
+/usr/local
+minik> write /tmp/darwin-case /data/mac-dirname /
+minik> source /tmp/darwin-case
+/
+minik> write /tmp/darwin-case /data/mac-dirname-x64 /
+minik> source /tmp/darwin-case
+/
+minik> write /tmp/darwin-case /data/mac-dirname ''
+minik> source /tmp/darwin-case
+.
+minik> write /tmp/darwin-case /data/mac-dirname-x64 ''
+minik> source /tmp/darwin-case
+.
+minik> write /tmp/darwin-case /data/mac-dirname a/b/c
+minik> source /tmp/darwin-case
+a/b
+minik> write /tmp/darwin-case /data/mac-dirname-x64 a/b/c
+minik> source /tmp/darwin-case
+a/b
+minik> write /tmp/darwin-case /data/mac-dirname a
+minik> source /tmp/darwin-case
+.
+minik> write /tmp/darwin-case /data/mac-dirname-x64 a
+minik> source /tmp/darwin-case
+.
+minik> write /tmp/darwin-case /data/mac-basename /usr/local/bin/minik.txt .txt
+minik> source /tmp/darwin-case
+minik
+minik> write /tmp/darwin-case /data/mac-basename-x64 /usr/local/bin/minik.txt .txt
+minik> source /tmp/darwin-case
+minik
+minik> write /tmp/darwin-case /data/mac-basename /
+minik> source /tmp/darwin-case
+/
+minik> write /tmp/darwin-case /data/mac-basename-x64 /
+minik> source /tmp/darwin-case
+/
+minik> write /tmp/darwin-case /data/mac-basename ''
+minik> source /tmp/darwin-case
+
+minik> write /tmp/darwin-case /data/mac-basename-x64 ''
+minik> source /tmp/darwin-case
+
+minik> write /tmp/darwin-case /data/mac-basename -a /a/one /b/two
+minik> source /tmp/darwin-case
+one
+two
+minik> write /tmp/darwin-case /data/mac-basename-x64 -a /a/one /b/two
+minik> source /tmp/darwin-case
+one
+two
+minik> write /tmp/darwin-case /data/mac-basename -s .txt /a/file.txt
+minik> source /tmp/darwin-case
+file
+minik> write /tmp/darwin-case /data/mac-basename-x64 -s .txt /a/file.txt
+minik> source /tmp/darwin-case
+file
+minik> write /tmp/darwin-case /data/mac-cat input
+minik> source /tmp/darwin-case
+alpha
+
+
+beta	z
+lastminik> write /tmp/darwin-case /data/mac-cat-x64 input
+minik> source /tmp/darwin-case
+alpha
+
+
+beta	z
+lastminik> write /tmp/darwin-case /data/mac-cat -n input
+minik> source /tmp/darwin-case
+     1	alpha
+     2	
+     3	
+     4	beta	z
+     5	lastminik> write /tmp/darwin-case /data/mac-cat-x64 -n input
+minik> source /tmp/darwin-case
+     1	alpha
+     2	
+     3	
+     4	beta	z
+     5	lastminik> write /tmp/darwin-case /data/mac-cat -b input
+minik> source /tmp/darwin-case
+     1	alpha
+
+
+     2	beta	z
+     3	lastminik> write /tmp/darwin-case /data/mac-cat-x64 -b input
+minik> source /tmp/darwin-case
+     1	alpha
+
+
+     2	beta	z
+     3	lastminik> write /tmp/darwin-case /data/mac-cat -s input
+minik> source /tmp/darwin-case
+alpha
+
+beta	z
+lastminik> write /tmp/darwin-case /data/mac-cat-x64 -s input
+minik> source /tmp/darwin-case
+alpha
+
+beta	z
+lastminik> write /tmp/darwin-case /data/mac-cat -e input
+minik> source /tmp/darwin-case
+alpha$
+$
+$
+beta	z$
+lastminik> write /tmp/darwin-case /data/mac-cat-x64 -e input
+minik> source /tmp/darwin-case
+alpha$
+$
+$
+beta	z$
+lastminik> write /tmp/darwin-case /data/mac-cat -t input
+minik> source /tmp/darwin-case
+alpha
+
+
+beta^Iz
+lastminik> write /tmp/darwin-case /data/mac-cat-x64 -t input
+minik> source /tmp/darwin-case
+alpha
+
+
+beta^Iz
+lastminik> write /tmp/darwin-case /data/mac-cat input input
+minik> source /tmp/darwin-case
+alpha
+
+
+beta	z
+lastalpha
+
+
+beta	z
+lastminik> write /tmp/darwin-case /data/mac-cat-x64 input input
+minik> source /tmp/darwin-case
+alpha
+
+
+beta	z
+lastalpha
+
+
+beta	z
+lastminik> write /tmp/darwin-case /data/mac-cat missing
+minik> source /tmp/darwin-case
+mac-cat: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-cat-x64 missing
+minik> source /tmp/darwin-case
+mac-cat-x64: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-head -n 2 input
+minik> source /tmp/darwin-case
+alpha
+
+minik> write /tmp/darwin-case /data/mac-head-x64 -n 2 input
+minik> source /tmp/darwin-case
+alpha
+
+minik> write /tmp/darwin-case /data/mac-head -c 5 input
+minik> source /tmp/darwin-case
+alphaminik> write /tmp/darwin-case /data/mac-head-x64 -c 5 input
+minik> source /tmp/darwin-case
+alphaminik> write /tmp/darwin-case /data/mac-head -n 1 input other
+minik> source /tmp/darwin-case
+==> input <==
+alpha
+
+==> other <==
+alpha:10:A
+minik> write /tmp/darwin-case /data/mac-head-x64 -n 1 input other
+minik> source /tmp/darwin-case
+==> input <==
+alpha
+
+==> other <==
+alpha:10:A
+minik> write /tmp/darwin-case /data/mac-head missing
+minik> source /tmp/darwin-case
+mac-head: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-head-x64 missing
+minik> source /tmp/darwin-case
+mac-head-x64: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-cut -d : -f 1,3 records
+minik> source /tmp/darwin-case
+alpha:A
+beta:B
+gamma:C
+minik> write /tmp/darwin-case /data/mac-cut-x64 -d : -f 1,3 records
+minik> source /tmp/darwin-case
+alpha:A
+beta:B
+gamma:C
+minik> write /tmp/darwin-case /data/mac-cut -d : -f 2- records
+minik> source /tmp/darwin-case
+10:A
+20:B
+30:C
+minik> write /tmp/darwin-case /data/mac-cut-x64 -d : -f 2- records
+minik> source /tmp/darwin-case
+10:A
+20:B
+30:C
+minik> write /tmp/darwin-case /data/mac-cut -b 1-3,6 records
+minik> source /tmp/darwin-case
+alp:
+bet2
+gam:
+minik> write /tmp/darwin-case /data/mac-cut-x64 -b 1-3,6 records
+minik> source /tmp/darwin-case
+alp:
+bet2
+gam:
+minik> write /tmp/darwin-case /data/mac-cut -c 2-5 records
+minik> source /tmp/darwin-case
+lpha
+eta:
+amma
+minik> write /tmp/darwin-case /data/mac-cut-x64 -c 2-5 records
+minik> source /tmp/darwin-case
+lpha
+eta:
+amma
+minik> write /tmp/darwin-case /data/mac-cut -f 2 input
+minik> source /tmp/darwin-case
+alpha
+
+
+z
+lastminik> write /tmp/darwin-case /data/mac-cut-x64 -f 2 input
+minik> source /tmp/darwin-case
+alpha
+
+
+z
+lastminik> write /tmp/darwin-case /data/mac-cut -s -d : -f 2 input
+minik> source /tmp/darwin-case
+minik> write /tmp/darwin-case /data/mac-cut-x64 -s -d : -f 2 input
+minik> source /tmp/darwin-case
+minik> write /tmp/darwin-case /data/mac-cut -b 0 input
+minik> source /tmp/darwin-case
+mac-cut: [-bcf] list: values may not include zero
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-cut-x64 -b 0 input
+minik> source /tmp/darwin-case
+mac-cut-x64: [-bcf] list: values may not include zero
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-cut -b 1 missing
+minik> source /tmp/darwin-case
+mac-cut: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-cut-x64 -b 1 missing
+minik> source /tmp/darwin-case
+mac-cut-x64: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-comm records other
+minik> source /tmp/darwin-case
+		alpha:10:A
+beta:20:B
+		gamma:30:C
+minik> write /tmp/darwin-case /data/mac-comm-x64 records other
+minik> source /tmp/darwin-case
+		alpha:10:A
+beta:20:B
+		gamma:30:C
+minik> write /tmp/darwin-case /data/mac-comm -12 records other
+minik> source /tmp/darwin-case
+alpha:10:A
+gamma:30:C
+minik> write /tmp/darwin-case /data/mac-comm-x64 -12 records other
+minik> source /tmp/darwin-case
+alpha:10:A
+gamma:30:C
+minik> write /tmp/darwin-case /data/mac-comm -23 records other
+minik> source /tmp/darwin-case
+beta:20:B
+minik> write /tmp/darwin-case /data/mac-comm-x64 -23 records other
+minik> source /tmp/darwin-case
+beta:20:B
+minik> write /tmp/darwin-case /data/mac-comm -13 records other
+minik> source /tmp/darwin-case
+minik> write /tmp/darwin-case /data/mac-comm-x64 -13 records other
+minik> source /tmp/darwin-case
+minik> write /tmp/darwin-case /data/mac-comm -i records mixed
+minik> source /tmp/darwin-case
+		alpha:10:A
+beta:20:B
+		gamma:30:C
+minik> write /tmp/darwin-case /data/mac-comm-x64 -i records mixed
+minik> source /tmp/darwin-case
+		alpha:10:A
+beta:20:B
+		gamma:30:C
+minik> write /tmp/darwin-case /data/mac-comm records missing
+minik> source /tmp/darwin-case
+mac-comm: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-comm-x64 records missing
+minik> source /tmp/darwin-case
+mac-comm-x64: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-paste records other
+minik> source /tmp/darwin-case
+alpha:10:A	alpha:10:A
+beta:20:B	gamma:30:C
+gamma:30:C	
+minik> write /tmp/darwin-case /data/mac-paste-x64 records other
+minik> source /tmp/darwin-case
+alpha:10:A	alpha:10:A
+beta:20:B	gamma:30:C
+gamma:30:C	
+minik> write /tmp/darwin-case /data/mac-paste -d : records other
+minik> source /tmp/darwin-case
+alpha:10:A:alpha:10:A
+beta:20:B:gamma:30:C
+gamma:30:C:
+minik> write /tmp/darwin-case /data/mac-paste-x64 -d : records other
+minik> source /tmp/darwin-case
+alpha:10:A:alpha:10:A
+beta:20:B:gamma:30:C
+gamma:30:C:
+minik> write /tmp/darwin-case /data/mac-paste -s records other
+minik> source /tmp/darwin-case
+alpha:10:A	beta:20:B	gamma:30:C
+alpha:10:A	gamma:30:C
+minik> write /tmp/darwin-case /data/mac-paste-x64 -s records other
+minik> source /tmp/darwin-case
+alpha:10:A	beta:20:B	gamma:30:C
+alpha:10:A	gamma:30:C
+minik> write /tmp/darwin-case /data/mac-paste -s -d , records
+minik> source /tmp/darwin-case
+alpha:10:A,beta:20:B,gamma:30:C
+minik> write /tmp/darwin-case /data/mac-paste-x64 -s -d , records
+minik> source /tmp/darwin-case
+alpha:10:A,beta:20:B,gamma:30:C
+minik> write /tmp/darwin-case /data/mac-paste -d '\0:' records other
+minik> source /tmp/darwin-case
+alpha:10:Aalpha:10:A
+beta:20:Bgamma:30:C
+gamma:30:C
+minik> write /tmp/darwin-case /data/mac-paste-x64 -d '\0:' records other
+minik> source /tmp/darwin-case
+alpha:10:Aalpha:10:A
+beta:20:Bgamma:30:C
+gamma:30:C
+minik> write /tmp/darwin-case /data/mac-paste records missing
+minik> source /tmp/darwin-case
+mac-paste: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> write /tmp/darwin-case /data/mac-paste-x64 records missing
+minik> source /tmp/darwin-case
+mac-paste-x64: missing: No such file or directory
+sh: exit status 1
+sh: /tmp/darwin-case:1: exit status 1
+minik> /data/darwin-abi
+darwin: unsupported syscall 0x200ffff
+darwin: unsupported syscall 0x2000146
+Darwin ABI: files/stat144, errno/carry, stdio/FILE152, heap, mmap, pipes, entropy and isolation OK
+minik> export DARWIN_PORT_0=value0
+minik> export DARWIN_PORT_1=value1
+minik> export DARWIN_PORT_2=value2
+minik> export DARWIN_PORT_3=value3
+minik> export DARWIN_PORT_4=value4
+minik> export DARWIN_PORT_5=value5
+minik> export DARWIN_PORT_6=value6
+minik> export DARWIN_PORT_7=value7
+minik> export DARWIN_PORT_8=value8
+minik> export DARWIN_PORT_9=value9
+minik> /data/darwin-abi environment
+Darwin environment: extended vector OK
+minik> unset DARWIN_PORT_0
+minik> unset DARWIN_PORT_1
+minik> unset DARWIN_PORT_2
+minik> unset DARWIN_PORT_3
+minik> unset DARWIN_PORT_4
+minik> unset DARWIN_PORT_5
+minik> unset DARWIN_PORT_6
+minik> unset DARWIN_PORT_7
+minik> unset DARWIN_PORT_8
+minik> unset DARWIN_PORT_9
+minik> /data/darwin-abi stack-fail
+darwin: stack protector check failed
+sh: exit status 127
+minik> /data/darwin-abi fortify
+darwin: object bounds check failed
+sh: exit status 127
+minik> /data/darwin-abi readonly
+minik: pid 204 fault 14 at 0x400a07, address=0x40000000; terminated; tid=204 cpu=1 rsp=0x6ffffc10 error=0x7
+sh: exit status 142
+minik> /data/darwin-abi unmapped
+minik: demand fault address=0x40000000 error=-1
+minik: pid 205 fault 14 at 0x4009e5, address=0x40000000; terminated; tid=205 cpu=1 rsp=0x6ffffc10 error=0x4
+sh: exit status 142
+minik> echo pipe-original | /data/mac-cat
+pipe-original
+minik> /data/mac-cat input | /data/mac-head -n 1
+alpha
+minik> /data/mac-paste -d : records other | /data/mac-cut -d : -f 2
+10
+20
+30
+minik> export POSIXLY_CORRECT=1
+minik> /data/mac-echo 'alice:10\nbob:20' | /data/mac-cut -d : -f 1 | /data/mac-paste -s -d , -
+alice,bob
+minik> unset POSIXLY_CORRECT
+minik> /data/mac-comm -12 records other | /data/mac-cut -d : -f 1 > /data/columns
+minik> /data/mac-cat /data/columns
+alpha
+gamma
+minik> control chmod 600 /data/private
+minik> control run 1000 1000 0 /data/mac-cat /data/private
+mac-cat: /data/private: Permission denied
+sh: exit status 1
+minik> control run 1000 1000 0 /data/darwin-abi identity
+Darwin identity: 1000:1000 cwd=/data
+minik> control jail /data 1000 1000 0 /mac-pwd -P
+/
+minik> control jail /data 1000 1000 0 /darwin-abi identity
+Darwin identity: 1000:1000 cwd=/
+minik> /data/mac-cat input > /data/saved
+minik> /data/mac-cat saved
+alpha
+
+
+beta	z
+lastminik> mem
+pages: total=27894 free=27433 processes=3
+allocation: zeroed page, read/write OK; reclaimed on process exit
+minik> /bin/echo native-still-works
+native-still-works
+minik> halt
+smp: CPU 0 dispatch stack used=44352 budget=65536 margin=21184
+smp: CPU 1 dispatch stack used=41864 budget=65536 margin=23672
+minik: halted
+limine: Loading executable `boot():/boot/minik`...
+
+MINIK 0.1 | Rust x86_64
+display: Limine 1280x800 pitch=5120 bpp=32 RGB=16/8/0; kernel-only MMIO
+gpu: unavailable error=-23; CPU Limine path retained
+smp: 2 CPUs, xAPIC, 100 Hz local preemption, max=4
+fpu: CPU 0 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+irq: ACPI IOAPIC 0xfec00000, 24 pins, BSP LAPIC 0
+audio: AC97 unavailable (-23)
+usb: unavailable (error -23); no Wi-Fi/Bluetooth driver
+network: unavailable (error -12)
+memory: 27894 usable pages, 27537 free (4 KiB/page)
+ramfs: /bin /etc /tmp mounted
+irq: virtio-blk INTx pin=1 line=11 vector=59
+disk: virtio-blk 131078 sectors, read/write, flush
+minikfs: /data mounted (v3, 32 nodes, 2097152 bytes/file, synchronous)
+minik: starting init pid=1 in ring 3
+fpu: CPU 1 eager x87/SSE2, 512-byte FXSAVE64; OSXSAVE disabled
+smp: CPU 1 LAPIC 1 online
+init: pid 1 ready; launching /bin/sh
+Minik shell. Type help. cd/pwd select relative paths; RAM files disappear on reboot.
+minik> /data/mac-cat /data/saved
+alpha
+
+
+beta	z
+lastminik> /data/mac-cat /data/columns
+alpha
+gamma
+minik> halt
+smp: CPU 0 dispatch stack used=41864 budget=65536 margin=23672
+smp: CPU 1 dispatch stack used=41200 budget=65536 margin=24336
+minik: halted

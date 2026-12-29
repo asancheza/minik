@@ -1,0 +1,381 @@
+{
+  "format": 1,
+  "captured_on_utc": "2026-12-29",
+  "status": "Accepted ten-scene native gallery; not all eighteen scenes or backend acceptance",
+  "runtime_revision": "c666584c4775a2e93ce1a3f31a696eb1c7cdf1dd",
+  "iso_sha256": "d4db612dd9f705aaa08c5e11760a69e29670c7764de0b85f0b6d3a0610116025",
+  "original_companion_sha256": "ba8c850f26aa67a49aef008b53531ec4081246579bc6020c3d411e81fa48483c",
+  "native_result_sha256": "b7458bb9f9429d56cf1f2e469c44cf8cc1ef4eb9b90b74d10d80c4da1f26c277",
+  "native_serial_sha256": "7dc698571d5d43ca6f0f9423aa9540d2f9eac68ffaa9e0b1a787078c57dcbb92",
+  "offline_review_sha256": "56c8e744515ad575b5b5657c8ea08fd09c1400cd5c5956f7c854467c1dfce9f7",
+  "offline_review_seal_sha256": "bcfe0fa4f90e635e82e20e98c6dac5af3ec6f7b02db62bf776ce123ec449596c",
+  "source_capsule_sha256": "dcb7cac44b49794b896b6c9372716e04df8897dd413e4fae9d6f62c48c4bf04c",
+  "profile": {
+    "cpus": 2,
+    "ram_mib": 128,
+    "scale": 1,
+    "width": 1280,
+    "height": 800
+  },
+  "rendering": "Byte-exact native content PNGs, losslessly matching their QMP framebuffer PPMs; no crop, resizing, retouching or host-composited app UI.",
+  "observed_qemu_exit_status": 33,
+  "exact_scene_closure_count": 10,
+  "external_exact_reclaim_count": 7,
+  "saved_readbacks": {
+    "/data/document.mdoc": {
+      "bytes": 40,
+      "sha256": "8deeac140fb2020821de167e3c0bf0b9e8ec9d3942e7b5ec9963c7e922b9a36e"
+    },
+    "/data/workbook.msheet": {
+      "bytes": 1038,
+      "sha256": "8b11c052d0c02a96dceb7c6d9f955a437f958ea1c520973413a8ba3fe0f4d52c"
+    },
+    "/data/document.txt": {
+      "bytes": 81,
+      "sha256": "0ca3eb44f4ada74f148a000dd01e7478ca8bf55b8e3c48c74c259ca29aad534a"
+    },
+    "/data/desktop-notes/note-100495-1.mnote": {
+      "bytes": 57,
+      "sha256": "9718ba6db17b3cb47bb7c400bae172e434adcbc8a962b9fd31f66fabc788fe5d"
+    },
+    "/data/calendar.events": {
+      "bytes": 31,
+      "sha256": "90429a11bbe20691117f92bee2c367deac5e4c632b388c181ff8ae196d8c47a7"
+    }
+  },
+  "dispatch_stack_watermarks": [
+    {
+      "cpu": 0,
+      "used": 39568,
+      "budget": 65536,
+      "margin": 25968,
+      "serial_line": "smp: CPU 0 dispatch stack used=39568 budget=65536 margin=25968"
+    },
+    {
+      "cpu": 1,
+      "used": 36032,
+      "budget": 65536,
+      "margin": 29504,
+      "serial_line": "smp: CPU 1 dispatch stack used=36032 budget=65536 margin=29504"
+    }
+  ],
+  "screenshots": [
+    {
+      "scene": "calculator",
+      "label": "Calculator",
+      "file": "desktop-c666-v6-calculator.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-calculator.png",
+      "source_native_png": "native-run/calculator-content.png",
+      "sha256": "82dac6ac16f37de25f081d0af1e3dbf1e02c636c5c9bec9f00c0aae7a0b7631a",
+      "source_ppm_sha256": "78636c818e8e127a70571bf516eed699addea8e5feacfb5fc9d4f845d47a703b",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": 450,
+      "close": {
+        "recovery": [
+          27028,
+          27028,
+          3,
+          3,
+          3,
+          3
+        ],
+        "exact_background_strip": [
+          441,
+          136,
+          801,
+          617
+        ]
+      }
+    },
+    {
+      "scene": "video",
+      "label": "Video",
+      "file": "desktop-c666-v6-video.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-video.png",
+      "source_native_png": "native-run/video-content.png",
+      "sha256": "c83d3d02bee0952554ef2411a4371bfeaa002bed5194c287e23bbcaf7c8a65fd",
+      "source_ppm_sha256": "0aa762d5e2e3890338f38ae4eb1df2d96e9a623bcfaf601974afa10579974558",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": [
+        [
+          "440",
+          "288",
+          "377",
+          "225",
+          "237",
+          "253"
+        ],
+        [
+          "440",
+          "460",
+          "377",
+          "240",
+          "251",
+          "255"
+        ],
+        [
+          "440",
+          "631",
+          "377",
+          "120",
+          "143",
+          "214"
+        ]
+      ],
+      "close": {
+        "recovery": "video-ui: closed; decoder released",
+        "exact_background_strip": [
+          101,
+          136,
+          819,
+          640
+        ]
+      }
+    },
+    {
+      "scene": "office-docs",
+      "label": "Office Docs",
+      "file": "desktop-c666-v6-office-docs.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-office-docs.png",
+      "source_native_png": "native-run/office-docs-content.png",
+      "sha256": "047daa2e60d60f952ab035afb6d1b9b0e0431ec72447ad691e956a8b4a73471e",
+      "source_ppm_sha256": "19b6ee83ea1a3967dca4780b60d4c9ba3bbfeaf4c85b9b39c98ab6135973b615",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": 2400,
+      "close": {
+        "recovery": [
+          27028,
+          27028,
+          3,
+          3,
+          3,
+          3
+        ],
+        "exact_background_strip": [
+          161,
+          100,
+          999,
+          640
+        ]
+      }
+    },
+    {
+      "scene": "office-sheets",
+      "label": "Office Sheets",
+      "file": "desktop-c666-v6-office-sheets.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-office-sheets.png",
+      "source_native_png": "native-run/office-sheets-content.png",
+      "sha256": "97f9ffba718b136a64eb413565b6f18a3012315de484620c9e840f558f123643",
+      "source_ppm_sha256": "ab7abc54766ac350edc9b0cf92c229ce84e6c50abeb4e482a9dfd1b0ec846ae2",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": [
+        240,
+        240
+      ],
+      "close": {
+        "recovery": [
+          27028,
+          27028,
+          3,
+          3,
+          3,
+          3
+        ],
+        "exact_background_strip": [
+          161,
+          100,
+          999,
+          640
+        ]
+      }
+    },
+    {
+      "scene": "text-editor",
+      "label": "Text Editor",
+      "file": "desktop-c666-v6-text-editor.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-text-editor.png",
+      "source_native_png": "native-run/text-editor-content.png",
+      "sha256": "f6d8d4be99eb733bf05c7e56d9b485983f95c44c792112eb06f36e1d440b73fc",
+      "source_ppm_sha256": "92d41061ae3a32b11a4f1224488d33e1e665e82fe9345633801e43c8a6eb6acb",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": 3400,
+      "close": {
+        "recovery": [
+          27028,
+          27028,
+          3,
+          3,
+          3,
+          3
+        ],
+        "exact_background_strip": [
+          161,
+          100,
+          961,
+          640
+        ]
+      }
+    },
+    {
+      "scene": "notes",
+      "label": "Notes",
+      "file": "desktop-c666-v6-notes.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-notes.png",
+      "source_native_png": "native-run/notes-content.png",
+      "sha256": "ed57e15a4fe85ab659b901cd6b71191f1f82eecfde5117b3e820cbd8dfffbc0d",
+      "source_ppm_sha256": "2a9d617909b3f2243f2ab5e45835d9bb86fac2898b60fc3418450bbf2e9fe38a",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": [
+        2200,
+        1460,
+        1960
+      ],
+      "close": {
+        "recovery": "notes-ui: closed; saved",
+        "exact_background_strip": [
+          101,
+          104,
+          999,
+          640
+        ]
+      }
+    },
+    {
+      "scene": "calendar",
+      "label": "Calendar",
+      "file": "desktop-c666-v6-calendar.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-calendar.png",
+      "source_native_png": "native-run/calendar-content.png",
+      "sha256": "8ffc96fb57ac917a99b2452e445a60448dd1380abfcd04eea6bd6103d56f3fbd",
+      "source_ppm_sha256": "7e9611eadfff3bd605dde23966708f9d4acb65f2bcf6efcc48be47921dd8ecee",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": "2026-12-29",
+      "close": {
+        "recovery": "calendar-ui: closed; saved events reload on reopen",
+        "exact_background_strip": [
+          101,
+          136,
+          899,
+          640
+        ]
+      }
+    },
+    {
+      "scene": "preview",
+      "label": "Preview \u00b7 Native vector and ink",
+      "file": "desktop-c666-v6-preview.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-preview.png",
+      "source_native_png": "native-run/preview-content.png",
+      "sha256": "8e70ffb4e5c3f96fbee1bea63a2454ed926bbbdb4e4b9ba10b84ddfce3f9ebf7",
+      "source_ppm_sha256": "ecb5c4a781c1c4e563f3f2d1e982d5f08bd919e0489ed38c07886b561b8a2bc9",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Additional Preview evidence; richer existing PDF cover retained",
+      "verified_content": "accepted c666 PDF vector/ink scope, not general PDF equivalence",
+      "close": {
+        "recovery": [
+          27028,
+          27028,
+          3,
+          3,
+          3,
+          3
+        ],
+        "exact_background_strip": [
+          441,
+          136,
+          921,
+          577
+        ]
+      }
+    },
+    {
+      "scene": "app-monitor",
+      "label": "App Monitor",
+      "file": "desktop-c666-v6-app-monitor.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-app-monitor.png",
+      "source_native_png": "native-run/app-monitor-content.png",
+      "sha256": "479f38e1ff069480b2aeec6cdeea6c796e45bd424b99d978da9441f83183f399",
+      "source_ppm_sha256": "139be9af4db7bbf97e56093c9a0001c94f859baff8728345fcfed74de86242ee",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": 1200,
+      "close": {
+        "recovery": [
+          27028,
+          27028,
+          3,
+          3,
+          3,
+          3
+        ],
+        "exact_background_strip": [
+          161,
+          100,
+          961,
+          640
+        ]
+      }
+    },
+    {
+      "scene": "disk-utility",
+      "label": "Disk Utility",
+      "file": "desktop-c666-v6-disk-utility.png",
+      "url": "https://alejandrosanchezacosta.com/minik/screenshots/desktop-c666-v6-disk-utility.png",
+      "source_native_png": "native-run/disk-utility-content.png",
+      "sha256": "2bca137416662bbb943b327d9ae88d03ada2dba9b6331b4d6e4420f156160d61",
+      "source_ppm_sha256": "95c9a628f765f1ad0b9c8a98bb8b6094e52c48d08f5fdcd5cc030fa90a17c278",
+      "width": 1280,
+      "height": 800,
+      "presentation": "Current cover; all previous captures retained",
+      "verified_content": {
+        "actual_stopped_used_nodes": 76,
+        "actual_total_nodes": 128,
+        "exact_occupancy_glyph_origin": [
+          353,
+          406
+        ]
+      },
+      "close": {
+        "recovery": [
+          27028,
+          27028,
+          3,
+          3,
+          3,
+          3
+        ],
+        "exact_background_strip": [
+          161,
+          100,
+          961,
+          640
+        ]
+      }
+    }
+  ],
+  "limitations": [
+    "Office Docs and Office Sheets are distinct scenes; App Monitor is not Activity Monitor.",
+    "Preview verifies this PDF fixture's vector and ink scope only. The richer preexisting Preview cover and separate lifecycle captures are retained.",
+    "Video is a static decoded NASA frame at 440 milliseconds, not a new playback, audio, FPS, acceleration or latency claim.",
+    "Desktop, Files, Settings, Minesweeper, Tetris, Arcade, Music and Activity Monitor are not newly accepted by this run.",
+    "Browser, Mail, Messages, Photos and App Store backend or asset capabilities are not newly accepted by this run.",
+    "Terminal and the existing GNU nano, Vim, kilo and other CLI captures belong to separate preserved runs.",
+    "No all-apps, physical-machine performance, Apple-equivalence or full-model RNG claim."
+  ]
+}

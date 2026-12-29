@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "status": "RETAINED_NATIVE_BROWSER_DEVELOPMENT_CAPTURE",
+  "captured_on": null,
+  "verified_for_gallery_on": "2026-12-29",
+  "date_note": "The retained run has no separate capture timestamp. The verification date is not a new browser run.",
+  "source": "1b0546077b270232630e3d63a61d6827e914c6b0",
+  "source_commit_url": null,
+  "source_note": "Retained twelve-site padding-zero corpus run, identified by its exact native binary and evidence hashes. Not a capture of current main or the c666 desktop release.",
+  "binary_sha256": "83c1ed714ef8da784c5424ad5d567669050ce862e480af413aaed6be731d8067",
+  "requested_url": "https://www.apple.com/",
+  "http_status": 200,
+  "renderer": "Minik's own DOM/CSS/JS engine inside the native guest; no host-browser rendering or rewritten page response.",
+  "rendering": "Untouched native framebuffer PNGs, verified pixel-for-pixel against the retained raw PPM frames; no resizing, cropping, drawing or error removal.",
+  "profile": {
+    "cpus": 4,
+    "ram_mib": 128,
+    "scale": 1,
+    "display": [1280, 800],
+    "native_stack_bytes": 65536,
+    "default_process_pages": 512,
+    "explicit_desktop_process_pages": 2048
+  },
+  "page": {
+    "nodes": 2506,
+    "paints": 489,
+    "stylesheets_loaded": 9,
+    "stylesheets_failed": 0,
+    "layout_steps": 16074,
+    "layout_error_node": 65535,
+    "document_height": 5357,
+    "viewport_height": 446,
+    "web_fonts_loaded": [
+      {"family": "SF Pro Display", "weight": 400},
+      {"family": "SF Pro Display", "weight": 600}
+    ]
+  },
+  "scroll": {
+    "offsets": [0, 446, 892],
+    "changed_page_pixels": [184106, 209264],
+    "returned_to_top": true,
+    "returned_top_png_sha256": "c7734561cbeab98538ce7efdca075c076bd4a2b13bf4896bc498da3880026ee8",
+    "returned_top_raw_ppm_sha256": "493f0cd00ececd9efcf1c9b29f5a2bbb42ee645cb678ec770d83192645f7696f"
+  },
+  "run_cleanup": {
+    "scope": "The complete historical twelve-site run, not a fresh current-main check.",
+    "baseline_free_pages": 28329,
+    "final_free_pages": 28329,
+    "halt_observed": true,
+    "dispatch_stack_margins_bytes": [25104, 30000, 30000, 26640]
+  },
+  "evidence": {
+    "preview_json_sha256": "4a35e57e0bf3bb1e302d3aa5dbdf91aef5d7aad48cdf3f16d9d4d0f763cf7675",
+    "battery_json_sha256": "468090fdcbb4dd41c4cc2b88573f2b03c3efec8f87fce124c9262f18829114db",
+    "serial_log_sha256": "9f6f79518782dfe0fa033d6efa68f8b55c6ac677f7af691c4182c530a252088b",
+    "decoder_data_sha256": "20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70"
+  },
+  "images": [
+    {
+      "file": "browser-apple-native-83c1ed7.png",
+      "source_capture_name": "live-web.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 92670,
+      "sha256": "f1976c6ad7120dc3dbf741f15349a1bd0fc7d3120af3ec9754c33dbad87b9a9e",
+      "raw_ppm_sha256": "dcfdb8af1707c1358df027b4b7ed601f75d8c29fe9f8171648f930d910ed89f3",
+      "lossless_native_framebuffer": true,
+      "scroll_offset": 0
+    },
+    {
+      "file": "browser-apple-native-83c1ed7-scroll-1.png",
+      "source_capture_name": "live-web-scrolled-1.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 167039,
+      "sha256": "7b9d0afff82eaf86706d6098aacebf0e0ace533b30ab939b908091bf13ecc9cd",
+      "raw_ppm_sha256": "d4346efa92c0bc9c8d41afdd5fd80ecdac4eaf5cdf0cddd504c11b9541b7c992",
+      "lossless_native_framebuffer": true,
+      "scroll_offset": 446
+    },
+    {
+      "file": "browser-apple-native-83c1ed7-scroll-2.png",
+      "source_capture_name": "live-web-scrolled-2.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 34262,
+      "sha256": "a1875422e7a693bc25b869407d586336f7145104b29af05decc3b38e1147f6e9",
+      "raw_ppm_sha256": "d361b34f9180130c07e6ae62f9306eb328e0f2ec33d82eaf340f922cafb98db9",
+      "lossless_native_framebuffer": true,
+      "scroll_offset": 892
+    }
+  ],
+  "limits": [
+    "CSS and JavaScript/module syntax and APIs remain incomplete; this is not Safari or general modern-web equivalence.",
+    "SF Pro Text and other requested font loads fail storage, work or transport budgets; only the two listed SF Pro Display weights loaded successfully.",
+    "A later hero re-decode hits the image budget, and responsive image candidates fail during scrolling. Missing content, blur and on-screen errors remain visible.",
+    "The earlier menu bar and overlapping development windows are part of the original guest capture, not the current desktop appearance.",
+    "No new guest, network request, binary build, frame-rate, media-playback or current-main qualification was performed to update this gallery.",
+    "Page artwork, photographs and trademarks belong to their respective owners; no affiliation with Apple is implied."
+  ]
+}

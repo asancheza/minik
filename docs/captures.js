@@ -9,6 +9,7 @@
   const count = document.querySelector("#capture-lightbox-count");
   const caption = document.querySelector("#capture-lightbox-caption");
   const original = document.querySelector("#capture-lightbox-original");
+  const provenance = document.querySelector("#capture-lightbox-provenance");
   const message = document.querySelector("#capture-lightbox-message");
   let links = [];
   let index = 0;
@@ -24,21 +25,23 @@
     message.textContent = "Loading capture…";
     title.textContent = description.querySelector("strong").textContent;
     caption.textContent = description.textContent;
+    caption.hidden = description.textContent.trim() === title.textContent;
     count.textContent = `${index + 1} / ${links.length}`;
     original.href = link.href;
+    if (provenance) provenance.href = link.closest("figure").dataset.provenance;
     image.alt = source.alt;
     image.src = link.href;
   }
 
   for (const grid of document.querySelectorAll(".capture-grid")) {
-    const gallery = [...grid.querySelectorAll(".app-capture > a")];
-    gallery.forEach((link, selected) => {
+    const gallery = [...(grid.closest(".capture-gallery") || grid).querySelectorAll(".app-capture > a")];
+    grid.querySelectorAll(".app-capture > a").forEach(link => {
       link.addEventListener("click", event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         links = gallery;
         opener = link;
-        show(selected);
+        show(gallery.indexOf(link));
         document.body.classList.add("capture-viewer-open");
         dialog.showModal();
       });

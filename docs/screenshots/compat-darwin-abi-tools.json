@@ -1,0 +1,122 @@
+{
+  "format": 1,
+  "rendered_on": "2026-12-28",
+  "new_guest_started": false,
+  "framebuffer_available": false,
+  "guest": {
+    "architecture": "x86_64",
+    "cpus": 2,
+    "memory_mib": 128,
+    "environment": "Historical private QEMU full-system Minik guest; NOT QEMU-user",
+    "source_revision": "5170cdcb1410e52806fcaaee5fb85dfe989166de",
+    "iso_sha256": "d69682fa47a9e89ba23cb4c1cddd8d381f38d2225918c324c2b509c16ce7d6de",
+    "kernel_sha256": "ef034c43efb005a3c4ac2d27452fff4388a182fa0569bf4e3368204c1743df11"
+  },
+  "rendering": {
+    "source": "compat-serial-renderer.cjs",
+    "sha256": "f8583161824934bc7ad1d949ff4513974a8f00bb29fdf7bbf7f809aa988646f2",
+    "derived_from": "https://github.com/asancheza/minik/blob/044bb10e863299f59669e4377b45b9e2cadea76e/tools/render-native-captures.cjs",
+    "derived_from_sha256": "78c7119e0ebd7806d09da5768cb33b8c3e7e24e796ea46705de31a6111e16181",
+    "input": "compat-serial-input.json",
+    "input_sha256": "079f0b25c0d35871437d413dafd1a4a16a77ab906fb42c7d78c662e7fe6cf9df",
+    "columns": 80,
+    "rows": 20,
+    "presentation": "Host-reflowed recorded ASCII text; these are not captured guest framebuffer cells or a claimed guest terminal size",
+    "annotations": "Header/footer are explicit host labels outside recorded text; no synthetic prompt or output",
+    "browser": "Host Chrome 159.0.8154.113",
+    "playwright": "1.66.1",
+    "device_scale_factor": 2,
+    "image_width": 1600,
+    "image_height": 960,
+    "reproduce": "Install playwright@1.66.1 with existing host Chrome, then: node compat-serial-renderer.cjs compat-serial-input.json OUTPUT_DIRECTORY"
+  },
+  "evidence": {
+    "full_log": "compat-darwin-abi-tools-full.log",
+    "full_log_sha256": "d342c8286d3e2835296282314dccb1f44afb448d044419ea5a285f9c6887c74e",
+    "contiguous_excerpt": "compat-darwin-abi-tools-excerpt.txt",
+    "contiguous_excerpt_sha256": "1e38df4b4ccd5e72e9cbb1db65367ab0b3cac11b8a6e0439c4782a01733786b0",
+    "contiguous_excerpt_original_lines": [
+      509,
+      522
+    ],
+    "rendered_original_lines": [
+      [
+        509,
+        522
+      ]
+    ],
+    "omitted_diagnostic_lines": []
+  },
+  "screenshots": [
+    {
+      "name": "Darwin ABI - original macOS CLI tools",
+      "file": "compat-darwin-abi-tools.png",
+      "width": 1600,
+      "height": 960,
+      "sha256": "9dcbe43efc8fbfda9376e5cb1ff05a310fde45fcb2ba4913a7c0454e52c06260"
+    }
+  ],
+  "program_binaries_redistributed": false,
+  "programs": [
+    {
+      "guest_path": "/data/mac-cat",
+      "origin": "/bin/cat",
+      "kind": "unchanged original local macOS universal executable; x86_64 slice selected by Minik",
+      "sha256": "2b6e8f3f90c42a9d8d1e5471efb4173ad3499fc8ca4039b39327b394616cf39e"
+    },
+    {
+      "guest_path": "/data/mac-head",
+      "origin": "/usr/bin/head",
+      "kind": "unchanged original local macOS universal executable; x86_64 slice selected by Minik",
+      "sha256": "189b01920af37ff1defbc26fdf2ba4696fdf735f5894a0b1fc6ea3343c782dad"
+    },
+    {
+      "guest_path": "/data/mac-paste",
+      "origin": "/usr/bin/paste",
+      "kind": "unchanged original local macOS universal executable; x86_64 slice selected by Minik",
+      "sha256": "a90590360264f3c14e8b085c4c840d7a06f92fba18da62a65689b62f023f9af8"
+    },
+    {
+      "guest_path": "/data/mac-cut",
+      "origin": "/usr/bin/cut",
+      "kind": "unchanged original local macOS universal executable; x86_64 slice selected by Minik",
+      "sha256": "18333d7eacc3e7d01c891957ff48cebda01b4362778c2fcd3da77c5129b4a936"
+    },
+    {
+      "guest_path": "/data/mac-echo",
+      "origin": "/bin/echo",
+      "kind": "unchanged original local macOS universal executable; x86_64 slice selected by Minik",
+      "sha256": "d2d4d70e62f249417d70cd1cee1a9c623213ccfb6445c82d9de6b9021edacc27"
+    },
+    {
+      "guest_path": "/data/mac-comm",
+      "origin": "/usr/bin/comm",
+      "kind": "unchanged original local macOS universal executable; x86_64 slice selected by Minik",
+      "sha256": "8b83580ae6a0a5c50b2a96880451ffddab0dc51ed9b51e807d6c5c2b4c929511"
+    }
+  ],
+  "commands": [
+    "/data/mac-cat input | /data/mac-head -n 1",
+    "/data/mac-paste -d : records other | /data/mac-cut -d : -f 2",
+    "export POSIXLY_CORRECT=1",
+    "/data/mac-echo 'alice:10\\nbob:20' | /data/mac-cut -d : -f 1 | /data/mac-paste -s -d , -",
+    "unset POSIXLY_CORRECT",
+    "/data/mac-comm -12 records other | /data/mac-cut -d : -f 1 > /data/columns",
+    "/data/mac-cat /data/columns"
+  ],
+  "representative_command": "/data/mac-echo 'alice:10\\nbob:20' | /data/mac-cut -d : -f 1 | /data/mac-paste -s -d , -",
+  "command_environment": "POSIXLY_CORRECT=1, as shown in the exact original log excerpt",
+  "observed_stdout": "alice,bob\n",
+  "recorded_guest_run_utc": [
+    "2026-12-28T18:36:46.988668+00:00",
+    "2026-12-28T18:37:12.999051+00:00"
+  ],
+  "limits": [
+    "Historical accepted 5170 snapshot, not evidence for the latest desktop/UTM build",
+    "Original macOS x86_64 CLI programs through an experimental Darwin/Mach-O ABI subset",
+    "Not a macOS guest, Cocoa, AppKit, Foundation or GUI application compatibility",
+    "No Node, Bun, Claude or JavaScript execution claim",
+    "No saved framebuffer PNG/PPM in the checked accepted-artifact folders; serial output only"
+  ],
+  "licensing_note": "Only recorded console output and binary hashes are published; original local macOS executable files are not redistributed."
+}

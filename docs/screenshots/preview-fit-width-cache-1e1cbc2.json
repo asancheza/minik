@@ -1,0 +1,195 @@
+{
+  "format": 1,
+  "captured_on": "2026-12-28",
+  "status": "NATIVE_ONE_PROFILE_FOLLOWUP_PASS_NOT_RELEASE_PROMOTED",
+  "producer_manifest_sha256": "19a461c533a9c9cca0655764cbeb1d5317909a3e3d02e6df0d3643e2d064e5e7",
+  "producer_handoff_sha256": "6e60d0ba1e5624b71ed1d6b0f01c16fe5392a8ab8431d7c9aafc52a72e7290c8",
+  "producer_controller_sha256": "89350f2d5de5327f046962270656dcd3e64a3b8ed9a5e1add45dabb4a91796d9",
+  "source": "1e1cbc2c85fa82c5e51a6eae47e340fee76f93ad",
+  "source_public_commit_url": null,
+  "source_note": "Local development commit; no public commit URL asserted.",
+  "host_sha256": "83176c9d06b8656946dd58da9e6aa7cf121b2b43dbf8e9b5ce20c62651b657df",
+  "client_sha256": "4f08719431cd13650c4481da7cffc12ece5db8991b4633c1c1a9036f5a4c20e5",
+  "iso_sha256": "9562af67536ee302ea7bf338e453a3c860b18c43a305532a0913c74c728db10f",
+  "profile": {
+    "cpus": 2,
+    "ram_mib": 128,
+    "scale": 2,
+    "physical_display": [
+      2560,
+      1600
+    ],
+    "client_pages": 512,
+    "host_explicit_pages": 2048,
+    "source_raster": [
+      256,
+      194
+    ],
+    "presentation": "nearest RGB565 to464x351 logical viewport, NOT HiRes"
+  },
+  "passed": [
+    "real PDF layout/text/vector pixels",
+    "full width and top/middle/bottom scrolling; footer42 ink pixels",
+    "Width restores exact document RGB",
+    "unsupported operator visibly rejects page without stale surface",
+    "Open preserves exact failure pixels while editing, no repeated error log",
+    "successful reopen restores original document RGB",
+    "local Close0 and exact live pages26959/process3/FD3 restoration",
+    "exact global free pages27430 and HALT33"
+  ],
+  "native_result": {
+    "stage": "complete",
+    "footer_ink": 42,
+    "visible_error_pixels": 282,
+    "retained_error_exact_pixels": true,
+    "recovered_original_pixels": true,
+    "exact_global_reclaim": true,
+    "live_reclaims": [
+      [
+        "26959",
+        "26959",
+        "3",
+        "3",
+        "3",
+        "3"
+      ]
+    ],
+    "baseline_free_pages": 27430,
+    "qemu_exit_status": 33,
+    "stopped": true
+  },
+  "images": [
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-01-fit-width.png",
+      "sha256": "9fde30ccbe3793ed6ece0b2ffc3df7e727107b47e1ec916ede4dd8fdb46f496a",
+      "bytes": 160143,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "01-fit-width.ppm",
+      "raw_ppm_sha256": "79f836007eee07952426ce84362e1fd1f65e1f1cad25e6049fac62aadf1fb7ef",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-02-scroll.png",
+      "sha256": "927e612a9fda0ebeb09655c21afca99f205f6c0af0809fe7b4be6eb0c39d21cf",
+      "bytes": 156785,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "02-scroll.ppm",
+      "raw_ppm_sha256": "347cf2636d80105b688134c020a1854d8d041a351e620497c84fcd38c85d0e9a",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-03-bottom.png",
+      "sha256": "711587dfc8e9189584fa20a26025c9e5ab7e5833175fdbc16f9e74c4972b7f9f",
+      "bytes": 152251,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "03-bottom.ppm",
+      "raw_ppm_sha256": "426b88308c931ca6ea03cdce5010040ba92ab86fd349a04ef1407a142ebc82fc",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-04-width-reset.png",
+      "sha256": "a05309ecb5692e482b13b254a363de7e7951ee41d2f2bf3043ebcdffebf1e0ec",
+      "bytes": 160197,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "04-width-reset.ppm",
+      "raw_ppm_sha256": "19cc4d9856a2f29b9e22b729d10ed390f56b61e63ffa4dca79336ffa7e495279",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-05-visible-rejection.png",
+      "sha256": "66bb263617a8be0f5ce5cdade9ee6e0d018786e12eb3d0b804315943e5376946",
+      "bytes": 145646,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "05-visible-rejection.ppm",
+      "raw_ppm_sha256": "72834cadc80296e6a31fb338ab3c9951f699a1873da424cd9be6b78562568a65",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-06-error-retained-editing.png",
+      "sha256": "5568645ce09c90371de29d1cc2f3c03cfd157660c39aec96dea32616278a86e3",
+      "bytes": 145847,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "06-error-retained-editing.ppm",
+      "raw_ppm_sha256": "c379d7881f5deab6756fda81ad66d4fbc112f6498f71abad9f68e21450f8f40b",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-07-recovered-paper.png",
+      "sha256": "7de48d3f8f1812cd90af5f3c8b3407a854f225fb99fa6e80d01a17da3df0e925",
+      "bytes": 160078,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "07-recovered-paper.ppm",
+      "raw_ppm_sha256": "e37a5bc02d8e4a3fd8bf96ae8ee6a7cac9a2729f1fb54a03b1bbfd6b253b4b2f",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-08-local-close.png",
+      "sha256": "528d4c058b1f502fd954d6d2dc5a7eeebac3f1eab45df8d0528252541dbae78e",
+      "bytes": 160343,
+      "width": 2560,
+      "height": 1600,
+      "raw_ppm_archive_name": "08-local-close.ppm",
+      "raw_ppm_sha256": "736c62c060cb4b716444b76fb7aa4b0c216053ddf2af1fd001b2aa3ccbef0174",
+      "raw_ppm_published": false,
+      "png_rgb_exact_to_raw_ppm": true
+    }
+  ],
+  "serial": {
+    "file": "preview-fit-width-cache-1e1cbc2.log",
+    "sha256": "0b7d930ff5d357ff99fa1e73433b0e43ea95b158aee13fbff06d685b69a3c0e9"
+  },
+  "paper": {
+    "file": "preview-fit-width-candidate-20261228.pdf",
+    "sha256": "404a4dc540f528ef816f8de3cd034d7546af1f196b5368258de1d479f0ac7b15"
+  },
+  "notices": [
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-MINIK-MIT-LICENSE.txt",
+      "sha256": "4bf000cfd9989c4447f5ef98a71febeed1a231f8378cbb675d2bcdd85334cef5"
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-PREVIEW-NOTICE.txt",
+      "sha256": "0c19cf4fc3e3869e98e147519c1e595be093d5d5219275021c0b93c64373a722"
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-DEJAVU-LICENSE.txt",
+      "sha256": "e81d9dced49fea2a7d576cbea283873de58563c5d488f954deb282843c3ea79c"
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-INTER-LICENSE.txt",
+      "sha256": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-PDF-TOOLKIT-LICENSE.txt",
+      "sha256": "997d97bb3900176aaba418a6567a7e4ef9584680e2393e2c553d5c62d642855c"
+    },
+    {
+      "file": "preview-fit-width-cache-1e1cbc2-PDF-TOOLKIT-NOTICE.txt",
+      "sha256": "c9d8ec5f1226881d7df752e1df741cf5a40966b9b51af209ff24f42ea272dbb8"
+    }
+  ],
+  "original_candidate_provenance": "preview-fit-width-candidate-20261228.json",
+  "original_capture_scope_unchanged": true,
+  "crops_are_byte_identical_not_a_visual_upgrade": true,
+  "limits": [
+    "One2CPU128MiBscale2 private guest; not a ROOT/main/OS release promotion.",
+    "256px nearest-neighbor source; supported PDF subset, not high resolution or arbitrary papers.",
+    "Old9c4 candidate images/provenance and prior failures remain unchanged.",
+    "No general fluidity claim; paced FRAME acceptance is not completed repaint timing.",
+    "Raw PPM identities are archive references, not public download links."
+  ]
+}
