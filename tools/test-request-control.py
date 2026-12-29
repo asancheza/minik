@@ -55,6 +55,79 @@ fn reset(){NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);CLO
  drop(scope);assert_eq!(request::check(),Ok(()));
  let next=request::Control::new();assert!(next.enter(100).is_ok());
 }
+#[test] fn admitted_workers_share_deadline_cancel_and_progress_but_never_extend_the_budget() {
+ for error in [UNAVAILABLE,TIMED_OUT] {
+  reset();let c=request::Control::new();let scope=c.enter(1000).unwrap();
+  let first=scope.worker().unwrap();let second=scope.worker().unwrap();
+  assert!(matches!(scope.worker(),Err(WOULD_BLOCK)));
+  let mut ran=false;
+  assert_eq!(request::cpu_only(||ran=true),Err(WOULD_BLOCK));assert!(!ran);
+  let ready=std::sync::Barrier::new(3);
+  let finish=std::sync::Barrier::new(3);
+  std::thread::scope(|threads|{
+   for (permit,bytes) in [(first,10),(second,20)] {
+    let (ready,finish)=(&ready,&finish);
+    threads.spawn(move||{
+     let attached=permit.attach().unwrap();
+     assert_eq!(request::timeout(3000),Ok(1000));
+     request::stage(1,"worker.test").unwrap();request::received(bytes);
+     ready.wait();finish.wait();
+     assert_eq!(request::check(),Err(error));
+     drop(attached);
+     assert_eq!(request::check(),Ok(()),"retired task inherited stale admission");
+    });
+   }
+   ready.wait();
+   let progress=c.progress(100);
+   assert_eq!((progress.resources,progress.bytes),(2,30));
+   NOW.store(150,Ordering::Relaxed);
+   assert_eq!(request::timeout(3000),Ok(950));
+   if error==UNAVAILABLE {c.cancel()} else {NOW.store(1100,Ordering::Relaxed);}
+   finish.wait();
+  });
+  assert_eq!(request::check(),Err(error));
+  drop(scope);
+  let next=request::Control::new();let _next=next.enter(1000).unwrap();
+  assert_eq!(request::cpu_only(||7),Ok(7));
+ }
+}
+#[test] fn worker_permits_retire_on_failed_spawn_cancelled_attach_and_duplicate_attachment() {
+ reset();let c=request::Control::new();let scope=c.enter(1000).unwrap();
+ assert!(matches!(scope.worker().unwrap().attach(),Err(WOULD_BLOCK)),
+  "owner task cannot attach as its own worker");
+ let unused=scope.worker().unwrap();drop(unused);
+ let first=scope.worker().unwrap();let second=scope.worker().unwrap();
+ std::thread::scope(|threads|{
+  threads.spawn(move||{
+   let attached=first.attach().unwrap();
+   assert!(matches!(second.attach(),Err(WOULD_BLOCK)));
+   assert_eq!(request::check(),Ok(()));
+   drop(attached);
+  }).join().unwrap();
+ });
+ let pending=scope.worker().unwrap();c.cancel();
+ std::thread::scope(|threads|{
+  threads.spawn(move||assert!(matches!(pending.attach(),Err(UNAVAILABLE)))).join().unwrap();
+ });
+ drop(scope);
+ let next=request::Control::new();let scope=next.enter(1000).unwrap();
+ let a=scope.worker().unwrap();let b=scope.worker().unwrap();drop((a,b));
+ assert_eq!(request::cpu_only(||9),Ok(9));
+}
+#[test] fn cpu_only_scope_cannot_admit_workers_or_silently_run_their_cpu_work() {
+ reset();let c=request::Control::new();let scope=c.enter(1000).unwrap();
+ request::cpu_only(||assert!(matches!(scope.worker(),Err(WOULD_BLOCK)))).unwrap();
+ let worker=scope.worker().unwrap();
+ std::thread::scope(|threads|{
+  threads.spawn(move||{
+   let _attached=worker.attach().unwrap();
+   let mut ran=false;
+   assert_eq!(request::cpu_only(||ran=true),Err(WOULD_BLOCK));assert!(!ran);
+   assert_eq!(request::check_work(),Ok(()));
+  }).join().unwrap();
+ });
+ assert_eq!(request::timeout(3000),Ok(1000));
+}
 #[test] fn total_deadline_is_not_reset_by_progress() {
  reset();let c=request::Control::new();let _scope=c.enter(100).unwrap();
  assert_eq!(request::timeout(3000),Ok(100));

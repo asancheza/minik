@@ -1,5 +1,5 @@
-//! Opt-in cooperative network cancellation for one owning native task.
-//! Other tasks and ordinary synchronous clients keep their existing behavior.
+//! Opt-in cooperative network cancellation for one owner and explicitly admitted workers.
+//! Unattached tasks and ordinary synchronous clients keep their existing behavior.
 use crate::{monotonic_ms, raw_syscall, Result, SocketIo};
 use core::{
     marker::PhantomData,
@@ -8,6 +8,20 @@ use core::{
 
 static ACTIVE: AtomicPtr<Control> = AtomicPtr::new(core::ptr::null_mut());
 static OWNER: AtomicU64 = AtomicU64::new(0);
+pub const WORKER_LIMIT: usize = 2;
+
+struct WorkerSlot {
+    admitted: AtomicBool,
+    owner: AtomicU64,
+}
+
+impl WorkerSlot {
+    const fn new() -> Self {
+        Self { admitted: AtomicBool::new(false), owner: AtomicU64::new(0) }
+    }
+}
+
+static WORKERS: [WorkerSlot; WORKER_LIMIT] = [WorkerSlot::new(), WorkerSlot::new()];
 
 pub struct Control {
     cancelled: AtomicBool,
@@ -117,6 +131,24 @@ pub struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    /// Reserve a bounded worker admission on the owner task before spawning it.
+    /// Move the permit to that worker, attach there, and join before dropping
+    /// this scope. This shares cancellation/deadline, never a Client or buffers.
+    pub fn worker(&self) -> Result<WorkerPermit<'_>> {
+        if OWNER.load(Ordering::Acquire) != crate::thread::id() {
+            return Err(crate::WOULD_BLOCK);
+        }
+        check()?;
+        for slot in &WORKERS {
+            if slot.admitted.compare_exchange(
+                false, true, Ordering::AcqRel, Ordering::Acquire,
+            ).is_ok() {
+                return Ok(WorkerPermit { control: self._control, slot });
+            }
+        }
+        Err(crate::WOULD_BLOCK)
+    }
+
     /// Reserve part of the resource deadline, preserving CPU-only accounting.
     pub fn reserve_completion<T>(&self, milliseconds: u64, work: impl FnOnce() -> T) -> T {
         struct Restore<'a>(&'a Control, u64);
@@ -137,18 +169,63 @@ impl Scope<'_> {
 
 impl Drop for Scope<'_> {
     fn drop(&mut self) {
+        assert!(
+            !WORKERS.iter().any(|slot| slot.admitted.load(Ordering::Acquire)),
+            "request owner dropped before admitted workers retired"
+        );
         OWNER.store(0, Ordering::Release);
         ACTIVE.store(core::ptr::null_mut(), Ordering::Release);
     }
 }
 
+pub struct WorkerPermit<'scope> {
+    control: &'scope Control,
+    slot: &'static WorkerSlot,
+}
+
+impl<'scope> WorkerPermit<'scope> {
+    /// Attach on a different native task. A failed admission must not fall back
+    /// to unscoped I/O; the permit releases its slot on every error.
+    pub fn attach(self) -> Result<WorkerScope<'scope>> {
+        let task = crate::thread::id();
+        if OWNER.load(Ordering::Acquire) == task
+            || ACTIVE.load(Ordering::Acquire) != self.control as *const Control as *mut Control
+            || WORKERS.iter().any(|slot| slot.owner.load(Ordering::Acquire) == task)
+        {
+            return Err(crate::WOULD_BLOCK);
+        }
+        self.slot.owner.store(task, Ordering::Release);
+        let scope = WorkerScope { _permit: self, _owner: PhantomData };
+        check()?;
+        Ok(scope)
+    }
+}
+
+impl Drop for WorkerPermit<'_> {
+    fn drop(&mut self) {
+        self.slot.owner.store(0, Ordering::Release);
+        self.slot.admitted.store(false, Ordering::Release);
+    }
+}
+
+pub struct WorkerScope<'scope> {
+    _permit: WorkerPermit<'scope>,
+    _owner: PhantomData<*mut ()>,
+}
+
 fn current() -> Option<&'static Control> {
     let owner = OWNER.load(Ordering::Acquire);
-    if owner == 0 || owner != crate::thread::id() {
+    if owner == 0 {
+        return None;
+    }
+    let task = crate::thread::id();
+    if owner != task
+        && !WORKERS.iter().any(|slot| slot.owner.load(Ordering::Acquire) == task)
+    {
         return None;
     }
     let pointer = ACTIVE.load(Ordering::Acquire);
-    // Only the owning task can obtain this reference; its Scope borrows Control.
+    // Owner/worker scopes borrow Control; the owner must retain and join all workers.
     unsafe { pointer.as_ref() }
 }
 
@@ -191,6 +268,9 @@ pub fn cpu_only<T>(work: impl FnOnce() -> T) -> Result<T> {
     }
     if control.cpu_only.load(Ordering::Acquire) {
         return Ok(work());
+    }
+    if WORKERS.iter().any(|slot| slot.admitted.load(Ordering::Acquire)) {
+        return Err(crate::WOULD_BLOCK);
     }
     struct Restore<'a>(&'a Control);
     impl Drop for Restore<'_> {

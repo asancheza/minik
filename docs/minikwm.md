@@ -569,6 +569,14 @@ the first request includes its handshake. Only a fully consumed pooled response
 can admit a new header; only a completely sent new header renews those counters,
 retaining that header's actual I/O charges. Partial/failed/cancelled headers do
 not renew anything. This does not reset or extend the navigation deadline.
+The request-control API can separately reserve at most two explicit worker
+permits from an owning scope. Each permit attaches on its own task, shares only
+the existing cancellation/deadline/progress control, and retires before its join
+completes; the owner retains the scope until every join. Unattached tasks retain
+their previous behavior. CPU-only
+layout is rejected while worker permits remain admitted, so parallel I/O cannot
+gain time through the layout exemption. This admission API alone does not make
+the process-global TLS bridge concurrent; Browser still uses sequential fetches.
 Image admission accounts for resident document/response pages and a runtime
 reserve. Explicit cache/mapping failures remain visible in the page status.
 Use the desktop profile for large documents together with images.
