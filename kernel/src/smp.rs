@@ -20,6 +20,12 @@ static ENTRIES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static TIMERS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static IPIS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static DISPATCHES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static GATE_ACQUISITIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static GATE_WAIT_US: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static GATE_WAIT_MAX_US: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static GATE_HOLD_US: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static GATE_HOLD_MAX_US: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static GATE_START_US: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static NEXT_TICKET: AtomicUsize = AtomicUsize::new(1);
 static SERVING: AtomicUsize = AtomicUsize::new(0);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
@@ -164,6 +170,8 @@ pub fn init() {
         assert!(TIMER_COUNT > 100, "LAPIC timer calibration failed");
     }
     ONLINE[0].store(true, Release);
+    GATE_START_US[0].store(crate::clock::micros(), Relaxed);
+    GATE_ACQUISITIONS[0].store(1, Relaxed);
     crate::log!(
         "smp: {} CPUs, xAPIC, 100 Hz local preemption, max={}\n",
         count(),
@@ -229,7 +237,8 @@ pub fn wake_idle() {
 // immutable kernel root, so a gate holder can quiesce them without deadlock.
 pub fn lock() {
     let index = cpu();
-    ENTRY_US[index].store(crate::clock::micros(), Relaxed);
+    let start = crate::clock::micros();
+    ENTRY_US[index].store(start, Relaxed);
     crate::memory::activate_kernel();
     PARKED[index].store(true, Release);
     let ticket = NEXT_TICKET.fetch_add(1, Relaxed);
@@ -243,6 +252,39 @@ pub fn lock() {
         nmi_stop();
     }
     OWNER.store(index, Relaxed);
+    let now = crate::clock::micros();
+    let waited = now.saturating_sub(start);
+    GATE_ACQUISITIONS[index].fetch_add(1, Relaxed);
+    GATE_WAIT_US[index].fetch_add(waited, Relaxed);
+    GATE_WAIT_MAX_US[index].fetch_max(waited, Relaxed);
+    GATE_START_US[index].store(now, Relaxed);
+}
+
+fn unlock(index: usize) {
+    let elapsed = crate::clock::micros().saturating_sub(GATE_START_US[index].load(Relaxed));
+    GATE_HOLD_US[index].fetch_add(elapsed, Relaxed);
+    GATE_HOLD_MAX_US[index].fetch_max(elapsed, Relaxed);
+    OWNER.store(MAX_CPUS, Relaxed);
+    SERVING.fetch_add(1, Release);
+}
+
+pub fn scheduling_info(index: usize) -> minik_abi::SchedulerInfo {
+    let now = crate::clock::micros();
+    let live = if OWNER.load(Relaxed) == index {
+        now.saturating_sub(GATE_START_US[index].load(Relaxed))
+    } else {
+        0
+    };
+    minik_abi::SchedulerInfo {
+        logical_id: index as u64,
+        sample_us: now,
+        gate_acquisitions: GATE_ACQUISITIONS[index].load(Relaxed),
+        gate_wait_us: GATE_WAIT_US[index].load(Relaxed),
+        gate_wait_max_us: GATE_WAIT_MAX_US[index].load(Relaxed),
+        gate_hold_us: GATE_HOLD_US[index].load(Relaxed).saturating_add(live),
+        gate_hold_max_us: GATE_HOLD_MAX_US[index].load(Relaxed).max(live),
+        ..Default::default()
+    }
 }
 
 pub fn entry_us(index: usize) -> u64 {
@@ -259,8 +301,7 @@ pub fn idle(delay_ms: u64) {
     }
     assert_eq!(OWNER.load(Relaxed), index, "idle without kernel gate");
     IDLE[index].store(true, Release);
-    OWNER.store(MAX_CPUS, Relaxed);
-    SERVING.fetch_add(1, Release);
+    unlock(index);
     crate::arch::idle();
     if shorten {
         unsafe { write(0x380, TIMER_COUNT) };
@@ -378,8 +419,7 @@ extern "C" fn leave_kernel(frame: *const Frame) -> *mut Frame {
     // IF remains clear through iretq. A pending rendezvous interrupts the
     // selected user context before any of its frames can be reclaimed.
     PARKED[index].store(false, Release);
-    OWNER.store(MAX_CPUS, Relaxed);
-    SERVING.fetch_add(1, Release);
+    unlock(index);
     target
 }
 

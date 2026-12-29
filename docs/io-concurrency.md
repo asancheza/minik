@@ -13,7 +13,7 @@ The fair kernel gate protects every poll and all shared subsystem state.
 `Pending` unwinds the entire Rust dispatch stack before the existing
 idle/return paths release the gate. There is no new unlock within a driver
 or a borrowed call chain. User roots are never activated for job polls.
-Only one bounded poll per eligible task is attempted in a round-robin scan;
+Each eligible task receives bounded weighted round-robin service;
 ordinary cooperative yields are eligible again after 1 ms. Device waits use
 real [INTx notifications](#device-interrupts) with a 10 ms safety retry.
 An otherwise idle CPU halts until an interrupt; its timer reload follows the
@@ -142,6 +142,47 @@ These are diagnostics, not guard pages or a proof for arbitrary new code.
 The nested TCP loopback/server regression measured 36,240 bytes used and
 29,296 bytes margin on 1, 2 and 4 CPUs; the former 32 KiB dispatch budget
 was insufficient for this path.
+
+## Scheduling classes and latency
+
+Scheduling class belongs to a **task ID**, not a process or CPU. Existing tasks,
+new processes and new threads default to normal, even when their creator is
+interactive. `TASK_SCHEDULING` (313) takes `(action, argument, 0, 0)`: action 0
+queries the caller (argument must be zero), 1 sets its class and returns the
+previous class for explicit restoration, and 2 writes `TaskSchedulingInfo` to
+the argument pointer. Classes are 0 normal, 1 interactive and 2 background.
+Setting interactive requires unjailed root; setting normal/background and
+reading one's own counters do not grant any additional capability.
+
+Per-CPU service calendars give continuously eligible interactive/normal/background
+classes 4/2/1 turns, with round-robin ordering within a class. A turn is a user
+dispatch or a bounded syscall poll, not a promise of proportional CPU time.
+Tasks observed eligible for 100 ms take oldest-ready precedence, including
+background work. Eligibility still requires every ancestor CPU quota.
+Sleeping tasks, unexpired I/O retries and tasks queued behind their process's
+active syscall job cannot gain service merely by aging. A queued higher-class
+sibling temporarily donates its class to that process's active job; configured
+classes do not change and donation does not bypass quotas or device deadlines.
+The global ticket gate remains FIFO and non-preemptible.
+
+`SCHEDULER_INFO` (312) takes `(logical_cpu, output, 0, 0)` and returns 1 for an
+existing CPU or 0 at the end. It requires unjailed root. Its additive
+`SchedulerInfo` record reports sample time, gate acquisitions, cumulative/maximum
+gate wait and hold microseconds, service count and cumulative/maximum observed
+runnable wait, plus the same service/wait counters for effective interactive
+service. Gate wait is measured before touching shared state; hold ends immediately
+before gate release and excludes halted/user time. A snapshot includes the live
+holder's elapsed hold.
+
+`TaskSchedulingInfo` reports configured class, service/runnable-wait counters,
+completed syscall count and cumulative/maximum trap-to-user-dispatch latency,
+and time observed queued behind the process syscall lease. Runnable wait begins
+when the scheduler first observes eligibility, not at a hardware event's arrival.
+Syscall latency includes blocked/sleep time and the caller's entry gate wait;
+it is not CPU consumption or an end-to-end input-to-present measurement.
+Existing `RuntimeCpuInfo`/`RuntimeProcessInfo` layouts and CPU/I/O accounting
+are unchanged. `python3 tools/test-scheduler.py` exercises the actual policy
+with deterministic HOST timestamps; this is not Native latency evidence.
 
 ## Focused regressions
 

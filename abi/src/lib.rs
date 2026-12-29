@@ -232,6 +232,11 @@ pub const PROCESS_KILL: u64 = 192;
 pub const RUNTIME_PROCESS_INFO: u64 = 193;
 pub const RUNTIME_CPU_INFO: u64 = 194;
 pub const RUNTIME_MEMORY_INFO: u64 = 195;
+pub const SCHEDULER_INFO: u64 = 312;
+pub const TASK_SCHEDULING: u64 = 313;
+pub const SCHEDULING_NORMAL: u64 = 0;
+pub const SCHEDULING_INTERACTIVE: u64 = 1;
+pub const SCHEDULING_BACKGROUND: u64 = 2;
 pub const WAIT_POLL: u64 = 196;
 pub const CONSOLE_OWNER: u64 = 197;
 pub const TERMINAL_MODE: u64 = 198;
@@ -378,6 +383,8 @@ mod process_snapshot_tests {
         assert_eq!(offset_of!(ProcessSnapshot, cwd), 3704);
         assert_eq!(size_of::<KernelBootInfo>(), 24);
         assert_eq!(offset_of!(KernelBootInfo, id), 8);
+        assert_eq!(size_of::<SchedulerInfo>(), 104);
+        assert_eq!(size_of::<TaskSchedulingInfo>(), 72);
     }
 }
 
@@ -388,6 +395,38 @@ pub struct RuntimeCpuInfo {
     pub user_us: u64,
     pub kernel_us: u64,
     pub sample_us: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct SchedulerInfo {
+    pub logical_id: u64,
+    pub sample_us: u64,
+    pub gate_acquisitions: u64,
+    pub gate_wait_us: u64,
+    pub gate_wait_max_us: u64,
+    pub gate_hold_us: u64,
+    pub gate_hold_max_us: u64,
+    pub services: u64,
+    pub runnable_wait_us: u64,
+    pub runnable_wait_max_us: u64,
+    pub interactive_services: u64,
+    pub interactive_wait_us: u64,
+    pub interactive_wait_max_us: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct TaskSchedulingInfo {
+    pub tid: u64,
+    pub class: u64,
+    pub services: u64,
+    pub runnable_wait_us: u64,
+    pub runnable_wait_max_us: u64,
+    pub syscalls: u64,
+    pub syscall_latency_us: u64,
+    pub syscall_latency_max_us: u64,
+    pub head_of_line_us: u64,
 }
 
 #[derive(Clone, Copy, Default)]

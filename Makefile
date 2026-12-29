@@ -153,6 +153,7 @@ boot: image disk-image
 check: image optional-apps
 	python3 tools/test-stage-user.py
 	python3 tools/test-groups.py
+	python3 tools/test-scheduler.py
 	python3 tools/test-filetools.py
 	python3 tools/smoke.py
 	python3 tools/network.py

@@ -37,6 +37,7 @@ mod process;
 mod ps2_packet;
 mod pty;
 mod rtl8139;
+mod scheduler;
 mod security;
 mod serial;
 mod smp;

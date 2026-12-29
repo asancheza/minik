@@ -149,6 +149,7 @@ impl Process {
 }
 
 struct Task {
+    scheduling: crate::scheduler::TaskState,
     fs_base: u64,
     clear_tid: u64,
     tid: u64,
@@ -182,6 +183,7 @@ struct Task {
 
 impl Task {
     const EMPTY: Self = Self {
+        scheduling: crate::scheduler::TaskState::NEW,
         fs_base: 0,
         clear_tid: 0,
         tid: 0,
@@ -231,6 +233,23 @@ const NO_TASK_INDEX: usize = MAX_TASKS;
 static mut CURRENTS: [usize; crate::smp::MAX_CPUS] = [MAX_PROCESSES; crate::smp::MAX_CPUS];
 static mut CURRENT_TASKS: [usize; crate::smp::MAX_CPUS] = [NO_TASK_INDEX; crate::smp::MAX_CPUS];
 static mut CURSORS: [usize; crate::smp::MAX_CPUS] = [MAX_TASKS - 1; crate::smp::MAX_CPUS];
+static mut POLICIES: [crate::scheduler::Policy; crate::smp::MAX_CPUS] =
+    [crate::scheduler::Policy::NEW; crate::smp::MAX_CPUS];
+static mut SCHEDULING: [SchedulerInfo; crate::smp::MAX_CPUS] = [SchedulerInfo {
+    logical_id: 0,
+    sample_us: 0,
+    gate_acquisitions: 0,
+    gate_wait_us: 0,
+    gate_wait_max_us: 0,
+    gate_hold_us: 0,
+    gate_hold_max_us: 0,
+    services: 0,
+    runnable_wait_us: 0,
+    runnable_wait_max_us: 0,
+    interactive_services: 0,
+    interactive_wait_us: 0,
+    interactive_wait_max_us: 0,
+}; crate::smp::MAX_CPUS];
 static mut NEXT_PID: u64 = 1;
 static mut NEXT_TID: u64 = 1;
 static mut RUN_STARTS: [Option<u64>; crate::smp::MAX_CPUS] = [None; crate::smp::MAX_CPUS];
@@ -1935,7 +1954,9 @@ fn finish_process(owner: usize, status: WaitStatus) {
         {
             if task.clear_tid != 0 && PROCESSES[owner].abi == Abi::Linux {
                 // Linux exit ignores an inaccessible clear_child_tid destination.
-                let _ = PROCESSES[owner].space.write(task.clear_tid, &0u32.to_ne_bytes());
+                let _ = PROCESSES[owner]
+                    .space
+                    .write(task.clear_tid, &0u32.to_ne_bytes());
                 task.clear_tid = 0;
             }
             task.state = State::Zombie;
@@ -2287,6 +2308,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 | MEMORY_INFO
                 | CPU_INFO
                 | RUNTIME_CPU_INFO
+                | SCHEDULER_INFO
                 | RUNTIME_MEMORY_INFO
                 | DEVICE_IRQ_INFO
                 | USB_CONTROLLER_INFO
@@ -2314,6 +2336,60 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         return Err(PERMISSION);
     }
     match frame.rax {
+        TASK_SCHEDULING => unsafe {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let task = &mut TASKS[current_task()];
+            let previous = task.scheduling.class.value();
+            match a {
+                0 if b == 0 => Ok(previous as i64),
+                1 => {
+                    let class = crate::scheduler::Class::from_u64(b).ok_or(INVALID)?;
+                    if class == crate::scheduler::Class::Interactive {
+                        crate::access::admin()?;
+                    }
+                    task.scheduling.class = class;
+                    Ok(previous as i64)
+                }
+                2 => {
+                    let info = TaskSchedulingInfo {
+                        tid: task.tid,
+                        class: previous,
+                        services: task.scheduling.runnable.count,
+                        runnable_wait_us: task.scheduling.runnable.total_us,
+                        runnable_wait_max_us: task.scheduling.runnable.max_us,
+                        syscalls: task.scheduling.syscall.count,
+                        syscall_latency_us: task.scheduling.syscall.total_us,
+                        syscall_latency_max_us: task.scheduling.syscall.max_us,
+                        head_of_line_us: task.scheduling.head_of_line(crate::clock::micros()),
+                    };
+                    write_value(b, &info)?;
+                    Ok(0)
+                }
+                _ => Err(INVALID),
+            }
+        },
+        SCHEDULER_INFO => unsafe {
+            crate::access::admin()?;
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            if a >= crate::smp::count() as u64 {
+                return Ok(0);
+            }
+            let mut info = SCHEDULING[a as usize];
+            let gate = crate::smp::scheduling_info(a as usize);
+            info.logical_id = gate.logical_id;
+            info.sample_us = gate.sample_us;
+            info.gate_acquisitions = gate.gate_acquisitions;
+            info.gate_wait_us = gate.gate_wait_us;
+            info.gate_wait_max_us = gate.gate_wait_max_us;
+            info.gate_hold_us = gate.gate_hold_us;
+            info.gate_hold_max_us = gate.gate_hold_max_us;
+            write_value(b, &info)?;
+            Ok(1)
+        },
         THREAD_DETACH => {
             if b != 0 || c != 0 || d != 0 {
                 return Err(INVALID);
@@ -2941,18 +3017,24 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             }
             match frame.rax {
                 AUDIO_CAPTURE_OPEN => {
-                    if b != 0 { return Err(INVALID); }
+                    if b != 0 {
+                        return Err(INVALID);
+                    }
                     return crate::audio::capture_open(pid, a).map(|handle| handle as i64);
                 }
                 AUDIO_CAPTURE_READ => {
                     unsafe {
-                        PROCESSES[current()].space.check_write(b, size_of::<AudioPacket>())?;
+                        PROCESSES[current()]
+                            .space
+                            .check_write(b, size_of::<AudioPacket>())?;
                     }
                     let packet = crate::audio::capture_read(pid, a)?;
                     write_value(b, &packet)?;
                 }
                 _ => {
-                    if b != 0 { return Err(INVALID); }
+                    if b != 0 {
+                        return Err(INVALID);
+                    }
                     crate::audio::capture_close(pid, a)?;
                 }
             }
@@ -4160,8 +4242,7 @@ fn schedule() -> *const Frame {
                 }
                 if task.state == State::Blocked
                     && (PROCESSES[task.owner].signals != 0
-                        || (task.io_write
-                            || input_selected_for(task.owner, task.io_fd))
+                        || (task.io_write || input_selected_for(task.owner, task.io_fd))
                             && if let (Some(byte), Ok((index, master))) = (
                                 task.io_byte.filter(|_| task.io_write),
                                 descriptor::pty_index(&PROCESSES[task.owner].fds, task.io_fd),
@@ -4195,36 +4276,71 @@ fn schedule() -> *const Frame {
             }
             net::poll();
             let cursor = CURSORS[cpu];
-            let mut selected = None;
-            for offset in 1..=MAX_TASKS {
-                let index = (cursor + offset) % MAX_TASKS;
+            let mut candidates = [None; MAX_TASKS];
+            let service_us = crate::clock::micros();
+            for index in 0..MAX_TASKS {
                 let owner = TASKS[index].owner;
-                if !matches!(TASKS[index].state, State::Ready | State::Kernel)
-                    || PROCESSES[owner].pending_exit.is_none()
-                        && !groups::ready(PROCESSES[owner].space.group, crate::clock::micros())
-                {
-                    continue;
-                }
-                if TASKS[index].state == State::Kernel {
-                    if now < TASKS[index].poll_at && !crate::jobs::changed(index)
-                        || PROCESSES[owner].job != 0 && PROCESSES[owner].job != TASKS[index].tid
-                    {
-                        continue;
+                let kernel = TASKS[index].state == State::Kernel;
+                let head_of_line =
+                    kernel && PROCESSES[owner].job != 0 && PROCESSES[owner].job != TASKS[index].tid;
+                let ready = !head_of_line
+                    && (TASKS[index].state == State::Ready
+                        && PROCESSES[owner].pending_exit.is_none()
+                        || kernel && (now >= TASKS[index].poll_at || crate::jobs::changed(index)))
+                    && (PROCESSES[owner].pending_exit.is_some()
+                        || groups::ready(PROCESSES[owner].space.group, service_us));
+                TASKS[index]
+                    .scheduling
+                    .eligible(service_us, ready, head_of_line);
+                if ready {
+                    let mut class = TASKS[index].scheduling.class;
+                    if kernel && TASKS[index].job_started {
+                        // A queued interactive syscall donates to its lease holder,
+                        // never to unrelated work or beyond the process's quota.
+                        for waiter in TASKS
+                            .iter()
+                            .filter(|task| task.owner == owner && task.state == State::Kernel)
+                        {
+                            class = class.inherit(waiter.scheduling.class);
+                        }
                     }
+                    candidates[index] = Some(crate::scheduler::Candidate {
+                        class,
+                        since: TASKS[index]
+                            .scheduling
+                            .ready_since
+                            .expect("eligible task timestamp"),
+                    });
+                }
+            }
+            if let Some(index) = POLICIES[cpu].choose(&candidates, cursor, service_us) {
+                let elapsed = TASKS[index].scheduling.served(service_us);
+                let metrics = &mut SCHEDULING[cpu];
+                metrics.services = metrics.services.saturating_add(1);
+                metrics.runnable_wait_us = metrics.runnable_wait_us.saturating_add(elapsed);
+                metrics.runnable_wait_max_us = metrics.runnable_wait_max_us.max(elapsed);
+                if candidates[index].expect("selected candidate").class
+                    == crate::scheduler::Class::Interactive
+                {
+                    metrics.interactive_services = metrics.interactive_services.saturating_add(1);
+                    metrics.interactive_wait_us =
+                        metrics.interactive_wait_us.saturating_add(elapsed);
+                    metrics.interactive_wait_max_us = metrics.interactive_wait_max_us.max(elapsed);
+                }
+                CURSORS[cpu] = index;
+                if TASKS[index].state == State::Kernel {
                     if now < TASKS[index].poll_at {
                         crate::irq::early();
                     }
                     poll_job(index);
-                    CURSORS[cpu] = index;
                     reap();
                 }
-                if TASKS[index].state == State::Ready && PROCESSES[owner].pending_exit.is_none() {
-                    selected = Some(index);
-                    break;
+                if TASKS[index].state == State::Ready
+                    && PROCESSES[TASKS[index].owner].pending_exit.is_none()
+                {
+                    break index;
                 }
-            }
-            if let Some(next) = selected {
-                break next;
+                continue;
             }
             // No subsystem references or active user CR3 survive gate release.
             let delay = TASKS
@@ -4244,6 +4360,7 @@ fn schedule() -> *const Frame {
         CURRENTS[cpu] = TASKS[next].owner;
         CURSORS[cpu] = next;
         TASKS[next].state = State::Running;
+        TASKS[next].scheduling.completed(crate::clock::micros());
         PROCESSES[current()].space.activate();
         arch::kernel_stack(STACK_TOPS[next]);
         RUN_STARTS[cpu] = Some(crate::clock::micros());
@@ -4539,6 +4656,14 @@ extern "C" fn handle_trap(frame: &Frame) -> *const Frame {
         false
     };
     let abi = unsafe { PROCESSES[current()].abi };
+    if matches!(frame.vector, 128 | 129) {
+        unsafe {
+            TASKS[current_task()]
+                .scheduling
+                .syscall_since
+                .get_or_insert(crate::smp::entry_us(crate::smp::cpu()));
+        }
+    }
     if frame.vector == 129 && abi == Abi::Darwin {
         if frame.rax == crate::macho::EXIT {
             begin_exit(frame.rdi as u8 as i64);

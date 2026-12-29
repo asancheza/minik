@@ -48,6 +48,35 @@ pub fn cpu_info(index: usize) -> Result<Option<RuntimeCpuInfo>> {
     .map(|found| (found != 0).then_some(info))
 }
 
+pub fn scheduler_info(index: usize) -> Result<Option<SchedulerInfo>> {
+    let mut info = SchedulerInfo::default();
+    result(unsafe {
+        raw_syscall(
+            SCHEDULER_INFO,
+            index as u64,
+            &mut info as *mut _ as u64,
+            0,
+            0,
+        )
+    })
+    .map(|found| (found != 0).then_some(info))
+}
+
+pub fn scheduling_class() -> Result<u64> {
+    result(unsafe { raw_syscall(TASK_SCHEDULING, 0, 0, 0, 0) }).map(|class| class as u64)
+}
+
+/// Changes only the calling thread and returns its previous class.
+pub fn set_scheduling_class(class: u64) -> Result<u64> {
+    result(unsafe { raw_syscall(TASK_SCHEDULING, 1, class, 0, 0) }).map(|previous| previous as u64)
+}
+
+pub fn task_scheduling_info() -> Result<TaskSchedulingInfo> {
+    let mut info = TaskSchedulingInfo::default();
+    result(unsafe { raw_syscall(TASK_SCHEDULING, 2, &mut info as *mut _ as u64, 0, 0) })?;
+    Ok(info)
+}
+
 fn snapshot(target: u64, mode: u64, info: &mut ProcessSnapshot) -> Result<bool> {
     let found = result(unsafe {
         raw_syscall(RUNTIME_PROCESS_INFO, target, info as *mut _ as u64, mode, 0)
