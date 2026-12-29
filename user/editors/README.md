@@ -33,10 +33,10 @@ The verified GCC 12 build in the existing ARM image measures:
 
 | Editor | Stripped ELF bytes | PT_LOAD bytes | Loaded pages |
 | --- | ---: | ---: | ---: |
-| kilo | 38,328 | 32,223 | 9 |
-| nano | 74,536 | 92,813 | 24 |
+| kilo | 54,712 | 51,613 | 14 |
+| nano | 95,016 | 89,217 | 24 |
 
-Both fit the existing 256 KiB signed-artifact cap without transport changes.
+Both remain below 256 KiB without transport changes.
 The build checks ELF machine/type, absence of dynamic loading, writable-executable
 segments, and the 512-owned-frame budget. The shared allocator caps retained
 heap pages at 384 (1.5 MiB). This is a cap, not a measured editing working set.
@@ -53,20 +53,32 @@ signals, invented terminal state or fabricated filesystem metadata is linked.
 
 ## Terminal and supported features
 
-The UART passes ANSI to the external terminal; Minik has no screen-size query.
 The editor backend saves the actual native mode with 200, switches to raw with
 198, uses blocking reads or deadline reads with 201, and restores the saved mode.
-Screen dimensions come from bounded genuine ANSI cursor-position replies. An
-external terminal without DSR support fails explicitly instead of pretending
-to be 80x24. Automated guests need a real terminal emulator with a configured
+It probes stdout with the existing read-only foreground-group operation
+(279/1). Only an actual PTY implements it; any successful result, including
+group zero, permits the existing size query (277) on the same descriptor.
+The reported PTY dimensions are used directly without cursor movement or ANSI
+queries. Probe errors other than unsupported, size-query errors and invalid
+dimensions fail explicitly. This uses no new kernel ABI or terminal heuristic.
+
+The UART passes ANSI to the external terminal. Its native size metadata can
+describe Minik's framebuffer rather than the external peer, so an unsupported
+PTY probe retains bounded genuine ANSI cursor-position replies without calling
+277. Both paths require 20 columns and 5 rows and retain the four-digit DSR
+dimension range. An external terminal without DSR support fails explicitly
+instead of pretending to be 80x24. Automated guests need a real terminal emulator with a configured
 grid and actual replies. Host PTY tests are not evidence for Minik syscalls.
 
 Each cursor-position reply is bounded independently to 24 received bytes and
 240 milliseconds on the existing native monotonic clock. Empty polling waits
 do not consume the byte budget; byte reception does not extend the deadline.
-`make check-editor-platform` tests delayed and fragmented replies, limits and
-errors against the production C parser with deterministic host-only adapters.
-This does not establish that a graphical terminal replies within the deadline.
+`make check-editor-platform` tests the production C helper with deterministic
+host-only adapters: PTY group zero, no ANSI I/O on PTYs, UART replies distinct
+from framebuffer metadata, strict fallback/error propagation, dimensions,
+delayed and fragmented replies, limits, and cursor/mode restoration.
+The direct PTY path avoids the ANSI round trip; it does not establish or fix
+the cause of graphical-terminal reply latency.
 
 Nano uses a real small ASCII window backend rather than ncurses/terminfo:
 window cells, attributes, cursor positioning, staging, redraw and scrolling
@@ -94,10 +106,12 @@ EOF. No POSIX signal delivery is promised.
 
 ## Evidence
 
-`make check-editors-host` compiles the genuine patched sources with a test-only
-real POSIX PTY adapter for the four native terminal calls. It links the actual
-shipped platform parser, uses a real pyte 80x24 grid to calculate DSR replies,
-exercises actual screen and saved file bytes, checks unsaved quit, and proves
+`make check-editors-host` compiles the genuine patched sources with test-only
+real POSIX PTY adapters. The PTY-metadata variant uses actual `tcgetpgrp` and
+`TIOCGWINSZ`, rejects ANSI queries and checks editing/saving plus mode restoration
+at 80x24 and 172x62. The UART variant retains real DSR emulation. Both link the
+actual shipped helper and use configured pyte grids to check actual screen
+and saved file bytes. The UART cases also check unsaved quit and prove
 missing DSR fails and restores actual terminal state.
 The adapter is never part of a guest executable. Install the declared test-only
 dependencies into the private build directory, not a shared Python environment:
@@ -106,6 +120,10 @@ dependencies into the private build directory, not a shared Python environment:
 python3 -m pip install --target build/editors/test-python \
   -r user/editors/test-requirements.txt
 ```
+
+These are host checks, not a new native graphical-editor pass. Vim shares
+`platform.c`, but an already linked Vim executable is unchanged; distributing
+this update in Vim requires a separate reproducible Vim rebuild and qualification.
 
 `make check-editors-guest CPUS=1` uses the same real pyte grid and a private v4 disk
 with `build/editors/minik.iso`. Build that isolated ISO without starting guests:

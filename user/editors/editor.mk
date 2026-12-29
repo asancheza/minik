@@ -65,6 +65,8 @@ check-editors-host: editor-sources check-editor-platform
 		-Wall -Wextra -Werror -c user/editors/window.c -o $(EDITOR_DIR)/host/window.o
 	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors -Wall -Wextra -Werror \
 		-idirafter user/c/include -c tools/editor-host-terminal.c -o $(EDITOR_DIR)/host/terminal.o
+	gcc -std=c11 -D_GNU_SOURCE -DMINIK_EDITOR_HOST_PTY -Iuser/editors -Wall -Wextra -Werror \
+		-idirafter user/c/include -c tools/editor-host-terminal.c -o $(EDITOR_DIR)/host/terminal-pty.o
 	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors -Wall -Wextra -Werror \
 		-idirafter user/c/include -c user/editors/platform.c -o $(EDITOR_DIR)/host/platform.o
 	gcc -Wl,--gc-sections $(addprefix $(EDITOR_DIR)/host/,$(addsuffix .o,$(EDITOR_SRCS))) \
@@ -72,6 +74,11 @@ check-editors-host: editor-sources check-editor-platform
 		$(EDITOR_DIR)/host/terminal.o -o $(EDITOR_DIR)/host/nano
 	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors -Os $(EDITOR_DIR)/kilo.c \
 		$(EDITOR_DIR)/host/platform.o $(EDITOR_DIR)/host/terminal.o -o $(EDITOR_DIR)/host/kilo
+	gcc -Wl,--gc-sections $(addprefix $(EDITOR_DIR)/host/,$(addsuffix .o,$(EDITOR_SRCS))) \
+		$(EDITOR_DIR)/host/window.o $(EDITOR_DIR)/host/platform.o \
+		$(EDITOR_DIR)/host/terminal-pty.o -o $(EDITOR_DIR)/host/nano-pty
+	gcc -std=c11 -D_GNU_SOURCE -Iuser/editors -Os $(EDITOR_DIR)/kilo.c \
+		$(EDITOR_DIR)/host/platform.o $(EDITOR_DIR)/host/terminal-pty.o -o $(EDITOR_DIR)/host/kilo-pty
 	PYTHONPATH="$(EDITOR_DIR)/test-python:$(PYTHONPATH)" python3 tools/test-editors-host.py
 
 check-editors-guest: c-editors

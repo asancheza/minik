@@ -22,14 +22,21 @@ LIMIT = 512 * 1024
 
 
 class Editor:
-    def __init__(self, name, path, emulate=True, columns=80, rows=24):
+    def __init__(self, name, path, emulate=True, columns=80, rows=24, native_pty=False):
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         self.original_state = termios.tcgetattr(slave)
+        def child_setup():
+            os.umask(0)
+            if native_pty:
+                os.setsid()
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        executable = name + "-pty" if native_pty else name
         self.process = subprocess.Popen(
-            [str(ROOT / "build/editors/host" / name), str(path)],
+            [str(ROOT / "build/editors/host" / executable), str(path)],
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-            preexec_fn=lambda: os.umask(0),
+            preexec_fn=child_setup,
         )
         os.close(slave)
         self.output = bytearray()
@@ -37,6 +44,7 @@ class Editor:
 
         class Screen(pyte.Screen):
             def write_process_input(self, data):
+                assert not native_pty, "PTY metadata path must not request ANSI size replies"
                 os.write(editor.master, data.encode("ascii"))
 
         self.screen = Screen(columns, rows)
@@ -80,6 +88,30 @@ class Editor:
 
 def run():
     with tempfile.TemporaryDirectory(prefix="minik-editor-host-") as directory:
+        for name in ("nano", "kilo"):
+            for columns, rows in ((80, 24), (172, 62)):
+                path = Path(directory) / f"{name}-pty-{columns}-{rows}.txt"
+                editor = Editor(name, path, columns=columns, rows=rows, native_pty=True)
+                try:
+                    editor.drain()
+                    assert editor.process.poll() is None, bytes(editor.output[-2000:])
+                    editor.key(b"PTY size")
+                    assert "PTY size" in "\n".join(editor.screen.display)
+                    if name == "nano":
+                        editor.key(b"\x0f")
+                        assert b"Wrote" in editor.key(b"\r")
+                        editor.key(b"\x18")
+                    else:
+                        assert b"bytes written on disk" in editor.key(b"\x13")
+                        editor.key(b"\x11")
+                    editor.finish()
+                    assert path.read_bytes() == b"PTY size\n"
+                    assert b"\x1b[6n" not in editor.output
+                    assert b"\x1b[9999;9999H" not in editor.output
+                    assert termios.tcgetattr(editor.master) == editor.original_state
+                    print(f"{name}: host PTY metadata {columns}x{rows}, no DSR, save/quit/restore passed")
+                finally:
+                    editor.close()
         for columns, rows in ((172, 62), (300, 60), (20, 5)):
             path = Path(directory) / f"nano-{columns}-{rows}.txt"
             editor = Editor("nano", path, columns=columns, rows=rows)

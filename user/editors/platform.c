@@ -2,6 +2,7 @@
 #include "platform.h"
 #include <errno.h>
 #include <minik.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -91,21 +92,34 @@ static int cursor_position(int *row, int *col) {
     return -1;
 }
 int editor_terminal_size(int *rows, int *cols) {
-    int row, col, result, error;
-    char restore[32];
     if (!entered) { errno = ENOTTY; return -1; }
-    if (cursor_position(&row, &col) < 0) return -1;
-    if (editor_write_all(1, "\x1b[9999;9999H", 12) < 0) return -1;
-    result = cursor_position(rows, cols);
-    error = errno;
-    int size = snprintf(restore, sizeof(restore), "\x1b[%d;%dH", row, col);
-    if (size < 0 || (size_t)size >= sizeof(restore)) {
-        errno = EOVERFLOW;
-        return -1;
+    /* Only a real PTY implements the read-only foreground-group query.
+     * Console/UART size metadata may describe the framebuffer, not its peer. */
+    if (minik_c_syscall(279, 1, 1, 0, 0) >= 0) {
+        struct {
+            uint16_t rows, cols, xpixel, ypixel;
+        } size;
+        _Static_assert(sizeof(size) == 8, "native WinSize");
+        if (minik_c_syscall(277, 1, (uintptr_t)&size, 0, 0) < 0) return -1;
+        *rows = size.rows;
+        *cols = size.cols;
+    } else {
+        int row, col, result, error;
+        char restore[32];
+        if (errno != ENOTSUP) return -1;
+        if (cursor_position(&row, &col) < 0) return -1;
+        if (editor_write_all(1, "\x1b[9999;9999H", 12) < 0) return -1;
+        result = cursor_position(rows, cols);
+        error = errno;
+        int size = snprintf(restore, sizeof(restore), "\x1b[%d;%dH", row, col);
+        if (size < 0 || (size_t)size >= sizeof(restore)) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        if (editor_write_all(1, restore, (size_t)size) < 0) return -1;
+        if (result < 0) { errno = error; return -1; }
     }
-    if (editor_write_all(1, restore, (size_t)size) < 0) return -1;
-    if (result < 0) { errno = error; return -1; }
-    if (*rows < 5 || *cols < 20) {
+    if (*rows < 5 || *cols < 20 || *rows > 9999 || *cols > 9999) {
         errno = EOVERFLOW;
         return -1;
     }

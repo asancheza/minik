@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <time.h>
@@ -11,6 +12,17 @@
 static struct termios saved;
 long minik_c_syscall(unsigned long number, unsigned long a, unsigned long b,
                      unsigned long c, unsigned long d) {
+#ifdef MINIK_EDITOR_HOST_PTY
+    if (number == 279 && b == 1 && c == 0 && d == 0)
+        return tcgetpgrp((int)a);
+    if (number == 277 && b != 0 && c == 0 && d == 0) {
+        struct winsize size;
+        _Static_assert(sizeof(size) == 8, "native WinSize");
+        if (ioctl((int)a, TIOCGWINSZ, &size) < 0) return -1;
+        memcpy((void *)b, &size, sizeof(size));
+        return 0;
+    }
+#endif
     if (number != 66 || a || b || c || d) { errno = ENOTSUP; return -1; }
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
