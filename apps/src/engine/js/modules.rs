@@ -199,7 +199,10 @@ impl Parser<'_> {
                 ..Ast::EMPTY
             })
         } else {
-            if !matches!(self.value(), "let" | "const" | "function") {
+            if !matches!(self.value(), "let" | "const" | "function" | "async") {
+                return Err(Error::Unsupported);
+            }
+            if self.value() == "async" && self.async_header()? != 1 {
                 return Err(Error::Unsupported);
             }
             let a = self.statement()?;
@@ -347,7 +350,7 @@ impl Vm<'_> {
             self.tick()?;
             let binding = self.bindings[index];
             if binding.alias == NONE {
-                return if binding.initialized {
+                return if binding.value != Value::Uninitialized {
                     Ok(binding.value)
                 } else {
                     Err(Error::Reference)
@@ -356,22 +359,6 @@ impl Vm<'_> {
             index = binding.alias as usize;
         }
         Err(Error::Reference)
-    }
-    pub(super) fn module_scope(&self) -> bool {
-        let mut scope = self.scope;
-        for _ in 0..self.scope_count {
-            if self.modules[..self.module_count]
-                .iter()
-                .any(|m| m.scope == scope && scope != NONE)
-            {
-                return true;
-            }
-            if scope == 0 || scope == NONE {
-                break;
-            }
-            scope = self.scopes[scope as usize];
-        }
-        false
     }
     pub(super) fn predeclare(
         &mut self,
@@ -382,9 +369,8 @@ impl Vm<'_> {
         if self.own_binding(e, self.scope, name).is_some() {
             return Err(Error::Syntax);
         }
-        self.bind(e, name, Value::Undefined, constant)?;
+        self.bind(e, name, Value::Uninitialized, constant)?;
         let id = self.bound - 1;
-        self.bindings[id].initialized = false;
         Ok(id)
     }
     pub(super) fn instantiate_lexicals(
@@ -392,6 +378,7 @@ impl Vm<'_> {
         e: &mut Engine<'_>,
         mut id: u16,
     ) -> Result<(), Error> {
+        self.prepared_scopes[self.scope as usize] = true;
         while id != NONE {
             self.tick()?;
             let wrapper = self.ast[id as usize];
@@ -401,10 +388,16 @@ impl Vm<'_> {
                 wrapper
             };
             if n.kind == DECL {
-                let binding = self.predeclare(e, n.text, n.number != 0)?;
-                if n.d == 1 && n.a != NONE && self.ast[n.a as usize].kind == FUNCTION {
-                    self.bindings[binding].value = self.eval(e, n.a)?;
-                    self.bindings[binding].initialized = true;
+                let mut names = BindingNames::new(n);
+                while let Some(name) = names.next(self.ast) {
+                    self.tick()?;
+                    let binding = self.predeclare(e, name, n.number != 0)?;
+                    if matches!(n.d, DECL_FUNCTION | DECL_DEFAULT_FUNCTION)
+                        && n.a != NONE
+                        && self.ast[n.a as usize].kind == FUNCTION
+                    {
+                        self.bindings[binding].value = self.eval(e, n.a)?;
+                    }
                 }
             } else if n.kind == IMPORT {
                 let mut name = n.a;
@@ -426,12 +419,15 @@ impl Vm<'_> {
             let n = self.ast[id as usize];
             if n.kind == EXPORT {
                 if n.a != NONE {
-                    let local = self.ast[n.a as usize].text;
-                    if e.text(local) == e.text(name) {
-                        if found.is_some() {
-                            return Err(Error::Syntax);
+                    let mut names = BindingNames::new(self.ast[n.a as usize]);
+                    while let Some(local) = names.next(self.ast) {
+                        self.tick()?;
+                        if e.text(local) == e.text(name) {
+                            if found.is_some() {
+                                return Err(Error::Syntax);
+                            }
+                            found = self.own_binding(e, m.scope, local);
                         }
-                        found = self.own_binding(e, m.scope, local);
                     }
                 }
                 let mut item = n.b;
@@ -459,22 +455,31 @@ impl Vm<'_> {
             self.tick()?;
             let n = self.ast[id as usize];
             if n.kind == DECL {
-                let mut other = n.next;
-                while other != NONE {
-                    self.tick()?;
-                    let candidate = self.ast[other as usize];
-                    if candidate.kind == DECL && e.text(candidate.text) == e.text(n.text) {
-                        return Err(Error::Syntax);
+                let mut names = BindingNames::new(n);
+                while let Some(name) = names.next(self.ast) {
+                    let mut other = n.next;
+                    while other != NONE {
+                        self.tick()?;
+                        let candidate = self.ast[other as usize];
+                        if candidate.kind == DECL {
+                            let mut candidates = BindingNames::new(candidate);
+                            while let Some(candidate) = candidates.next(self.ast) {
+                                self.tick()?;
+                                if e.text(candidate) == e.text(name) {
+                                    return Err(Error::Syntax);
+                                }
+                            }
+                        }
+                        other = candidate.next;
                     }
-                    other = candidate.next;
-                }
-                let mut param = params;
-                while param != NONE {
-                    self.tick()?;
-                    if e.text(self.ast[param as usize].text) == e.text(n.text) {
-                        return Err(Error::Syntax);
+                    let mut param = params;
+                    while param != NONE {
+                        self.tick()?;
+                        if e.text(self.ast[param as usize].text) == e.text(name) {
+                            return Err(Error::Syntax);
+                        }
+                        param = self.ast[param as usize].next;
                     }
-                    param = self.ast[param as usize].next;
                 }
             }
             id = n.next;
@@ -563,12 +568,15 @@ impl Vm<'_> {
                                 .own_binding(e, m.scope, item.text)
                                 .ok_or(Error::Reference)?;
                             self.bindings[binding].alias = target as u16;
-                            self.bindings[binding].initialized = true;
                             name = item.next;
                         }
                     } else if n.kind == EXPORT {
                         if n.a != NONE {
-                            self.export_binding(e, module as u16, self.ast[n.a as usize].text)?;
+                            let mut names = BindingNames::new(self.ast[n.a as usize]);
+                            while let Some(name) = names.next(self.ast) {
+                                self.tick()?;
+                                self.export_binding(e, module as u16, name)?;
+                            }
                         }
                         let mut name = n.b;
                         while name != NONE {
@@ -616,6 +624,9 @@ impl Vm<'_> {
         Ok(())
     }
     pub fn evaluate_module(&mut self, e: &mut Engine<'_>, root: u16) -> Result<(), Error> {
+        if let Some(error) = self.promise_fault {
+            return Err(error);
+        }
         if root as usize >= self.module_count {
             return Err(Error::Modules);
         }
@@ -675,6 +686,8 @@ impl Vm<'_> {
             }
             Ok(())
         })();
+        let checkpoint = self.checkpoint(e);
+        let result = result.and(checkpoint);
         if let Err(error) = result {
             for &module in &stack[..depth] {
                 self.modules[module as usize].state = FAILED;

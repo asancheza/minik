@@ -4,6 +4,15 @@ use super::{Engine, Span, NONE};
 mod dom;
 mod modules;
 pub use modules::MODULES;
+mod destructure;
+use destructure::BindingNames;
+mod optional;
+mod promise;
+mod regexp;
+mod resumable;
+mod set;
+mod template;
+mod url;
 
 pub const ASTS: usize = 2048;
 pub const BINDINGS: usize = 128;
@@ -127,6 +136,14 @@ pub enum Error {
     Media,
     Gesture,
     Modules,
+    RegExp,
+    Url,
+    Promises,
+    Reactions,
+    Jobs,
+    Rejection,
+    Stale,
+    Activations,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Diagnostic {
@@ -136,7 +153,12 @@ pub struct Diagnostic {
 }
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
+        f.write_str(self.message())
+    }
+}
+impl Error {
+    fn message(self) -> &'static str {
+        match self {
             Self::Syntax => "syntax error",
             Self::Unsupported => "unsupported syntax/API",
             Self::Operations => "operation budget exceeded",
@@ -157,11 +179,20 @@ impl core::fmt::Display for Error {
             Self::Media => "media action/state limit",
             Self::Gesture => "media play requires user gesture",
             Self::Modules => "module graph budget exceeded",
-        })
+            Self::RegExp => "regular-expression budget exceeded",
+            Self::Url => "invalid URL",
+            Self::Promises => "promise budget exceeded",
+            Self::Reactions => "promise reaction budget exceeded",
+            Self::Jobs => "microtask queue budget exceeded",
+            Self::Rejection => "unhandled promise rejection",
+            Self::Stale => "retired promise capability",
+            Self::Activations => "async activation budget exceeded",
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Value {
+    Uninitialized,
     Undefined,
     Null,
     Bool(bool),
@@ -178,6 +209,10 @@ pub enum Value {
     ClassList(u16),
     Event(u16, Span, u32),
     MediaError(u8),
+    Promise(u16, u32),
+    Resolver(u16, u32, bool),
+    Exception(Error),
+    Resume(u16, u32),
 }
 impl Value {
     fn truth(self) -> bool {
@@ -185,7 +220,7 @@ impl Value {
             self,
             Self::Undefined | Self::Null | Self::Bool(false) | Self::Number(0)
         ) && !matches!(self, Self::String(Span { len: 0, .. }))
-            && !matches!(self, Self::Decimal(n) if n == 0.0)
+            && !matches!(self, Self::Decimal(n) if n == 0.0 || n.is_nan())
     }
 }
 #[derive(Clone, Copy)]
@@ -223,7 +258,6 @@ pub struct Binding {
     scope: u16,
     constant: bool,
     alias: u16,
-    initialized: bool,
 }
 impl Binding {
     pub const EMPTY: Self = Self {
@@ -232,7 +266,6 @@ impl Binding {
         scope: 0,
         constant: false,
         alias: NONE,
-        initialized: true,
     };
 }
 // Expression and statement kinds.
@@ -260,16 +293,37 @@ const INDEX: u8 = 21;
 const IMPORT: u8 = 22;
 const EXPORT: u8 = 23;
 const MODULE_NAME: u8 = 24;
+const SPREAD: u8 = 25;
+const SHORTHAND: u8 = 26;
+const REGEXP: u8 = 27;
+const ARROW: u8 = 28;
+const TEMPLATE: u8 = 29;
+const TEMPLATE_TEXT: u8 = 30;
+const CONSTRUCT: u8 = 31;
+const CALL_MEMBER: u8 = 32;
+const CALL_INDEX: u8 = 33;
+const CHAIN: u8 = 34;
+const HOLE: u8 = 35;
+const CONDITIONAL: u8 = 36;
+const DECL_ARRAY: u16 = 4;
+const DECL_FUNCTION: u16 = 2;
+const DECL_DEFAULT_FUNCTION: u16 = 3;
 
 #[derive(Clone, Copy)]
 pub struct Object {
     array: bool,
+    set: bool,
     length: u16,
+    regexp: u16,
+    url: Span,
 }
 impl Object {
     pub const EMPTY: Self = Self {
         array: false,
+        set: false,
         length: 0,
+        regexp: NONE,
+        url: Span { start: 0, len: 0 },
     };
 }
 #[derive(Clone, Copy)]
@@ -277,12 +331,14 @@ pub struct Property {
     owner: u16,
     key: Value,
     value: Value,
+    order: u32,
 }
 impl Property {
     pub const EMPTY: Self = Self {
         owner: NONE,
         key: Value::Undefined,
         value: Value::Undefined,
+        order: 0,
     };
 }
 #[derive(Clone, Copy)]
@@ -374,6 +430,7 @@ struct Parser<'a> {
     depth: usize,
     module: bool,
     functions: usize,
+    async_body: bool,
 }
 impl Parser<'_> {
     fn value(&self) -> &str {
@@ -401,6 +458,21 @@ impl Parser<'_> {
         let mut kind = 0;
         if self.at < b.len() {
             let c = b[self.at];
+            if !c.is_ascii() {
+                let width = self.source[start..]
+                    .chars()
+                    .next()
+                    .ok_or(Error::Syntax)?
+                    .len_utf8();
+                self.token = Token {
+                    kind: 4,
+                    text: Span {
+                        start: self.base + start as u32,
+                        len: width as u32,
+                    },
+                };
+                return Err(Error::Unsupported);
+            }
             self.at += 1;
             if c.is_ascii_alphabetic() || c == b'_' || c == b'$' {
                 kind = 1;
@@ -439,10 +511,14 @@ impl Parser<'_> {
                 self.at += 1;
             } else {
                 kind = 4;
-                if self.at < b.len()
+                if b.get(start..start + 3) == Some(b"...") {
+                    self.at += 2;
+                } else if self.at < b.len()
                     && matches!(
                         &b[start..self.at + 1],
                         b"=="
+                            | b"?."
+                            | b"??"
                             | b"=>"
                             | b"!="
                             | b"<="
@@ -458,7 +534,7 @@ impl Parser<'_> {
                     self.at += 1;
                     if self.at < b.len()
                         && b[self.at] == b'='
-                        && matches!(&b[start..self.at], b"==" | b"!=")
+                        && matches!(&b[start..self.at], b"==" | b"!=" | b"??" | b"&&" | b"||")
                     {
                         self.at += 1;
                     }
@@ -552,6 +628,12 @@ impl Parser<'_> {
             let constant = self.value() == "const";
             let lexical = self.value() != "var";
             self.advance()?;
+            if self.value() == "[" {
+                return self.array_declaration(lexical, constant);
+            }
+            if self.value() == "{" {
+                return Err(Error::Unsupported);
+            }
             if self.token.kind != 1 {
                 return Err(Error::Syntax);
             }
@@ -593,7 +675,28 @@ impl Parser<'_> {
                 text: name,
                 a,
                 c: 1,
-                d: 1,
+                d: DECL_FUNCTION,
+                ..Ast::EMPTY
+            });
+        }
+        if self.value() == "async" && self.async_header()? == 1 {
+            self.advance()?;
+            self.expect("function").map_err(|_| Error::Unsupported)?;
+            if self.token.kind != 1 || self.identifier_keyword() || self.value() == "await" {
+                return Err(Error::Syntax);
+            }
+            let name = self.token.text;
+            if self.module {
+                self.check_module_binding(name)?;
+            }
+            self.advance()?;
+            let a = self.async_function()?;
+            return self.add(Ast {
+                kind: DECL,
+                text: name,
+                a,
+                c: 1,
+                d: DECL_FUNCTION,
                 ..Ast::EMPTY
             });
         }
@@ -688,16 +791,7 @@ impl Parser<'_> {
         }
         if matches!(
             self.value(),
-            "class"
-                | "new"
-                | "switch"
-                | "try"
-                | "throw"
-                | "break"
-                | "continue"
-                | "import"
-                | "export"
-                | "async"
+            "class" | "switch" | "try" | "throw" | "break" | "continue" | "import" | "export"
         ) {
             return Err(Error::Unsupported);
         }
@@ -716,12 +810,16 @@ impl Parser<'_> {
             Err(Error::Syntax)
         }
     }
-    fn function(&mut self) -> Result<u16, Error> {
+    fn parameters(&mut self) -> Result<(u16, bool, Span), Error> {
         self.expect("(")?;
         let mut first = NONE;
         let mut last = NONE;
+        let mut defaults = false;
         if self.value() != ")" {
             loop {
+                if matches!(self.value(), "..." | "[" | "{") {
+                    return Err(Error::Unsupported);
+                }
                 if self.token.kind != 1 {
                     return Err(Error::Syntax);
                 }
@@ -729,9 +827,23 @@ impl Parser<'_> {
                     self.check_module_parameter(first, self.token.text)?;
                     self.check_module_binding(self.token.text)?;
                 }
+                if self.identifier_keyword()
+                    || self.module && matches!(self.value(), "eval" | "arguments")
+                {
+                    return Err(Error::Syntax);
+                }
+                let text = self.token.text;
+                self.advance()?;
+                let a = if self.eat("=")? {
+                    defaults = true;
+                    self.expression(1)?
+                } else {
+                    NONE
+                };
                 let id = self.add(Ast {
                     kind: ID,
-                    text: self.token.text,
+                    text,
+                    a,
                     ..Ast::EMPTY
                 })?;
                 if first == NONE {
@@ -740,24 +852,341 @@ impl Parser<'_> {
                     self.ast[last as usize].next = id;
                 }
                 last = id;
-                self.advance()?;
                 if !self.eat(",")? {
+                    break;
+                }
+                if self.value() == ")" {
                     break;
                 }
             }
         }
+        let end = self.token.text;
         self.expect(")")?;
+        Ok((first, defaults, end))
+    }
+    fn function(&mut self) -> Result<u16, Error> {
+        self.function_body(false)
+    }
+    fn function_body(&mut self, asynchronous: bool) -> Result<u16, Error> {
+        let start = *self.count;
+        let previous = self.async_body;
+        self.async_body = asynchronous;
+        let (first, defaults, _) = self.parameters()?;
+        if asynchronous && defaults {
+            return Err(Error::Unsupported);
+        }
         self.expect("{")?;
         self.functions += 1;
         let result = self.statements(true);
         self.functions -= 1;
+        self.async_body = previous;
         let b = result?;
+        if defaults {
+            self.validate_parameters(first, b, true)?;
+        } else {
+            self.validate_body_bindings(first, b)?;
+        }
+        if asynchronous {
+            self.validate_async(first, b, start)?;
+        }
         self.add(Ast {
             kind: FUNCTION,
             a: first,
             b,
+            c: if asynchronous { 2 } else { u16::from(defaults) },
             ..Ast::EMPTY
         })
+    }
+    fn same_name(&self, a: Span, b: Span) -> bool {
+        let text = |span: Span| {
+            let start = (span.start - self.base) as usize;
+            &self.source[start..start + span.len as usize]
+        };
+        text(a) == text(b)
+    }
+    fn identifier_keyword(&self) -> bool {
+        matches!(
+            self.value(),
+            "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "function"
+                | "if"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "new"
+                | "null"
+                | "return"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+        ) || self.async_body && self.value() == "await"
+            || self.module
+                && matches!(
+                    self.value(),
+                    "await"
+                        | "yield"
+                        | "let"
+                        | "implements"
+                        | "interface"
+                        | "package"
+                        | "private"
+                        | "protected"
+                        | "public"
+                        | "static"
+                )
+    }
+    fn validate_parameters(
+        &self,
+        mut parameter: u16,
+        body: u16,
+        defaults: bool,
+    ) -> Result<(), Error> {
+        let mut directive = body;
+        while directive != NONE {
+            let node = self.ast[directive as usize];
+            if node.kind != EXPR || self.ast[node.a as usize].kind != STR {
+                break;
+            }
+            let text = self.ast[node.a as usize].text;
+            let start = (text.start - self.base) as usize;
+            if defaults && &self.source[start..start + text.len as usize] == "use strict" {
+                return Err(Error::Syntax);
+            }
+            directive = node.next;
+        }
+        while parameter != NONE {
+            let node = self.ast[parameter as usize];
+            let mut next = node.next;
+            while next != NONE {
+                if self.same_name(node.text, self.ast[next as usize].text) {
+                    return Err(Error::Syntax);
+                }
+                next = self.ast[next as usize].next;
+            }
+            let mut child = body;
+            while child != NONE {
+                let declaration = self.ast[child as usize];
+                if declaration.kind == DECL
+                    && declaration.c == 1
+                    && !matches!(declaration.d, DECL_FUNCTION | DECL_DEFAULT_FUNCTION)
+                    && self.declares_name(declaration, node.text)
+                {
+                    return Err(Error::Syntax);
+                }
+                child = declaration.next;
+            }
+            parameter = node.next;
+        }
+        let mut child = body;
+        while child != NONE {
+            let declaration = self.ast[child as usize];
+            if declaration.kind == DECL
+                && declaration.c == 1
+                && !matches!(declaration.d, DECL_FUNCTION | DECL_DEFAULT_FUNCTION)
+            {
+                let mut names = BindingNames::new(declaration);
+                while let Some(name) = names.next(self.ast) {
+                    self.validate_body_name(body, child, name)?;
+                }
+            }
+            child = declaration.next;
+        }
+        Ok(())
+    }
+    fn validate_body_name(&self, mut id: u16, lexical: u16, name: Span) -> Result<(), Error> {
+        while id != NONE {
+            let node = self.ast[id as usize];
+            if node.kind == DECL && id != lexical && self.declares_name(node, name) {
+                return Err(Error::Syntax);
+            }
+            match node.kind {
+                BLOCK => self.validate_nested_var(node.a, name)?,
+                IF => {
+                    self.validate_nested_var(node.b, name)?;
+                    self.validate_nested_var(node.c, name)?;
+                }
+                WHILE => self.validate_nested_var(node.b, name)?,
+                FOR => {
+                    self.validate_nested_var(node.a, name)?;
+                    self.validate_nested_var(node.d, name)?;
+                }
+                _ => {}
+            }
+            id = node.next;
+        }
+        Ok(())
+    }
+    fn validate_nested_var(&self, mut id: u16, name: Span) -> Result<(), Error> {
+        while id != NONE {
+            let node = self.ast[id as usize];
+            if node.kind == DECL && node.c == 0 && self.declares_name(node, name) {
+                return Err(Error::Syntax);
+            }
+            match node.kind {
+                BLOCK => self.validate_nested_var(node.a, name)?,
+                IF => {
+                    self.validate_nested_var(node.b, name)?;
+                    self.validate_nested_var(node.c, name)?;
+                }
+                WHILE => self.validate_nested_var(node.b, name)?,
+                FOR => {
+                    self.validate_nested_var(node.a, name)?;
+                    self.validate_nested_var(node.d, name)?;
+                }
+                _ => {}
+            }
+            id = node.next;
+        }
+        Ok(())
+    }
+    fn arrow(&mut self, first: u16, defaults: bool, end: Span) -> Result<u16, Error> {
+        self.arrow_body(first, defaults, end, false)
+    }
+    fn arrow_body(
+        &mut self,
+        first: u16,
+        defaults: bool,
+        end: Span,
+        asynchronous: bool,
+    ) -> Result<u16, Error> {
+        if asynchronous && defaults {
+            return Err(Error::Unsupported);
+        }
+        if self.module {
+            let mut parameter = first;
+            while parameter != NONE {
+                let node = self.ast[parameter as usize];
+                self.check_module_binding(node.text)?;
+                parameter = node.next;
+            }
+        }
+        let start = (end.start + end.len - self.base) as usize;
+        let stop = (self.token.text.start - self.base) as usize;
+        if self.source[start..stop]
+            .chars()
+            .any(|b| matches!(b, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+        {
+            return Err(Error::Syntax);
+        }
+        self.expect("=>")?;
+        let start = *self.count;
+        let previous = self.async_body;
+        if asynchronous {
+            self.async_body = true;
+        }
+        self.functions += 1;
+        let result = (|| {
+            let block = self.eat("{")?;
+            if asynchronous && !block {
+                return Err(Error::Unsupported);
+            }
+            let body = if block {
+                self.statements(true)?
+            } else {
+                self.expression(1)?
+            };
+            Ok((body, block))
+        })();
+        self.functions -= 1;
+        self.async_body = previous;
+        let (body, block) = result?;
+        self.validate_parameters(first, if block { body } else { NONE }, defaults)?;
+        if asynchronous {
+            self.validate_async(first, body, start)?;
+        }
+        self.add(Ast {
+            kind: ARROW,
+            a: first,
+            b: body,
+            c: if asynchronous { 2 } else { u16::from(defaults) },
+            d: u16::from(!block),
+            ..Ast::EMPTY
+        })
+    }
+    #[inline(never)]
+    fn parenthesized(&mut self, minimum: u8) -> Result<(u16, bool), Error> {
+        if self.parenthesized_arrow_ahead()? {
+            if minimum > 1 {
+                return Err(Error::Syntax);
+            }
+            let (first, defaults, end) = self.parameters()?;
+            return self.arrow(first, defaults, end).map(|id| (id, true));
+        }
+        self.expect("(")?;
+        let id = self.expression(1)?;
+        if self.value() == "," {
+            return Err(Error::Unsupported);
+        }
+        self.expect(")")?;
+        if self.value() == "=>" {
+            return Err(Error::Syntax);
+        }
+        Ok((id, false))
+    }
+    #[inline(never)]
+    fn parenthesized_arrow_ahead(&mut self) -> Result<bool, Error> {
+        let at = self.at;
+        let token = self.token;
+        let count = *self.count;
+        let result = (|| {
+            self.advance()?;
+            let mut depth = 1;
+            let mut operand = true;
+            while self.token.kind != 0 {
+                let value = self.value();
+                if value == "`" {
+                    self.skip_template()?;
+                    operand = false;
+                    continue;
+                }
+                if operand && matches!(value, "/" | "/=") {
+                    regexp::literal(self)?;
+                    operand = false;
+                    continue;
+                }
+                if value == "(" {
+                    depth += 1;
+                }
+                if value == ")" {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.advance()?;
+                        return Ok(self.value() == "=>");
+                    }
+                }
+                operand = template::operand_after(value);
+                self.advance()?;
+            }
+            Ok(false)
+        })();
+        *self.count = count;
+        self.at = at;
+        self.token = token;
+        result
     }
     fn expression(&mut self, minimum: u8) -> Result<u16, Error> {
         self.depth += 1;
@@ -769,26 +1198,94 @@ impl Parser<'_> {
         result
     }
     fn expression_inner(&mut self, minimum: u8) -> Result<u16, Error> {
-        if self.arrow_head()? {
-            if minimum != 1 {
-                return Err(Error::Syntax);
-            }
-            return self.arrow();
+        if self.module
+            && (matches!(self.value(), "import" | "yield")
+                || self.value() == "await" && !self.async_body)
+        {
+            return Err(Error::Unsupported);
+        }
+        if matches!(self.value(), "this" | "super") {
+            return Err(Error::Unsupported);
+        }
+        if self.identifier_keyword()
+            && !matches!(self.value(), "true" | "false" | "null" | "function" | "new")
+            && !(self.async_body && self.value() == "await")
+        {
+            return Err(
+                if matches!(self.value(), "return" | "else" | "case" | "default") {
+                    Error::Syntax
+                } else {
+                    Error::Unsupported
+                },
+            );
         }
         let token = self.token;
-        let mut left;
-        if matches!(self.value(), "!" | "-" | "+") {
+        let asynchronous = if self.value() == "async" {
+            self.async_header()?
+        } else {
+            0
+        };
+        if token.kind == 1 && asynchronous == 0 {
+            let at = self.at;
             self.advance()?;
-            let a = self.expression(9)?;
+            if self.value() == "=>" {
+                self.at = at;
+                self.token = token;
+                if minimum > 1 || self.identifier_keyword() {
+                    return Err(Error::Syntax);
+                }
+                self.advance()?;
+                let first = self.add(Ast {
+                    kind: ID,
+                    text: token.text,
+                    ..Ast::EMPTY
+                })?;
+                return self.arrow(first, false, token.text);
+            }
+            self.at = at;
+            self.token = token;
+        }
+        let mut left;
+        if asynchronous == 1 {
+            self.advance()?;
+            self.expect("function")?;
+            if self.value() != "(" {
+                return Err(Error::Unsupported);
+            }
+            left = self.async_function()?;
+        } else if asynchronous != 0 {
+            return self.async_arrow(minimum, asynchronous);
+        } else if self.value() == "new" {
+            left = self.url_constructor()?;
+        } else if matches!(self.value(), "/" | "/=") {
+            left = regexp::literal(self)?;
+        } else if self.async_body && self.eat("await")? {
+            let a = self.expression(10)?;
+            left = self.add(Ast {
+                kind: resumable::AWAIT,
+                a,
+                ..Ast::EMPTY
+            })?;
+        } else if matches!(self.value(), "!" | "-" | "+") {
+            self.advance()?;
+            let a = self.expression(10)?;
             left = self.add(Ast {
                 kind: UNARY,
                 text: token.text,
                 a,
                 ..Ast::EMPTY
             })?;
-        } else if self.eat("(")? {
-            left = self.expression(1)?;
-            self.expect(")")?;
+        } else if self.value() == "`" {
+            left = self.template()?;
+        } else if self.value() == "(" {
+            let (id, arrow) = self.parenthesized(minimum)?;
+            if arrow {
+                return Ok(id);
+            }
+            left = id;
+            if self.ast[left as usize].kind == BINARY {
+                self.ast[left as usize].d = 1;
+            }
         } else if self.eat("function")? {
             left = self.function()?;
         } else if self.value() == "{" || self.value() == "[" {
@@ -800,18 +1297,57 @@ impl Parser<'_> {
             let mut first = NONE;
             let mut last = NONE;
             while self.value() != close {
-                let id = if array {
+                let id = if self.eat("...")? {
+                    if array {
+                        return Err(Error::Unsupported);
+                    }
+                    let a = self.expression(1)?;
+                    self.add(Ast {
+                        kind: SPREAD,
+                        a,
+                        ..Ast::EMPTY
+                    })?
+                } else if array {
                     self.expression(1)?
                 } else {
                     if self.token.kind != 1 && self.token.kind != 3 {
-                        return Err(Error::Syntax);
+                        return Err(if matches!(self.value(), "[" | "*") {
+                            Error::Unsupported
+                        } else {
+                            Error::Syntax
+                        });
                     }
                     let key = self.token;
+                    let method_modifier = matches!(self.value(), "get" | "set" | "async");
+                    let keyword = self.identifier_keyword();
                     self.advance()?;
-                    self.expect(":")?;
-                    let a = self.expression(1)?;
+                    let explicit = self.eat(":")?;
+                    let a = if explicit {
+                        self.expression(1)?
+                    } else {
+                        if !matches!(self.value(), "," | "}") {
+                            return Err(
+                                if matches!(self.value(), "(" | "=")
+                                    || method_modifier
+                                        && (self.token.kind == 1 || self.value() == "*")
+                                {
+                                    Error::Unsupported
+                                } else {
+                                    Error::Syntax
+                                },
+                            );
+                        }
+                        if key.kind != 1 || keyword {
+                            return Err(Error::Syntax);
+                        }
+                        self.add(Ast {
+                            kind: ID,
+                            text: key.text,
+                            ..Ast::EMPTY
+                        })?
+                    };
                     self.add(Ast {
-                        kind: PROPERTY,
+                        kind: if explicit { PROPERTY } else { SHORTHAND },
                         text: if key.kind == 3 {
                             Span {
                                 start: key.text.start + 1,
@@ -869,7 +1405,40 @@ impl Parser<'_> {
             };
             self.advance()?;
         }
+        let mut chain = false;
         loop {
+            if matches!(self.value(), "&&=" | "||=") {
+                return Err(Error::Unsupported);
+            }
+            if self.value() == "`" {
+                return Err(Error::Unsupported);
+            }
+            if self.value() == "=>" {
+                return Err(Error::Syntax);
+            }
+            let optional = self.eat("?.")?;
+            if optional {
+                chain = true;
+                if self.value() == "(" {
+                    return Err(Error::Unsupported);
+                }
+                if self.value() != "[" {
+                    if self.token.kind != 1 {
+                        return Err(Error::Syntax);
+                    }
+                    let text = self.token.text;
+                    self.advance()?;
+                    left = self.add(Ast {
+                        kind: MEMBER,
+                        text,
+                        a: left,
+                        c: 1,
+                        d: 1,
+                        ..Ast::EMPTY
+                    })?;
+                    continue;
+                }
+            }
             if self.eat("[")? {
                 let b = self.expression(1)?;
                 self.expect("]")?;
@@ -877,8 +1446,13 @@ impl Parser<'_> {
                     kind: INDEX,
                     a: left,
                     b,
+                    c: if chain { 1 } else { NONE },
+                    d: 0,
                     ..Ast::EMPTY
                 })?;
+                if optional {
+                    self.ast[left as usize].d = 1;
+                }
                 continue;
             }
             if self.eat(".")? {
@@ -891,6 +1465,8 @@ impl Parser<'_> {
                     kind: MEMBER,
                     text,
                     a: left,
+                    c: if chain { 1 } else { NONE },
+                    d: 0,
                     ..Ast::EMPTY
                 })?;
                 continue;
@@ -918,15 +1494,38 @@ impl Parser<'_> {
                     }
                 }
                 self.expect(")")?;
+                let mut target_id = left;
+                while self.ast[target_id as usize].kind == CHAIN {
+                    target_id = self.ast[target_id as usize].a;
+                }
+                let target = &mut self.ast[target_id as usize];
+                target.kind = match target.kind {
+                    MEMBER => CALL_MEMBER,
+                    INDEX => CALL_INDEX,
+                    kind => kind,
+                };
                 left = self.add(Ast {
                     kind: CALL,
                     a: left,
                     b: first,
+                    c: if chain { 1 } else { NONE },
+                    d: 0,
                     ..Ast::EMPTY
                 })?;
                 continue;
             }
+            if chain {
+                left = self.add(Ast {
+                    kind: CHAIN,
+                    a: left,
+                    ..Ast::EMPTY
+                })?;
+                chain = false;
+            }
             if matches!(self.value(), "++" | "--") {
+                if matches!(self.ast[left as usize].kind, CHAIN | CONDITIONAL) {
+                    return Err(Error::Syntax);
+                }
                 let text = self.token.text;
                 self.advance()?;
                 left = self.add(Ast {
@@ -937,26 +1536,67 @@ impl Parser<'_> {
                 })?;
                 continue;
             }
+            if self.value() == "?" {
+                if minimum > 2 {
+                    break;
+                }
+                self.advance()?;
+                let consequent = self.expression(1)?;
+                self.expect(":")?;
+                let alternate = self.expression(1)?;
+                left = self.add(Ast {
+                    kind: CONDITIONAL,
+                    a: left,
+                    b: consequent,
+                    c: alternate,
+                    ..Ast::EMPTY
+                })?;
+                continue;
+            }
             let precedence = match self.value() {
-                "=" | "+=" | "-=" => 1,
-                "||" => 2,
-                "&&" => 3,
-                "==" | "!=" | "===" | "!==" => 4,
-                "<" | ">" | "<=" | ">=" => 5,
-                "+" | "-" => 6,
-                "*" | "/" | "%" => 7,
+                "=" | "+=" | "-=" | "??=" => 1,
+                "??" => 3,
+                "||" => 4,
+                "&&" => 5,
+                "==" | "!=" | "===" | "!==" => 6,
+                "<" | ">" | "<=" | ">=" => 7,
+                "+" | "-" => 8,
+                "*" | "/" | "%" => 9,
                 _ => 0,
             };
             if precedence < minimum || precedence == 0 {
                 break;
             }
+            if self.value() == "??=" && !matches!(self.ast[left as usize].kind, ID | MEMBER | INDEX)
+            {
+                return Err(Error::Syntax);
+            }
+            if precedence == 1 && matches!(self.ast[left as usize].kind, CHAIN | CONDITIONAL) {
+                return Err(Error::Syntax);
+            }
+            if precedence == 1 && matches!(self.ast[left as usize].kind, ARRAY | OBJECT) {
+                return Err(Error::Unsupported);
+            }
             let text = self.token.text;
+            let logical = match self.value() {
+                "??" => 1,
+                "&&" | "||" => 2,
+                _ => 0,
+            };
             self.advance()?;
             let right = self.expression(if precedence == 1 {
                 precedence
             } else {
                 precedence + 1
             })?;
+            if logical != 0
+                && [left, right].iter().any(|&id| {
+                    let family = self.logical_family(id);
+                    family != 0 && family != logical
+                })
+            {
+                return Err(Error::Syntax);
+            }
             left = self.add(Ast {
                 kind: if precedence == 1 { ASSIGN } else { BINARY },
                 text,
@@ -967,132 +1607,18 @@ impl Parser<'_> {
         }
         Ok(left)
     }
-    fn arrow_head(&mut self) -> Result<bool, Error> {
-        if self.token.kind != 1 && self.value() != "(" {
-            return Ok(false);
+
+    fn logical_family(&self, id: u16) -> u8 {
+        let node = self.ast[id as usize];
+        if node.kind != BINARY || node.d == 1 {
+            return 0;
         }
-        let at = self.at;
-        let token = self.token;
-        let result = (|| {
-            if self.value() == "(" {
-                self.advance()?;
-                while self.token.kind == 1 && self.value() != "function" {
-                    self.advance()?;
-                    if !self.eat(",")? {
-                        break;
-                    }
-                }
-                if self.value() == ")" {
-                    self.advance()?;
-                    return Ok(self.value() == "=>");
-                }
-                // Only unsupported parameter patterns need balanced lookahead.
-                // Grouped calls/functions must be parsed normally, not lexed in full here.
-                if !matches!(self.value(), "=" | "{" | "[" | "." | ",") {
-                    return Ok(false);
-                }
-                let mut depth = 1;
-                while depth != 0 {
-                    if self.token.kind == 0 {
-                        return Ok(false);
-                    }
-                    match self.value() {
-                        "(" => {
-                            depth += 1;
-                            if depth > 32 {
-                                return Err(Error::Recursion);
-                            }
-                        }
-                        ")" => depth -= 1,
-                        _ => {}
-                    }
-                    self.advance()?;
-                }
-            } else {
-                self.advance()?;
-            }
-            Ok(self.value() == "=>")
-        })();
-        if result.is_ok() {
-            self.at = at;
-            self.token = token;
+        let start = (node.text.start - self.base) as usize;
+        match &self.source[start..start + node.text.len as usize] {
+            "??" => 1,
+            "&&" | "||" => 2,
+            _ => 0,
         }
-        result
-    }
-    #[inline(never)]
-    fn arrow(&mut self) -> Result<u16, Error> {
-        let parenthesized = self.eat("(")?;
-        let mut first = NONE;
-        let mut last = NONE;
-        let mut parameter_end = self.token.text.start;
-        if !parenthesized || self.value() != ")" {
-            loop {
-                if self.token.kind != 1 {
-                    return Err(Error::Unsupported);
-                }
-                self.check_module_binding(self.token.text)?;
-                self.check_module_parameter(first, self.token.text)?;
-                parameter_end = self.token.text.start + self.token.text.len;
-                let id = self.add(Ast {
-                    kind: ID,
-                    text: self.token.text,
-                    ..Ast::EMPTY
-                })?;
-                if first == NONE {
-                    first = id;
-                } else {
-                    self.ast[last as usize].next = id;
-                }
-                last = id;
-                self.advance()?;
-                if !parenthesized || !self.eat(",")? || self.value() == ")" {
-                    break;
-                }
-            }
-        }
-        if parenthesized {
-            if self.value() != ")" {
-                return Err(Error::Unsupported);
-            }
-            parameter_end = self.token.text.start + self.token.text.len;
-            self.advance()?;
-        }
-        let gap = &self.source
-            [(parameter_end - self.base) as usize..(self.token.text.start - self.base) as usize];
-        if gap.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
-            return Err(Error::Syntax);
-        }
-        self.expect("=>")?;
-        let start = *self.count;
-        self.functions += 1;
-        let result = if self.eat("{")? {
-            self.statements(true)
-        } else {
-            self.expression(1).and_then(|a| {
-                self.add(Ast {
-                    kind: RETURN,
-                    a,
-                    ..Ast::EMPTY
-                })
-            })
-        };
-        self.functions -= 1;
-        let b = result?;
-        for node in &self.ast[start..*self.count] {
-            if node.kind == ID {
-                let name = &self.source[(node.text.start - self.base) as usize
-                    ..(node.text.start + node.text.len - self.base) as usize];
-                if matches!(name, "this" | "arguments" | "super" | "await" | "yield") {
-                    return Err(Error::Unsupported);
-                }
-            }
-        }
-        self.add(Ast {
-            kind: FUNCTION,
-            a: first,
-            b,
-            ..Ast::EMPTY
-        })
     }
 }
 
@@ -1105,11 +1631,13 @@ pub struct Vm<'a> {
     scopes: [u16; 128],
     scope_count: usize,
     function_scopes: [bool; 128],
+    prepared_scopes: [bool; 128],
     operations: usize,
     depth: usize,
     objects: &'a mut [Object],
     object_count: usize,
     properties: &'a mut [Property],
+    next_property: u32,
     timers: &'a mut [Timer],
     next_timer: u32,
     now: u32,
@@ -1121,6 +1649,7 @@ pub struct Vm<'a> {
     action_count: usize,
     media: MediaSnapshot,
     source: Span,
+    location: Span,
     generation: u32,
     gesture: bool,
     next_function: u32,
@@ -1131,6 +1660,13 @@ pub struct Vm<'a> {
     dispatches: [dom::Dispatch; EVENTS],
     next_event: u32,
     next_listener: u32,
+    promise_count: usize,
+    jobs: [u16; promise::JOBS],
+    job_head: usize,
+    job_count: usize,
+    promise_fault: Option<Error>,
+    activations: [resumable::Activation; 2],
+    next_resume: u32,
 }
 impl<'a> Vm<'a> {
     pub fn new(ast: &'a mut [Ast], bindings: &'a mut [Binding], storage: Storage<'a>) -> Self {
@@ -1145,11 +1681,13 @@ impl<'a> Vm<'a> {
             scopes: [NONE; 128],
             scope_count: 1,
             function_scopes,
+            prepared_scopes: [false; 128],
             operations: OPS,
             depth: 0,
             objects: storage.objects,
             object_count: 0,
             properties: storage.properties,
+            next_property: 1,
             timers: storage.timers,
             next_timer: 1,
             now: 0,
@@ -1161,6 +1699,7 @@ impl<'a> Vm<'a> {
             action_count: 0,
             media: MediaSnapshot::EMPTY,
             source: Span::default(),
+            location: Span::default(),
             generation: 1,
             gesture: false,
             next_function: 1,
@@ -1171,6 +1710,13 @@ impl<'a> Vm<'a> {
             dispatches: [dom::Dispatch::EMPTY; EVENTS],
             next_event: 1,
             next_listener: 1,
+            promise_count: 0,
+            jobs: [NONE; promise::JOBS],
+            job_head: 0,
+            job_count: 0,
+            promise_fault: None,
+            activations: [resumable::Activation::EMPTY; 2],
+            next_resume: 1,
         }
     }
     pub fn reset(&mut self) {
@@ -1183,8 +1729,10 @@ impl<'a> Vm<'a> {
         self.depth = 0;
         self.function_scopes.fill(false);
         self.function_scopes[0] = true;
+        self.prepared_scopes.fill(false);
         self.object_count = 0;
         self.properties.fill(Property::EMPTY);
+        self.next_property = 1;
         self.timers.fill(Timer::EMPTY);
         self.listeners.fill(Listener::EMPTY);
         self.event_count = 0;
@@ -1192,6 +1740,7 @@ impl<'a> Vm<'a> {
         self.action_count = 0;
         self.media = MediaSnapshot::EMPTY;
         self.source = Span::default();
+        self.location = Span::default();
         self.generation = self.generation.wrapping_add(1);
         self.gesture = false;
         self.next_function = 1;
@@ -1202,6 +1751,12 @@ impl<'a> Vm<'a> {
         self.dispatches.fill(dom::Dispatch::EMPTY);
         self.next_event = 1;
         self.next_listener = 1;
+        self.promise_count = 0;
+        self.jobs.fill(NONE);
+        self.job_head = 0;
+        self.job_count = 0;
+        self.promise_fault = None;
+        self.activations.fill(resumable::Activation::EMPTY);
     }
     fn tick(&mut self) -> Result<(), Error> {
         if self.operations == 0 {
@@ -1247,12 +1802,25 @@ impl<'a> Vm<'a> {
         match (a, b) {
             (Value::String(a), Value::String(b)) => e.text(a) == e.text(b),
             (Value::String(s), Value::Number(n)) | (Value::Number(n), Value::String(s)) => {
-                n >= 0
-                    && n <= u16::MAX as i32
-                    && (s.len == 1 || !e.text(s).starts_with('0'))
-                    && e.text(s).parse::<u16>().ok() == Some(n as u16)
+                n >= 0 && Self::property_index(e, Value::String(s)) == Some(n as u32)
             }
             _ => a == b,
+        }
+    }
+    fn property_index(e: &Engine<'_>, key: Value) -> Option<u32> {
+        match key {
+            Value::Number(n) if n >= 0 => Some(n as u32),
+            Value::String(span) => {
+                let text = e.text(span);
+                if text.is_empty()
+                    || text.len() > 1 && text.starts_with('0')
+                    || !text.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return None;
+                }
+                text.parse::<u32>().ok().filter(|&index| index != u32::MAX)
+            }
+            _ => None,
         }
     }
     fn property(&self, e: &Engine<'_>, object: u16, key: Value) -> Option<usize> {
@@ -1274,11 +1842,7 @@ impl<'a> Vm<'a> {
                 if array && e.text(s) == "length" {
                     return Err(Error::Unsupported);
                 }
-                if s.len == 1 || !e.text(s).starts_with('0') {
-                    e.text(s).parse::<usize>().ok()
-                } else {
-                    None
-                }
+                Self::property_index(e, key).map(|index| index as usize)
             }
             _ => None,
         };
@@ -1289,10 +1853,18 @@ impl<'a> Vm<'a> {
             .property(e, object, key)
             .or_else(|| self.properties.iter().position(|p| p.owner == NONE))
             .ok_or(Error::Properties)?;
+        let order = if self.properties[slot].owner == NONE {
+            let order = self.next_property;
+            self.next_property = order.checked_add(1).ok_or(Error::Properties)?;
+            order
+        } else {
+            self.properties[slot].order
+        };
         self.properties[slot] = Property {
             owner: object,
             key,
             value,
+            order,
         };
         if array {
             if let Some(index) = index {
@@ -1301,6 +1873,84 @@ impl<'a> Vm<'a> {
             }
         }
         Ok(())
+    }
+    fn property_before(&self, e: &Engine<'_>, left: u16, right: u16) -> bool {
+        let left = self.properties[left as usize];
+        let right = self.properties[right as usize];
+        match (
+            Self::property_index(e, left.key),
+            Self::property_index(e, right.key),
+        ) {
+            (Some(left), Some(right)) => left < right,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => left.order < right.order,
+        }
+    }
+    #[inline(never)]
+    fn copy_data_properties(
+        &mut self,
+        e: &Engine<'_>,
+        destination: u16,
+        source: Value,
+    ) -> Result<(), Error> {
+        match source {
+            Value::Object(source) => {
+                // Enumeration scratch belongs here, never in recursive evaluation frames.
+                let mut indices = [NONE; PROPERTIES];
+                let mut count = 0;
+                for index in 0..PROPERTIES {
+                    self.tick()?;
+                    if self.properties[index].owner == source {
+                        indices[count] = index as u16;
+                        count += 1;
+                    }
+                }
+                for index in 1..count {
+                    let value = indices[index];
+                    let mut position = index;
+                    while position > 0 {
+                        self.tick()?;
+                        if !self.property_before(e, value, indices[position - 1]) {
+                            break;
+                        }
+                        indices[position] = indices[position - 1];
+                        position -= 1;
+                    }
+                    indices[position] = value;
+                }
+                for &index in &indices[..count] {
+                    self.tick()?;
+                    let property = self.properties[index as usize];
+                    self.put(e, destination, property.key, property.value)?;
+                }
+                Ok(())
+            }
+            Value::String(span) => {
+                if !e.text(span).is_ascii() {
+                    return Err(Error::Unsupported);
+                }
+                for index in 0..span.len {
+                    self.tick()?;
+                    self.put(
+                        e,
+                        destination,
+                        Value::Number(index as i32),
+                        Value::String(Span {
+                            start: span.start + index,
+                            len: 1,
+                        }),
+                    )?;
+                }
+                Ok(())
+            }
+            Value::Null
+            | Value::Undefined
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Decimal(_) => Ok(()),
+            _ => Err(Error::Unsupported),
+        }
     }
     #[inline(never)]
     fn object_literal(&mut self, e: &mut Engine<'_>, n: Ast) -> Result<Value, Error> {
@@ -1311,17 +1961,30 @@ impl<'a> Vm<'a> {
         self.objects[self.object_count] = Object {
             array: n.kind == ARRAY,
             length: 0,
+            regexp: NONE,
+            ..Object::EMPTY
         };
         self.object_count += 1;
         let mut item = n.a;
         let mut index = 0;
         while item != NONE {
             let entry = self.ast[item as usize];
+            if entry.kind == SPREAD {
+                let source = self.eval(e, entry.a)?;
+                self.copy_data_properties(e, object, source)?;
+                item = entry.next;
+                continue;
+            }
             let key = if n.kind == ARRAY {
                 Value::Number(index)
             } else {
                 self.literal(e, entry.text)?
             };
+            if entry.kind != SHORTHAND
+                && matches!(key, Value::String(span) if e.text(span) == "__proto__")
+            {
+                return Err(Error::Unsupported);
+            }
             let value = self.eval(e, if n.kind == ARRAY { item } else { entry.a })?;
             self.put(e, object, key, value)?;
             item = entry.next;
@@ -1330,12 +1993,46 @@ impl<'a> Vm<'a> {
         Ok(Value::Object(object))
     }
     #[inline(never)]
+    fn regexp_literal(&mut self, id: u16) -> Result<Value, Error> {
+        if self.object_count == OBJECTS {
+            return Err(Error::Objects);
+        }
+        let object = self.object_count as u16;
+        self.objects[self.object_count] = Object {
+            regexp: id,
+            ..Object::EMPTY
+        };
+        self.object_count += 1;
+        Ok(Value::Object(object))
+    }
+    #[inline(never)]
     fn evaluate_call(&mut self, e: &mut Engine<'_>, n: Ast) -> Result<Value, Error> {
         // Arguments are scratch for calls only, not a local in every recursive eval frame.
         let function = self.eval(e, n.a)?;
+        self.call_arguments(e, function, n.b)
+    }
+    #[inline(never)]
+    fn call_arguments(
+        &mut self,
+        e: &mut Engine<'_>,
+        function: Value,
+        arg: u16,
+    ) -> Result<Value, Error> {
+        if arg == NONE {
+            self.call(e, function, &[])
+        } else {
+            self.call_nonempty_arguments(e, function, arg)
+        }
+    }
+    #[inline(never)]
+    fn call_nonempty_arguments(
+        &mut self,
+        e: &mut Engine<'_>,
+        function: Value,
+        mut arg: u16,
+    ) -> Result<Value, Error> {
         let mut args = [Value::Undefined; 8];
         let mut count = 0;
-        let mut arg = n.b;
         while arg != NONE {
             if count == args.len() {
                 return Err(Error::Type);
@@ -1376,6 +2073,9 @@ impl<'a> Vm<'a> {
                 }
                 Ok(Value::Undefined)
             }
+            (Value::Number(_) | Value::Decimal(_) | Value::Bool(_), Value::Number(_)) => {
+                Ok(Value::Undefined)
+            }
             _ => Err(Error::Type),
         }
     }
@@ -1394,6 +2094,13 @@ impl<'a> Vm<'a> {
     }
     pub fn generation(&self) -> u32 {
         self.generation
+    }
+    #[inline(never)]
+    pub fn set_document_url(&mut self, e: &mut Engine<'_>, value: &str) -> Result<(), Error> {
+        self.location = Span::default();
+        let value = url::resolve(value, None)?;
+        self.location = e.store_script(value.bytes()).map_err(|_| Error::String)?;
+        Ok(())
     }
     fn select_media(&mut self, e: &Engine<'_>, node: u16) -> Result<(), Error> {
         if node as usize >= e.count || e.text(e.nodes[node as usize].tag) != "video" {
@@ -1522,6 +2229,8 @@ impl<'a> Vm<'a> {
         self.depth = 0;
         let events = self.event_count;
         let cutoff = self.next_timer;
+        let mut rejected = false;
+        self.task_checkpoint(e, &mut rejected)?;
         for _ in 0..events {
             if self.event_count == 0 {
                 break;
@@ -1540,6 +2249,7 @@ impl<'a> Vm<'a> {
                     && e.connected(node)
                 {
                     self.dispatch(e, node, name, false, false, NONE)?;
+                    self.task_checkpoint(e, &mut rejected)?;
                     break;
                 }
             }
@@ -1548,14 +2258,20 @@ impl<'a> Vm<'a> {
             let timer = self.timers[i];
             if timer.id > 0 && timer.id < cutoff && timer.due <= now_ms {
                 self.timers[i] = Timer::EMPTY;
-                if timer.animation {
-                    self.call(e, timer.callback, &[Self::decimal(now_ms as f64)?])?;
+                let result = if timer.animation {
+                    self.call(e, timer.callback, &[Self::decimal(now_ms as f64)?])
                 } else {
-                    self.call(e, timer.callback, &[])?;
-                }
+                    self.call(e, timer.callback, &[])
+                };
+                let checkpoint = self.task_checkpoint(e, &mut rejected);
+                result.and(checkpoint.map(|_| Value::Undefined))?;
             }
         }
-        Ok(())
+        if rejected {
+            Err(Error::Rejection)
+        } else {
+            Ok(())
+        }
     }
     /// Synchronize entry time without dispatching callbacks inside a script or input event.
     pub fn set_clock(&mut self, now_ms: u32) -> Result<(), Error> {
@@ -1566,7 +2282,9 @@ impl<'a> Vm<'a> {
         Ok(())
     }
     pub fn ready_turn(&self) -> bool {
-        self.event_count != 0 || self.timers.iter().any(|t| t.id != 0 && t.due <= self.now)
+        self.job_count != 0
+            || self.event_count != 0
+            || self.timers.iter().any(|t| t.id != 0 && t.due <= self.now)
     }
     fn new_scope(&mut self, parent: u16, function: bool) -> Result<u16, Error> {
         if self.scope_count == self.scopes.len() {
@@ -1575,6 +2293,7 @@ impl<'a> Vm<'a> {
         let id = self.scope_count as u16;
         self.scopes[self.scope_count] = parent;
         self.function_scopes[self.scope_count] = function;
+        self.prepared_scopes[self.scope_count] = false;
         self.scope_count += 1;
         Ok(id)
     }
@@ -1599,6 +2318,7 @@ impl<'a> Vm<'a> {
             depth: 0,
             module,
             functions: 0,
+            async_body: false,
         };
         let parsed = p.advance().and_then(|_| p.statements(false));
         let offset = p.token.text.start - source.start;
@@ -1639,9 +2359,22 @@ impl<'a> Vm<'a> {
     pub fn run(&mut self, e: &mut Engine<'_>, source: Span) -> Result<(), Error> {
         self.operations = OPS;
         self.depth = 0;
+        let result = self.run_inner(e, source);
+        let checkpoint = self.checkpoint(e);
+        result.and(checkpoint)
+    }
+    fn run_inner(&mut self, e: &mut Engine<'_>, source: Span) -> Result<(), Error> {
+        if let Some(error) = self.promise_fault {
+            return Err(error);
+        }
         let first = self
             .parse_source(e, source, false)
             .map_err(|diagnostic| diagnostic.error)?;
+        self.execute_body(e, first)
+    }
+    fn execute_body(&mut self, e: &mut Engine<'_>, first: u16) -> Result<(), Error> {
+        self.prepare_body_vars(e, first, self.scope)?;
+        self.prepare_lexicals(e, first)?;
         if self.statements(e, first)?.is_some() {
             return Err(Error::Syntax);
         }
@@ -1654,6 +2387,9 @@ impl<'a> Vm<'a> {
         e: &mut Engine<'_>,
         bytes: &[u8],
     ) -> Result<(), super::Error> {
+        if let Some(error) = self.promise_fault {
+            return Err(super::Error::JavaScript(error));
+        }
         let used = e.used;
         let source = e.store_script(bytes)?;
         self.operations = OPS;
@@ -1665,14 +2401,9 @@ impl<'a> Vm<'a> {
                 return Err(super::Error::JavaScript(diagnostic.error));
             }
         };
-        if self
-            .statements(e, first)
-            .map_err(super::Error::JavaScript)?
-            .is_some()
-        {
-            return Err(super::Error::JavaScript(Error::Syntax));
-        }
-        Ok(())
+        let result = self.execute_body(e, first);
+        let checkpoint = self.checkpoint(e);
+        result.and(checkpoint).map_err(super::Error::JavaScript)
     }
     /// Data blocks remain DOM data; module/async semantics cannot use classic evaluation.
     pub fn run_script(
@@ -1689,10 +2420,13 @@ impl<'a> Vm<'a> {
     }
     /// Invoke an inline handler only after a native user-input activation.
     pub fn run_user_script(&mut self, e: &mut Engine<'_>, source: Span) -> Result<(), Error> {
+        self.operations = OPS;
+        self.depth = 0;
         self.gesture = true;
-        let result = self.run(e, source);
+        let result = self.run_inner(e, source);
         self.gesture = false;
-        result
+        let checkpoint = self.checkpoint(e);
+        result.and(checkpoint)
     }
     pub fn callback(&mut self, e: &mut Engine<'_>, function: u16, node: u16) -> Result<(), Error> {
         self.callback_event(e, function, node).map(|_| ())
@@ -1703,15 +2437,26 @@ impl<'a> Vm<'a> {
         function: u16,
         node: u16,
     ) -> Result<bool, Error> {
+        if let Some(error) = self.promise_fault {
+            return Err(error);
+        }
         self.operations = OPS;
         self.depth = 0;
         self.gesture = true;
+        let mut rejected = false;
         let result = (|| {
             let name = self.event_name(e, "click")?;
             self.dispatch(e, node, name, true, true, function)
         })();
         self.gesture = false;
-        result
+        let checkpoint = self.task_checkpoint(e, &mut rejected);
+        let prevented = result?;
+        checkpoint?;
+        if rejected {
+            Err(Error::Rejection)
+        } else {
+            Ok(prevented)
+        }
     }
     fn bind(
         &mut self,
@@ -1735,7 +2480,6 @@ impl<'a> Vm<'a> {
             scope: self.scope,
             constant,
             alias: NONE,
-            initialized: true,
         };
         self.bound += 1;
         Ok(())
@@ -1772,10 +2516,17 @@ impl<'a> Vm<'a> {
             self.depth -= 1;
             return Err(Error::Recursion);
         }
-        let result = self.statement_inner(e, id);
+        let node = self.ast[id as usize];
+        // Pattern defaults can recurse; avoid retaining unrelated statement scratch.
+        let result = if node.kind == DECL && node.d == DECL_ARRAY {
+            self.destructure(e, node).map(|()| None)
+        } else {
+            self.statement_inner(e, id)
+        };
         self.depth -= 1;
         result
     }
+    #[inline(never)]
     fn statement_inner(&mut self, e: &mut Engine<'_>, id: u16) -> Result<Option<Value>, Error> {
         let n = self.ast[id as usize];
         match n.kind {
@@ -1794,39 +2545,46 @@ impl<'a> Vm<'a> {
                 if lexical {
                     self.scope = self.new_scope(previous, false)?;
                 }
-                if lexical && self.module_scope() {
-                    if let Err(error) = self.instantiate_lexicals(e, n.a) {
-                        self.scope = previous;
-                        return Err(error);
+                let result = (|| {
+                    if lexical {
+                        self.prepare_lexicals(e, n.a)?;
                     }
-                }
-                let result = self.statements(e, n.a);
+                    self.statements(e, n.a)
+                })();
                 self.scope = previous;
                 result
             }
             DECL => {
-                let module_binding = if self.module_scope() {
-                    self.own_binding(e, self.scope, n.text)
+                let prepared = if self.prepared_scopes[self.scope as usize] {
+                    self.lookup(e, n.text)
+                        .filter(|&i| self.bindings[i].scope == self.scope)
                 } else {
                     None
                 };
-                if let Some(binding) = module_binding {
-                    if n.d == 1
+                if prepared.is_some_and(|i| {
+                    matches!(n.d, DECL_FUNCTION | DECL_DEFAULT_FUNCTION)
                         && n.a != NONE
                         && self.ast[n.a as usize].kind == FUNCTION
-                        && self.bindings[binding].initialized
-                    {
-                        return Ok(None);
-                    }
+                        && self.bindings[i].scope == self.scope
+                }) {
+                    return Ok(None);
                 }
                 let value = if n.a == NONE {
                     Value::Undefined
                 } else {
                     self.eval(e, n.a)?
                 };
-                if let Some(binding) = module_binding {
+                if let Some(binding) = prepared {
+                    if n.c == 0 {
+                        if n.a != NONE || self.bindings[binding].value == Value::Uninitialized {
+                            self.bindings[binding].value = value;
+                        }
+                        return Ok(None);
+                    }
+                    if self.bindings[binding].value != Value::Uninitialized {
+                        return Err(Error::Reference);
+                    }
                     self.bindings[binding].value = value;
-                    self.bindings[binding].initialized = true;
                     return Ok(None);
                 }
                 let previous = self.scope;
@@ -1890,8 +2648,8 @@ impl<'a> Vm<'a> {
                 let result = (|| {
                     if n.a != NONE {
                         let declaration = self.ast[n.a as usize];
-                        if self.module_scope() && declaration.kind == DECL {
-                            self.predeclare(e, declaration.text, declaration.number != 0)?;
+                        if declaration.kind == DECL && declaration.c == 1 {
+                            self.prepare_lexicals(e, n.a)?;
                         }
                         self.statement(e, n.a)?;
                     }
@@ -1966,6 +2724,9 @@ impl<'a> Vm<'a> {
                 }
             }
             STR => self.literal(e, n.text),
+            TEMPLATE => self.evaluate_template(e, n.a),
+            CONSTRUCT => self.construct_url(e, n),
+            CHAIN => self.evaluate_optional(e, n.a),
             ID => {
                 if let Some(binding) = self.lookup(e, n.text) {
                     self.binding_value(binding)
@@ -1976,6 +2737,14 @@ impl<'a> Vm<'a> {
                         "null" => Ok(Value::Null),
                         "undefined" => Ok(Value::Undefined),
                         "document" => Ok(Value::Document),
+                        "URL" => Ok(Value::Builtin(82, 0)),
+                        "Set" => Ok(Value::Builtin(83, 0)),
+                        "Promise" => Ok(Value::Builtin(84, 0)),
+                        "NaN" => Ok(Value::Decimal(f64::NAN)),
+                        "window" => Ok(Value::Builtin(80, 0)),
+                        "location" if self.location.len != 0 => Ok(Value::Builtin(81, 0)),
+                        "location" => Err(Error::Unsupported),
+                        "arguments" => Err(Error::Unsupported),
                         "setTimeout" => Ok(Value::Builtin(10, 0)),
                         "clearTimeout" => Ok(Value::Builtin(11, 0)),
                         "requestAnimationFrame" => Ok(Value::Builtin(12, 0)),
@@ -1987,20 +2756,30 @@ impl<'a> Vm<'a> {
                     }
                 }
             }
-            FUNCTION => {
+            FUNCTION | ARROW => {
                 let identity = self.next_function;
                 self.next_function = identity.checked_add(1).ok_or(Error::Bindings)?;
                 Ok(Value::Function(id, self.scope, identity))
             }
             OBJECT | ARRAY => self.object_literal(e, n),
-            INDEX => {
+            REGEXP => self.regexp_literal(id),
+            INDEX | CALL_INDEX => {
                 let base = self.eval(e, n.a)?;
                 let key = self.eval(e, n.b)?;
+                if n.kind == CALL_INDEX {
+                    if let Value::String(name) = key {
+                        return self.call_member(e, base, name);
+                    }
+                }
                 self.index(e, base, key)
             }
-            MEMBER => {
+            MEMBER | CALL_MEMBER => {
                 let base = self.eval(e, n.a)?;
-                self.member(e, base, n.text)
+                if n.kind == CALL_MEMBER {
+                    self.call_member(e, base, n.text)
+                } else {
+                    self.member(e, base, n.text)
+                }
             }
             CALL => self.evaluate_call(e, n),
             UNARY => {
@@ -2023,11 +2802,22 @@ impl<'a> Vm<'a> {
             }
             BINARY => {
                 let a = self.eval(e, n.a)?;
+                if e.text(n.text) == "??" {
+                    return if matches!(a, Value::Null | Value::Undefined) {
+                        self.eval(e, n.b)
+                    } else {
+                        Ok(a)
+                    };
+                }
                 if e.text(n.text) == "&&" && !a.truth() || e.text(n.text) == "||" && a.truth() {
                     return Ok(a);
                 }
                 let b = self.eval(e, n.b)?;
                 self.binary(e, n.text, a, b)
+            }
+            CONDITIONAL => {
+                let condition = self.eval(e, n.a)?;
+                self.eval(e, if condition.truth() { n.b } else { n.c })
             }
             ASSIGN => self.evaluate_assignment(e, n),
             POST => self.evaluate_post(e, n),
@@ -2060,16 +2850,7 @@ impl<'a> Vm<'a> {
         if text == "+" && (matches!(a, Value::String(_)) || matches!(b, Value::String(_))) {
             let a = self.string(e, a)?;
             let b = self.string(e, b)?;
-            if a.len + b.len > 1024 {
-                return Err(Error::String);
-            }
-            let mut bytes = [0u8; 1024];
-            bytes[..a.len as usize].copy_from_slice(e.text(a).as_bytes());
-            bytes[a.len as usize..(a.len + b.len) as usize].copy_from_slice(e.text(b).as_bytes());
-            return Ok(Value::String(
-                e.store(&bytes[..(a.len + b.len) as usize])
-                    .map_err(|_| Error::String)?,
-            ));
+            return Ok(Value::String(template::append(e, a, b)?));
         }
         if matches!(a, Value::Decimal(_)) || matches!(b, Value::Decimal(_)) {
             let a = Self::numeric(a)?;
@@ -2150,8 +2931,54 @@ impl<'a> Vm<'a> {
         let key = e.text(name);
         match base {
             Value::Object(id) => {
+                if self.objects[id as usize].url.len != 0 && key == "href" {
+                    return Ok(Value::String(self.objects[id as usize].url));
+                }
                 if let Some(i) = self.property(e, id, Value::String(name)) {
                     return Ok(self.properties[i].value);
+                }
+                if self.objects[id as usize].set {
+                    return match key {
+                        "size" => Ok(Value::Number(self.objects[id as usize].length as i32)),
+                        "add"
+                        | "has"
+                        | "delete"
+                        | "clear"
+                        | "forEach"
+                        | "keys"
+                        | "values"
+                        | "entries"
+                        | "constructor"
+                        | "union"
+                        | "intersection"
+                        | "difference"
+                        | "symmetricDifference"
+                        | "isSubsetOf"
+                        | "isSupersetOf"
+                        | "isDisjointFrom" => Err(Error::Unsupported),
+                        _ => Ok(Value::Undefined),
+                    };
+                }
+                if self.objects[id as usize].url.len != 0 {
+                    return Err(Error::Unsupported);
+                }
+                if self.objects[id as usize].regexp != NONE {
+                    let program = self.ast[self.objects[id as usize].regexp as usize];
+                    return match key {
+                        "test" => Ok(Value::Builtin(85, id)),
+                        "source" => Ok(Value::String(program.text)),
+                        "flags" => Ok(Value::String(
+                            e.store(if program.d == 0 { b"" } else { b"i" })
+                                .map_err(|_| Error::String)?,
+                        )),
+                        "ignoreCase" => Ok(Value::Bool(program.d != 0)),
+                        "global" | "sticky" => Ok(Value::Bool(false)),
+                        "lastIndex" | "exec" | "compile" | "constructor" | "dotAll"
+                        | "multiline" | "unicode" | "unicodeSets" | "hasIndices" => {
+                            Err(Error::Unsupported)
+                        }
+                        _ => Ok(Value::Undefined),
+                    };
                 }
                 if self.objects[id as usize].array {
                     match key {
@@ -2196,6 +3023,7 @@ impl<'a> Vm<'a> {
                 _ => self.member(e, Value::Dom(node), name),
             },
             Value::MediaError(code) if key == "code" => Ok(Value::Number(code as i32)),
+            Value::Promise(..) | Value::Exception(_) => self.promise_member(e, base, name),
             Value::Document => match key {
                 "getElementById" => Ok(Value::Builtin(1, 0)),
                 "querySelector" => Ok(Value::Builtin(2, 0)),
@@ -2293,6 +3121,9 @@ impl<'a> Vm<'a> {
                             let node = e.nodes[current as usize];
                             if node.tag.len == 0 {
                                 let s = e.text(node.text).as_bytes();
+                                if !s.is_ascii() {
+                                    return Err(Error::Unsupported);
+                                }
                                 if len + s.len() > bytes.len() {
                                     return Err(Error::String);
                                 }
@@ -2321,6 +3152,18 @@ impl<'a> Vm<'a> {
                     _ => Err(Error::Unsupported),
                 }
             }
+            Value::Builtin(80, _) if key == "location" && self.location.len != 0 => {
+                Ok(Value::Builtin(81, 0))
+            }
+            Value::Builtin(81, _) if key == "href" && self.location.len != 0 => {
+                Ok(Value::String(self.location))
+            }
+            Value::Builtin(84, _) => match key {
+                "resolve" => Ok(Value::Builtin(67, 0)),
+                "reject" => Ok(Value::Builtin(68, 0)),
+                _ => Err(Error::Unsupported),
+            },
+            Value::Builtin(80..=83, _) => Err(Error::Unsupported),
             Value::String(s) if key == "length" => {
                 let mut length = 0;
                 for character in e.text(s).chars() {
@@ -2329,12 +3172,87 @@ impl<'a> Vm<'a> {
                 }
                 Ok(Value::Number(length))
             }
+            Value::String(span) => {
+                if matches!(
+                    key,
+                    "constructor"
+                        | "__proto__"
+                        | "toString"
+                        | "valueOf"
+                        | "charAt"
+                        | "charCodeAt"
+                        | "codePointAt"
+                        | "includes"
+                        | "indexOf"
+                        | "lastIndexOf"
+                        | "startsWith"
+                        | "endsWith"
+                        | "slice"
+                        | "substring"
+                        | "substr"
+                        | "split"
+                        | "replace"
+                        | "replaceAll"
+                        | "match"
+                        | "matchAll"
+                        | "search"
+                        | "repeat"
+                        | "trim"
+                        | "trimStart"
+                        | "trimEnd"
+                        | "toLowerCase"
+                        | "toUpperCase"
+                        | "normalize"
+                        | "padStart"
+                        | "padEnd"
+                        | "concat"
+                        | "localeCompare"
+                        | "toLocaleLowerCase"
+                        | "toLocaleUpperCase"
+                        | "hasOwnProperty"
+                ) {
+                    return Err(Error::Unsupported);
+                }
+                if let Some(index) = Self::property_index(e, Value::String(name)) {
+                    if !e.text(span).is_ascii() {
+                        return Err(Error::Unsupported);
+                    }
+                    if index < span.len {
+                        return Ok(Value::String(Span {
+                            start: span.start + index,
+                            len: 1,
+                        }));
+                    }
+                }
+                Ok(Value::Undefined)
+            }
+            Value::Number(_) | Value::Decimal(_) | Value::Bool(_) => match key {
+                "constructor" | "toString" | "valueOf" | "toLocaleString" | "toFixed"
+                | "toExponential" | "toPrecision" | "__proto__" => Err(Error::Unsupported),
+                _ => Ok(Value::Undefined),
+            },
+            Value::Function(id, _, _) if self.ast[id as usize].kind == ARROW => {
+                if key == "prototype" {
+                    Ok(Value::Undefined)
+                } else {
+                    Err(Error::Unsupported)
+                }
+            }
             _ => Err(Error::Type),
         }
     }
     #[inline(never)]
     fn evaluate_assignment(&mut self, e: &mut Engine<'_>, n: Ast) -> Result<Value, Error> {
         let target = self.reference(e, n.a)?;
+        if e.text(n.text) == "??=" {
+            let old = self.read_reference(e, target)?;
+            if !matches!(old, Value::Null | Value::Undefined) {
+                return Ok(old);
+            }
+            let value = self.eval(e, n.b)?;
+            self.assign(e, target, value)?;
+            return Ok(value);
+        }
         let old = if e.text(n.text) != "=" {
             Some(self.read_reference(e, target)?)
         } else {
@@ -2396,7 +3314,7 @@ impl<'a> Vm<'a> {
     #[inline(never)]
     fn assign(&mut self, e: &mut Engine<'_>, target: Reference, value: Value) -> Result<(), Error> {
         if let Reference::Binding(i) = target {
-            if !self.bindings[i].initialized {
+            if self.bindings[i].alias == NONE && self.bindings[i].value == Value::Uninitialized {
                 return Err(Error::Reference);
             }
             if self.bindings[i].constant {
@@ -2409,6 +3327,22 @@ impl<'a> Vm<'a> {
             return Err(Error::Type);
         };
         if let Value::Object(object) = base {
+            if self.objects[object as usize].set
+                && matches!(key, Value::String(span) if e.text(span) == "size")
+            {
+                return Err(Error::Unsupported);
+            }
+            if self.objects[object as usize].url.len != 0
+                && matches!(key,Value::String(span) if e.text(span)=="href")
+            {
+                return Err(Error::Unsupported);
+            }
+            if self.objects[object as usize].regexp != NONE
+                && matches!(key, Value::String(span) if matches!(e.text(span),
+                    "lastIndex" | "source" | "flags" | "ignoreCase" | "global" | "sticky"))
+            {
+                return Err(Error::Unsupported);
+            }
             return self.put(e, object, key, value);
         }
         let Value::String(name) = key else {
@@ -2573,11 +3507,15 @@ impl<'a> Vm<'a> {
         let captures =
             |value: Value| matches!(value, Value::Function(_, env, _) if env as usize >= scopes);
         let escaped = result.as_ref().is_ok_and(|value| captures(*value))
+            || self
+                .activations
+                .iter()
+                .any(|a| a.live() && a.env as usize >= scopes)
             || self.bindings[..bindings].iter().any(|b| captures(b.value))
             || self
                 .properties
                 .iter()
-                .any(|p| p.owner != NONE && captures(p.value))
+                .any(|p| p.owner != NONE && (captures(p.value) || captures(p.key)))
             || self
                 .timers
                 .iter()
@@ -2595,38 +3533,179 @@ impl<'a> Vm<'a> {
             self.bound = bindings;
         }
     }
+    #[inline(never)]
+    fn call_function(
+        &mut self,
+        e: &mut Engine<'_>,
+        id: u16,
+        env: u16,
+        args: &[Value],
+    ) -> Result<Value, Error> {
+        if self.ast[id as usize].c == 2 {
+            return self.call_async(e, id, env, args);
+        }
+        let previous = self.scope;
+        let scopes = self.scope_count;
+        let bindings = self.bound;
+        self.scope = self.new_scope(env, true)?;
+        let result = (|| {
+            let n = self.ast[id as usize];
+            let defaults = n.c == 1;
+            if defaults {
+                let mut parameter = n.a;
+                while parameter != NONE {
+                    self.tick()?;
+                    let node = self.ast[parameter as usize];
+                    self.bind(e, node.text, Value::Uninitialized, false)?;
+                    parameter = node.next;
+                }
+            }
+            let mut parameter = n.a;
+            let mut index = 0;
+            while parameter != NONE {
+                self.tick()?;
+                let node = self.ast[parameter as usize];
+                let mut value = args.get(index).copied().unwrap_or(Value::Undefined);
+                if defaults {
+                    if value == Value::Undefined && node.a != NONE {
+                        value = self.parameter_initializer(e, node.a)?;
+                    }
+                    let binding = self.lookup(e, node.text).ok_or(Error::Reference)?;
+                    self.bindings[binding].value = value;
+                } else {
+                    self.bind(e, node.text, value, false)?;
+                }
+                parameter = node.next;
+                index += 1;
+            }
+            if n.kind != ARROW || n.d == 0 {
+                // Default closures retain parameters, never the later body's hoisted bindings.
+                let parameters = self.scope;
+                if defaults {
+                    self.scope = self.new_scope(parameters, true)?;
+                }
+                self.prepare_body_vars(e, n.b, parameters)?;
+                self.prepare_lexicals(e, n.b)?;
+            }
+            if n.kind == ARROW && n.d == 1 {
+                self.parameter_initializer(e, n.b)
+            } else {
+                Ok(self.statements(e, n.b)?.unwrap_or(Value::Undefined))
+            }
+        })();
+        self.scope = previous;
+        self.reclaim_call(e, scopes, bindings, &result);
+        result
+    }
+    #[inline(never)]
+    fn prepare_lexicals(&mut self, e: &mut Engine<'_>, mut child: u16) -> Result<(), Error> {
+        self.prepared_scopes[self.scope as usize] = true;
+        while child != NONE {
+            self.tick()?;
+            let node = self.ast[child as usize];
+            if node.kind == DECL && node.c == 1 {
+                if matches!(node.d, DECL_FUNCTION | DECL_DEFAULT_FUNCTION) {
+                    let value = self.eval(e, node.a)?;
+                    if let Some(binding) = self
+                        .lookup(e, node.text)
+                        .filter(|&i| self.bindings[i].scope == self.scope)
+                    {
+                        self.bindings[binding].value = value;
+                    } else {
+                        self.bind(e, node.text, value, false)?;
+                    }
+                } else {
+                    let mut names = BindingNames::new(node);
+                    while let Some(name) = names.next(self.ast) {
+                        if self
+                            .lookup(e, name)
+                            .filter(|&i| self.bindings[i].scope == self.scope)
+                            .is_none()
+                        {
+                            self.bind(e, name, Value::Uninitialized, node.number != 0)?;
+                        }
+                    }
+                }
+            }
+            child = node.next;
+        }
+        Ok(())
+    }
+    #[inline(never)]
+    fn parameter_initializer(&mut self, e: &mut Engine<'_>, id: u16) -> Result<Value, Error> {
+        // Defaults and implicit returns traverse a declaration/statement before evaluation.
+        self.tick()?;
+        self.depth += 1;
+        let result = if self.depth > 32 {
+            Err(Error::Recursion)
+        } else {
+            self.eval(e, id)
+        };
+        self.depth -= 1;
+        result
+    }
+    #[inline(never)]
+    fn prepare_body_vars(
+        &mut self,
+        e: &Engine<'_>,
+        mut id: u16,
+        parameters: u16,
+    ) -> Result<(), Error> {
+        while id != NONE {
+            self.tick()?;
+            let node = self.ast[id as usize];
+            if node.kind == DECL && node.c == 0 {
+                let mut names = BindingNames::new(node);
+                while let Some(name) = names.next(self.ast) {
+                    if self.bindings[..self.bound]
+                        .iter()
+                        .any(|b| b.scope == self.scope && e.text(b.name) == e.text(name))
+                    {
+                        continue;
+                    }
+                    let value = self
+                        .lookup(e, name)
+                        .filter(|&i| self.bindings[i].scope == parameters)
+                        .map(|i| self.bindings[i].value)
+                        .unwrap_or(Value::Undefined);
+                    self.bind(e, name, value, false)?;
+                }
+            }
+            match node.kind {
+                BLOCK => self.prepare_body_vars(e, node.a, parameters)?,
+                IF => {
+                    self.prepare_body_vars(e, node.b, parameters)?;
+                    self.prepare_body_vars(e, node.c, parameters)?;
+                }
+                WHILE => self.prepare_body_vars(e, node.b, parameters)?,
+                FOR => {
+                    self.prepare_body_vars(e, node.a, parameters)?;
+                    self.prepare_body_vars(e, node.d, parameters)?;
+                }
+                _ => {}
+            }
+            id = node.next;
+        }
+        Ok(())
+    }
     fn call(&mut self, e: &mut Engine<'_>, value: Value, args: &[Value]) -> Result<Value, Error> {
         self.tick()?;
         match value {
-            Value::Function(id, env, _) => {
-                let previous = self.scope;
-                let scopes = self.scope_count;
-                let bindings = self.bound;
-                self.scope = self.new_scope(env, true)?;
-                let result = (|| {
-                    let n = self.ast[id as usize];
-                    let mut param = n.a;
-                    let mut i = 0;
-                    while param != NONE {
-                        self.bind(
-                            e,
-                            self.ast[param as usize].text,
-                            args.get(i).copied().unwrap_or(Value::Undefined),
-                            false,
-                        )?;
-                        param = self.ast[param as usize].next;
-                        i += 1;
-                    }
-                    if self.module_scope() {
-                        self.instantiate_lexicals(e, n.b)?;
-                    }
-                    Ok(self.statements(e, n.b)?.unwrap_or(Value::Undefined))
-                })();
-                self.scope = previous;
-                self.reclaim_call(e, scopes, bindings, &result);
-                result
+            Value::Function(id, env, _) => self.call_function(e, id, env, args),
+            Value::Resolver(id, generation, reject) => {
+                self.resolve_promise(
+                    e,
+                    id,
+                    generation,
+                    args.first().copied().unwrap_or(Value::Undefined),
+                    reject,
+                )?;
+                Ok(Value::Undefined)
             }
             Value::Builtin(method, node) => match method {
+                82..=84 => Err(Error::Type),
+                65..=68 => self.call_promise(e, method, node, args),
+                60..=64 => self.call_set(e, method, node, args),
                 1 | 2 | 3 => {
                     if args.len() != 1 {
                         return Err(Error::Type);
@@ -2664,7 +3743,7 @@ impl<'a> Vm<'a> {
                         if name.len == 0 || name.len > 64 {
                             return Err(Error::Type);
                         }
-                        if !matches!(callback, Value::Function(..)) {
+                        if !promise::callable(*callback) {
                             return Err(Error::Type);
                         }
                         let existing = self.listeners.iter().position(|l| {
@@ -2708,7 +3787,7 @@ impl<'a> Vm<'a> {
                         (12, [callback]) => (*callback, 16),
                         _ => return Err(Error::Type),
                     };
-                    if !matches!(callback, Value::Function(..)) {
+                    if !promise::callable(callback) {
                         return Err(Error::Type);
                     }
                     let slot = self
@@ -2771,6 +3850,15 @@ impl<'a> Vm<'a> {
                     }
                     Ok(Value::Undefined)
                 }
+                85 => {
+                    let input =
+                        self.string(e, args.first().copied().unwrap_or(Value::Undefined))?;
+                    let id = self.objects[node as usize].regexp;
+                    if id == NONE {
+                        return Err(Error::Type);
+                    }
+                    Ok(Value::Bool(regexp::test(self, e, id, input)?))
+                }
                 30 => {
                     let length = self.objects[node as usize].length as usize;
                     if length + args.len() > PROPERTIES
@@ -2805,6 +3893,47 @@ impl<'a> Vm<'a> {
                 _ => Err(Error::Unsupported),
             },
             _ => Err(Error::Type),
+        }
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    extern crate std;
+    use super::*;
+    use crate::engine::tests::{script, with_engine};
+    use std::vec::Vec;
+
+    #[test]
+    fn spread_enumerates_numeric_indices_then_strings_despite_reused_slots() {
+        for (source, expected) in [
+            (
+                "let z=1;let a=2;let first={z,...{a:3},a,z};let copied={...first};",
+                &["z", "a"][..],
+            ),
+            (
+                "let source=[0,1,2];source.first=7;source.pop();source.last=8;let copied={...source};",
+                &["0", "1", "first", "last"][..],
+            ),
+            (
+                "let source={z:0,'10':10,'2':2,'+1':1,'01':1,'2147483647':1,'4294967294':1,'4294967295':1,a:0};\
+                 source.z=9;let first={middle:0,...source,z:5};let copied={...first};",
+                &["2", "10", "2147483647", "4294967294", "middle", "z", "+1", "01", "4294967295", "a"][..],
+            ),
+        ] {
+            with_engine(|e, vm| {
+                script(e, vm, source.as_bytes()).unwrap();
+                let Value::Object(owner) = vm.bindings.iter()
+                    .find(|binding| e.text(binding.name) == "copied").unwrap().value
+                else { panic!("spread did not create an object") };
+                let keys: Vec<_> = vm.properties.iter().filter(|property| property.owner == owner)
+                    .map(|property| match property.key {
+                        Value::String(span) => std::string::String::from(e.text(span)),
+                        Value::Number(index) => std::format!("{index}"),
+                        _ => panic!("invalid own property key"),
+                    }).collect();
+                assert_eq!(keys, expected);
+            });
         }
     }
 }

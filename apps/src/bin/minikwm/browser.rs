@@ -834,6 +834,10 @@ impl Page {
         Ok(())
     }
     fn load_scripts(&mut self) {
+        if let Err(error) = self.vm.set_document_url(&mut self.engine, self.current.text()) {
+            self.engine.script_error.get_or_insert(error);
+            os::eprintln!("browser: JS document URL: {}", error);
+        }
         let original = self.engine.count;
         let mut requests = 0;
         // The existing host parses DOM before script execution. Only external

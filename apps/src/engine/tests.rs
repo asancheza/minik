@@ -1096,19 +1096,17 @@ fn arrow_syntax_and_unsupported_lexical_forms_fail_before_effects_and_recover() 
             ("const f=x\n=>x;", js::Error::Syntax),
             ("const f=(x)/*\n*/=>x;", js::Error::Syntax),
             ("const f=(x,x)=>x;", js::Error::Syntax),
-            ("const f=(x=1)=>x;", js::Error::Unsupported),
             ("const f=({x})=>x;", js::Error::Unsupported),
             ("const f=([x])=>x;", js::Error::Unsupported),
             ("const f=(...x)=>x;", js::Error::Unsupported),
             ("const f=()=>this.value;", js::Error::Unsupported),
-            ("const f=()=>arguments[0];", js::Error::Unsupported),
             ("const f=()=>super.value;", js::Error::Unsupported),
-            ("const f=async x=>x;", js::Error::Syntax),
-            ("const f=async(x)=>x;", js::Error::Syntax),
+            ("const f=async x=>x;", js::Error::Unsupported),
+            ("const f=async(x)=>x;", js::Error::Unsupported),
             ("const f=true||x=>x;", js::Error::Syntax),
             ("const f=x=>{}(1);", js::Error::Syntax),
             ("const f=x=>;", js::Error::Syntax),
-            ("const f=(x,,)=>x;", js::Error::Unsupported),
+            ("const f=(x,,)=>x;", js::Error::Syntax),
         ] {
             let source = std::format!("document.getElementById('out').textContent='bad';{source}");
             assert_eq!(script(e, v, source.as_bytes()), Err(expected), "{source}");
@@ -4506,7 +4504,7 @@ fn advance(size: u16) -> i32 {
 fn height(size: u16) -> i32 {
     i32::from(size) + 4
 }
-fn with_engine(f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
+pub(super) fn with_engine(f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
     with_engine_strings(STRINGS, f)
 }
 fn with_engine_strings(capacity: usize, f: impl FnOnce(&mut Engine<'_>, &mut js::Vm<'_>)) {
@@ -4551,7 +4549,7 @@ fn with_engine_options(
         ),
     );
 }
-fn script(e: &mut Engine<'_>, v: &mut js::Vm<'_>, s: &[u8]) -> Result<(), js::Error> {
+pub(super) fn script(e: &mut Engine<'_>, v: &mut js::Vm<'_>, s: &[u8]) -> Result<(), js::Error> {
     let source = e.store(s).unwrap();
     v.run(e, source)
 }
@@ -4791,6 +4789,36 @@ fn javascript_source_fit_probe() {
             Ok(nodes) => std::println!("JS_SOURCE_PROBE bytes={} ast={} accepted_grammar=true default_strings={} host_only=true", source.len(), nodes, STRINGS),
             Err(diagnostic) => std::println!("JS_SOURCE_PROBE bytes={} ast={} error={:?} offset={} default_strings={} host_only=true", source.len(), diagnostic.ast_nodes, diagnostic.error, diagnostic.offset, STRINGS),
         }
+    });
+}
+#[test]
+#[ignore = "host-only independent runtime oracle; needs MINIK_JS_SOURCE and MINIK_JS_EXPECTED"]
+fn javascript_async_runtime_oracle_probe() {
+    let path = std::env::var("MINIK_JS_SOURCE").expect("explicit oracle source path");
+    let expected = std::env::var("MINIK_JS_EXPECTED").expect("independent oracle result");
+    let source = std::fs::read(path).unwrap();
+    assert!(source.len() <= 4096, "bounded runtime oracle source");
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Waiting</p>", false, entity).unwrap();
+        let result = v.run_external_classic(e, &source);
+        assert!(matches!(result, Ok(()) | Err(Error::JavaScript(js::Error::Rejection))), "{result:?}");
+        for now in [8, 16, 24, 32] {
+            let result = v.pump(e, now);
+            assert!(matches!(result, Ok(()) | Err(js::Error::Rejection)), "{result:?}");
+        }
+        let out = e.find_id("out").unwrap();
+        let child = e.nodes[out as usize].first;
+        assert_ne!(child, NONE);
+        assert_eq!(e.text(e.nodes[child as usize].text), expected);
+        std::println!(
+            "HOST_JS_LAYOUT vm={} value={} object={} property={} ast={} bindings={}",
+            core::mem::size_of::<js::Vm<'_>>(),
+            core::mem::size_of::<js::Value>(),
+            core::mem::size_of::<js::Object>(),
+            core::mem::size_of::<js::Property>(),
+            core::mem::size_of::<js::Ast>(),
+            core::mem::size_of::<js::Binding>(),
+        );
     });
 }
 #[test]
@@ -5386,5 +5414,2033 @@ fn media_action_listener_event_budgets_and_backend_errors_are_visible() {
             script(e, v, b"fetch('clip.mpg');"),
             Err(js::Error::Reference)
         );
+    });
+}
+
+#[test]
+fn object_spread_evaluates_once_in_order_and_preserves_shallow_references() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let nested={value:1};let source={x:1,nested:nested};
+            let order=0;
+            function get(){order=order*10+2;return source;}
+            function first(){order=order*10+1;return 0;}
+            function last(){order=order*10+3;return 4;}
+            let copy={x:first(),...get(),x:last()};
+            copy.nested.value=9;copy.x=5;
+            if(order!==123 || copy===source || copy.nested!==nested ||
+               source.nested.value!==9 || source.x!==1 || copy.x!==5){missing();}
+            let values=[7,8];values.extra='yes';values['+9']=11;values['09']=12;
+            if(values.length!==2){missing();}
+            let plain={...values,...'ab',...null,...undefined,...true,...12,...1.5};
+            if(plain[0]!=='a' || plain[1]!=='b' || plain.extra!=='yes' ||
+               plain.length!==undefined || plain.push!==undefined ||
+               plain['+9']!==11 || plain['09']!==12){missing();}
+            let keys={'2147483647':1,'+1':2,'01':3,'1':4};
+            let copied={...keys};copied[2147483647]=5;copied[1]=6;
+            if(copied['2147483647']!==5 || copied['1']!==6 ||
+               copied['+1']!==2 || copied['01']!==3){missing();}
+        "#,
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn shorthand_looks_up_each_value_in_order_and_keeps_reference_identity() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let nested={value:1};let x=1;let a=2;
+            let callback=function(){return nested.value;};
+            function advance(){x=3;return 0;}
+            let copied={nested,callback,x,step:advance(),x,...{x:9,a:8},a,x};
+            copied.nested.value=7;
+            if(copied.x!==3 || copied.a!==2 || copied.nested!==nested ||
+               copied.callback!==callback || copied.callback()!==7){missing();}
+            x=5;if(copied.x!==3){missing();}
+            let __proto__=nested;let own={__proto__};
+            if(own.__proto__!==nested){missing();}
+        "#,
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn default_parameters_evaluate_per_call_only_for_undefined_in_source_order() {
+    with_engine(|e, v| {
+        script(e,v,br#"
+            let order=0;function step(n){order=order*10+n;return n;}
+            function choose(a=step(1),b=step(2),c=a){return {a,b,c};}
+            let first=choose();if(order!==12 || first.a!==1 || first.b!==2 || first.c!==1){missing();}
+            order=0;let second=choose(undefined,9);if(order!==1 || second.b!==9 || second.c!==1){missing();}
+            order=0;let explicit=choose(null,false,0);
+            if(order!==0 || explicit.a!==null || explicit.b!==false || explicit.c!==0){missing();}
+            function fresh(value={items:[1]}){return value;}
+            let left=fresh();let right=fresh();left.items.push(2);
+            if(left===right || left.items===right.items || right.items.length!==1){missing();}
+            function numeric(value=3,){return value;}
+            for(let i=0;i<300;i++){if(numeric()!==3){missing();}}
+            let expression=function(value=5,other=value){return other;};
+            function contextual(let=4){return let;}
+            if(expression()!==5 || expression(null)!==null || contextual()!==4){missing();}
+            function plain(value){var value=4;return value;}
+            if(plain(2)!==4){missing();}
+        "#).unwrap();
+    });
+}
+
+
+#[test]
+fn default_closures_keep_parameters_separate_from_hoisted_body_bindings() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let value=12;function outer(){return 7;}
+            function independent(a=value,get=function(){return a;}){
+                var a=9;let local=3;return get()+a+hoisted();
+                function hoisted(){return local;}
+            }
+            if(independent()!==24){missing();}
+            function scope(a=outer()){function outer(){return 99;}return a;}
+            if(scope()!==7){missing();}
+            function retained(a=1,get=function(){return a;}){
+                if(false){var a=9;}a=8;return get;
+            }
+            let get=retained();if(get()!==1){missing();}
+            function copy(a=3){var a;return a;}if(copy()!==3){missing();}
+            function last(a=1){return fn();function fn(){return 2;}function fn(){return 4;}}
+            if(last()!==4){missing();}
+            function replaced(a=1){fn=8;function fn(){return 2;}return fn;}
+            if(replaced()!==8){missing();}
+            function lexical(a=1){let before=after;let after=2;return before;}
+        "#,
+        )
+        .unwrap();
+        assert_eq!(script(e, v, b"lexical();"), Err(js::Error::Reference));
+    });
+}
+
+
+#[test]
+fn parameter_tdz_includes_supplied_later_arguments_and_writes() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let later=99;let progress=0;
+            function read(a=later,later=2){return a+later;}
+            function self(a=a){return a;}
+            function write(a=(later=3),later=2){return a;}
+            function effect(a=(progress=1),b=later,later=2){return b;}
+        "#,
+        )
+        .unwrap();
+        for source in [
+            b"read();".as_slice(),
+            b"read(undefined,4);",
+            b"self();",
+            b"write();",
+            b"effect();",
+        ] {
+            assert_eq!(script(e, v, source), Err(js::Error::Reference));
+        }
+        script(
+            e,
+            v,
+            b"if(progress!==1 || later!==99 || read(4)!==6){missing();}",
+        )
+        .unwrap();
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"function recursive(a=recursive()){return a;}recursive();"
+            ),
+            Err(js::Error::Recursion)
+        );
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"function spin(){while(true){}}function wait(a=spin()){return a;}wait();"
+            ),
+            Err(js::Error::Operations)
+        );
+    });
+    with_engine(|e, v| {
+        let parameters = (0..129)
+            .map(|i| std::format!("p{i}"))
+            .collect::<std::vec::Vec<_>>()
+            .join(",");
+        let source =
+            std::format!("let prior=1;function limited(first=1,{parameters}){{}}limited();");
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::Bindings));
+        script(e, v, b"if(prior!==1){missing();}").unwrap();
+    });
+    for (unary, expected) in [(28, Ok(())), (29, Err(js::Error::Recursion))] {
+        with_engine(|e, v| {
+            let source = std::format!(
+                "function exact(value={}true){{return value;}}exact();",
+                "!".repeat(unary)
+            );
+            assert_eq!(script(e, v, source.as_bytes()), expected);
+            script(e, v, b"if(exact(true)!==true){missing();}").unwrap();
+        });
+    }
+}
+
+
+#[test]
+fn invalid_default_parameter_forms_fail_before_script_effects() {
+    for (source, error) in [
+        (b"function f(a=){}".as_slice(), js::Error::Syntax),
+        (b"function f(a=1,a){}", js::Error::Syntax),
+        (b"function f(a=1,,b){}", js::Error::Syntax),
+        (b"function f(true=1){}", js::Error::Syntax),
+        (b"function f(extends=1){}", js::Error::Syntax),
+        (b"function f(a=1){let a=2;}", js::Error::Syntax),
+        (b"function f(a=1){'use strict';}", js::Error::Syntax),
+        (
+            b"function f(a=1){function value(){}let value=2;}",
+            js::Error::Syntax,
+        ),
+        (
+            b"function f(a=1){let value=2;if(false){var value=3;}}",
+            js::Error::Syntax,
+        ),
+        (b"function f(a=1,...rest){}", js::Error::Unsupported),
+        (b"function f({a}=1){}", js::Error::Unsupported),
+        (b"function f([a]=1){}", js::Error::Unsupported),
+        (
+            b"function f(a=1){async function later(x=1){}}",
+            js::Error::Unsupported,
+        ),
+    ] {
+        with_engine(|e, v| {
+            let mut program = b"let prior=1;".to_vec();
+            program.extend_from_slice(source);
+            assert_eq!(script(e, v, &program), Err(error), "{source:?}");
+            assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+        });
+    }
+}
+
+
+#[test]
+fn arrows_return_expressions_or_blocks_and_keep_live_lexical_closures() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let offset=1;let add=x=>x+offset;let pair=(a,b)=>a+b;
+            let nested=x=>y=>x+y;let object=()=>({offset});
+            if(add(2)!==3 || pair(2,4)!==6 || nested(3)(4)!==7 || object().offset!==1){missing();}
+            offset=7;if(add(2)!==9){missing();}
+            let block=x=>{var x;return later();function later(){return x+1;}};
+            if(block(3)!==4){missing();}
+            let empty=()=>{};if(empty()!==undefined || add.prototype!==undefined){missing();}
+            let first=()=>1;let second=()=>1;if(first===second){missing();}
+            function callbacks(arguments){return ()=>arguments;}
+            let lexical=callbacks(9);if(lexical(3)!==9){missing();}
+            function defaults(fn=x=>x+1){return fn(3);}if(defaults()!==4){missing();}
+            let async=()=>4;if(async()!==4){missing();}
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            script(e, v, b"let absent=()=>arguments;absent(2);"),
+            Err(js::Error::Unsupported)
+        );
+    });
+}
+
+
+#[test]
+fn templates_cook_text_and_interpolate_primitives_left_to_right() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        script(e,v,br#"
+            let count=0;
+            let value=`A${count=count+1}B${count=count+1}C${true}/${null}/${undefined}/${1.25}/${-0.0}`;
+            if(value!=='A1B2Ctrue/null/undefined/1.25/0' || count!==2){missing();}
+            if(`${1+2}${3+4}`!=='37' || `prefix`!=='prefix' || ``!==''){missing();}
+            document.getElementById('out').textContent=`\b\0\f\v\x41\u0042\u{43}\q\\\`\${raw}`+'!';
+        "#).unwrap();
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text)
+                .as_bytes(),
+            b"\x08\0\x0c\x0bABCq\\`${raw}!"
+        );
+        script(
+            e,
+            v,
+            b"document.getElementById('out').textContent=`one\r\ntwo\rthree\\\r\nfour\\\nfive`;",
+        )
+        .unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "one\ntwo\nthreefourfive"
+        );
+    });
+}
+
+
+#[test]
+fn nullish_assignment_reads_references_once_and_preserves_values_identity_and_order() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        script(e,v,br"
+            let writes=0;function source(){writes++;return 7;}
+            let a=null;let first=a ??= source();let second=a ??= missing();
+            let zero=0;let falseValue=false;let empty='';let nan=NaN;
+            zero ??= missing();falseValue ??= missing();empty ??= missing();nan ??= missing();
+            const fixed=9;let kept=fixed ??= missing();
+            if(first!==7 || second!==7 || writes!==1 || zero!==0 || falseValue!==false
+                || empty!=='' || nan===nan || kept!==9){missing();}
+            let object={value:3};let left;let right=null;let nested=left ??= right ??= object;
+            if(left!==object || right!==object || nested!==object){missing();}
+            (left) ??= missing();let fn=()=>4;let functionValue;functionValue ??= fn;
+            if(functionValue!==fn){missing();}
+            let original={slot:null};let current=original;let bases=0;let keys=0;let key='slot';
+            function base(){bases++;return current;}function index(){keys++;return key;}
+            function change(){current={slot:9};key='other';return 8;}
+            let assigned=base()[index()] ??= change();
+            if(assigned!==8 || original.slot!==8 || current.slot!==9 || bases!==1 || keys!==1){missing();}
+            let skip=base().slot ??= missing();if(skip!==9 || bases!==2){missing();}
+            let array=[];let at=0;array[at++] ??= 5;if(at!==1 || array[0]!==5 || array.length!==1){missing();}
+            let value;function update(){value=6;return 4;}value ??= update();if(value!==4){missing();}
+            let conditional;conditional ??= false ? missing() : 2;
+            let nullish;nullish ??= null ?? 3;let precedence=true ? nullish ??= missing() : 9;
+            let re;re ??= /[)]/;let template=`${true ? (false ? 0 : (nullish ??= missing())) : 0}`;
+            if(conditional!==2 || nullish!==3 || precedence!==3 || !re.test(')') || template!=='3'){missing();}
+            document.getElementById('out').textContent=`Assign ${first}/${assigned}/${conditional}`;
+        ").unwrap();
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Assign 7/8/2"
+        );
+    });
+}
+
+
+#[test]
+fn nullish_assignment_tdz_const_invalid_targets_and_unsupported_constructs_keep_real_effects() {
+    for (source,error,text) in [
+        ("document.getElementById('out').textContent='Before';value ??= (document.getElementById('out').textContent='bad');let value=null;",
+            js::Error::Reference,"Before"),
+        ("document.getElementById('out').textContent='Before';unknown ??= (document.getElementById('out').textContent='bad');",
+            js::Error::Reference,"Before"),
+        ("const value=null;document.getElementById('out').textContent='Before';value ??= (document.getElementById('out').textContent='After');",
+            js::Error::Type,"After"),
+        ("document.getElementById('out').textContent='Before';let nil=null;nil.value ??= (document.getElementById('out').textContent='bad');",
+            js::Error::Type,"Before"),
+        ("document.getElementById('out').textContent='bad';let nil=null;nil?.value ??= 7;",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';(1+2) ??= 7;",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';(true ? 1 : 2) ??= 7;",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';missing() ??= 7;",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';let value;value ??= ;",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';let value;value &&= 7;",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';let value;value ||= 7;",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';let object={get value(){return 7;}};object.value ??= 8;",
+            js::Error::Unsupported,"Original"),
+    ] {
+        with_engine(|e,v| {
+            e.parse(b"<p id='out'>Original</p>",false,entity).unwrap();
+            assert_eq!(script(e,v,source.as_bytes()),Err(error),"{source}");
+            let out=e.find_id("out").unwrap();
+            assert_eq!(e.text(e.nodes[e.nodes[out as usize].first as usize].text),text,"{source}");
+        });
+    }
+}
+
+
+#[test]
+fn nullish_assignment_keeps_recursion_operation_and_reset_limits() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"let value;function recurse(){return value ??= recurse();}recurse();"
+            ),
+            Err(js::Error::Recursion)
+        );
+        v.reset();
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"let value=7;for(var i=0;i<30000;i++){value ??= missing();}"
+            ),
+            Err(js::Error::Operations)
+        );
+        v.reset();
+        for _ in 0..4 {
+            script(
+                e,
+                v,
+                b"let object={value:7};let alias;alias ??= object;if(alias!==object){missing();}",
+            )
+            .unwrap();
+            v.reset();
+        }
+    });
+}
+
+
+#[test]
+fn conditionals_choose_once_preserve_truthiness_identity_and_expression_precedence() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        script(
+            e,
+            v,
+            br"
+            let effects='';function value(label,result){effects=effects+label;return result;}
+            let first=value('a',true) ? value('b',7) : missing();
+            let second=value('c',false) ? missing() : value('d',9);
+            function choose(test){return test ? 1 : 2;}
+            if(choose(false)!==2 || choose(0)!==2 || choose('')!==2 || choose(null)!==2
+                || choose(undefined)!==2 || choose(NaN)!==2 || choose(0.0)!==2
+                || choose(-0.0)!==2 || choose(-2.5)!==1 || choose([])!==1
+                || choose({})!==1 || choose('x')!==1 || effects!=='abcd'){missing();}
+            let object={value:3};let alias=true ? object : missing();let fn=()=>4;
+            let same=false ? missing() : fn;if(alias!==object || same!==fn){missing();}
+            let right=true ? 0 : true ? 1 : 2;let nested=true ? false ? 1 : 2 : 3;
+            let nullish=null ?? false ? missing() : 4;let logical=false || true ? 5 : missing();
+            let arithmetic=1+2*3===7 ? 6 : missing();let assigned;
+            assigned=false ? missing() : 8;let slot=0;
+            let branch=true ? slot=2 : slot=3;
+            if(right!==0 || nested!==2 || nullish!==4 || logical!==5 || arithmetic!==6
+                || assigned!==8 || branch!==2 || slot!==2){missing();}
+            let fields={value:false ? 1 : 2,next:3};let list=[true ? 4 : 5,6];
+            function parameter(value=false ? missing() : 7){return value;}
+            let arrow=true ? ()=>7 : ()=>missing();
+            let re=(true ? /[)]/ : null);let template=`${true ? /[}]/.test('}') : false}`;
+            if(fields.value!==2 || fields.next!==3 || list[0]!==4 || list[1]!==6
+                || parameter()!==7 || arrow()!==7 || !re.test(')') || template!=='true'){missing();}
+            document.getElementById('out').textContent=`Conditional ${first}/${second}/${nested}`;
+        ",
+        )
+        .unwrap();
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Conditional 7/9/2"
+        );
+    });
+}
+
+
+#[test]
+fn conditional_missing_branches_and_invalid_targets_reject_before_real_effects() {
+    for expression in [
+        "true ? : 2",
+        "true ? 1",
+        "true ? 1 :",
+        "true ? 1 : ;",
+        "true ? 1 : false ? : 2",
+        "(true ? 1 : 2)=3",
+        "(true ? 1 : 2)++",
+    ] {
+        with_engine(|e, v| {
+            e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+            let source =
+                std::format!("document.getElementById('out').textContent='bad';{expression};");
+            assert_eq!(
+                script(e, v, source.as_bytes()),
+                Err(js::Error::Syntax),
+                "{expression}"
+            );
+            let out = e.find_id("out").unwrap();
+            assert_eq!(
+                e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+                "Original"
+            );
+        });
+    }
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"document.getElementById('out').textContent='Before';false ? 1 : missing();"
+            ),
+            Err(js::Error::Reference)
+        );
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Before"
+        );
+        v.reset();
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"document.getElementById('out').textContent='bad';true ? 1 : async ()=>2;"
+            ),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Before"
+        );
+    });
+}
+
+
+#[test]
+fn conditionals_keep_operation_recursion_and_reset_limits() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        let source = std::format!(
+            "document.getElementById('out').textContent='bad';{}1{};",
+            "true ? ".repeat(35),
+            " : 2".repeat(35)
+        );
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::Recursion));
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Original"
+        );
+        v.reset();
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"function recurse(){return true ? recurse() : missing();}recurse();"
+            ),
+            Err(js::Error::Recursion)
+        );
+        v.reset();
+        assert_eq!(
+            script(e, v, b"for(var i=0;i<30000;i++){i ? 1 : 2;}"),
+            Err(js::Error::Operations)
+        );
+        v.reset();
+        for _ in 0..4 {
+            script(e,v,b"let object={value:7};let alias=true ? object : missing();if(alias!==object){missing();}").unwrap();
+            v.reset();
+        }
+    });
+}
+
+
+#[test]
+fn nullish_coalescing_preserves_values_identity_precedence_and_short_circuit_effects() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        script(e,v,br"
+            let effects='';function value(label,result){effects=effects+label;return result;}
+            let a=value('a',null) ?? value('b',7);
+            let b=value('c',false) ?? value('bad',8);
+            let c=value('d',0) ?? missing();let d=value('e','') ?? missing();
+            let object={value:3};let same=object ?? missing();let fn=()=>4;
+            let functionValue=fn ?? missing();let nan=NaN ?? missing();
+            if(a!==7 || b!==false || c!==0 || d!=='' || same!==object
+                || functionValue!==fn || nan===nan || effects!=='abcde'){missing();}
+            let fallback=undefined ?? null ?? value('f',9);
+            let sum=null ?? 1+2*3;let equality=null ?? 1===1;let assigned;
+            assigned=null ?? 5;
+            if(fallback!==9 || sum!==7 || equality!==true || assigned!==5 || effects!=='abcdef'){missing();}
+            if((null ?? (false || 7))!==7 || ((null ?? false) || 2)!==2
+                || (null ?? (true && 5))!==5 || (0 && (null ?? 4))!==0
+                || ('keep' ?? (null ?? missing()))!=='keep'){missing();}
+            let re=(null ?? /[)]/);if(!re.test(')')){missing();}
+            let template=`${(null ?? /[}]/).test('}')}`;if(template!=='true'){missing();}
+            let nil=null;let [defaulted=null ?? 8]=[];
+            function parameter(value=null ?? 4){return value;}
+            if((nil?.value ?? 5)!==5 || (object?.value ?? missing())!==3
+                || defaulted!==8 || parameter()!==4){missing();}
+            document.getElementById('out').textContent=`Nullish ${a}/${fallback}/${sum}`;
+        ").unwrap();
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Nullish 7/9/7"
+        );
+    });
+}
+
+
+#[test]
+fn nullish_mixing_and_assignment_reject_before_effects_and_rhs_errors_remain_real() {
+    for expression in [
+        "null ?? false || 7",
+        "false || null ?? 7",
+        "null ?? true && 7",
+        "true && null ?? 7",
+        "null ?? false || null ?? 7",
+    ] {
+        with_engine(|e, v| {
+            e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+            let source = std::format!(
+                "document.getElementById('out').textContent='bad';let x={expression};"
+            );
+            assert_eq!(
+                script(e, v, source.as_bytes()),
+                Err(js::Error::Syntax),
+                "{expression}"
+            );
+            let out = e.find_id("out").unwrap();
+            assert_eq!(
+                e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+                "Original"
+            );
+        });
+    }
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"document.getElementById('out').textContent='bad';let x; x &&= 7;"
+            ),
+            Err(js::Error::Unsupported)
+        );
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Original"
+        );
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"document.getElementById('out').textContent='Before';null ?? missing();"
+            ),
+            Err(js::Error::Reference)
+        );
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Before"
+        );
+    });
+}
+
+
+#[test]
+fn nullish_coalescing_keeps_operation_recursion_and_reset_limits() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"function recurse(){return null ?? recurse();}recurse();"
+            ),
+            Err(js::Error::Recursion)
+        );
+        v.reset();
+        assert_eq!(
+            script(e, v, b"for(var i=0;i<30000;i++){null ?? i;}"),
+            Err(js::Error::Operations)
+        );
+        v.reset();
+        for _ in 0..4 {
+            script(e,v,b"let object={value:7};let alias=object ?? missing();if(alias!==object){missing();}").unwrap();
+            v.reset();
+        }
+    });
+}
+
+
+#[test]
+fn array_declarations_evaluate_once_and_bind_holes_defaults_and_kinds_left_to_right() {
+    with_engine(|e, v| {
+        script(e,v,br"
+            let input=[undefined,null,false,0,''];let calls=0;
+            function source(){calls++;return input;}
+            let [first=7,second=8,third=9,fourth=10,fifth=11]=source();
+            if(calls!==1 || first!==7 || second!==null || third!==false || fourth!==0 || fifth!==''){missing();}
+            let [,hole,,last=3]=[1,2];if(hole!==2 || last!==3){missing();}
+            let [country='US',language='en']=['GB'];if(country!=='GB' || language!=='en'){missing();}
+            let [earlier=1,later=earlier+1]=[];if(earlier!==1 || later!==2){missing();}
+            const [fixed=4]=[];if(fixed!==4){missing();}
+            var [before=after,after=2]=[];if(before!==undefined || after!==2){missing();}
+            var [duplicate,duplicate]=[3,4];if(duplicate!==4){missing();}
+            let [a,b,c='end']='ab';if(a!=='a' || b!=='b' || c!=='end'){missing();}
+            let []=source();if(calls!==2){missing();}
+            function fresh(){let [object={value:1}]=[];return object;}
+            let one=fresh();let two=fresh();if(one===two || one.value!==1){missing();}
+            function separated(value=9){var [value]=[2];return value;}
+            if(separated()!==2){missing();}
+            function ordinary(value){let [other=3]=[];var [value]=[2];return value+other;}
+            if(ordinary(1)!==5){missing();}
+        ").unwrap();
+        assert_eq!(script(e, v, b"fixed=5;"), Err(js::Error::Type));
+    });
+}
+
+
+#[test]
+fn array_declaration_iteration_observes_mutations_but_exhaustion_is_sticky() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br"
+            let live=[undefined];function append(){live.push(2);return 1;}
+            let [first=append(),second]=live;if(first!==1 || second!==2){missing();}
+            let empty=[];function add(){empty.push(4);return 3;}
+            let [done=add(),stillDone=8]=empty;
+            if(done!==3 || stillDone!==8 || empty[0]!==4){missing();}
+            let sparse=[1];sparse[2]=3;let [a,b=2,c]=sparse;
+            if(a!==1 || b!==2 || c!==3){missing();}
+            let read;function retain(){let [value=7,fn=()=>value]=[];read=fn;}
+            retain();if(read()!==7){missing();}
+            for(let [index=0]=[];index<3;index++){if(index<0){missing();}}
+        ",
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn array_declaration_tdz_errors_and_unsupported_patterns_preserve_real_effects() {
+    for (source,error,text) in [
+        ("let later=99;{let [first=later,later=2]=[];}",js::Error::Reference,"Original"),
+        ("let [first=(document.getElementById('out').textContent='Before'),second=later,later=2]=[];",
+            js::Error::Reference,"Before"),
+        ("let [value=value]=[];",js::Error::Reference,"Original"),
+        ("let [value]=value;",js::Error::Reference,"Original"),
+        ("function source(){document.getElementById('out').textContent='Before';return null;}let [value]=source();",
+            js::Error::Type,"Before"),
+        ("document.getElementById('out').textContent='Before';let []=undefined;",
+            js::Error::Type,"Before"),
+        ("document.getElementById('out').textContent='Before';let [value]=new Set([1]);",
+            js::Error::Unsupported,"Before"),
+        ("document.getElementById('out').textContent='Before';let [value]={'0':1,length:1};",
+            js::Error::Unsupported,"Before"),
+        ("document.getElementById('out').textContent='bad';let [a,a]=[];",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';var [a];",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';let [a=]=[];",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';let [a,...rest]=[];",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';let [[a]]=[];",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';let [{a}]=[];",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';let {a}={a:1};",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';let a;[a]=[1];",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';function fn([a]){}",js::Error::Unsupported,"Original"),
+        ("document.getElementById('out').textContent='bad';function fn(a){let [a]=[];}",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';function fn(){let a;var [a]=[];}",js::Error::Syntax,"Original"),
+        ("document.getElementById('out').textContent='bad';function fn(){let a;{var [a]=[];}}",js::Error::Syntax,"Original"),
+    ] {
+        with_engine(|e,v| {
+            e.parse(b"<p id='out'>Original</p>",false,entity).unwrap();
+            assert_eq!(script(e,v,source.as_bytes()),Err(error),"{source}");
+            let out=e.find_id("out").unwrap();
+            assert_eq!(e.text(e.nodes[e.nodes[out as usize].first as usize].text),text,"{source}");
+        });
+    }
+    with_engine(|e, v| {
+        assert_eq!(
+            script(e, v, b"let [first=1,second=missing()]=[];"),
+            Err(js::Error::Reference)
+        );
+        script(e, v, b"if(first!==1){missing();}").unwrap();
+        assert_eq!(script(e, v, b"second;"), Err(js::Error::Reference));
+    });
+}
+
+
+#[test]
+fn array_declarations_keep_operation_recursion_binding_and_reset_quotas() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"function recurse(){let [value=recurse()]=[];return value;}recurse();"
+            ),
+            Err(js::Error::Recursion)
+        );
+        v.reset();
+        assert_eq!(
+            script(e, v, b"for(var i=0;i<30000;i++){var [value]= 'a';}"),
+            Err(js::Error::Operations)
+        );
+        v.reset();
+        let names: std::string::String = (0..129).map(|i| std::format!("name{i},")).collect();
+        let source = std::format!("let [{names}]=[];");
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::Bindings));
+        v.reset();
+        script(e, v, b"let [value=3]=[];setTimeout(()=>missing(),1);").unwrap();
+        v.reset();
+        v.pump(e, 1).unwrap();
+        script(e, v, b"let [fresh=4]=[];if(fresh!==4){missing();}").unwrap();
+    });
+}
+
+
+#[test]
+fn optional_chains_skip_only_nullish_bases_keys_and_call_arguments() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br"
+            let effects=0;let nil=null;let absent=undefined;
+            if(nil?.x.y[effects++].fn(effects++)!==undefined
+                || absent?.[effects++].x(effects++)!==undefined || effects!==0){missing();}
+            let object={nested:{value:7},fn:value=>value+1};
+            if(object?.nested.value!==7 || object?.['nested'].value!==7
+                || object?.fn(3)!==4 || object?.missing?.value!==undefined){missing();}
+            if(new URL('https://example.org')?.href!=='https://example.org/'
+                || new Set()?.size!==0){missing();}
+            if((0)?.[effects++]!==undefined || false?.[effects++]!==undefined
+                || ''?.[effects++]!==undefined || effects!==3 || ''?.length!==0
+                || 'abc'?.[0]!=='a' || 'abc'?.['1']!=='b'){missing();}
+            let reads=0;function get(){reads++;return object;}
+            if(get()?.nested.value!==7 || reads!==1){missing();}
+            let fallback=nil?.x || 'fallback';
+            if(fallback!=='fallback' || (nil?.x)!==undefined
+                || (nil?.x)?.y!==undefined){missing();}
+            let calls=0;let called={fn:()=>{calls++;return null;}};
+            if(called?.fn()?.x.y!==undefined || calls!==1){missing();}
+        ",
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn optional_chain_grouping_receiver_and_live_callbacks_remain_real() {
+    with_engine(|e, v| {
+        e.parse(
+            b"<video id='video' src='clip.mpg'></video><p id='out'>Original</p>",
+            false,
+            entity,
+        )
+        .unwrap();
+        script(e,v,br"
+            let set=new Set([1]);let gets=0;function get(){gets++;return set;}
+            if(!get()?.add(2).has(2) || gets!==1 || !(set?.['add'])(3).has(3)
+                || set.size!==3){missing();}
+            let video=document.getElementById('video');video?.pause();
+            document.getElementById('none')?.play();
+            let current={value:1};let read=()=>current?.value;
+            setTimeout(()=>{current=null;document.getElementById('out').textContent=`Optional ${read()}`;},1);
+        ").unwrap();
+        assert_eq!(
+            v.take_media_action().unwrap().kind,
+            media::MediaActionKind::Pause
+        );
+        assert!(v.take_media_action().is_none());
+        v.pump(e, 1).unwrap();
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Optional undefined"
+        );
+    });
+}
+
+
+#[test]
+fn optional_chain_errors_do_not_hide_undefined_values_or_invalid_targets() {
+    for (source, error, text) in [
+        (
+            "let value=null;document.getElementById('out').textContent='Before';(value?.x).y;",
+            js::Error::Type,
+            "Before",
+        ),
+        (
+            "let value={};document.getElementById('out').textContent='Before';value?.missing.next;",
+            js::Error::Type,
+            "Before",
+        ),
+        (
+            "document.getElementById('out').textContent='Before';false?.missing.next;",
+            js::Error::Type,
+            "Before",
+        ),
+        (
+            "document.getElementById('out').textContent='Before';unknown?.x;",
+            js::Error::Reference,
+            "Before",
+        ),
+        ("value?.x;let value=1;", js::Error::Reference, "Original"),
+        (
+            "let value=null;document.getElementById('out').textContent='bad';value?.x=1;",
+            js::Error::Syntax,
+            "Original",
+        ),
+        (
+            "let value=null;document.getElementById('out').textContent='bad';value?.x++;",
+            js::Error::Syntax,
+            "Original",
+        ),
+        (
+            "document.getElementById('out').textContent='bad';new Set?.();",
+            js::Error::Syntax,
+            "Original",
+        ),
+        (
+            "let value=null;document.getElementById('out').textContent='bad';value?.();",
+            js::Error::Unsupported,
+            "Original",
+        ),
+        (
+            "let value={fn:()=>1};document.getElementById('out').textContent='bad';value.fn?.();",
+            js::Error::Unsupported,
+            "Original",
+        ),
+        (
+            "let value={};value?.missing(document.getElementById('out').textContent='Before');",
+            js::Error::Type,
+            "Before",
+        ),
+        (
+            "let value=null;(value?.fn)(document.getElementById('out').textContent='Before');",
+            js::Error::Type,
+            "Before",
+        ),
+    ] {
+        with_engine(|e, v| {
+            e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+            assert_eq!(script(e, v, source.as_bytes()), Err(error), "{source}");
+            let out = e.find_id("out").unwrap();
+            assert_eq!(
+                e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+                text,
+                "{source}"
+            );
+        });
+    }
+}
+
+
+#[test]
+fn optional_chains_reuse_existing_limits_and_reset_retires_callbacks() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(e, v, b"let recurse=()=>recurse()?.value;recurse();"),
+            Err(js::Error::Recursion)
+        );
+        v.reset();
+        assert_eq!(
+            script(e, v, b"let object={};for(let i=0;i<30000;i++){object?.x;}"),
+            Err(js::Error::Operations)
+        );
+        v.reset();
+        let mut source = b"let value=null;value".to_vec();
+        source.extend_from_slice(b"?.x");
+        for _ in 0..40 {
+            source.extend_from_slice(b".x");
+        }
+        source.extend_from_slice(b";");
+        assert_eq!(script(e, v, &source), Err(js::Error::Recursion));
+        v.reset();
+        script(e, v, b"let value=null;setTimeout(()=>missing()?.x,1);").unwrap();
+        v.reset();
+        v.pump(e, 1).unwrap();
+        script(
+            e,
+            v,
+            b"let fresh={value:2};if(fresh?.value!==2){missing();}",
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn sets_use_same_value_zero_identity_and_real_non_array_metadata() {
+    with_engine(|e, v| {
+        script(e, v, br"
+            let set=new Set([NaN,NaN,-0.0,0,1,1.0,'1',null,undefined,true,false]);
+            if(set.size!==8 || !set.has(NaN) || !set.has(0.0) || !set.has(1.0)
+                || set.has('missing') || set.length!==undefined || set[0]!==undefined){missing();}
+            if(NaN || NaN===NaN){missing();}
+            let gets=0;let keys=0;function get(){gets++;return set;}function key(){keys++;return 'add';}
+            get()[key()](9);if(gets!==1 || keys!==1 || set.size!==9){missing();}
+            let a={value:1};let b={value:1};let fn=()=>1;
+            let objects=new Set([a,a,b,fn,fn,()=>1]);
+            if(objects.size!==4 || !objects.has(a) || objects.has({value:1})){missing();}
+            if(objects.add(a)!==objects || objects.size!==4){missing();}
+            objects.extra='yes';let spread={...objects};
+            if(spread.extra!=='yes' || spread.size!==undefined || spread[0]!==undefined){missing();}
+            let holes=[1];holes[2]=2;let copied=new Set(holes);
+            if(copied.size!==3 || !copied.has(undefined)){missing();}
+            let text=new Set('aba');let order='';text.forEach(value=>{order+=value;});
+            if(order!=='ab' || new Set(null).size!==0 || new Set(undefined).size!==0
+                || new Set().size!==0){missing();}
+            let clone=new Set(objects);
+            if(clone===objects || clone.size!==4 || !clone.has(a) || clone.extra!==undefined){missing();}
+            let nanCount=0;set.forEach((value,key,owner)=>{
+                if(owner!==set){missing();}if(value!==value){nanCount++;if(key===key){missing();}}
+                else {if(value!==key){missing();}}
+            });
+            if(nanCount!==1){missing();}
+        ").unwrap();
+    });
+}
+
+
+#[test]
+fn set_iteration_preserves_order_under_deletion_reinsertion_clear_and_nested_callbacks() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br"
+            let set=new Set([1,2,3]);let order='';let reinserted=false;
+            set.forEach((value,key,owner)=>{
+                order+=value;
+                if(value===1){if(!owner.delete(2) || owner.delete(2)){missing();}owner.add(4);}
+                if(value===3 && !reinserted){reinserted=true;owner.delete(3);owner.add(3);}
+            });
+            if(order!=='1343' || set.size!==3){missing();}
+            let clone=new Set(set);let cloned='';clone.forEach(value=>{cloned+=value;});
+            if(cloned!=='143'){missing();}
+            set.clear();set.add(1).add(2);order='';
+            set.forEach((value,key,owner)=>{
+                order+=value;if(value===1){owner.clear();owner.add(9);}
+            });
+            if(order!=='19' || set.size!==1 || !set.has(9) || set.has(1)){missing();}
+            let nested=0;set.forEach(()=>{clone.forEach(value=>{nested+=value;});});
+            if(nested!==8){missing();}
+            function retained(n){let result=new Set();result.add(()=>n);return result;}
+            let first=retained(3);let second=retained(4);let total=0;
+            first.forEach(fn=>{total+=fn();});second.forEach(fn=>{total+=fn();});
+            if(total!==7){missing();}
+            let calls=0;set.add(9,calls++);set.has(9,calls++);set.delete(88,calls++);
+            set.clear(calls++);if(calls!==4 || set.size!==0){missing();}
+            if(set.add()!==set || !set.has() || !set.delete() || set.size!==0){missing();}
+        ",
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn set_dispatch_scope_unsupported_inputs_and_methods_preserve_prefix_effects() {
+    for (source, expected, text) in [
+        ("new Set((document.getElementById('out').textContent='bad'));let Set=1;",
+            js::Error::Reference,"Original"),
+        ("function attempt(){new Set((document.getElementById('out').textContent='bad'));let Set=1;}attempt();",
+            js::Error::Reference,"Original"),
+        ("{new Set((document.getElementById('out').textContent='bad'));let Set=1;}",
+            js::Error::Reference,"Original"),
+        ("new URL((document.getElementById('out').textContent='bad'));let URL=1;",
+            js::Error::Reference,"Original"),
+        ("let Set=()=>1;new Set((document.getElementById('out').textContent='Before'));",
+            js::Error::Unsupported,"Before"),
+        ("let Alias=Set;document.getElementById('out').textContent='bad';new Alias();",
+            js::Error::Unsupported,"Original"),
+        ("Set((document.getElementById('out').textContent='Before'));",js::Error::Type,"Before"),
+        ("new Set((document.getElementById('out').textContent='Before'),missing());",
+            js::Error::Reference,"Before"),
+        ("document.getElementById('out').textContent='Before';new Set({'0':1,length:1});",
+            js::Error::Unsupported,"Before"),
+        ("document.getElementById('out').textContent='Before';new Set(2);",
+            js::Error::Unsupported,"Before"),
+        ("let set=new Set();document.getElementById('out').textContent='Before';let add=set.add;",
+            js::Error::Unsupported,"Before"),
+        ("let set=new Set();document.getElementById('out').textContent='Before';set.values();",
+            js::Error::Unsupported,"Before"),
+        ("let set=new Set();document.getElementById('out').textContent='Before';set.size=2;",
+            js::Error::Unsupported,"Before"),
+        ("let set=new Set();document.getElementById('out').textContent='Before';set.forEach(1);",
+            js::Error::Type,"Before"),
+        ("let set=new Set();document.getElementById('out').textContent='Before';set.forEach(()=>1,{});",
+            js::Error::Unsupported,"Before"),
+        ("let set=new Set();document.getElementById('out').textContent='Before';set.add(document.createElement);",
+            js::Error::Unsupported,"Before"),
+    ] {
+        with_engine(|e, v| {
+            e.parse(b"<p id='out'>Original</p>",false,entity).unwrap();
+            assert_eq!(script(e,v,source.as_bytes()),Err(expected),"{source}");
+            let out=e.find_id("out").unwrap();
+            assert_eq!(e.text(e.nodes[e.nodes[out as usize].first as usize].text),text,"{source}");
+        });
+    }
+}
+
+
+#[test]
+fn set_arenas_operation_recursion_and_reset_limits_are_real() {
+    with_engine(|e, v| {
+        script(e, v, b"let set=new Set();").unwrap();
+        for start in (0..js::PROPERTIES).step_by(64) {
+            let source: std::string::String = (start..start + 64)
+                .map(|i| std::format!("set.add({i});"))
+                .collect();
+            script(e, v, source.as_bytes()).unwrap();
+        }
+        script(e, v, b"if(set.size!==256){missing();}set.add(255);").unwrap();
+        script(e,v,b"let visited=0;set.forEach(value=>{visited++;return ()=>value;});if(visited!==256){missing();}").unwrap();
+        assert_eq!(script(e, v, b"set.add(256);"), Err(js::Error::Properties));
+        script(
+            e,
+            v,
+            b"if(set.size!==256 || set.has(256)){missing();}set.delete(0);set.add(256);",
+        )
+        .unwrap();
+        script(e, v, b"set.clear();set.add(1);if(set.size!==1){missing();}").unwrap();
+        v.reset();
+        assert_eq!(script(e, v, b"set.has(1);"), Err(js::Error::Reference));
+        script(e, v, b"let fresh=new Set();if(fresh.size!==0){missing();}").unwrap();
+    });
+    with_engine(|e, v| {
+        assert_eq!(
+            script(e, v, b"for(let i=0;i<65;i++){new Set();}"),
+            Err(js::Error::Objects)
+        );
+    });
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"let set=new Set([1]);set.forEach(value=>{set.delete(value);set.add(value);});"
+            ),
+            Err(js::Error::Operations)
+        );
+    });
+    for source in [
+        &b"let recurse=()=>new Set(recurse());recurse();"[..],
+        &b"let set=new Set([1]);let recurse=()=>set.forEach(recurse);recurse();"[..],
+    ] {
+        with_engine(|e, v| assert_eq!(script(e, v, source), Err(js::Error::Recursion)));
+    }
+}
+
+
+#[test]
+fn url_constructor_matches_supported_standard_resolution_and_normalization() {
+    for (input, base, expected) in [
+        (
+            "https://EXAMPLE.com:443/a/b/../c?x#top",
+            None,
+            "https://example.com/a/c?x#top",
+        ),
+        ("http://Example.com:80", None, "http://example.com/"),
+        ("https://example.com:0/a", None, "https://example.com:0/a"),
+        ("https://example.com:/a", None, "https://example.com/a"),
+        (
+            "https://example.com:08443/a",
+            None,
+            "https://example.com:8443/a",
+        ),
+        ("https://127.0.0.1/a", None, "https://127.0.0.1/a"),
+        (
+            "https://example.com/a//b/./c/..",
+            None,
+            "https://example.com/a//b/",
+        ),
+        (
+            "https://example.com/%41?x=%2e#part",
+            None,
+            "https://example.com/%41?x=%2e#part",
+        ),
+        (
+            "clip.mpg",
+            Some("https://example.com/dir/page?old#before"),
+            "https://example.com/dir/clip.mpg",
+        ),
+        (
+            "../clip?frame=3#part",
+            Some("https://example.com/a/b/page"),
+            "https://example.com/a/clip?frame=3#part",
+        ),
+        (
+            "/root",
+            Some("https://example.com/a/page"),
+            "https://example.com/root",
+        ),
+        (
+            "//OTHER.com:443/x",
+            Some("https://example.com/a"),
+            "https://other.com/x",
+        ),
+        (
+            "?next=a:b",
+            Some("https://example.com/a/page?old#before"),
+            "https://example.com/a/page?next=a:b",
+        ),
+        (
+            "#next",
+            Some("https://example.com/a/page?old#before"),
+            "https://example.com/a/page?old#next",
+        ),
+        (
+            "#",
+            Some("https://example.com/a/page?old#before"),
+            "https://example.com/a/page?old#",
+        ),
+        (
+            "",
+            Some("https://example.com/a/page?old#before"),
+            "https://example.com/a/page?old",
+        ),
+        (
+            "./",
+            Some("https://example.com/a/page"),
+            "https://example.com/a/",
+        ),
+        (
+            "../..",
+            Some("https://example.com/a/page"),
+            "https://example.com/",
+        ),
+    ] {
+        with_engine(|e, v| {
+            e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+            let base = base.map_or(std::string::String::from("undefined"), |b| {
+                std::format!("'{b}'")
+            });
+            let source = std::format!(
+                "document.getElementById('out').textContent=new URL('{input}',{base}).href;"
+            );
+            script(e, v, source.as_bytes()).unwrap();
+            let out = e.find_id("out").unwrap();
+            assert_eq!(
+                e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+                expected,
+                "{input}"
+            );
+        });
+    }
+}
+
+
+#[test]
+fn url_constructor_uses_real_identity_scope_and_explicit_readonly_surface() {
+    with_engine(|e, v| {
+        script(e,v,br#"
+            let base=new URL('https://example.com/dir/page');
+            let first=new URL('../image',base);let second=new URL(first);
+            if(first===second || first.href!==second.href || first.href!=='https://example.com/image'){missing();}
+            first.extra=3;let copy={...first};if(copy.extra!==3 || copy.href!==undefined){missing();}
+            let effects=0;new URL('https://example.com/',undefined,effects=effects+1);
+            if(effects!==1){missing();}
+            let make=(input='clip')=>new URL(input,base);if(make().href!=='https://example.com/dir/clip'){missing();}
+            if(new URL(null,base).href!=='https://example.com/dir/null'){missing();}
+        "#).unwrap();
+        assert_eq!(
+            script(e, v, b"first.href='https://other.com';"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(
+            script(e, v, b"first.pathname;"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(
+            script(e, v, b"URL('https://example.com');"),
+            Err(js::Error::Type)
+        );
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"base.toString=()=>{effects=99;return 'https://other.org';};new URL(base);"
+            ),
+            Err(js::Error::Unsupported)
+        );
+        script(e, v, b"if(effects!==1){missing();}").unwrap();
+        assert_eq!(script(e,v,b"let URL=function(){return 1;};new URL('https://example.com/',undefined,effects=effects+1);"),Err(js::Error::Unsupported));
+        script(e, v, b"if(effects!==2){missing();}").unwrap();
+    });
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"for(let i=0;i<65;i++){new URL('https://example.com');}"
+            ),
+            Err(js::Error::Objects)
+        );
+    });
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"let recurse=()=>new URL(recurse(),'https://example.com');recurse();"
+            ),
+            Err(js::Error::Recursion)
+        );
+    });
+    for length in [1023, 1024] {
+        with_engine(|e, v| {
+            let mut source = b"new URL('https://example.org#".to_vec();
+            source.extend(vec![b'x'; length - b"https://example.org#".len()]);
+            source.extend_from_slice(b"');");
+            assert_eq!(
+                script(e, v, &source),
+                if length == 1023 {
+                    Ok(())
+                } else {
+                    Err(js::Error::String)
+                }
+            );
+        });
+    }
+}
+
+
+#[test]
+fn invalid_or_unsupported_url_inputs_never_become_success_values() {
+    for (source, error) in [
+        (b"new URL();".as_slice(), js::Error::Url),
+        (b"new URL('relative');", js::Error::Url),
+        (b"new URL('https://');", js::Error::Url),
+        (b"new URL('https://example.com:65536');", js::Error::Url),
+        (b"new URL('https://example.com:bad');", js::Error::Url),
+        (b"new URL('https://example.com','bad');", js::Error::Url),
+        (b"new URL('ftp://example.com');", js::Error::Unsupported),
+        (
+            b"new URL('https://user:pass@example.com');",
+            js::Error::Unsupported,
+        ),
+        (b"new URL('https://[::1]/');", js::Error::Unsupported),
+        (
+            b"new URL('https://xn--bcher-kva.example/');",
+            js::Error::Unsupported,
+        ),
+        (b"new URL('http://127.1/');", js::Error::Unsupported),
+        (b"new URL('http://0177.0.0.1/');", js::Error::Unsupported),
+        (b"new URL('http://0x7f000001/');", js::Error::Unsupported),
+        (
+            b"new URL('https://example.com/%2e%2e/a');",
+            js::Error::Unsupported,
+        ),
+        (
+            b"new URL('https://example.com/a b');",
+            js::Error::Unsupported,
+        ),
+        (
+            b"new URL({value:1},'https://example.com');",
+            js::Error::Unsupported,
+        ),
+    ] {
+        with_engine(|e, v| {
+            let mut program = b"let before=1;".to_vec();
+            program.extend_from_slice(source);
+            assert_eq!(script(e, v, &program), Err(error), "{source:?}");
+            script(e, v, b"if(before!==1){missing();}").unwrap();
+        });
+    }
+    with_engine(|e, v| {
+        assert_eq!(
+            script(e, v, b"let before=1;new Thing();"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(script(e, v, b"before;"), Err(js::Error::Reference));
+    });
+}
+
+
+#[test]
+fn module_window_location_is_actual_document_context_and_retires_on_reset() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        v.set_document_url(e, "https://example.org/a/page.html?x=1").unwrap();
+        let root = v.prepare_module(
+            e,
+            "https://example.org/a/root.js",
+            b"let source=new URL('../image.svg',window.location);document.getElementById('out').textContent=source.href;",
+        ).unwrap();
+        v.link_module_graph(e, root).unwrap();
+        assert_eq!(v.evaluate_module(e, root), Ok(()));
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "https://example.org/image.svg"
+        );
+        v.reset();
+        assert_eq!(
+            script(e, v, b"window.location;"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(v.module_len(), 0);
+        assert_eq!(v.evaluate_module(e, root), Err(js::Error::Modules));
+    });
+}
+
+
+#[test]
+fn nested_templates_preserve_braces_regex_and_arrow_default_scopes() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let name='x';
+            let nested=`outer${`inner${({value:3}).value}`}end`;
+            if(nested!=='outerinner3end'){missing();}
+            let braces=(value=`${/[}]/.test('}')} ${'}'}`)=>value;
+            if(braces()!=='true }' || (`group${name}`)!=='groupx'){missing();}
+            let defaulted=(value=1,get=()=>`param${value}`)=>{var value=8;return get;};
+            if(defaulted()()!=='param1'){missing();}
+            let arrow=(fn=(x=>`${x}`))=>`${fn(3)}`;
+            if(arrow()!=='3' || `${(()=>{return 4;})()}`!=='4'){missing();}
+        "#,
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn template_syntax_and_compile_limits_precede_script_effects() {
+    for (source, error) in [
+        (b"let value=`unterminated;".as_slice(), js::Error::Syntax),
+        (b"let value=`\\", js::Error::Syntax),
+        (b"let value=`${}`;", js::Error::Syntax),
+        (b"let value=`${1;", js::Error::Syntax),
+        (b"let value=`${1,2}`;", js::Error::Unsupported),
+        (b"let value=tag`text`;", js::Error::Unsupported),
+        (b"let value=((x)=>x)`text`;", js::Error::Unsupported),
+        (b"let value=`\\x0`;", js::Error::Syntax),
+        (b"let value=`\\u{}`;", js::Error::Syntax),
+        (b"let value=`\\u{110000}`;", js::Error::Syntax),
+        (b"let value=`\\01`;", js::Error::Syntax),
+        (b"let value=`\\9`;", js::Error::Syntax),
+        (b"let value=`\\u0080`;", js::Error::Unsupported),
+        (b"let value=`\xc3\xa9`;", js::Error::Unsupported),
+    ] {
+        with_engine(|e, v| {
+            let mut program = b"let prior=1;".to_vec();
+            program.extend_from_slice(source);
+            assert_eq!(script(e, v, &program), Err(error), "{source:?}");
+            assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+        });
+    }
+    for count in [30, 31] {
+        with_engine(|e, v| {
+            let mut expression = std::string::String::from("1");
+            for _ in 0..count {
+                expression = std::format!("`${{{expression}}}`");
+            }
+            assert_eq!(
+                script(e, v, expression.as_bytes()),
+                if count == 30 {
+                    Ok(())
+                } else {
+                    Err(js::Error::Recursion)
+                }
+            );
+        });
+    }
+    for length in [1024, 1025] {
+        with_engine(|e, v| {
+            let mut program = b"let prior=1;let value=`".to_vec();
+            program.extend(vec![b'x'; length]);
+            program.extend_from_slice(b"`;");
+            assert_eq!(
+                script(e, v, &program),
+                if length == 1024 {
+                    Ok(())
+                } else {
+                    Err(js::Error::String)
+                }
+            );
+        });
+    }
+    with_engine(|e, v| {
+        let mut source = b"let prior=1;let value=`".to_vec();
+        for _ in 0..700 {
+            source.extend_from_slice(b"${1}");
+        }
+        source.extend_from_slice(b"`;");
+        assert_eq!(script(e, v, &source), Err(js::Error::Ast));
+        assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+    });
+}
+
+
+#[test]
+fn template_runtime_errors_preserve_order_and_existing_budgets() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"let count=0;let value=`${count=count+1}${{x:2}}${count=count+1}`;"
+            ),
+            Err(js::Error::Unsupported)
+        );
+        script(e, v, b"if(count!==1){missing();}").unwrap();
+        assert_eq!(
+            script(e, v, b"let tiny=0.0000001;`${tiny}`;"),
+            Err(js::Error::Unsupported)
+        );
+        let mut source = b"let large='".to_vec();
+        source.extend(vec![b'x'; 1024]);
+        source.extend_from_slice(b"';`${large}${count=count+1}`;");
+        assert_eq!(script(e, v, &source), Err(js::Error::String));
+        script(e, v, b"if(count!==2){missing();}").unwrap();
+        assert_eq!(
+            script(e, v, b"let recursive=()=>`${recursive()}`;recursive();"),
+            Err(js::Error::Recursion)
+        );
+        script(e, v, b"let pure=x=>`${x}`;for(let i=0;i<400;i++){pure(i);}").unwrap();
+        assert_eq!(
+            script(e, v, b"while(true){`${1}`;}"),
+            Err(js::Error::Operations)
+        );
+        let mut raw = b"let earlier=1;let raw=`".to_vec();
+        for _ in 0..11000 {
+            raw.extend_from_slice(b"\\\n");
+        }
+        raw.extend_from_slice(b"`;");
+        assert_eq!(script(e, v, &raw), Err(js::Error::Operations));
+        script(e, v, b"if(earlier!==1){missing();}").unwrap();
+    });
+}
+
+
+#[test]
+fn arrows_reuse_default_parameter_tdz_and_distinct_body_environments() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let count=0;let choose=(a=(count=count+1),b=a)=>({a,b});
+            let first=choose();let second=choose(null);
+            if(count!==1 || first.a!==1 || first.b!==1 || second.b!==null){missing();}
+            let separated=(a=1,get=()=>a)=>{var a=9;return get;};
+            if(separated()()!==1){missing();}
+            let simple=a=>{var a=8;return ()=>a;};if(simple(1)()!==8){missing();}
+            let fresh=(value={items:[1]},)=>value;let left=fresh();let right=fresh();
+            if(left===right || left.items===right.items){missing();}
+            let late=9;let read=(a=late,late=2)=>a;
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            script(e, v, b"read(undefined,4);"),
+            Err(js::Error::Reference)
+        );
+        script(e, v, b"if(read(3)!==3){missing();}").unwrap();
+    });
+}
+
+
+#[test]
+fn arrow_headers_distinguish_grouping_division_and_regex_without_parse_effects() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let value=1;
+            if((value+2)!==3 || (value=2)!==2 || (12/(2+1))!==4){missing();}
+            let pattern=(re=/[(]/)=>re.test('(');
+            if(!pattern() || ((x)=>x)(3)!==3 || ((x=2)=>x)()!==2){missing();}
+            let defaultArrow=(fn=(x=>x+1))=>fn(3);if(defaultArrow()!==4){missing();}
+            let comment=(x /* no line break */)=>x;if(comment(2)!==2){missing();}
+        "#,
+        )
+        .unwrap();
+    });
+    for (source, error) in [
+        (b"let bad=(a,a)=>a;".as_slice(), js::Error::Syntax),
+        (b"let bad=(a=)=>a;", js::Error::Syntax),
+        (b"let bad=(a)=>;", js::Error::Syntax),
+        (b"let bad=a=>return;", js::Error::Syntax),
+        (b"let bad=a\n=>a;", js::Error::Syntax),
+        (b"let bad=a/*\xe2\x80\xa8*/=>a;", js::Error::Syntax),
+        (b"let bad=(a)\n=>a;", js::Error::Syntax),
+        (b"let bad=1+a=>a;", js::Error::Syntax),
+        (b"let bad=(a)=>{let a=1;};", js::Error::Syntax),
+        (b"let bad=(...rest)=>rest;", js::Error::Unsupported),
+        (b"let bad=({a})=>a;", js::Error::Unsupported),
+        (b"let bad=([a])=>a;", js::Error::Unsupported),
+        (b"let bad=async a=>a;", js::Error::Unsupported),
+        (b"let bad=async(a)=>a;", js::Error::Unsupported),
+        (b"let bad=()=>this;", js::Error::Unsupported),
+        (b"let bad=()=>super.value;", js::Error::Unsupported),
+        (b"let bad=()=>new C();", js::Error::Unsupported),
+    ] {
+        with_engine(|e, v| {
+            let mut program = b"let prior=1;".to_vec();
+            program.extend_from_slice(source);
+            assert_eq!(script(e, v, &program), Err(error), "{source:?}");
+            assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+        });
+    }
+}
+
+
+#[test]
+fn recursive_arrows_preserve_depth_and_operation_limits_and_scope_reclamation() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(e, v, b"let recursive=()=>recursive();recursive();"),
+            Err(js::Error::Recursion)
+        );
+        assert_eq!(
+            script(e, v, b"let prior=1;let spin=()=>{while(true){}};spin();"),
+            Err(js::Error::Operations)
+        );
+        script(
+            e,
+            v,
+            b"if(prior!==1){missing();}let simple=x=>x;for(let i=0;i<400;i++){simple(i);}",
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn regex_literals_have_real_boolean_ascii_matching_and_distinct_identity() {
+    with_engine(|e, v| {
+        script(
+            e,
+            v,
+            br#"
+            let route=/www\.example\.com\/(\w\w(_\w\w)?\/)?tools(\/.*)?/;
+            if(!route.test('https://www.example.com/en_us/tools/guide') ||
+               route.test('www.example.com/en/products') ||
+               !route.test('www.example.com/tools')){missing();}
+            if(12/3/2!==2 || 12 / /* comment */ 3!==4){missing();}
+            if(!/=/.test('=') || !/[/]/.test('/') || !/a\/b/.test('a/b')){missing();}
+            if(!/^[a-z]+$/i.test('AbC') || /a$/.test('a\n') ||
+               !/[A-z]/i.test('[') || !/[^]/.test('\n') || /[]/.test('a')){missing();}
+            if(!/\bword\b/.test('word!') || /\bword\b/.test('sword') ||
+               !/\Bword/.test('sword') || !/\x41\u0042/.test('AB')){missing();}
+            if(!/(?:a?)*/.test('') || !/undefined/.test() || !/x/.test('x',3)){missing();}
+            if(!/^true$/.test(true) || !/^1\.5$/.test(1.5) || !/^null$/.test(null)){missing();}
+            let first=/a/i;let second=/a/i;let alias=first;
+            if(first===second || alias!==first || first.source!=='a' ||
+               first.flags!=='i' || !first.ignoreCase || first.global || first.sticky){missing();}
+            let own={...first};if(own.test!==undefined){missing();}
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            script(e, v, b"first.lastIndex;"),
+            Err(js::Error::Unsupported)
+        );
+        assert_eq!(
+            script(e, v, b"first.lastIndex=2;"),
+            Err(js::Error::Unsupported)
+        );
+    });
+}
+
+
+#[test]
+fn regex_subset_errors_precede_effects_and_enforce_compilation_budgets() {
+    for (pattern, expected) in [
+        (r"/[a-/", js::Error::Syntax),
+        (r"/(a/", js::Error::Syntax),
+        (r"/[z-a]/", js::Error::Syntax),
+        (r"/a/ii", js::Error::Syntax),
+        (r"/a/g", js::Error::Unsupported),
+        (r"/a/u", js::Error::Unsupported),
+        (r"/a(?=b)/", js::Error::Unsupported),
+        (r"/(a)\1/", js::Error::Unsupported),
+        (r"/a{2}/", js::Error::Unsupported),
+        (r"/a*?/", js::Error::Unsupported),
+    ] {
+        with_engine(|e, v| {
+            let source = std::format!("let prior=1;let bad={pattern};");
+            assert_eq!(script(e, v, source.as_bytes()), Err(expected), "{pattern}");
+            assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+        });
+    }
+
+    with_engine(|e, v| {
+        let source = std::format!("let prior=1;let bad=/{}/;", "a".repeat(129));
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::RegExp));
+        assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+    });
+    with_engine(|e, v| {
+        let source = std::format!("let prior=1;let bad=/[{}]/;", "a".repeat(257));
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::RegExp));
+        assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+    });
+    with_engine(|e, v| {
+        let source = std::format!(
+            "let prior=1;let bad=/{}a{}/;",
+            "(".repeat(17),
+            ")".repeat(17)
+        );
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::RegExp));
+        assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+    });
+}
+
+
+#[test]
+fn regex_boolean_corpus_matches_independent_javascript_results() {
+    let inputs = [
+        "", "a", "aa", "ab", "ba", "abc", "A", "b", "c", "[", "_", "sword",
+    ];
+    for (pattern, flags, expected) in [
+        (r"^(a|ab)*$", "", 15u16),
+        (r"a?b+", "", 184),
+        (r"[^a-c]+", "", 3648),
+        (r"[A-z]", "i", 4094),
+        (r"(?:^a)?b$", "", 136),
+        (r"(^a)*", "", 4095),
+        (r"\b(a|b)\b", "", 130),
+        (r"\B(a|b)", "", 60),
+        (r"a.*b", "", 40),
+        (r"(?:a?|b)*c", "", 288),
+    ] {
+        with_engine(|e, v| {
+            script(
+                e,
+                v,
+                std::format!("let pattern=/{pattern}/{flags};").as_bytes(),
+            )
+            .unwrap();
+            for (index, input) in inputs.iter().enumerate() {
+                let result = expected & (1 << index) != 0;
+                let source = std::format!("if(pattern.test('{input}')!=={result}){{missing();}}");
+                assert_eq!(
+                    script(e, v, source.as_bytes()),
+                    Ok(()),
+                    "{pattern}/{flags} on {input:?}"
+                );
+            }
+        });
+    }
+}
+
+
+#[test]
+fn regex_nullable_cycles_and_adversarial_inputs_are_bounded_without_backtracking() {
+    with_engine(|e, v| {
+        let source = std::format!(
+            "let result=/(a+)+b/.test('{}');if(result){{missing();}}",
+            "a".repeat(400)
+        );
+        script(e, v, source.as_bytes()).unwrap();
+        let source = std::format!(
+            "let prior=1;let result=/(a|aa|aaa|aaaa|aaaaa|aaaaaa)+b/.test('{}');",
+            "a".repeat(900)
+        );
+        assert_eq!(script(e, v, source.as_bytes()), Err(js::Error::Operations));
+        script(e, v, b"if(prior!==1){missing();}").unwrap();
+        v.reset();
+        script(e, v, b"if(!/((a?)*)*/.test('')){missing();}").unwrap();
+        let document = std::format!(
+            "<script id='raw' type='application/json'>{}</script>",
+            "a".repeat(1025)
+        );
+        e.parse(document.as_bytes(), false, entity).unwrap();
+        v.reset();
+        assert_eq!(
+            script(
+                e,
+                v,
+                b"let prior=1;/a/.test(document.getElementById('raw').textContent);"
+            ),
+            Err(js::Error::RegExp)
+        );
+        script(e, v, b"if(prior!==1){missing();}").unwrap();
+        v.reset();
+        assert_eq!(
+            script(e, v, b"for(let i=0;i<65;i++){/a/;}"),
+            Err(js::Error::Objects)
+        );
+        v.reset();
+        script(e, v, b"if(!/a/.test('a')){missing();}").unwrap();
+    });
+}
+
+
+#[test]
+fn shorthand_reports_unbound_names_and_rejects_methods_or_pattern_defaults() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(e, v, b"let prior=1;let copied={missing};"),
+            Err(js::Error::Reference)
+        );
+        script(e, v, b"if(prior!==1){missing();}").unwrap();
+    });
+    for (source, expected) in [
+        (
+            b"let prior=1;let bad={method(){}};".as_slice(),
+            js::Error::Unsupported,
+        ),
+        (b"let prior=1;let bad={x=1};", js::Error::Unsupported),
+        (b"let prior=1;let bad={[x]:1};", js::Error::Unsupported),
+        (
+            b"let prior=1;let bad={get x(){return 1;}};",
+            js::Error::Unsupported,
+        ),
+        (b"let prior=1;let bad={'x'};", js::Error::Syntax),
+        (b"let prior=1;let bad={true};", js::Error::Syntax),
+        (b"let prior=1;let bad={x y};", js::Error::Syntax),
+    ] {
+        with_engine(|e, v| {
+            assert_eq!(script(e, v, source), Err(expected));
+            assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+        });
+    }
+}
+
+
+#[test]
+fn spread_errors_do_not_invent_host_or_utf16_properties() {
+    with_engine(|e, v| {
+        e.parse(
+            "<script id='raw' type='application/json'>{\"a\":\"\u{e9}\"}</script><script>\
+            let bad={...document.getElementById('raw').textContent};</script>"
+                .as_bytes(),
+            false,
+            entity,
+        )
+        .unwrap();
+        let source = e.nodes[..e.count]
+            .iter()
+            .find(|node| e.text(node.tag) == "script" && node.script.kind == js::ScriptKind::Classic)
+            .unwrap()
+            .text;
+        assert_eq!(v.run(e, source), Err(js::Error::Unsupported));
+    });
+    with_engine(|e, v| {
+        e.parse(
+            "<p id='out'>Original</p><script>let bad={...'\u{e9}'};</script>".as_bytes(),
+            false,
+            entity,
+        )
+        .unwrap();
+        let source = e.nodes[..e.count]
+            .iter()
+            .find(|node| e.text(node.tag) == "script")
+            .unwrap()
+            .text;
+        assert_eq!(v.run(e, source), Err(js::Error::Unsupported));
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Original"
+        );
+    });
+    for source in [
+        "let bad={...document};",
+        "let bad={...'\u{e9}'};",
+        "let bad={...function(){}};",
+        "let bad={'__proto__':{}};",
+    ] {
+        with_engine(|e, v| {
+            script(e, v, b"let prior=1;").unwrap();
+            assert_eq!(
+                script(e, v, source.as_bytes()),
+                Err(js::Error::Unsupported),
+                "{source}"
+            );
+            script(e, v, b"if(prior!==1){missing();}").unwrap();
+        });
+    }
+    for (source, expected) in [
+        (b"let prior=1;let bad={...};".as_slice(), js::Error::Syntax),
+        (b"let prior=1;let bad=[...[]];", js::Error::Unsupported),
+        (b"let prior=1;let \xc3\xa9=1;", js::Error::Unsupported),
+    ] {
+        with_engine(|e, v| {
+            assert_eq!(script(e, v, source), Err(expected));
+            assert_eq!(script(e, v, b"prior;"), Err(js::Error::Reference));
+        });
+    }
+}
+
+
+#[test]
+fn spread_consumes_shared_property_and_operation_budgets_and_resets() {
+    with_engine(|e, v| {
+        assert_eq!(
+            script(
+                e,
+                v,
+                br#"
+            let source={};let i=0;while(i<128){source[i]=i;i++;}
+            let copied={...source,overflow:1};
+        "#
+            ),
+            Err(js::Error::Properties)
+        );
+        v.reset();
+        script(
+            e,
+            v,
+            b"let good={...{value:1}};if(good.value!==1){missing();}",
+        )
+        .unwrap();
+        v.reset();
+        assert_eq!(
+            script(
+                e,
+                v,
+                br#"
+            let source={};let i=70;while(i>0){source[i]=i;i--;}
+            let copied={...source,...source,...source,...source,
+                        ...source,...source,...source,...source};
+        "#
+            ),
+            Err(js::Error::Operations)
+        );
+        v.reset();
+        script(
+            e,
+            v,
+            b"let good={...{value:2}};if(good.value!==2){missing();}",
+        )
+        .unwrap();
+    });
+}
+
+
+#[test]
+fn module_parse_location_tracks_the_next_error_after_supported_object_entries() {
+    with_engine(|e, v| {
+        e.parse(
+            b"<p id='out'>Original</p><script type='module' src='./root.js'></script>",
+            false,
+            entity,
+        )
+        .unwrap();
+        let source =
+            "/*\u{e9}*/export const base={x:1};export const copy={...base,x:2,...null,name,method(){}};"
+                .as_bytes();
+        let stored = e.store_script(source).unwrap();
+        let diagnostic = v.check_module_source(e, stored).unwrap_err();
+        assert_eq!(diagnostic.error, js::Error::Unsupported);
+        let expected = source
+            .windows(7)
+            .position(|bytes| bytes == b"method(")
+            .unwrap()
+            + 6;
+        assert_eq!(diagnostic.offset as usize, expected);
+        assert_eq!(
+            v.prepare_module(e, "https://example.org/root.js", source),
+            Err(Error::JavaScript(js::Error::Unsupported)),
+        );
+        assert_eq!(v.module_len(), 0);
+        let out = e.find_id("out").unwrap();
+        assert_eq!(
+            e.text(e.nodes[e.nodes[out as usize].first as usize].text),
+            "Original"
+        );
+        v.reset();
+        assert_eq!(
+            v.prepare_module(e, "https://example.org/root.js", b"let invalid='\xff';"),
+            Err(Error::Encoding),
+        );
+        assert_eq!(v.module_len(), 0);
+    });
+}
+
+#[test]
+fn advanced_intrinsics_preserve_dom_handles_and_external_task_checkpoints() {
+    with_engine(|e, v| {
+        e.parse(b"<button id='go'>Go</button><p id='out'>Original</p>", false, entity).unwrap();
+        v.set_document_url(e, "https://example.org/a/page.html").unwrap();
+        v.run_external_classic(e, br#"
+            let order='s';
+            const button=document.getElementById('go');
+            document.querySelectorAll('button').forEach(node=>{
+                node.classList.add('ready');
+                order+='n';
+            });
+            const source=new URL('../video.mp4',window.location);
+            const values=new Set([1,1,2]);
+            if(values.size!==2||source.href!=='https://example.org/video.mp4'){missing();}
+            if(!/a+/.test('baa')||button.getAttribute('class')!=='ready'){missing();}
+            Promise.resolve(3).then(value=>{order+='p';button.classList.toggle('ready',false);});
+            button.addEventListener('click',event=>{
+                event.preventDefault();
+                order+='c';
+                Promise.resolve(event.target.id).then(id=>{
+                    order+='j';
+                    document.getElementById('out').textContent=id;
+                });
+            });
+        "#).unwrap();
+        script(e, v, b"if(order!=='snp'||document.getElementById('go').classList.contains('ready')){missing();}").unwrap();
+        let button = e.find_id("go").unwrap();
+        assert_eq!(v.callback_event(e, NONE, button), Ok(true));
+        script(e, v, b"if(order!=='snpcj'||document.getElementById('out').textContent!=='go'){missing();}").unwrap();
+        script(e, v, br#"
+            let rejected='';
+            Promise.resolve(document.querySelectorAll('button')).catch(error=>rejected+=error.name);
+            Promise.resolve(button.classList).catch(error=>rejected+=error.name);
+        "#).unwrap();
+        script(e, v, b"if(rejected!=='UnsupportedErrorUnsupportedError'){missing();}").unwrap();
+        v.reset();
+        assert_eq!(script(e, v, b"order;"), Err(js::Error::Reference));
+        assert_eq!(script(e, v, b"window.location;"), Err(js::Error::Unsupported));
+        assert!(!v.ready_turn());
+    });
+}
+
+#[test]
+fn advanced_module_bindings_async_exports_and_graph_checkpoint_use_current_api() {
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        let dependency = v.prepare_module(
+            e, "https://example.org/value.js",
+            b"export const [first,second=4]=[2];export async function sum(value){return await Promise.resolve(value+first+second);}",
+        ).unwrap();
+        let root = v.prepare_module(
+            e, "https://example.org/main.js",
+            b"import {sum} from './value.js';sum(3).then(value=>{document.getElementById('out').textContent='Result '+value;});",
+        ).unwrap();
+        let (import, _) = v.next_module_import(root, NONE).unwrap();
+        v.resolve_module_import(import, dependency).unwrap();
+        v.link_module_graph(e, root).unwrap();
+        v.evaluate_module(e, root).unwrap();
+        let out = e.find_id("out").unwrap();
+        assert_eq!(e.text(e.nodes[e.nodes[out as usize].first as usize].text), "Result 9");
+        assert!(!v.ready_turn());
+    });
+}
+
+#[test]
+fn advanced_module_headers_keep_strict_bindings_and_link_failures_before_effects() {
+    for source in [
+        b"document.body.textContent='bad';const [eval]=[1];".as_slice(),
+        b"document.body.textContent='bad';async function arguments(){}",
+        b"document.body.textContent='bad';const f=(eval=1)=>eval;",
+        b"document.body.textContent='bad';const f=eval=>eval;",
+    ] {
+        with_engine(|e, v| {
+            e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+            assert_eq!(
+                v.prepare_module(e, "https://example.org/bad.js", source),
+                Err(Error::JavaScript(js::Error::Syntax)),
+            );
+            assert!(e.find_id("out").is_some());
+        });
+    }
+    with_engine(|e, v| {
+        e.parse(b"<p id='out'>Original</p>", false, entity).unwrap();
+        let root = v.prepare_module(
+            e, "https://example.org/bad.js",
+            b"document.body.textContent='bad';const [first]=[1];const [first]=[2];",
+        ).unwrap();
+        assert_eq!(v.link_module_graph(e, root), Err(js::Error::Syntax));
+        assert!(e.find_id("out").is_some());
     });
 }

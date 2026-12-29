@@ -356,6 +356,7 @@ impl Vm<'_> {
                 self.objects[object as usize] = Object {
                     array: true,
                     length: 0,
+                    ..Object::EMPTY
                 };
                 self.object_count += 1;
                 let mut index = 0;

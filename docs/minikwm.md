@@ -2119,34 +2119,75 @@ JavaScript source is lexed and fully parsed into an AST before each script's
 first effect; syntax failures cannot execute a valid prefix. It supports
 integer/string/boolean/null/undefined literals, variables (`let`/`const`/`var`),
 lexical blocks, function declarations/expressions with captured environments,
-ordinary arrow functions with single/parenthesized identifier parameters and
-expression implicit returns or block bodies,
+genuine arrow functions with single/parenthesized parameters and
+expression implicit returns or block bodies, per-call default parameters,
 calls/parameters/return, if/else, while/for, assignments/+=/-=, postfix ++/--,
 arithmetic, comparisons, strict equality, boolean short-circuiting and
-string concatenation, object/array literals, alias-preserving property/index
+string concatenation, object/array literals, ordered object spread and shorthand,
+flat array declaration patterns with holes/defaults, alias-preserving property/index
 reads and writes, array `length`/`push`/`pop`, and decimal literals. Integer-only
 arithmetic remains checked signed 32-bit: overflow, division by zero and
 nonintegral integer division are errors. Explicit decimal operands use finite
-floating-point arithmetic within the same numeric range; no NaN/infinity.
+floating-point arithmetic within the same numeric range; arithmetic does not
+silently introduce infinity. The explicit `NaN` value supports Set SameValueZero.
 Array numeric indices are nonnegative integers below 256; sparse reads return
-undefined. Arrow functions lower to the existing function/return AST and lexical
-closure machinery; parameters must be unique identifiers. Async arrows,
-destructured/default/rest parameters, and bodies depending on `this`, `arguments`,
-`super`, `await` or `yield` reject during parsing before any script effects.
+undefined. Arrows retain lexical closures and have no prototype; parameters must
+be unique identifiers. Default parameters have their own TDZ and environment:
+closures created by defaults do not capture later hoisted body bindings. Explicit
+outer bindings named `arguments` can be captured; there is no implicit arguments
+object, and reading an absent one fails at runtime rather than inventing a value.
+Destructured/rest parameters, `this`, `super` and generators remain unsupported.
 Line breaks between the parameter list and `=>` reject; parentheses remain
 required when an arrow is used as a binary operand or called immediately.
-No new VM, AST arena, callback queue or execution budget is introduced.
+The same VM, AST/binding/object/property arenas and 20,000-operation/32-depth
+limits are retained.
 A line break after `return` ends that return without evaluating the next line;
 this uses the shared function/block parser, not general automatic semicolon insertion.
-Array length assignment, prototypes, classes,
-exceptions, async/promises, coercive equality, general automatic semicolon
-insertion and per-iteration closure bindings remain unsupported. Classic
-declaration hoisting/TDZ is not claimed; the module subset below has its own
-lexical instantiation, function-declaration hoisting and TDZ.
+Templates support cooked text, nested interpolation and primitive conversion.
+Optional chaining, nullish coalescing/assignment and conditional expressions
+preserve evaluation order, short-circuit effects and real reference errors.
+ASCII regular expressions use bounded non-backtracking boolean `test` and the
+`i` flag; other flags, captures and the complete RegExp/string-method surface are
+not claimed. Set
+supports insertion-ordered add/has/delete/clear/forEach and mutation during
+iteration. `new URL` implements a validated bounded HTTP(S) subset and readonly
+components; credentials, IDNA/IPv6, encoded dot segments and URLSearchParams
+remain unsupported. The browser supplies its actual document URL, clears it on
+navigation, and retains the native HTTP/TLS origin and transport checks.
+
+Intrinsic Promises have synchronous executors, one-shot resolution, real
+adoption, deferred FIFO then/catch reactions, visible unhandled/late rejection
+notices and real timer/callback checkpoints. The fixed limits are 16 Promises,
+16 reaction records and 8 queued jobs, sharing existing object/property storage.
+Named async functions, anonymous async function expressions and block-bodied
+async arrows use two bounded resumable activations, not a general continuation
+stack. Supported awaits are flat `await E;`, binding-await and return-await forms;
+nested/control-flow awaits, top-level await and async default parameters reject
+before effects. A synchronous prefix runs once, pending values suspend, and
+runtime failures reject real Promises. Navigation retires jobs, activations,
+timers, listeners and capabilities. Native media play still returns undefined
+and reports actual backend state/events; it is not an always-resolved Promise.
+Microtasks do not inherit a native media-play gesture.
+
+Classic bodies now prepare lexical TDZ/function declarations and hoisted vars,
+including separate default-parameter environments. Array length assignment,
+general prototypes/classes, try/catch/throw, arbitrary thenable assimilation,
+fetch, coercive equality, general automatic semicolon insertion and per-iteration
+closure bindings remain unsupported. Budget failures remain explicit; there is
+no general garbage collector or quota/stack increase.
 UTF-8 string storage uses UTF-16 code-unit counts for JavaScript `length` and
 numeric indexing; indexed BMP characters preserve valid spans. Requests for
 lone surrogate code units explicitly fail as unsupported. Unicode string scans
 consume the existing operation budget; no new string prototype or grammar is added.
+
+This composed advanced-JS port is SOURCE/HOST-qualified, not a new native boot or
+complete Apple/framework compatibility claim. Earlier guest/frame measurements
+below refer to their historical source/runtime. The current module graph, readonly
+live imports, DOM bubbling/cancellation, UTF-8 source retirement and native host
+entry points are retained rather than replaced by the older standalone loader.
+The opt-in `javascript_async_runtime_oracle_probe` runs actual external-script and
+timer entries for independent Node comparisons; it is HOST-only and keeps default
+engine limits.
 
 The DOM surface is document.body/getElementById/querySelector/querySelectorAll/createElement,
 element textContent/id/className/tagName/style, appendChild, onclick and
@@ -2246,7 +2287,8 @@ Errors are logged with the script node and reported as `JS ERROR` or
 `JS LOAD ERROR`; independent subsequent scripts still run.
 
 Modules support side-effect and named static imports with aliases, named
-let/const/function exports and export lists. A 16-record graph cache admits
+let/const/function exports, flat array declarations, async function exports and
+export lists. A 16-record graph cache admits
 unchanged UTF-8 sources into existing AST/string storage, resolves dependencies,
 instantiates module-local environments and validates the entire reachable graph
 before effects. Imports are readonly live aliases; let/const/function-expression
@@ -2282,7 +2324,7 @@ syntax/string/request-capacity errors without prefix effects. Private native
 each peaking at 368/512 owned frames without a desktop quota. Free-page counts
 before/after F10 exit were exactly 28361/28361 and 28329/28329 respectively.
 The existing 32-depth recursion test passed on both;
-`eval_inner` still has 152 bytes of local allocation plus 48 saved-register
+In that earlier runtime, `eval_inner` had 152 bytes of local allocation plus 48 saved-register
 bytes (208 including the return address), not a large recursive scratch frame.
 The extended fixture also exercises real static module fetch/cache/order,
 delegated menu opening/closing, live-import gallery next/previous with visible
