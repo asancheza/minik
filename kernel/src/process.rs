@@ -4176,6 +4176,7 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             if crate::storage::info().mounted != 0 {
                 crate::storage::flush().await?;
             }
+            crate::rtl8139::report_harvest();
             crate::smp::report_stacks();
             log!("minik: halted\n");
             arch::poweroff()

@@ -268,6 +268,10 @@ fn unlock(index: usize) {
     SERVING.fetch_add(1, Release);
 }
 
+pub fn assert_gate() {
+    assert_eq!(OWNER.load(Relaxed), cpu(), "shared state without kernel gate");
+}
+
 pub fn scheduling_info(index: usize) -> minik_abi::SchedulerInfo {
     let now = crate::clock::micros();
     let live = if OWNER.load(Relaxed) == index {

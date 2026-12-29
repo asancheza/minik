@@ -91,6 +91,33 @@ jobs cooperatively retry with the existing 100 ms bound. Protocol callbacks
 do not wait; pending TCP transmissions retry without treating transient slot
 pressure as a permanent socket error. Cleanup failures remain logged.
 
+### Preparatory RTL8139 capsule
+
+The NIC's device, RX cursor/reset and TX slot are now private to an
+Acquire/Release try-guard. Every production entry still asserts ownership of
+the **global kernel gate**; no driver poll, syscall future, protocol callback
+or DMA operation has moved outside it. The IRQ top half is unchanged and never
+takes this guard. This guard is not the gate-dependent `jobs::Mutex`.
+
+RX harvest fills at most four FIFO records per refill, each owning 1536 bytes.
+Successes and errors retain their order. A full queue is checked before any
+IRQ-status consumption, DMA read or CAPR update. Reset keeps already copied
+records valid, reports the error in order and reuses the original DMA ring.
+There is no new allocation or DMA region: four records hold 6144 payload bytes,
+the HOST x86-64 queue occupies 6224 bytes and the complete capsule 6472 bytes,
+with a compile-time 8192-byte ceiling. Receive now copies DMA to the owned record
+and then to its caller, rather than borrowing DMA or claiming a copy reduction.
+
+Normal halt reports per-CPU harvest calls, frames, errors, full-queue events,
+elapsed/max microseconds and the existing global gate wait/hold counters.
+`tools/test-rtl8139.py` exercises the production capsule/queue/driver with a
+register/DMA model, including cross-thread exclusion, FIFO/wrap/full, reset,
+error ordering and TX slot reuse. These are HOST checks, not successful network
+traffic, Native validation or evidence of lower contention. Moving a producer
+outside the gate is not implemented here and requires a proven
+borrow-free parked/kernel-root boundary, IRQ/reset ownership, wakeup rechecks,
+no-idle progress and explicit accounting.
+
 ## Device interrupts
 
 The supported machine is QEMU's existing `pc` (i440fx/PIIX), bus-zero RTL8139
