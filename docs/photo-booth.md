@@ -194,6 +194,15 @@ It does not download/install dependencies, alter global trust or run a camera.
 Without that vendor/toolchain it exits **BLOCKED**, never substitutes a fake
 native library. Record its result separately from Swift checks/Rust metadata.
 
+**Recorded HOST C/TLS result (2026-12-29): PASS**, source revision
+`1f2da7b43a1cf17c409263f6ea2437bae6cc8e45`. The authorized toolchain owner ran the
+real bridge/handshake gate with mbedTLS 3.6.8 vendor revision
+`82e69999f91126589a28b70dd75b69fbcabe2711`, Debian cc 12.2.0
+(`aarch64-linux-gnu`) and OpenSSL 3.0.22, offline with disposable loopback test PKI.
+Both trust-isolation directions and successful legacy default-root connections
+passed, along with the negative CA/name/DER/bounds cases. This result is HOST C
+and TLS interoperability only, not a native guest build or camera qualification.
+
 Still required before claiming end-to-end operation: real linked native build
 with the actual C toolchain; explicitly approved host-loopback/guest path; manual
 macOS launch/signing/TCC/device Start/Stop checks; real preview/capture/JPEG reopen
