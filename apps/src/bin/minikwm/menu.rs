@@ -23,6 +23,7 @@ pub enum Action {
     Next,
     Desktop,
     Widgets,
+    Recorder,
     Theme,
     OpenMusic,
     Music(&'static [u8]),
@@ -48,6 +49,7 @@ const SHORTCUTS: &[(u16, &str, Action)] = &[
     (59, "Meta+F1  Shortcut help", Action::Menu(6)),
     (60, "Meta+F2  Menus", Action::Menu(0)),
     (61, "Meta+F3  Control Center", Action::Menu(7)),
+    (62, "Meta+F4  Screen Recorder", Action::Recorder),
     (30, "Meta+A   Applications", Action::Applications),
     (15, "Meta+Tab Next window", Action::Next),
     (35, "Meta+H   Minimize window", Action::Hide),
@@ -242,6 +244,7 @@ impl Menu {
             Some(0) => &[
                 ("Applications", Action::Applications),
                 ("Settings", Action::Settings),
+                ("Screen Recorder", Action::Recorder),
                 ("Quit desktop...", Action::ConfirmQuit),
             ],
             Some(1) => &[

@@ -47,6 +47,7 @@ pub mod office_ui;
 pub mod paint_trace;
 pub mod photos;
 pub mod quick_search;
+pub mod recorder;
 pub mod retained_surface;
 pub mod sokoban;
 pub mod solitaire;

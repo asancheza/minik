@@ -37,6 +37,8 @@ mod music_view;
 mod notes_view;
 #[path = "minikwm/photos_view.rs"]
 mod photos_view;
+#[path = "minikwm/recorder_view.rs"]
+mod recorder_view;
 #[path = "minikwm/store_view.rs"]
 mod store_view;
 #[path = "minikwm/trash.rs"]
@@ -51,6 +53,8 @@ mod whiteboard_view;
 mod voice_memos_view;
 
 struct Output<'a> {
+    // Drop capture before GPU teardown; Session drops audio before file sync.
+    recorder: core::cell::RefCell<recorder_view::Recorder>,
     lease: &'a Display,
     info: os::DisplayInfo,
     gpu: Option<(os::graphics::Compositor<'a>, os::GpuTexture)>,
@@ -69,6 +73,7 @@ impl<'a> Output<'a> {
             info: lease.info,
             gpu: None,
             paint_trace: PaintTrace::new(args.split_whitespace().any(|arg| arg == "--trace")),
+            recorder: core::cell::RefCell::new(recorder_view::Recorder::new()),
             pending: core::cell::RefCell::new(PendingInput {
                 events: [os::DisplayInput::default(); 64],
                 head: 0,
@@ -161,7 +166,11 @@ impl<'a> Output<'a> {
             } else {
                 self.lease.span(x, y, pixels)
             }
-        })
+        })?;
+        self.recorder.borrow_mut().sample(
+            self.info.width as usize, self.info.height as usize, x as usize, y as usize, pixels,
+        );
+        Ok(())
     }
     fn present(&self) -> os::Result<()> {
         if let Some((gpu, texture)) = &self.gpu {
@@ -177,6 +186,7 @@ impl<'a> Output<'a> {
                 }],
             )?;
         }
+        self.recorder.borrow_mut().presented();
         Ok(())
     }
     fn verify(&self, desktop: &Desktop, content: &Content) -> os::Result<()> {
@@ -1567,6 +1577,7 @@ fn render_pixels(
                 &content.search,
                 content.settings.prefs.accent_color(),
             );
+            display.recorder.borrow().draw(&mut row);
             draw_cursor(&mut row, desktop);
             display.span(x as u64, physical_y as u64, row.pixels)?;
             x += count as i32;
@@ -2181,6 +2192,7 @@ fn menu_action(
         Action::Workspace(target) => switch_workspace(c, d, target),
         Action::MoveWorkspace(target) => move_workspace(c, d, target),
         Action::Widgets => c.widgets.visible = !c.widgets.visible,
+        Action::Recorder => display.recorder.borrow_mut().toggle(),
         Action::Theme => c.settings.toggle_appearance(),
         Action::OpenMusic => open_application(App::Music, c, d, console, options, display)?,
         Action::Music(bytes) => c.music.as_ref().ok_or(os::UNAVAILABLE)?.key(0, bytes),
@@ -3300,6 +3312,24 @@ fn run() -> os::Result<()> {
                 let dx = event.dx + pointer_remainder.0;
                 let dy = event.dy + pointer_remainder.1;
                 pointer_remainder = (dx % i64::from(scale), dy % i64::from(scale));
+                let rx = (d.x + (dx / i64::from(scale)) as i32).clamp(0, width - 1);
+                let ry = (d.y + (dy / i64::from(scale)) as i32).clamp(0, height - 1);
+                if display.recorder.borrow().contains(rx, ry) {
+                    d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
+                    d.buttons = event.buttons;
+                    if d.buttons & !buttons & 1 != 0 {
+                        c.menu.close();
+                        c.launcher.open = false;
+                        c.search.open = false;
+                        display.recorder.borrow_mut().click(d.x, d.y);
+                        dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
+                        only_cursor = false;
+                    } else {
+                        let area = cursor.union(d.cursor());
+                        dirty = Some(dirty.map_or(area, |previous| previous.union(area)));
+                    }
+                    continue;
+                }
                 if c.search.open {
                     d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
                     d.buttons = event.buttons;
@@ -4156,6 +4186,7 @@ fn run() -> os::Result<()> {
             performance.max_decode_ms = performance.max_decode_ms.max(decoded);
             if changed
                 && active
+                && !display.recorder.borrow().visible
                 && (dirty.is_none() || only_cursor)
                 && c.video.as_ref().expect("video").playing()
             {
@@ -4517,6 +4548,10 @@ fn run() -> os::Result<()> {
                 );
             }
         }
+        if display.recorder.borrow_mut().take_full_repaint() {
+            dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
+            only_cursor = false;
+        }
         if let Some(dirty) = dirty {
             if only_cursor && pointer_event {
                 render(&display, &d, &c, cursor_start, PaintReason::CursorOld)?;
@@ -4580,6 +4615,10 @@ fn run() -> os::Result<()> {
             } else {
                 external_damage.union(c.external.damage(width, &d))
             });
+        }
+        let recorder_changed = display.recorder.borrow_mut().tick();
+        if recorder_changed {
+            render(&display, &d, &c, recorder_view::Recorder::bounds(), PaintReason::Widget)?;
         }
         os::thread::sleep_ms(4)?;
     }

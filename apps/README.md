@@ -38,6 +38,10 @@ bottom dock, including Video, Mail and a genuine shell. Minimizing retains
 state; red-closing Browser, Video or Music releases its resources. F1 opens
 Applications and F10 closes the desktop. This is a
 launcher for existing native frontends, not an app store.
+The opt-in [Screen Recorder](../docs/screen-recorder.md) opens from the brand
+menu or Meta+F4. It streams timestamped raw Matroska desktop recordings with
+internal PCM, AC97 microphone, separate tracks for both, or no audio; native
+runtime/input-routing qualification is still pending. Opening it does not record.
 The retained Browser model uses the same bounded mapped-model ownership as
 Calendar and Activity Monitor. Its constructor is isolated from the application
 dispatcher so opening Browser from Applications does not place large return
