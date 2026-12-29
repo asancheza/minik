@@ -41,7 +41,8 @@ def run(cpus):
                 output = guest.until("minik> ", timeout=3)
                 assert "sibling concurrency and exact joins OK" in output, output
             else:
-                output = guest.until("minik> ", timeout=3)
+                # Both started receives must drain through their original 5 s deadlines.
+                output = guest.until("minik> ", timeout=7)
                 assert "retiring; draining pending I/O" in output, output
                 assert f"sh: exit status {status}" in output, output
                 assert "retired sibling never returns" not in output, output
