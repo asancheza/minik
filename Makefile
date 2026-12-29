@@ -177,6 +177,7 @@ check: image optional-apps
 	python3 tools/io-disk-progress.py --cpus $(CPUS)
 	python3 tools/device-irqs.py --cpus $(CPUS)
 	python3 tools/threads.py
+	python3 tools/scheduling.py --cpus $(CPUS) --disk
 	python3 tools/smp.py
 	python3 tools/fpu.py
 	python3 tools/tls.py

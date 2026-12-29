@@ -198,6 +198,40 @@ Existing `RuntimeCpuInfo`/`RuntimeProcessInfo` layouts and CPU/I/O accounting
 are unchanged. `python3 tools/test-scheduler.py` exercises the actual policy
 with deterministic HOST timestamps; this is not Native latency evidence.
 
+## Bounded desktop dispatch
+
+The additive display contracts use 314 `DISPLAY_BLOCK`, 315 `GPU_UPLOAD_BLOCK`
+and 316 `DESKTOP_WAIT`; 307-311 remain reserved by their existing unrelated
+calls. Block requests retain the existing unjailed-root display/GPU ownership
+checks. Width/height/stride and destination bounds are checked before copying
+the entire source extent, including row padding, pagewise into one gate-owned
+16 KiB scratch buffer. Only after a complete valid copy do the display/GPU
+helpers perform writes. The scratch never survives a synchronous poll; it
+does not enlarge task, future or dispatch stacks or relax device leases.
+Legacy span/upload calls remain unchanged.
+
+`DesktopWait` is six u64 fields in order: absolute `deadline_ms`, `futex_ptr`,
+`futex_expected`, in/out `fds` (`PollFd[]`), `count`, and `events`.
+It requires the live unjailed-root display owner, even when input is masked.
+There are at most `MAX_FDS` entries; empty arrays ignore their pointer.
+The optional futex is an aligned, writable AtomicU32; zero disables it and
+requires expected=0. Deadlines are zero (nonblocking), past, or at most
+`MAX_SLEEP_MS` into the future. Events/return flags are 1 input, 2 completion
+value changed, 4 descriptor/owned graphical-console output, and 8 deadline.
+Only bits 0-3 are valid and deadline bit 8 is mandatory. Masked input is not
+consumed, so GUI backpressure can disable that source without dropping events.
+Readiness recomputes descriptor `revents`, preserving the existing poll
+error/HUP/invalid-FD behavior and without consuming pipe/console data.
+
+The initial readiness check and wait publication occur under the gate.
+The scheduler rechecks the saved request before dispatch/idle, uses an atomic
+futex load and revalidates memory at wakeup; invalidated mappings, privilege,
+lease or signals return explicit errors. No request pointer or user reference
+is retained. A sleeping desktop is not polled alongside a suspended exclusive
+process borrow, but can wake beside owned I/O jobs. PS/2 remains polled, with
+at most the existing 10 ms idle retry and earlier absolute deadlines; this
+is not a new input IRQ or immediate multicore wakeup guarantee.
+
 ## Focused regressions
 
 `python3 tools/test-scheduler.py` additionally runs the actual fixed-slot
@@ -207,6 +241,12 @@ transitive priority donation and completion-only destruction.
 `tools/scheduling.py --cpus 1 2 4` is the Native gate for class/default/latency
 ABI, second-handle receive completion before the first handle is released,
 drain-all sibling exit/fault, stale handles and exact frame reclamation.
+`--disk` additionally suspends a positively observed real backend `pwritev`
+while two sibling writers use preexisting FD aliases to the same OFD.
+It requires leaf progress before release, both exact nonoverwritten writes,
+one shared final offset, exact joins and frame reclamation. The same runner
+checks desktop source masks, empty/nonempty poll arrays, completion
+registration, deadlines, invalid output pointers and the block transport.
 Source/HOST success does not imply this Native gate has run.
 
 `tools/io-progress.py --cpus 1 2 4` holds one native TCP receive per CPU,

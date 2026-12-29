@@ -39,6 +39,7 @@ enum State {
     Waiting,
     Blocked,
     Polling,
+    Desktop,
     Zombie,
     Sleeping,
     Joining,
@@ -179,6 +180,7 @@ struct Task {
     poll_count: usize,
     poll_deadline: Option<u64>,
     poll_active: bool,
+    desktop_wait: Option<DesktopWait>,
     wait_extended: bool,
 }
 
@@ -220,6 +222,7 @@ impl Task {
         poll_count: 0,
         poll_deadline: None,
         poll_active: false,
+        desktop_wait: None,
         wait_extended: false,
     };
 }
@@ -2145,10 +2148,28 @@ fn native_job_domain(number: u64, handle: u64) -> crate::job_policy::Domain {
     match number {
         SOCKET_CONNECT | SOCKET_SEND | SOCKET_RECV => Domain::Socket(handle),
         WRITE | FD_READ | FD_WRITE | FD_SEEK | FD_TRUNCATE | FD_SYNC => Domain::OwnedIo,
-        MONOTONIC_MS | UNIX_TIME | SELF_PID | TASK_ID | CPU_CURRENT | YIELD | SLEEP_MS
-        | FUTEX_WAIT | FUTEX_WAKE | TASK_SCHEDULING | SCHEDULER_INFO | DISPLAY_SPAN
-        | DISPLAY_INPUT | DISPLAY_BLOCK | DESKTOP_WAIT | GPU_UPLOAD | GPU_UPLOAD_BLOCK
-        | GPU_PRESENT | GPU_READBACK => Domain::Leaf,
+        MONOTONIC_MS
+        | UNIX_TIME
+        | SELF_PID
+        | TASK_ID
+        | CPU_CURRENT
+        | YIELD
+        | SLEEP_MS
+        | FUTEX_WAIT
+        | FUTEX_WAKE
+        | TASK_SCHEDULING
+        | SCHEDULER_INFO
+        | DISPLAY_SPAN
+        | DISPLAY_INPUT
+        | DISPLAY_BLOCK
+        | DESKTOP_WAIT
+        | GPU_UPLOAD
+        | GPU_UPLOAD_BLOCK
+        | GPU_PRESENT
+        | GPU_READBACK
+        | GRAPHICAL_CONSOLE_INPUT
+        | GRAPHICAL_CONSOLE_OUTPUT
+        | FD_POLL => Domain::Leaf,
         _ => Domain::Exclusive,
     }
 }
@@ -2326,17 +2347,176 @@ fn poll_events(owner: usize, fd: i64) -> u64 {
 }
 
 fn futex_address(address: u64) -> Result<u32, i64> {
+    futex_address_in(current(), address)
+}
+
+fn futex_address_in(owner: usize, address: u64) -> Result<u32, i64> {
     if address % 4 != 0 {
         return Err(INVALID);
     }
     unsafe {
-        let space = &mut PROCESSES[current()].space;
+        let space = &mut PROCESSES[owner].space;
         space.check_write(address, 4)?;
         let physical = space.translate(address, true)?;
         Ok(
             (*memory::direct(physical).cast::<core::sync::atomic::AtomicU32>())
                 .load(core::sync::atomic::Ordering::SeqCst),
         )
+    }
+}
+
+static mut BLOCK_PIXELS: [u32; DISPLAY_BLOCK_PIXELS] = [0; DISPLAY_BLOCK_PIXELS];
+
+fn with_block_pixels(
+    address: u64,
+    width: u64,
+    height: u64,
+    stride: u64,
+    operation: impl FnOnce(&[u32]) -> Result<(), i64>,
+) -> Result<i64, i64> {
+    let length = pixel_block_len(width, height, stride).ok_or(INVALID)?;
+    // This scratch is borrowed only by a synchronous poll under the kernel gate.
+    unsafe {
+        let pixels = &mut BLOCK_PIXELS[..length];
+        let bytes = slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), length * 4);
+        PROCESSES[current()].space.read_pages(address, bytes)?;
+        operation(pixels)?;
+    }
+    Ok(0)
+}
+
+fn block_syscall(frame: Frame) -> Result<i64, i64> {
+    crate::access::admin()?;
+    if frame.rsi != 0 || frame.rdx != 0 || frame.r10 != 0 {
+        return Err(INVALID);
+    }
+    let pid = unsafe { PROCESSES[current()].pid };
+    if frame.rax == DISPLAY_BLOCK {
+        let block = read_value::<DisplayBlock>(frame.rdi)?;
+        crate::display::validate_block(pid, block)?;
+        with_block_pixels(
+            block.pixels,
+            block.width,
+            block.height,
+            block.stride,
+            |pixels| crate::display::write_block(pid, block, pixels),
+        )
+    } else {
+        let block = read_value::<GpuUploadBlock>(frame.rdi)?;
+        crate::gpu::validate_upload_block(pid, block)?;
+        with_block_pixels(
+            block.pixels,
+            block.width,
+            block.height,
+            block.stride,
+            |pixels| crate::gpu::upload_block(pid, block, pixels),
+        )
+    }
+}
+
+fn desktop_ready(index: usize) -> Result<u64, i64> {
+    unsafe {
+        let task = &TASKS[index];
+        let owner = task.owner;
+        let request = task.desktop_wait.ok_or(INVALID)?;
+        let mut records = task.poll_fds;
+        let count = task.poll_count;
+        let pid = PROCESSES[owner].pid;
+        if PROCESSES[owner].identity.uid != 0 || PROCESSES[owner].jail != 0 {
+            return Err(PERMISSION);
+        }
+        if PROCESSES[owner].signals != 0 {
+            return Err(INTERRUPTED);
+        }
+        let input = crate::display::input_ready(pid)?;
+        let mut flags = 0;
+        if request.events & DESKTOP_READY_INPUT != 0 && input {
+            flags |= DESKTOP_READY_INPUT;
+        }
+        if request.futex_ptr != 0 {
+            let value = futex_address_in(owner, request.futex_ptr)?;
+            if request.events & DESKTOP_READY_COMPLETION != 0
+                && value != request.futex_expected as u32
+            {
+                flags |= DESKTOP_READY_COMPLETION;
+            }
+        }
+        for record in &mut records[..count] {
+            record.revents = if request.events & DESKTOP_READY_FDS != 0 {
+                poll_requested_events(owner, record.fd, record.events)
+            } else {
+                0
+            };
+            if record.revents != 0 {
+                flags |= DESKTOP_READY_FDS;
+            }
+        }
+        if request.events & DESKTOP_READY_FDS != 0 && crate::graphical_console::owner() == pid {
+            let pty = crate::graphical_console::pty()?;
+            if crate::pty::events(pty, true) & (POLL_READ | POLL_HUP | POLL_ERROR) != 0 {
+                flags |= DESKTOP_READY_FDS;
+            }
+        }
+        if request.deadline_ms == 0 || crate::clock::millis() >= request.deadline_ms {
+            flags |= DESKTOP_READY_DEADLINE;
+        }
+        if flags != 0 && count != 0 {
+            let bytes =
+                slice::from_raw_parts(records.as_ptr().cast::<u8>(), count * size_of::<PollFd>());
+            PROCESSES[owner].space.write(request.fds, bytes)?;
+        }
+        Ok(flags)
+    }
+}
+
+fn desktop_wait(frame: Frame) -> Result<i64, i64> {
+    crate::access::admin()?;
+    if frame.rsi != 0 || frame.rdx != 0 || frame.r10 != 0 {
+        return Err(INVALID);
+    }
+    let request = read_value::<DesktopWait>(frame.rdi)?;
+    if request.events & !15 != 0
+        || request.events & DESKTOP_READY_DEADLINE == 0
+        || request.futex_expected > u32::MAX as u64
+        || request.futex_ptr == 0 && request.futex_expected != 0
+        || request.count > MAX_FDS as u64
+        || request.deadline_ms.saturating_sub(crate::clock::millis()) > MAX_SLEEP_MS
+    {
+        return Err(INVALID);
+    }
+    let mut records = [PollFd::default(); MAX_FDS];
+    let count = request.count as usize;
+    unsafe {
+        if count != 0 {
+            let bytes = slice::from_raw_parts_mut(
+                records.as_mut_ptr().cast::<u8>(),
+                count * size_of::<PollFd>(),
+            );
+            PROCESSES[current()]
+                .space
+                .check_write(request.fds, bytes.len())?;
+            PROCESSES[current()].space.read(request.fds, bytes)?;
+        }
+        if records[..count]
+            .iter()
+            .any(|record| record.events & !(POLL_READ | POLL_WRITE) != 0)
+        {
+            return Err(INVALID);
+        }
+        let index = current_task();
+        TASKS[index].desktop_wait = Some(request);
+        TASKS[index].poll_fds = records;
+        TASKS[index].poll_count = count;
+        match desktop_ready(index) {
+            Ok(0) => {
+                TASKS[index].state = State::Desktop;
+                Ok(0)
+            }
+            result => {
+                TASKS[index].desktop_wait = None;
+                result.map(|flags| flags as i64)
+            }
+        }
     }
 }
 
@@ -4265,6 +4445,25 @@ fn schedule() -> *const Frame {
         let next = loop {
             terminal_notifications();
             let now = crate::clock::millis();
+            for index in 0..MAX_TASKS {
+                if TASKS[index].state == State::Desktop
+                    && !TASKS.iter().any(|task| {
+                        task.owner == TASKS[index].owner
+                            && task.job_started
+                            && task.job_domain == crate::job_policy::Domain::Exclusive
+                    })
+                {
+                    match desktop_ready(index) {
+                        Ok(0) => {}
+                        result => {
+                            TASKS[index].desktop_wait = None;
+                            TASKS[index].state = State::Ready;
+                            TASKS[index].frame.rax =
+                                result.map_or_else(|error| error as u64, |flags| flags);
+                        }
+                    }
+                }
+            }
             for task in TASKS.iter_mut() {
                 if task.state == State::Waiting
                     && task.wait_extended
@@ -4398,6 +4597,18 @@ fn schedule() -> *const Frame {
                 .map(|(_, task)| task.poll_at.saturating_sub(crate::clock::millis()).max(1))
                 .min()
                 .unwrap_or(10);
+            let delay = TASKS
+                .iter()
+                .filter_map(|task| task.desktop_wait)
+                .map(|request| {
+                    request
+                        .deadline_ms
+                        .saturating_sub(crate::clock::millis())
+                        .clamp(1, 10)
+                })
+                .min()
+                .unwrap_or(10)
+                .min(delay);
             crate::smp::idle(delay);
             reap();
         };
@@ -4552,6 +4763,10 @@ unsafe fn install_job(index: usize, linux_abi: bool, is_darwin: bool) {
         crate::jobs::install(index, linux::syscall(frame));
     } else if is_darwin {
         darwin::install(index, frame);
+    } else if matches!(frame.rax, DISPLAY_BLOCK | GPU_UPLOAD_BLOCK) {
+        crate::jobs::install(index, async move { block_syscall(frame) });
+    } else if frame.rax == DESKTOP_WAIT {
+        crate::jobs::install(index, async move { desktop_wait(frame) });
     } else if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
         crate::jobs::install(index, observation_syscall(frame));
     } else if matches!(

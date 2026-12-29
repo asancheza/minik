@@ -385,6 +385,9 @@ mod process_snapshot_tests {
         assert_eq!(offset_of!(KernelBootInfo, id), 8);
         assert_eq!(size_of::<SchedulerInfo>(), 104);
         assert_eq!(size_of::<TaskSchedulingInfo>(), 72);
+        assert_eq!(size_of::<DisplayBlock>(), 48);
+        assert_eq!(size_of::<GpuUploadBlock>(), 56);
+        assert_eq!(size_of::<DesktopWait>(), 48);
     }
 }
 
