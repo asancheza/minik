@@ -637,6 +637,76 @@ fn selector_list(s: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+fn key_hash(kind: u8, value: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64 ^ u64::from(kind);
+    for byte in value.bytes() {
+        let byte = if kind == b't' { byte.to_ascii_lowercase() } else { byte };
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn key_bits(kind: u8, value: &str) -> u64 {
+    let hash = key_hash(kind, value);
+    (1u64 << (hash & 63)) | (1u64 << ((hash >> 32) & 63))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScopedProperty {
+    name: Span,
+    value: Span,
+    node: u16,
+    scope: u16,
+}
+impl ScopedProperty {
+    pub(super) const EMPTY: Self = Self {
+        name: Span { start: 0, len: 0 },
+        value: Span { start: 0, len: 0 },
+        node: NONE,
+        scope: NONE,
+    };
+}
+
+fn selector_subject_masks(selector: &str) -> [u64; 4] {
+    let mut groups = [u64::MAX; 4];
+    for (index, selector) in selector_list(selector).enumerate() {
+        let Some((compound, _, _)) = selector_tail(selector) else { return [0; 4] };
+        let bytes = compound.as_bytes();
+        let mut at = 0;
+        let mut required = 0;
+        while at < bytes.len() {
+            let prefix = bytes[at];
+            if matches!(prefix, b'[' | b':') {
+                break;
+            }
+            if prefix == b'*' {
+                at += 1;
+                continue;
+            }
+            let start = at + usize::from(matches!(prefix, b'#' | b'.'));
+            let end = bytes[start..].iter()
+                .position(|b| matches!(b, b'#' | b'.' | b':' | b'['))
+                .map_or(bytes.len(), |offset| start + offset);
+            if start == end {
+                return [0; 4];
+            }
+            let kind = match prefix { b'#' => b'i', b'.' => b'c', _ => b't' };
+            required |= key_bits(kind, &compound[start..end]);
+            at = end;
+        }
+        // Lists are ORs. Preserve four groups instead of collapsing unrelated
+        // alternatives into one usually-empty intersection.
+        groups[index % 4] &= required;
+    }
+    groups
+}
+
+fn custom_property_mask(declarations: &str) -> u64 {
+    declarations.split(';').filter_map(|declaration| declaration.split_once(':'))
+        .map(|(key, _)| key.trim()).filter(|key| key.starts_with("--"))
+        .fold(0, |mask, key| mask | key_bits(b'v', key))
+}
+
 fn attribute_selector(s: &str) -> Option<(&str, u8, &str, bool, usize)> {
     let mut quote = 0;
     let end = s
@@ -844,6 +914,8 @@ impl Engine<'_> {
                     selector,
                     declarations,
                     media: media.unwrap(),
+                    subject_masks: selector_subject_masks(self.text(selector)),
+                    custom_properties: custom_property_mask(self.text(declarations)),
                 };
                 self.rule_count += 1;
             }
@@ -894,6 +966,8 @@ impl Engine<'_> {
                 selector,
                 declarations,
                 media: media.unwrap(),
+                subject_masks: selector_subject_masks(self.text(selector)),
+                custom_properties: custom_property_mask(self.text(declarations)),
             };
             self.rule_count += 1;
         }
@@ -1192,6 +1266,20 @@ impl Engine<'_> {
         let mut remaining = 512;
         self.match_selector(node, selector, 0, &mut remaining)
     }
+    fn node_selector_mask(&self, node: u16) -> u64 {
+        let node = &self.nodes[node as usize];
+        let mut mask = 0;
+        if node.tag.len != 0 {
+            mask |= key_bits(b't', self.text(node.tag));
+        }
+        if node.id.len != 0 {
+            mask |= key_bits(b'i', self.text(node.id));
+        }
+        for class in self.text(node.class).split_whitespace() {
+            mask |= key_bits(b'c', class);
+        }
+        mask
+    }
     fn match_selector(
         &self,
         node: u16,
@@ -1270,13 +1358,54 @@ impl Engine<'_> {
         if !name.starts_with("--") {
             return None;
         }
+        // Cache declarations, not expanded values: fallbacks and cycle depth
+        // still belong to each individual var() expression.
+        if let Some((found, scope)) = self.scoped_property(name, node) {
+            self.css_scoped_value(found, scope, depth + 1)
+                .or_else(|| fallback.and_then(|v| self.css_scoped_value(v, node, depth + 1)))
+        } else {
+            fallback.and_then(|v| self.css_scoped_value(v, node, depth + 1))
+        }
+    }
+    fn scoped_property<'a>(&'a self, name: &str, node: u16) -> Option<(&'a str, u16)> {
+        let hash = key_hash(b'v', name);
+        let variable_mask = (1u64 << (hash & 63)) | (1u64 << ((hash >> 32) & 63));
+        let slot = |node| (hash ^ (u64::from(node).wrapping_mul(0x9e3779b97f4a7c15))) as usize
+            % self.scoped_properties.len();
+        let span = |value: &str| {
+            let start = (value.as_ptr() as usize).checked_sub(self.strings.as_ptr() as usize)?;
+            (start.checked_add(value.len())? <= self.used).then_some(Span {
+                start: start as u32,
+                len: value.len() as u32,
+            })
+        };
+        let cached_name = self.scoped_properties_active.then(|| span(name)).flatten();
+        let mut visited = [NONE; 32];
+        let mut visited_count = 0;
         let mut ancestor = node;
         let mut found = None;
         loop {
+            if cached_name.is_some() {
+                let entry = self.scoped_properties[slot(ancestor)].get();
+                if entry.node == ancestor && self.text(entry.name) == name {
+                    if entry.scope != NONE {
+                        found = Some((self.text(entry.value), entry.scope));
+                    }
+                    break;
+                }
+                if visited_count < visited.len() {
+                    visited[visited_count] = ancestor;
+                    visited_count += 1;
+                }
+            }
             let current = self.nodes[ancestor as usize];
+            let subject_mask = self.node_selector_mask(ancestor);
             let mut winning_rank = 0;
+            let mut local = None;
             for (order, rule) in self.rules[..self.rule_count].iter().enumerate() {
-                if !rule
+                if rule.custom_properties & variable_mask != variable_mask
+                    || rule.subject_masks.iter().all(|&required| required & subject_mask != required)
+                    || !rule
                     .media
                     .matches(self.viewport_width, self.viewport_height)
                 {
@@ -1295,7 +1424,7 @@ impl Engine<'_> {
                                     | (u64::from(specificity) << 32)
                                     | (order + 1) as u64;
                                 if rank >= winning_rank {
-                                    found =
+                                    local =
                                         Some(raw.strip_suffix("!important").unwrap_or(raw).trim());
                                     winning_rank = rank;
                                 }
@@ -1313,34 +1442,37 @@ impl Engine<'_> {
                             | (1000u64 << 32)
                             | (self.rule_count + 1) as u64;
                         if rank >= winning_rank {
-                            found = Some(raw.strip_suffix("!important").unwrap_or(raw).trim());
+                            local = Some(raw.strip_suffix("!important").unwrap_or(raw).trim());
                             winning_rank = rank;
                         }
                     }
                 }
             }
-            match found {
-                Some("inherit" | "unset") => found = None,
-                Some("initial") => {
-                    found = None;
+            match local {
+                Some("initial") => break,
+                Some("inherit" | "unset") | None => {}
+                Some(value) => {
+                    found = Some((value, ancestor));
                     break;
                 }
-                Some(_) => break,
-                None => {}
             }
             if current.parent == NONE {
                 break;
             }
             ancestor = current.parent;
         }
-        // Resolve an inherited declaration in its defining element's scope.
-        // Cycles and expansion beyond the fixed depth invalidate the property.
-        if let Some(found) = found {
-            self.css_scoped_value(found, ancestor, depth + 1)
-                .or_else(|| fallback.and_then(|v| self.css_scoped_value(v, node, depth + 1)))
-        } else {
-            fallback.and_then(|v| self.css_scoped_value(v, node, depth + 1))
+        if let Some(name) = cached_name {
+            let stored = match found {
+                Some((value, scope)) => span(value).map(|value| (value, scope)),
+                None => Some((Span::default(), NONE)),
+            };
+            if let Some((value, scope)) = stored {
+                for &node in &visited[..visited_count] {
+                    self.scoped_properties[slot(node)].set(ScopedProperty { name, value, node, scope });
+                }
+            }
         }
+        found
     }
     fn css_value<'a>(&'a self, value: &'a str, node: u16, depth: usize) -> Option<&'a str> {
         self.css_scoped_value(value, node, depth).map(|v| v.0)
@@ -2058,8 +2190,15 @@ impl Engine<'_> {
         self.compute_order = 0;
         self.work_interrupted.set(false);
         self.selector_exhausted.set(false);
+        for entry in &self.scoped_properties {
+            entry.set(ScopedProperty::EMPTY);
+        }
+        self.scoped_properties_active = true;
+        #[cfg(test)]
+        { self.scoped_properties_active = !self.scoped_properties_disabled; }
         // DOM is arena-ordered on parse; mutations can reparent later nodes, so traverse the tree.
         self.compute_node(0, Node::EMPTY.style, 0);
+        self.scoped_properties_active = false;
         let root_style = self.nodes[..self.count]
             .iter()
             .find(|n| self.text(n.tag) == "html")
@@ -2206,9 +2345,11 @@ impl Engine<'_> {
         }
         let mut ranks = [0u64; 65];
         let mut box_values = [Span::default(); 8];
+        let subject_mask = self.node_selector_mask(node);
         for i in 0..self.rule_count {
             let rule = self.rules[i];
-            if !rule
+            if rule.subject_masks.iter().all(|&required| required & subject_mask != required)
+                || !rule
                 .media
                 .matches(self.viewport_width, self.viewport_height)
             {

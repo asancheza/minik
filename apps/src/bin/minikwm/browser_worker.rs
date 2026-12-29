@@ -176,7 +176,7 @@ extern "C" fn run(argument: usize) -> i64 {
     match job.control.enter(LOAD_BUDGET_MS) {
         Ok(scope) => {
             page.preview_sink = Some(PreviewSink(shared.0));
-            page.engine.set_work_check(Some(|| os::request::check().is_ok()));
+            page.engine.set_work_check(Some(|| os::request::check_work().is_ok()));
             let expired = scope.reserve_completion(COMPLETION_BUDGET_MS, || {
                 match command {
                     Command::Url(url) => {
@@ -637,7 +637,7 @@ impl Browser {
         let mut progress = Buffer::<192>::default();
         if let Some(job) = &self.job {
             let p = job.job().control.progress(self.now);
-            write!(progress, "{}.{}S / 30S; {} BODY BYTES TOTAL; {} REQUESTS; LATEST HTTP ",
+            write!(progress, "{}.{}S ELAPSED; 30S RESOURCES + BOUNDED LAYOUT; {} BODY BYTES; {} REQUESTS; HTTP ",
                 p.elapsed_ms / 1000, p.elapsed_ms % 1000 / 100,
                 p.bytes, p.resources).expect("bounded progress");
             if p.status == 0 {

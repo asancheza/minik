@@ -1,5 +1,122 @@
 extern crate std;
 #[test]
+fn rule_prechecks_preserve_lists_case_attributes_variables_and_dom_mutations() {
+    with_engine(|e, _| {
+        e.parse("<html><body><style>\
+            *{margin:0}:root{--ink:#123456;--h:20px}\
+            .zone{--h:30px}.unused{--h:99px!important}\
+            P#A.one.two:first-child{color:var(--ink);height:var(--h)}\
+            [data-label='one.two#x'].one{padding:2px}\
+            p.one,p.TWO{font-weight:600}p.TWO{color:#00aa00}\
+            .no1,.no2,.no3,.no4,p.one,.no6{height:var(--h)}\
+            .no1,.no2,.no3,.no4,[data-label='one.two#x']{padding:2px}\
+            #A,span.other{background:#aabbcc}\
+            .zone>p.TWO+span.other{padding:3px}\
+            p.one~span.other{color:#556677}\
+            @media(min-width:400px){.zone{--h:40px}}\
+            </style><section class='zone'>\
+            <p id='A' class='one\u{a0}two' data-label='one.two#x'>A</p>\
+            <p id='B' class='TWO'>B</p><span class='other'>C</span>\
+            </section></body></html>".as_bytes(), false, entity).unwrap();
+        let a = e.find_id("A").unwrap();
+        let b = e.find_id("B").unwrap();
+        for width in [600, 300] {
+            e.layout(width, Metrics::fixed(advance, height)).unwrap();
+            if width == 600 {
+                assert_eq!(e.nodes[a as usize].style.color, 0x123456);
+                assert_eq!(e.nodes[a as usize].style.height, Some(40));
+                assert_eq!(e.nodes[b as usize].style.color, 0x00aa00);
+            }
+            let snapshot = |e: &Engine<'_>| {
+                (
+                    std::format!("{:?}", &e.paints[..e.paint_count]),
+                    e.nodes[..e.count].iter().map(|n| std::format!(
+                        "{:?}/{:x}/{:?}/{}/{}/{:?}/{:?}", n.bounds, n.style.color,
+                        n.style.background, n.style.font_size_fixed(), n.style.font_weight,
+                        n.style.margin, n.style.padding,
+                    )).collect::<std::vec::Vec<_>>(),
+                )
+            };
+            let filtered = snapshot(e);
+            let masks = e.rules[..e.rule_count].iter()
+                .map(|r| (r.subject_masks, r.custom_properties)).collect::<std::vec::Vec<_>>();
+            assert!(masks.iter().any(|&(subject, _)| subject != [0; 4]));
+            assert!(masks.iter().any(|&(_, properties)| properties != 0));
+            for rule in &mut e.rules[..e.rule_count] {
+                rule.subject_masks = [0; 4];
+                rule.custom_properties = u64::MAX;
+            }
+            e.scoped_properties_disabled = true;
+            e.layout(width, Metrics::fixed(advance, height)).unwrap();
+            assert_eq!(filtered, snapshot(e));
+            e.scoped_properties_disabled = false;
+            for (rule, (subject, properties)) in e.rules[..e.rule_count].iter_mut().zip(masks) {
+                rule.subject_masks = subject;
+                rule.custom_properties = properties;
+            }
+            e.set_attribute(a, "class", "other").unwrap();
+            e.set_attribute(a, "id", "Renamed").unwrap();
+            e.set_attribute(b, "class", "one").unwrap();
+            e.set_style(b, "height", "var(--h)").unwrap();
+        }
+    });
+}
+
+#[test]
+fn scoped_property_cache_preserves_fallbacks_cycles_collisions_and_fresh_cascades() {
+    with_engine(|e, _| {
+        let mut html = std::string::String::from(
+            "<html><style>:root{--ink:#123456;--alias:var(--ink);--cycle:var(--cycle);",
+        );
+        for i in 0..160 {
+            html.push_str(&std::format!("--v{i}:{i}px;"));
+        }
+        html.push_str("}section{--ink:#abcdef}\
+            #initial{--ink:initial}#inherit{--ink:inherit}#unset{--ink:unset}\
+            @media(min-width:400px){section{--ink:#fedcba!important}}\
+            </style><section id='parent'>\
+            <p id='initial' style='color:var(--ink,#111111)'>A</p>\
+            <p id='inherit' style='color:var(--ink)'>B</p>\
+            <p id='unset' style='color:var(--ink);background:var(--alias)'>C</p>\
+            <p id='cycle' style='color:var(--cycle,#222222)'>D</p>\
+            <p style='color:var(--absent,#333333)'>E</p>\
+            <p style='color:var(--absent,#444444)'>F</p>");
+        for i in 0..160 {
+            html.push_str(&std::format!("<i style='height:var(--v{i});width:var(--v{i})'></i>"));
+        }
+        html.push_str("</section></html>");
+        e.parse(html.as_bytes(), false, entity).unwrap();
+        let parent = e.find_id("parent").unwrap();
+        let initial = e.find_id("initial").unwrap();
+        let inherit = e.find_id("inherit").unwrap();
+        let unset = e.find_id("unset").unwrap();
+        let cycle = e.find_id("cycle").unwrap();
+        let snapshot = |e: &Engine<'_>| (
+            std::format!("{:?}", &e.paints[..e.paint_count]),
+            e.nodes[..e.count].iter().map(|n| (
+                n.style.color, n.style.background, n.style.width, n.style.height, n.bounds,
+            )).collect::<std::vec::Vec<_>>(),
+        );
+        for (epoch, width) in [600, 300, 600].into_iter().enumerate() {
+            e.layout(width, Metrics::fixed(advance, height)).unwrap();
+            if epoch == 0 {
+                assert_eq!(e.nodes[initial as usize].style.color, 0x111111);
+                assert_eq!(e.nodes[inherit as usize].style.color, 0xfedcba);
+                assert_eq!(e.nodes[unset as usize].style.background, Some(0x123456));
+                assert_eq!(e.nodes[cycle as usize].style.color, 0x222222);
+            }
+            let cached = snapshot(e);
+            e.scoped_properties_disabled = true;
+            e.layout(width, Metrics::fixed(advance, height)).unwrap();
+            assert_eq!(cached, snapshot(e));
+            e.scoped_properties_disabled = false;
+            e.set_style(parent, "--ink", "#556677!important").unwrap();
+            e.set_style(initial, "--ink", "unset").unwrap();
+        }
+    });
+}
+
+#[test]
 fn cooperative_work_check_interrupts_cascade_and_layout_without_poisoning_retry() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     static POLLS: AtomicUsize = AtomicUsize::new(0);
@@ -2893,7 +3010,36 @@ fn retained_snapshot_layout_probe() {
         }
     }
     e.set_viewport(1056, 446);
+    if std::env::var_os("MINIK_LAYOUT_PROFILE").is_some() {
+        let started = std::time::Instant::now();
+        e.compute();
+        std::println!("snapshot cascade elapsed={:?}", started.elapsed());
+    }
+    let started = std::time::Instant::now();
     let result = e.layout(1056, Metrics::fixed(advance, height));
+    std::println!("snapshot layout including cascade elapsed={:?}", started.elapsed());
+    if std::env::var_os("MINIK_LAYOUT_COMPARE").is_some() {
+        let paints = std::format!("{:?}", &e.paints[..e.paint_count]);
+        let bounds = e.nodes[..e.count].iter().map(|n| n.bounds).collect::<std::vec::Vec<_>>();
+        let masks = e.rules[..e.rule_count].iter().map(|r| r.subject_masks)
+            .collect::<std::vec::Vec<_>>();
+        for rule in &mut e.rules[..e.rule_count] {
+            let common = rule.subject_masks.iter().fold(u64::MAX, |common, &mask| common & mask);
+            rule.subject_masks = [common; 4];
+        }
+        e.scoped_properties_disabled = true;
+        let started = std::time::Instant::now();
+        let baseline = e.layout(1056, Metrics::fixed(advance, height));
+        std::println!("snapshot preceding filters/cache bypass elapsed={:?}", started.elapsed());
+        assert_eq!(baseline, result);
+        assert_eq!(paints, std::format!("{:?}", &e.paints[..e.paint_count]));
+        assert_eq!(bounds, e.nodes[..e.count].iter().map(|n| n.bounds).collect::<std::vec::Vec<_>>());
+        for (rule, masks) in e.rules[..e.rule_count].iter_mut().zip(masks) {
+            rule.subject_masks = masks;
+        }
+        e.scoped_properties_disabled = false;
+        std::println!("snapshot comparison: all paints and node bounds identical");
+    }
     std::println!(
         "snapshot result={result:?} nodes={} rules={} paints={} work={:?} error_node={}",
         e.count,

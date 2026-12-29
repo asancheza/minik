@@ -458,9 +458,29 @@ profile capacity before the first document.
 
 Document/resource work already runs on an owned background task with cooperative
 socket polling; adding another thread does not supply missing web APIs. The
-unchanged 30-second job deadline now reserves its final five seconds for one
-CPU-only layout of the current DOM and already loaded CSS/fonts. This completion
-does not fetch resources, extend the deadline or relax engine/memory budgets.
+30-second resource-stage budget reserves its final five seconds for completion.
+CSS cascade/layout run in a CPU-only scope: their elapsed time does not consume
+the resource allowance, so total wall-clock loading can exceed 30 seconds.
+Network admission is disabled inside that scope; the existing selector/layout
+operation limits, memory quotas and cooperative cancellation remain in force.
+This fixes a regression where script downloads exhausted the clock before the
+first CSS layout, and a five-second completion could not finish Apple's cascade.
+Initial layout and visible images now precede fonts and script resources.
+Expired resources can still finish layout from the current DOM and cached assets;
+they cannot regain network time. Loading progress reports elapsed wall time
+separately from the resource-stage limit.
+Rule admission also records conservative tag/id/class and custom-property masks.
+They reject only impossible candidates before the existing exact selector and
+cascade logic; list alternatives, specificity and media rules are unchanged.
+Node masks are recomputed from the current DOM, including after script mutations.
+Four conservative selector-list groups retain alternative-specific rejection
+instead of collapsing every list to one usually empty intersection. The metadata
+costs 40 bytes per admitted rule without raising any capacity or process quota.
+A 128-entry, 2560-byte cache additionally memoizes unexpanded custom-property
+bindings (including absent ones) only during a single cascade. Exact node/name
+checks make collisions misses, and every cascade clears it, so DOM, inline-style
+and viewport changes cannot reuse old bindings. Fallbacks and cycle/depth checks
+are still evaluated per expression. This avoids repeated ancestor/rule scans.
 A font-resource timeout keeps an already valid first paint when its metrics
 have not changed; changed metrics require a complete new layout. Successful
 completion is labelled `PARTIAL VISUAL: RESOURCE DEADLINE`, retaining the
