@@ -1,0 +1,179 @@
+{
+  "captured_on_utc": "2026-12-29",
+  "format": 1,
+  "iso_sha256": "90f24443882ae913f47a3eccf5b86085abeb725a7780cdb85eaa968dcca651bc",
+  "not_claims": [
+    "CPU opponent execution",
+    "cold-boot or cross-reboot restore",
+    "performance qualification",
+    "separate persistent wallpaper per workspace",
+    "full browser/JavaScript qualification",
+    "network or AC97 qualification of the newly prepared UTM profile"
+  ],
+  "observed": {
+    "baseline_free_pages": 27430,
+    "baseline_scope": "WARM only, after quiet production Desktop warmup; not cold-boot memory",
+    "boots": 1,
+    "desktop_starts": 2,
+    "forced_cleanup": false,
+    "public_frames": 8,
+    "qemu_children": 1,
+    "qemu_exit_status": 33,
+    "recovered_free_pages": 27430,
+    "verified_frames": 37
+  },
+  "original_companion_sha256": "fe9d200518ca3bea27cb947c07775ece07fb890d65b5488ee4d6bc23a4fcb127",
+  "photograph_credits": [
+    {
+      "asset_bytes": 12128,
+      "asset_sha256": "5674083d8ddfbf8fb65e3c5ebc5c516d26ffb237db928ad05a1725a85d785fb7",
+      "author": "Romain Guy from San Francisco, USA",
+      "changes": "EXIF orientation, centered crop, resize to384x240, JPEG compression; thumbnail96x60",
+      "id": "fuji",
+      "license": "CC0",
+      "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+      "name": "Mount Fuji, Japan",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Mount_Fuji_at_sunset,_March_2025.jpg",
+      "source_sha256": "0d7bf3da1ce7c766cd3ab5df3d86311ae90e56cb1c3b27d37994ace00daece6c",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/6/66/Mount_Fuji_at_sunset%2C_March_2025.jpg",
+      "thumbnail_sha256": "c32160a7ddfbeb4f367cbd8fcf5e1069028d4d14205153675d367c04b4a3547f"
+    },
+    {
+      "asset_bytes": 30117,
+      "asset_sha256": "f56f91b848335c787a2cd802ccca9e8dec7d98fd1dfd91837226025b3da7e7ef",
+      "author": "Keith Halstead",
+      "changes": "EXIF orientation, centered crop, resize to384x240, JPEG compression; thumbnail96x60",
+      "id": "alps",
+      "license": "CC BY-SA 3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+      "name": "Lauterbrunnen, Swiss Alps",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Lauterbrunnen-valley.jpg",
+      "source_sha256": "66d0db8310d57075970963fb4abafab8a89c5cdee5eb494de337162838446d45",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/e/eb/Lauterbrunnen-valley.jpg",
+      "thumbnail_sha256": "23b5781c37e1f41437300c3975ca01c3c5191304f94acec01c464d065a9253a8"
+    },
+    {
+      "asset_bytes": 35084,
+      "asset_sha256": "14f72156eec0cf70506de4fb418a3449d57985dd8ceee4c86257d802e8d95fd9",
+      "author": "Luca Galuzzi (Lucag)",
+      "changes": "EXIF orientation, centered crop, resize to384x240, JPEG compression; thumbnail96x60",
+      "id": "patagonia",
+      "license": "CC BY-SA 2.5",
+      "license_url": "https://creativecommons.org/licenses/by-sa/2.5",
+      "name": "Perito Moreno, Patagonia",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Perito_Moreno_Glacier_Patagonia_Argentina_Luca_Galuzzi_2005.JPG",
+      "source_sha256": "c08d01832f83ff6b85d12d2819d1799a96921306539f04125be0c7164857c5da",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/5/5c/Perito_Moreno_Glacier_Patagonia_Argentina_Luca_Galuzzi_2005.JPG",
+      "thumbnail_sha256": "18a7e8c4fb2c3fb08a4268d983fe59d727cf4135f26075eb87271a88dfb7969c"
+    },
+    {
+      "asset_bytes": 20500,
+      "asset_sha256": "5756f9e281ec95f7e29595bbdf2e286dcd6741058f9c3f6904524fe8fc7fdef1",
+      "author": "Martin Falbisoner",
+      "changes": "EXIF orientation, centered crop, resize to384x240, JPEG compression; thumbnail96x60",
+      "id": "iceland",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "name": "Selfoss, Iceland",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Selfoss_July_2014.JPG",
+      "source_sha256": "2fcef6b1875ded96d0528dad95145c8b4d78800e61d445433dc460de31c366d6",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/c5/Selfoss_July_2014.JPG",
+      "thumbnail_sha256": "1106a5ef863b0d7ca710bb46cc05752d9c886d8bf9ad764157752f10ac60bdf1"
+    }
+  ],
+  "photograph_sampling": "Prepared384x240JPEG and96x60thumbnail; native nearest-neighbour sampling at1280x800. Source photographs were EXIF-oriented,center-cropped,resized and JPEG-compressed. Screenshot PNGs themselves are unchanged.",
+  "photograph_scope": "World choices are GLOBAL backgrounds, selected in turn; photograph derivatives retain their source licenses. UI code is separate. App captures retain the last global Patagonia background.",
+  "producer_manifest_sha256": "4e50098b2b9baf488cc0a7255c0843399a0f35ea454a1d0db3a4ed2464c985f9",
+  "profile": {
+    "cpus": 2,
+    "height": 800,
+    "ram_mib": 128,
+    "scale": 1,
+    "width": 1280
+  },
+  "rendering": "Unchanged native guest PNGs, losslessly matching original framebuffer PPMs; no crop, resize, retouching or host-composited UI.",
+  "runtime_revision": "1b12864f3cd97323da99634d258fa7156bd95ca2",
+  "screenshots": [
+    {
+      "bytes": 311509,
+      "file": "desktop-1b12864-alps.png",
+      "height": 800,
+      "scene": "alps-space1",
+      "sha256": "845d6d5aa964a0d388386db56517c880b5aea5ba10abbb56762b51b1d655c647",
+      "source_ppm_sha256": "ade622e77668b2f11a93af56e9e3f8b0ecb325d2cae10d4b397406719d45cace",
+      "width": 1280
+    },
+    {
+      "bytes": 141035,
+      "file": "desktop-1b12864-fuji.png",
+      "height": 800,
+      "scene": "fuji-space2",
+      "sha256": "cf42514508be7670d45bf696729ff9ee5d7486092afa7aede3bde5c24e6c744a",
+      "source_ppm_sha256": "972731c112f0487897f545685187d66a324d0eda3d9cfb79528835ee330663e6",
+      "width": 1280
+    },
+    {
+      "bytes": 206955,
+      "file": "desktop-1b12864-iceland.png",
+      "height": 800,
+      "scene": "iceland-space3",
+      "sha256": "5a3a1d3edf41943f4f46a7017c9d5bdf3f709c28cdc6cf3253d9797f18df1b74",
+      "source_ppm_sha256": "ed07242bd6af267164af4767c7b69072631e6638977f4a531044f08db707ffb1",
+      "width": 1280
+    },
+    {
+      "bytes": 326202,
+      "file": "desktop-1b12864-patagonia.png",
+      "height": 800,
+      "scene": "patagonia-space4",
+      "sha256": "7364eb1b3d8593ee8b990a4af9b1a82675a865d7c57049c9c03dcd41c927a4b7",
+      "source_ppm_sha256": "adde79441d6bc6f5ecbb7046aff805d86e5d9f6b10e6567f17a80b4f3d4fc094",
+      "width": 1280
+    },
+    {
+      "bytes": 253387,
+      "file": "desktop-1b12864-chess.png",
+      "height": 800,
+      "scene": "chess-normal",
+      "sha256": "dcb66139ceb2dae3f84e35ee634ece2e6f730377216070ad2f6ff9b4b6d1af7c",
+      "source_ppm_sha256": "b222c425937cb9d20cba6a72493440876c79006564420928951e97183aa9ca34",
+      "width": 1280
+    },
+    {
+      "bytes": 252530,
+      "file": "desktop-1b12864-checkers.png",
+      "height": 800,
+      "scene": "checkers-normal",
+      "sha256": "c591db0d848444012b00bffd5ced985f84c9fe0c2ca2e93299a1fe8cf0ecb70f",
+      "source_ppm_sha256": "6f68f641a21427002d701e18c873b4b1dc82bb5606ea9bdf12acc1528df9572d",
+      "width": 1280
+    },
+    {
+      "bytes": 254957,
+      "file": "desktop-1b12864-solitaire.png",
+      "height": 800,
+      "scene": "solitaire-normal",
+      "sha256": "a40b8cddfa5ff0448feae2fe389aaafb05f8556a37d11db09b4a70631a2a8624",
+      "source_ppm_sha256": "d0a0a476adf0c6760e407e8ee92fb98457be891bb1db7a8839b5a3538b644523",
+      "width": 1280
+    },
+    {
+      "bytes": 175673,
+      "file": "desktop-1b12864-whiteboard.png",
+      "height": 800,
+      "scene": "whiteboard-restored",
+      "sha256": "8c0f24bfefa94f89d819c390e1f80f5f4d9b08a347f45691068b2466eb1106b4",
+      "source_ppm_sha256": "7832e2ddcacaae9fcc88bb12b8cc62f5e234cc1413d0d3d6064d2da65bc16165",
+      "width": 1280
+    }
+  ],
+  "verification": {
+    "chess_checkers": "Actual legal human moves in two-local-player mode; retained positions verified through real zoom.",
+    "filesystem": "Canonical FSv5; only the board and preferences differ; all other original files identical.",
+    "postchecks_sha256": "4f7eb0927ba76df36de34e9e4c21062169b05ee4143a922281a64e003778441d",
+    "serial_sha256": "b0ddf07f493c702654532495d70a4797afdc062528106df842e82ef42948752a",
+    "solitaire": "One real stock draw;23 stock cards and visible waste card.",
+    "whiteboard": "Local81-byte3-object board: text and two arrows; save,close,new blank model,reopen/reload and exact restored canvas.",
+    "world": "Exact original native JPEG sampler pixels and workspace indicators1/2/3/4."
+  }
+}
