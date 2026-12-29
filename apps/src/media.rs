@@ -36,6 +36,17 @@ pub enum Error {
     Network,
     System(i64),
     ProfileDisabled,
+    UnsupportedInterleave,
+}
+impl core::fmt::Display for Error {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::UnsupportedInterleave => {
+                out.write_str("UnsupportedInterleave: WebM video blocks audio before track end")
+            }
+            _ => write!(out, "{self:?}"),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {

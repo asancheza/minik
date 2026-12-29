@@ -9,6 +9,16 @@
 #include "vpx/vpx_decoder.h"
 #include "vpx/vp8dx.h"
 #include "opus.h"
+#if __STDC_HOSTED__
+#include <time.h>
+static uint64_t preflight_ns;
+static uint64_t host_clock_ns(void) {
+    struct timespec value;
+    if(clock_gettime(CLOCK_MONOTONIC,&value)) return UINT64_MAX;
+    return (uint64_t)value.tv_sec*1000000000ULL+(uint64_t)value.tv_nsec;
+}
+uint64_t minik_modern_last_preflight_ns(void) { return preflight_ns; }
+#endif
 
 #define WIDTH 320
 #define HEIGHT 240
@@ -32,6 +42,7 @@ typedef struct {
     int video_ready;
     OpusDecoder *audio;
     uint64_t duration, audio_frames, video_frames, pts, codec_delay;
+    uint64_t total_packets, total_audio_packets, audio_packets, packets_read;
     unsigned skip;
     size_t pcm_samples;
     int ended;
@@ -206,13 +217,51 @@ static int element_size(const uint8_t *input,size_t length,size_t *position,size
     if(bytes>8 || bytes>length-*position) return -1;
     uint64_t size=input[*position]&((unsigned)mask-1);
     for(unsigned n=1;n<bytes;n++) size=(size<<8)|input[*position+n];
-    if(size==((1ULL<<(bytes*7))-1) || size>INPUT_LIMIT) return -1;
+    if(size==((1ULL<<(bytes*7))-1)) size=SIZE_MAX;
+    else if(size>INPUT_LIMIT) return -1;
     *position+=bytes;*value=(size_t)size;return 0;
 }
-/* A complete-file API must not mistake a truncated finite Segment for normal EOF.
- * nestegg remains the demuxer; this checks only the two outer element extents.
+static int element_id(const uint8_t *input,size_t end,size_t *position,uint32_t *id) {
+    if(*position==end) return -1;
+    unsigned mask=128,bytes=1;
+    while(bytes<=4 && !(input[*position]&mask)) { mask>>=1;bytes++; }
+    if(bytes>4 || bytes>end-*position) return -1;
+    *id=0;
+    for(unsigned n=0;n<bytes;n++) *id=(*id<<8)|input[(*position)++];
+    return 0;
+}
+static int level_one(uint32_t id) {
+    return id==0x1a45dfa3 || id==0x18538067 || id==0x114d9b74 ||
+        id==0x1549a966 || id==0x1654ae6b || id==0x1043a770 ||
+        id==0x1f43b675 || id==0x1c53bb6b || id==0x1941a469 || id==0x1254c367;
+}
+/* Check media element extents independently of nestegg's EOF return, which can
+ * also occur inside a truncated BlockGroup. Recursion is only Segment->Cluster
+ * ->BlockGroup; opaque packet payloads remain nestegg's responsibility. */
+static int packet_extents(const uint8_t *input,size_t *position,size_t end,
+                          unsigned level,int unknown,uint64_t *packets,unsigned *steps) {
+    while(*position<end) {
+        size_t begin=*position,size=0;uint32_t id=0;
+        if(++*steps>STEP_LIMIT || element_id(input,end,position,&id)) return -1;
+        if(unknown && level_one(id)) { *position=begin;return 0; }
+        if(element_size(input,end,position,&size)) return -1;
+        int open_cluster=size==SIZE_MAX && level==0 && id==0x1f43b675;
+        if(!open_cluster && size>end-*position) return -1;
+        size_t child_end=open_cluster ? end : *position+size;
+        if((level==0 && id==0x1f43b675) || (level==1 && id==0xa0)) {
+            if(packet_extents(input,position,child_end,level+1,open_cluster,packets,steps))
+                return -1;
+        } else {
+            if((level==1 && id==0xa3) || (level==2 && id==0xa1)) ++*packets;
+            *position=child_end;
+        }
+    }
+    return 0;
+}
+/* Require a complete finite Segment before checking media element extents.
+ * nestegg remains responsible for demuxing the validated boundaries.
  * Unknown-size/live Segments intentionally require a future incremental API. */
-static int complete_segment(const uint8_t *input,size_t length) {
+static int complete_segment(const uint8_t *input,size_t length,uint64_t *packets) {
     if(length<5 || memcmp(input,"\x1a\x45\xdf\xa3",4)) return -1;
     size_t position=4,size=0;
     if(element_size(input,length,&position,&size) || size>length-position) return -1;
@@ -220,9 +269,33 @@ static int complete_segment(const uint8_t *input,size_t length) {
     if(length-position<5 || memcmp(input+position,"\x18\x53\x80\x67",4)) return -1;
     position+=4;
     if(element_size(input,length,&position,&size) || size!=length-position) return -1;
-    return 0;
+    unsigned steps=0;
+    return packet_extents(input,&position,length,0,0,packets,&steps);
 }
 
+static int next_packet(decoder *d);
+static int packet_fields(decoder *d,unsigned *track,uint8_t **data,size_t *length) {
+    if(nestegg_packet_track(d->packet,track) ||
+       nestegg_packet_tstamp(d->packet,&d->pts) ||
+       d->pts>d->duration+1000000000ULL ||
+       nestegg_packet_data(d->packet,d->chunk++,data,length) ||
+       !*length || *length>262144) return -1;
+    return 0;
+}
+static int preflight_audio(decoder *d) {
+    for(unsigned attempts=0;attempts<STEP_LIMIT;attempts++) {
+        d->allocation.operations=0;
+        int result=next_packet(d);
+        if(result<0) return -1;
+        if(!result) return d->packets_read==d->total_packets && d->total_audio_packets ? 0 : -1;
+        unsigned track=UINT_MAX;uint8_t *data=NULL;size_t length=0;
+        if(packet_fields(d,&track,&data,&length)) return -1;
+        if(track==d->audio_track) ++d->total_audio_packets;
+        else if(track!=d->video_track) return -1;
+        if(d->allocation.failed) return -1;
+    }
+    return -1;
+}
 size_t minik_modern_header_size(void) { return (sizeof(decoder)+15)&~(size_t)15; }
 void *minik_modern_open(uint8_t *memory,size_t capacity,const uint8_t *input,size_t length,int *error) {
     *error=-1;
@@ -234,7 +307,10 @@ void *minik_modern_open(uint8_t *memory,size_t capacity,const uint8_t *input,siz
     d->input=input;d->length=length;d->video_track=UINT_MAX;d->audio_track=UINT_MAX;
     active=d;stack_top=(uintptr_t)&memory;stack_low=stack_top;
     if (setjmp(d->fatal)) { *error=-8;return NULL; }
-    if (complete_segment(input,length)) return NULL;
+#if __STDC_HOSTED__
+    uint64_t preflight_start=host_clock_ns();preflight_ns=UINT64_MAX;
+#endif
+    if (complete_segment(input,length,&d->total_packets)) return NULL;
     nestegg_io io={read_bytes,seek_bytes,tell_bytes,d};
     if (nestegg_init(&d->demux,io,NULL,(int64_t)length)) return NULL;
     unsigned tracks=0;
@@ -284,6 +360,15 @@ void *minik_modern_open(uint8_t *memory,size_t capacity,const uint8_t *input,siz
         } else { *error=-3;return NULL; }
     }
     if(d->video_track==UINT_MAX || d->audio_track==UINT_MAX) { *error=-3;return NULL; }
+    if(preflight_audio(d)) { *error=-1;return NULL; }
+    nestegg_destroy(d->demux);d->demux=NULL;
+#if __STDC_HOSTED__
+    uint64_t preflight_end=host_clock_ns();
+    if(preflight_start!=UINT64_MAX && preflight_end!=UINT64_MAX &&
+       preflight_end>=preflight_start) preflight_ns=preflight_end-preflight_start;
+#endif
+    d->offset=0;d->reads=0;d->packets_read=0;d->allocation.operations=0;
+    if(nestegg_init(&d->demux,io,NULL,(int64_t)length)) return NULL;
     vpx_codec_dec_cfg_t config={1,d->width,d->height};
     if(vpx_codec_dec_init(&d->video,vpx_codec_vp9_dx(),&config,0)) {
         *error=-4;return NULL;
@@ -303,6 +388,7 @@ static int next_packet(decoder *d) {
     if(!d->packet) {
         int result=nestegg_read_packet(d->demux,&d->packet);
         if(result<=0) return result;
+        if(++d->packets_read>d->total_packets) return -1;
         d->chunk=0;
         if(nestegg_packet_count(d->packet,&d->chunks) || d->chunks!=1)
             return -1;
@@ -318,16 +404,14 @@ int minik_modern_next(void *handle,uint64_t *pts,size_t *samples) {
     for(unsigned attempts=0;attempts<256;attempts++) {
         int result=next_packet(d);
         if(result<=0) {
-            if(!result && (!d->video_frames || !d->audio_frames)) return -1;
+            if(!result && (!d->video_frames || !d->audio_frames ||
+               d->packets_read!=d->total_packets ||
+               d->audio_packets!=d->total_audio_packets)) return -1;
             d->ended=result==0;return result;
         }
         unsigned track=UINT_MAX;
         uint8_t *data=NULL;size_t length=0;
-        if(nestegg_packet_track(d->packet,&track) ||
-           nestegg_packet_tstamp(d->packet,&d->pts) ||
-           d->pts>d->duration+1000000000ULL ||
-           nestegg_packet_data(d->packet,d->chunk++,&data,&length) ||
-           !length || length>262144) return -1;
+        if(packet_fields(d,&track,&data,&length)) return -1;
         *pts=d->pts;
         if(track==d->video_track) {
             vpx_codec_stream_info_t info;memset(&info,0,sizeof(info));info.sz=sizeof(info);
@@ -383,6 +467,7 @@ int minik_modern_next(void *handle,uint64_t *pts,size_t *samples) {
         d->audio_frames+=count;
         if(d->audio_frames>60*48000) return -2;
         if(d->allocation.failed) return -6;
+        if(++d->audio_packets>d->total_audio_packets) return -1;
         if(count) return 2;
     }
     return -2;
@@ -398,6 +483,8 @@ void minik_modern_info(void *handle,uint64_t *values) {
 #else
     values[6]=0;
 #endif
+    values[7]=d->total_audio_packets;values[8]=d->audio_packets;
+    values[9]=d->total_packets;
 }
 void minik_modern_close(void *handle) {
     decoder *d=handle;active=d;d->allocation.operations=0;

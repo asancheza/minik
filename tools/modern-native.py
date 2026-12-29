@@ -102,11 +102,11 @@ def main():
         played = int(re.search(r"ended status=.*?played_frames: (\d+)", full)[1])
         assert played == 192000, full
         timing = re.search(
-            r"ended status=.*?underruns: (\d+),.*?presented=(\d+) decode_max_ms=(\d+) paint_max_ms=(\d+)",
+            r"ended status=.*?underruns: (\d+),.*?selected=(\d+) dropped=(\d+) decode_max_ms=(\d+) paint_max_ms=(\d+)",
             full,
         )
-        assert timing and int(timing[2]) == 60, full
-        performance = dict(zip(("underruns", "presented", "maximum_decode_ms", "maximum_paint_ms"),
+        assert timing and int(timing[2]) > 0 and int(timing[2]) + int(timing[3]) == 60, full
+        performance = dict(zip(("underruns", "selected", "dropped", "maximum_decode_ms", "maximum_paint_ms"),
                                map(int, timing.groups())))
         assert "fresh lease after close" in full
         assert free_pages(guest.command("mem")) == before
@@ -134,7 +134,9 @@ def main():
         for name, frames in [("video-tail", 96000), ("speech-mode", 192000)]:
             options = "--tail-selftest" if name == "video-tail" else ""
             output = guest.command(f"/data/modernprobe /data/{name}.webm --headless {options}", timeout=30)
-            assert f"played_frames: {frames}," in output and "presented=60 " in output, output
+            selection = re.search(r"selected=(\d+) dropped=(\d+)", output)
+            assert f"played_frames: {frames}," in output and selection, output
+            assert int(selection[1]) > 0 and int(selection[1]) + int(selection[2]) == 60, output
             assert "ended status=" in output and "fresh lease after close" in output, output
             assert "modernprobe:" not in output and "user fault" not in output, output
             if name == "video-tail":

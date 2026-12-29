@@ -252,9 +252,10 @@ fn run() -> Result<(), Error> {
                 return Err(Error::Decode);
             }
             os::println!(
-                "modern: ended status={:?} presented={} decode_max_ms={} paint_max_ms={} info={:?}",
+                "modern: ended status={:?} selected={} dropped={} decode_max_ms={} paint_max_ms={} info={:?}",
                 player.status()?,
-                player.presented(),
+                player.selection_stats().selected,
+                player.selection_stats().dropped,
                 player.maximum_decode_ms(),
                 maximum_paint_ms,
                 player.info()

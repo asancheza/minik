@@ -3972,11 +3972,9 @@ fn run() -> os::Result<()> {
                 && (d.fullscreen.is_some() || !c.external.owns_input(&d))
                 && c.menu.open.is_none();
             if active && options.repeat && c.video.as_ref().expect("video").ended() {
-                os::println!("video: desktop-performance frames={} decode-ms={} scale-submit-ms={} compose-ms={} present-ms={} max-poll-playing-ms={} max-poll-paused-ms={} max-decode-ms={} cursor-only={}",
-                    performance.frames,performance.decode_ms,performance.scale_submit_ms,performance.compose_ms,performance.present_ms,
-                    performance.poll_playing_ms,performance.poll_paused_ms,performance.max_decode_ms,performance.cursor_paints);
                 performance = VideoPerformance::default();
             }
+            let was_ended = c.video.as_ref().expect("video").ended();
             let changed = c.video.as_mut().expect("video").tick(now, active);
             let decoded = os::monotonic_ms()?.saturating_sub(now);
             performance.decode_ms += decoded;
@@ -4013,6 +4011,11 @@ fn run() -> os::Result<()> {
             }
             if trace && d.visible_app(App::Video) && dirty.is_some() {
                 c.video.as_ref().expect("video").trace(d.windows[App::Video.window_id()]);
+            }
+            if !was_ended && c.video.as_ref().expect("video").ended() {
+                os::println!("video: wm-cumulative-at-eof frames={} decode-ms={} scale-submit-ms={} compose-ms={} present-ms={} max-poll-playing-ms={} max-poll-paused-ms={} max-decode-ms={} cursor-only={}",
+                    performance.frames,performance.decode_ms,performance.scale_submit_ms,performance.compose_ms,performance.present_ms,
+                    performance.poll_playing_ms,performance.poll_paused_ms,performance.max_decode_ms,performance.cursor_paints);
             }
         }
         if c.mines.is_some() || c.tetris.is_some() || c.arcade.is_some() {

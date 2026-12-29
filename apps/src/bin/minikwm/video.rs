@@ -79,8 +79,8 @@ impl Video {
     fn report(&mut self, result: Result<(), media::Error>) {
         if let Err(error) = result {
             self.status.set("").expect("empty");
-            let _ = write!(self.status, "Video operation failed: {:?}", error);
-            os::eprintln!("video: operation failed ({:?})", error);
+            let _ = write!(self.status, "Video operation failed: {error}");
+            os::eprintln!("video: operation failed ({error})");
         }
     }
     fn focus_url(&mut self, now: u64) {
@@ -321,6 +321,13 @@ impl Video {
         match player.tick(now) {
             Ok(changed) => {
                 if previous != State::Ended && player.state() == State::Ended {
+                    #[cfg(feature = "modern-media")]
+                    if let Some(stats) = player.selection_stats() {
+                        os::println!(
+                            "video: modern EOF selected={} dropped={} ring-blocks={} max-decode-ms={}",
+                            stats.selected, stats.dropped, stats.ring_blocks, stats.maximum_decode_ms
+                        );
+                    }
                     if player.audio_supported() {
                         match player.audio_status() {
                             Ok(audio) => os::println!(

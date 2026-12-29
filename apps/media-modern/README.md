@@ -1,8 +1,8 @@
 # Opt-in modern media dependency cut
 
 This is a software WebM / VP9 / Opus backend, not a YouTube player. Build only
-with the `modern-media` feature; default applications, legacy MPEG/MP2, Browser,
-WM, HTTP/TLS, kernel, audio ABI and quotas are unchanged.
+with the `modern-media` feature; default codec support, legacy MPEG/MP2,
+Browser, HTTP/TLS, kernel, audio ABI and quotas are unchanged.
 
 The chosen single route uses Mozilla nestegg (ISC), libvpx 1.17.0 (BSD with its
 PATENTS grant) and Opus 1.6.1 (BSD and its documented patent grants). It avoids
@@ -25,11 +25,21 @@ transport, thread library, DNN, assembly or runtime CPU dispatch is compiled.
   alternate colour matrices, more tracks, live/unknown-sized Segments and
   unsupported codecs/packet profiles return errors. No bypass or conversion.
 
-The demuxer still parses all media elements; the small outer-extent check only
-prevents a truncated complete-file input from being mistaken for natural EOF.
+The demuxer still parses all media elements. A bounded extent walk additionally
+checks Segment/Cluster/BlockGroup boundaries and counts media blocks, including
+finite-Segment files with unknown-sized Clusters. Incomplete nested elements or
+a mismatch between that count and demuxed packets are errors, not natural EOF.
 Dimensions and allocations remain bounded even if bitstream metadata disagrees.
 
 `Decoder::open_bytes` owns its input, C state and a bounded allocator arena.
+Before initializing codecs, a demux-only preflight counts the exact audio
+packets over those same immutable bytes; it does not decode, duplicate the
+input, or retain packets or a growing index. The temporary demux context and
+packet are freed before reopening the main demuxer. `Info` exposes total and
+consumed audio packet counts, including packets producing no PCM after pre-skip
+or discard padding. This adds bounded synchronous startup work; the host-only
+startup test reports its monotonic duration separately from complete opening
+time. Native startup latency remains unmeasured for this follow-up.
 `next_event` returns a video timestamp, an audio timestamp/sample count, or EOF;
 `frame()`/`pcm()` borrow until the next mutable decoder call. C calls use the
 existing font arena's checked split/coalesce pattern and a process-local
@@ -40,10 +50,26 @@ be transferred concurrently through the safe API.
 `native::Player` owns that Decoder, four bounded RGB slots and the existing
 PID-owned AC97 Output. It provides `open_bytes`/`from_decoder`, `enable_audio`,
 `play(now)`, `pause(now)`, bounded `tick(now)`, `frame`, `status`, `state`,
-`position_ms`, `info` and `cancel`. PCM hardware progress drives video timing;
-a video-only tail after exhausted audio uses monotonic elapsed time without
-moving the timeline backward if audio resumes. A short audio track currently
-records an actual device underrun before demux EOF; this counter is not hidden.
+`position_ms`, `info`, `selection_stats` and `cancel`. PCM hardware progress
+drives video timing. DRAIN is requested only after consuming the exact last
+audio packet and writing all its pending PCM. Only a drained output after that
+point permits a video-only tail to advance using monotonic elapsed time.
+An empty queue before audio-track EOS is starvation, not permission to advance
+future video. Pause/resume also freezes/resumes a legitimate video-only tail.
+The playback profile additionally requires mux interleaving compatible with the
+fixed video window: if pending video fills that window, fresh PCM status is
+empty, and its oldest queued frame remains future after refreshing PCM time and
+retiring due frames, audio must already have reached effective EOS. Otherwise
+Player returns `UnsupportedInterleave` with a visible explanation and releases
+the output, rather than hanging or reporting EOF. Decoder acceptance alone does
+not imply playback support for arbitrary valid WebM mux ordering. Effective EOS
+is checked from exact packet consumption and pending PCM before requesting
+DRAIN; a not-yet-issued DRAIN is not itself evidence of missing audio.
+This is an explicit playback-profile restriction, not independent-track demux,
+new preflight validation or general support for non-interleaved files.
+The existing audio underrun counter remains untouched: it counts latched,
+software-observed queue-exhaustion episodes, not independently measured
+physical DMA halt edges or audible clicks.
 Each tick
 processes at most 16 demux/decode events with nonblocking PCM writes. A callback
 can still take tens of milliseconds: this is bounded work, not a hard real-time
@@ -55,9 +81,17 @@ frames and drops the decoder/output; Drop also releases the RGB mapping.
 EOF/restart and seek require a fresh Player in this cut. There is no new Browser
 adapter or modern `canPlayType` advertisement.
 
-The fixed ring retains the displayed frame plus at most three future frames,
-allowing PCM lookahead of up to 200 ms without retaining an unbounded paint
-queue. Decoder errors invalidate its last borrowed event and require a new
+The fixed ring retains the displayed frame plus at most three queued frames.
+Before refill and again before returning from a tick, it retires at most those
+three already-retained, already-due frames, keeping the newest due one. It
+never crosses a future frame or drops PCM. The existing 16-event budget and
+200 ms stop-before-next-event PCM threshold are unchanged (an individual audio
+packet can overshoot that threshold). `selected` counts snapshots chosen by
+the player, not observed physical paints/presents; `dropped` counts due frames
+coalesced without selection. Together they account for decoded frames at EOF.
+WM timing summaries are emitted once at EOF and explicitly labeled cumulative
+WM counters at that tick boundary, not per-file or complete final-paint timings.
+Decoder errors invalidate its last borrowed event and require a new
 Decoder; retrying the failed C state is not permitted.
 
 ## Reproduce the private proof
@@ -68,9 +102,33 @@ references, not an online or copyrighted clip:
 ```
 python3 tools/modern-fixtures.py --out build/modern-fixture
 MINIK_MODERN_FIXTURE=$PWD/build/modern-fixture \
+MINIK_MODERN_PUBLIC_FIXTURE=/path/to/retained/bear-vp9-opus.webm \
+MINIK_MUX_REPRO_OUT=$PWD/build/modern-host-evidence \
   cargo test --offline --locked -p minik-apps --lib --features modern-media \
   media_modern:: -- --include-ignored --nocapture
 ```
+
+The public test input is the unchanged Chromium Bear VP9/Opus fixture with
+SHA256 `c7fd18fbb644ca6f49c56cf386e679c0290e79cd50234ddfed9945f71bf07deb`;
+it is a private interoperability input, not an OS-distributed asset.
+Host tests run the production Player/C decoder with only the hardware Output
+and clock boundary simulated. They check exact PCM order under partial writes,
+pre-EOS starvation (including a pending last write), early audio/video ends,
+pause/resume during audio and video-only tail, zero-PCM pre-skip/final packets,
+ring wrap/full/catch-up without future selection, malformed nested extents,
+cancel/error cleanup, and unchanged independent RGB/PCM references. Test-only
+packet/metadata surgery applies solely to the project's original CC0 fixture.
+It is not a playback conversion path.
+Regression cases also require typed, visible rejection of video before initial
+audio and of a final zero-PCM Opus packet blocked behind future video; a
+hardware-boundary hook exercises PCM draining during actual decode calls and
+effective EOS reached before issuing DRAIN. These are host-only checks, not
+native presentation, underrun or latency qualifications.
+
+The catch-up/EOS follow-up has host evidence only; earlier native results do
+not qualify this changed source, prove lower underruns, or establish fluency.
+The following native reproduction instructions require a separately authorized
+private run; no new native run is part of this offline follow-up.
 
 In the existing `minik-storage-dev` image, mount this checkout as `/work` and
 the existing Cargo registry read-only at `/usr/local/cargo/registry`. Use

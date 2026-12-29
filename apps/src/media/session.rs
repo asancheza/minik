@@ -32,7 +32,7 @@ impl fmt::Display for Failure {
             Self::Media(Error::System(error)) => {
                 write!(out, "media {} ({error})", os::error_message(*error))
             }
-            Self::Media(error) => write!(out, "media {error:?}"),
+            Self::Media(error) => write!(out, "media {error}"),
             Self::System(error) => write!(out, "{} ({error})", os::error_message(*error)),
             Self::YouTubeUnavailable => {
                 out.write_str("YouTube todavia no disponible; no playable YouTube source")
@@ -146,6 +146,13 @@ impl Backend {
             Self::Mpeg(p) => Some(p.stats()),
             #[cfg(feature = "modern-media")]
             Self::Modern(_) => None,
+        }
+    }
+    #[cfg(feature = "modern-media")]
+    pub fn selection_stats(&self) -> Option<crate::media_modern::SelectionStats> {
+        match self {
+            Self::Modern(player) => Some(player.selection_stats()),
+            Self::Mpeg(_) => None,
         }
     }
     pub fn codec(&self) -> &'static str {
