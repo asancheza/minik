@@ -108,6 +108,79 @@ fn select(menu: &mut Menu, group: usize, index: usize, context: Context) -> Opti
 }
 
 #[test]
+fn recorder_meta_f4_reaches_menu_once_and_preserves_search_ownership() {
+    use crate::quick_search::{Hotkeys, Shortcut};
+    for meta in [0x15b, 0x15c] {
+        for app in minik_apps::wm::APPS {
+            let mut keys = Hotkeys::default();
+            assert_eq!(keys.key(meta), Shortcut::Consume);
+            let Shortcut::Command(code) = keys.key(62) else {
+                panic!("Meta+F4 must reach the menu instead of Search");
+            };
+            assert!(matches!(
+                menu::shortcut(code, context(app)),
+                Some(Action::Recorder)
+            ));
+            assert_eq!(keys.key(62), Shortcut::Consume);
+            assert_eq!(keys.key(meta | 128), Shortcut::Consume);
+            assert_eq!(keys.key(62), Shortcut::Consume);
+            assert_eq!(keys.key(62 | 128), Shortcut::Consume);
+            assert_eq!(keys.key(62), Shortcut::Search);
+            assert_eq!(keys.key(62), Shortcut::Consume);
+            assert_eq!(keys.key(62 | 128), Shortcut::Consume);
+            assert_eq!(keys.key(meta), Shortcut::Consume);
+            assert_eq!(keys.key(57), Shortcut::Search);
+            assert_eq!(keys.key(57), Shortcut::Consume);
+            assert_eq!(keys.key(57 | 128), Shortcut::Consume);
+            assert_eq!(keys.key(meta | 128), Shortcut::Consume);
+            assert_eq!(keys.key(57), Shortcut::Pass);
+        }
+    }
+}
+
+#[test]
+fn recorder_chord_does_not_change_other_f4_modifiers_or_promote_held_keys() {
+    use crate::quick_search::{Hotkeys, Shortcut};
+    for modifier in [29, 0x11d, 56, 0x138, 42, 54] {
+        for meta in [None, Some(0x15b), Some(0x15c)] {
+            let mut keys = Hotkeys::default();
+            keys.key(modifier);
+            if let Some(meta) = meta {
+                keys.key(meta);
+            }
+            assert_eq!(keys.key(62), Shortcut::Search);
+            assert_eq!(keys.key(62), Shortcut::Consume);
+            assert_eq!(keys.key(modifier | 128), Shortcut::Pass);
+            assert_eq!(keys.key(62), Shortcut::Consume);
+            assert_eq!(keys.key(62 | 128), Shortcut::Consume);
+            if let Some(meta) = meta {
+                let Shortcut::Command(code) = keys.key(62) else {
+                    panic!("only a fresh unmodified Meta+F4 may reach Recorder");
+                };
+                assert!(matches!(
+                    menu::shortcut(code, context(App::Browser)),
+                    Some(Action::Recorder)
+                ));
+                keys.key(62 | 128);
+                keys.key(meta | 128);
+            }
+        }
+    }
+    let mut keys = Hotkeys::default();
+    assert_eq!(keys.key(62), Shortcut::Search);
+    keys.key(0x15b);
+    assert_eq!(keys.key(62), Shortcut::Consume);
+    keys.key(62 | 128);
+    let Shortcut::Command(code) = keys.key(62) else {
+        panic!("Recorder requires a fresh F4 press after Meta");
+    };
+    assert!(matches!(
+        menu::shortcut(code, context(App::Browser)),
+        Some(Action::Recorder)
+    ));
+}
+
+#[test]
 fn compact_brand_app_headers_have_matching_hitboxes_and_retain_launcher_access() {
     for width in [640, 900, 1280] {
         for app in minik_apps::wm::APPS

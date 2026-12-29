@@ -48,6 +48,7 @@ impl Hotkeys {
         let meta = self.pressed(0x15b) || self.pressed(0x15c);
         let control = self.pressed(29) || self.pressed(0x11d);
         let alt = self.pressed(56) || self.pressed(0x138);
+        let meta_command = meta && !control && !alt && !self.pressed(42) && !self.pressed(54);
         if !released
             && !was_down
             && ((control && self.pressed(56) && !self.pressed(0x138)) || (meta && !control && !alt))
@@ -60,7 +61,10 @@ impl Hotkeys {
                 moving: self.pressed(42) || self.pressed(54),
             };
         }
-        if !released && !was_down && (key == 62 || (key == 57 && meta && !control && !alt)) {
+        if !released
+            && !was_down
+            && ((key == 62 && !meta_command) || (key == 57 && meta && !control && !alt))
+        {
             self.reserve(code);
             self.modal[key / 64] &= !bit;
             return Shortcut::Search;
@@ -74,7 +78,7 @@ impl Hotkeys {
             }
             self.reserve(code);
             self.modal[key / 64] &= !bit;
-            if !was_down && !control && !alt && !self.pressed(42) && !self.pressed(54) {
+            if !was_down && meta_command {
                 return Shortcut::Command(key as u16);
             }
             return Shortcut::Consume;

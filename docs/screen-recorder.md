@@ -1,9 +1,10 @@
 # Screen Recorder (implementation; Native gate pending)
 
 Open **Screen Recorder** in MinikWM's brand menu, or **Meta+F4**. Opening the panel
-does not start capture. Choose **Internal PCM**, **Microphone**, **Both (2 tracks)**
-or **Silent video**, then explicitly press **Start**. The panel remains visible
-while recording, including in fullscreen/workspace changes. Start is opt-in;
+does not start capture. Meta+F4 requires no Ctrl, Alt or Shift; F4 without Meta
+and Meta+Space retain application search. Choose **Internal PCM**, **Microphone**,
+**Both (2 tracks)** or **Silent video**, then explicitly press **Start**. The panel
+remains visible while recording, including in fullscreen/workspace changes. Start is opt-in;
 there is no autostart, hidden recorder, camera, streaming, OBS scenes or host
 screen/audio access.
 
