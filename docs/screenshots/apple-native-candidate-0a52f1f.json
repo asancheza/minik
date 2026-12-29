@@ -1,0 +1,89 @@
+{
+  "format": 1,
+  "status": "NATIVE_BROWSER_CANDIDATE_PARTIAL_VISUAL_NOT_PERFORMANCE_QUALIFIED",
+  "captured_on": "2026-12-29",
+  "capture_action_recorded_at_utc": "2026-12-29T20:07:18.936405Z",
+  "source": "0a52f1f2997898f56cdde4e1bbd7313813e0845e",
+  "source_commit_url": null,
+  "source_note": "Isolated Browser candidate, not integrated into gallery main base 8988b82c201fd8ba4a08abff7d55b0825d66f390. Publishing this screenshot does not integrate its Browser code or qualify performance.",
+  "features": ["web-fonts", "messages-async"],
+  "binary_sha256": "c1bbbb38314cdb828836e248076b82ea15bf3c1c8898d3fed4a4b39fc20c55ca",
+  "iso_sha256": "9e02f56ab62338540ce04b82c596a6d91f78d3aae7cd621c1842951890e4f554",
+  "requested_url": "https://www.apple.com/",
+  "http_status": 200,
+  "renderer": "Minik's own DOM/CSS/JS engine inside the native guest; actual public-page CSS and iPhone photograph, not host-browser rendering.",
+  "rendering": "Unmodified 1280 by 800 native framebuffer PNG copied byte-for-byte from the candidate evidence; no cropping, resizing, drawing or error removal.",
+  "profile": {
+    "cpus": 2,
+    "ram_mib": 128,
+    "scale": 1,
+    "display": [1280, 800],
+    "native_stack_bytes": 65536,
+    "default_process_pages": 512,
+    "explicit_desktop_process_pages": 2048,
+    "host_audio_or_camera": false
+  },
+  "timing": {
+    "launch_utc_interval": [
+      "2026-12-29T20:02:06.69Z",
+      "2026-12-29T20:02:06.92Z"
+    ],
+    "first_terminal_state_utc_interval": [
+      "2026-12-29T20:05:54Z",
+      "2026-12-29T20:05:55Z"
+    ],
+    "launch_to_first_terminal_seconds_approx": 229,
+    "measurement_interval_seconds_approx": [227, 230],
+    "acceptance_gate_seconds": 180,
+    "within_acceptance_gate": false,
+    "note": "The PNG was captured later than the first terminal state. Its capture timestamp is not the load duration. This is a partial visual result, not a fully loaded page."
+  },
+  "first_terminal_state": {
+    "status": "PARTIAL VISUAL: RESOURCE DEADLINE; CSS/JS/IMAGES INCOMPLETE",
+    "nodes": 2506,
+    "css_rules": 3007,
+    "paints": 491,
+    "links": 146,
+    "stylesheets_loaded": 9,
+    "stylesheets_failed": 0,
+    "document_height": 5357,
+    "viewport_height": 446,
+    "scroll_offset": 0,
+    "web_fonts_loaded": [],
+    "font_failures": 1,
+    "font_fallback": "BITMAP FALLBACK",
+    "image_rasters_decoded": 29,
+    "image_failures": 1,
+    "metrics_note": "Counters describe the first terminal state, not the later capture time or a complete count of distinct page images. Later scrolling and repaint attempts change resource counters."
+  },
+  "evidence": {
+    "run_directory": "build/native-0a52f1f",
+    "source_capture_name": "evidence/06-after-timeout-diagnostic-not-qualified.png",
+    "manifest": "manifest.json",
+    "manifest_sha256": "f48c399c40363fe45b42a27d367af8e62e44959176f23b0db406fd9ea1ff039f",
+    "serial": "evidence/guest-0.log",
+    "actions": "evidence/actions.jsonl",
+    "measurements": "evidence/measurements.json",
+    "availability": "Run evidence is retained in the private native-gate worktree; these paths are provenance references, not published download links."
+  },
+  "images": [
+    {
+      "file": "browser-apple-native-candidate-0a52f1f.png",
+      "source_capture_name": "06-after-timeout-diagnostic-not-qualified.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 107882,
+      "sha256": "9558d64601ef0b588a5b50ca8bbdc3b8d00cbb1ce3596ac36d933f32ea5e0c6c",
+      "scroll_offset": 0
+    }
+  ],
+  "historical_capture_provenance": "apple-native-83c1ed7.json",
+  "limits": [
+    "About 229 seconds to the first partial final state exceeds the 180-second gate; this candidate is not performance-qualified.",
+    "SF Pro loads fail transport, mapping or work budgets. Bitmap fallback is visible; no successful SF Pro load is claimed for this candidate.",
+    "CSS, JavaScript and image resources remain incomplete. The visible errors, blur and partial content are retained.",
+    "This is not current-main Browser code, a release qualification, or general modern-web or Safari equivalence.",
+    "The retained historical 4-CPU capture and its web-font results have separate provenance and are not overwritten or attributed to this candidate.",
+    "Page artwork, photographs and trademarks belong to their respective owners; no affiliation with Apple is implied."
+  ]
+}
