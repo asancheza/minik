@@ -19,9 +19,9 @@ keys, text, read_for = gui["keys"], gui["text"], gui["read_for"]
 NOTE = "Minik native notes\n\nA real text file on MinikFS.\nOriginal editor, native keyboard and display.\n"
 KILO_SAVED = "bytes written on disk"
 WM = "45e3e9fd595b0d678fbc67b1207ef4911458d43fffb7cd1d2cfa6e762ca06b8b"
-ISO = "d804c7dbfa57728bf217156d12f2a433efa7eadb5a8ee07c5ce3e977b4e3df49"
+ISO = "d4db612dd9f705aaa08c5e11760a69e29670c7764de0b85f0b6d3a0610116025"
 FRAMER = "61a81ae937b0c284006cad607427a77a084c63d3872ace5d5e70a6d065620bbb"
-KERNEL = "0c39e879c9261e5085f2c09943deedc22039006cf5925abd39733edd5226ea7f"
+KERNEL = "c1d02db98cd5908cdf6ef0f5d236018f008fbb02462756e5f18d129159a7d906"
 PLATFORM = "e6b51be1dea8c590982529e8d4aafc5463303d8e985e74a4f830ec5b5f5a29cd"
 OLD_EDITORS = {
     "nano": "e3e649efb47896503b734e3117ac16c6d5e600399d760333e596790e731d2359",
@@ -108,6 +108,32 @@ def verify_disk(path, manifest, edited=True):
     return {"files": len(observed), "exact_saved_notes": ["nano", "vim", "kilo"] if edited else [],
             "note_state": "edited-X-prefix" if edited else "original-fixtures",
             "v5_extents_bitmap_checksums_no_orphans": True, "sha256": digest(path)}
+
+
+def verify_halt(transcript, start):
+    assert 0 <= start <= len(transcript), "invalid HALT transcript boundary"
+    complete = bytes(transcript).replace(b"\r", b"").splitlines()
+    tail = bytes(transcript[start:]).replace(b"\r", b"").splitlines()
+    assert not re.search(rb"panic|canary|dispatch stack overflow",
+                         bytes(transcript), re.I), "panic or stack canary failure in serial"
+    reports = [line for line in complete if line.startswith(b"smp:") and b"dispatch stack" in line]
+    fresh = [line for line in tail if line.startswith(b"smp:") and b"dispatch stack" in line]
+    assert len(reports) == len(fresh) == 2 and reports == fresh, "missing, stale or duplicate stack reports"
+    assert complete.count(b"minik: halted") == tail.count(b"minik: halted") == 1, "missing or duplicate HALT"
+    assert tail[-1] == b"minik: halted", "HALT is not the final serial marker"
+    result = []
+    for line in fresh:
+        match = re.fullmatch(
+            rb"smp: CPU (\d+) dispatch stack used=(\d+) budget=(\d+) margin=(\d+)", line)
+        assert match, ("malformed stack report", line)
+        cpu, used, budget, margin = map(int, match.groups())
+        assert budget == 65536 and used + margin == budget, ("invalid stack accounting", line)
+        assert margin >= 8192, ("dispatch stack margin below 8 KiB", line)
+        assert tail.index(line) < tail.index(b"minik: halted"), "stack report after HALT"
+        result.append(dict(cpu=cpu, used=used, budget=budget, margin=margin,
+                           serial_line=line.decode("ascii")))
+    assert {report["cpu"] for report in result} == {0, 1}, "expected unique CPU0 and CPU1 reports"
+    return result
 
 
 def run(directory, evidence, manifest):
@@ -280,7 +306,9 @@ def run(directory, evidence, manifest):
         assert after_processes == before_processes, (before_processes, after_processes)
         result.update(reclaimed_free_pages=reclaimed, reclaimed_processes=after_processes)
         result["stage"] = "halt"
+        halt_start = len(guest.transcript)
         guest.halt()
+        result["dispatch_stacks"] = verify_halt(guest.transcript, halt_start)
         result["clean_guest_halt"] = True
     except BaseException as error:
         result.update(status="FAIL", error=f"{type(error).__name__}: {error}")

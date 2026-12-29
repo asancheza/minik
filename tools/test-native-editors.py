@@ -39,6 +39,38 @@ def main():
     spec = importlib.util.spec_from_file_location("native_editor_preflight", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    reports = (b"smp: CPU 0 dispatch stack used=57344 budget=65536 margin=8192\n"
+               b"smp: CPU 1 dispatch stack used=4096 budget=65536 margin=61440\n")
+    halt = b"halt\n" + reports + b"minik: halted"
+    measured = module.verify_halt(halt, 0)
+    assert [(row["cpu"], row["margin"]) for row in measured] == [(0, 8192), (1, 61440)]
+    invalid_halts = [
+        (halt.replace(b"CPU 1", b"CPU 0"), 0),
+        (halt.replace(b"CPU 1", b"CPU 2"), 0),
+        (halt.replace(b"budget=65536", b"budget=65535"), 0),
+        (halt.replace(b"used=57344", b"used=57343"), 0),
+        (halt.replace(b"used=57344", b"used=57345").replace(b"margin=8192", b"margin=8191"), 0),
+        (halt.replace(b"used=57344", b"used=-1"), 0),
+        (halt.replace(b"margin=8192", b"margin=8192 garbage"), 0),
+        (halt.replace(reports.splitlines(keepends=True)[1], b""), 0),
+        (reports + halt, 0),
+        (reports + b"minik: halted", len(reports)),
+        (halt.replace(b"minik: halted", b""), 0),
+        (halt + b"\nminik: halted", 0),
+        (b"minik: halted\n" + reports, 0),
+        (halt + b"\ntrailing output", 0),
+        (b"MINIK PANIC: dispatch stack margin below 8 KiB\n" + halt, 0),
+        (b"user panic:\n" + halt, 0),
+        (b"dispatch stack canary corrupted\n" + halt, 0),
+        (b"CPU 0 dispatch stack overflow\n" + halt, 0),
+    ]
+    for transcript, start in invalid_halts:
+        try:
+            module.verify_halt(transcript, start)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(("invalid HALT accepted", transcript, start))
     assert len(module.gui["terminal"]["native_font"]()) == 95
     kilo = args.kilo_source.read_text()
     save = kilo[kilo.index("int editorSave(void)"):kilo.index("writeerr:", kilo.index("int editorSave(void)"))]
@@ -157,6 +189,14 @@ def main():
     if args.inputs:
         manifest = module.validate_inputs(args.inputs.resolve())
         assert module.verify_disk(args.inputs / "seed.img", manifest, edited=False)["files"] == 67
+        previous = args.inputs / "provenance/cli-auth1-failure/serial.log"
+        try:
+            module.verify_halt(previous.read_bytes(), 0)
+        except AssertionError as error:
+            assert "panic or stack canary failure" in str(error), error
+        else:
+            raise AssertionError("actual prior native stack panic accepted as clean HALT")
+        print("Actual previous native stack panic rejected by HALT oracle.")
         print("ALL_THREE capsule/source/atlas and exact original67-file V5 seed validated offline.")
     print("PASS: actual transitive imports/font, full-context framer and ANSI exit boundaries; "
           "real Nano failure remains failure; retained real glyphs accepted and blank rejected; "
@@ -164,6 +204,7 @@ def main():
           "actual stopped V5 saved-note/exact-inventory guards; "
           "Kilo save marker matches actual prepared production C source; "
           "constructor-failure recording; exactly one constructor/no formatter path. "
+          "Synthetic HALT oracle positive and18negative cases. "
           "No process/socket/guest started, no native editor PASS.")
 
 
