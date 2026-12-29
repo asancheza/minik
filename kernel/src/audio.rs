@@ -34,6 +34,7 @@ struct Device {
     observed: [u16; SLOTS],
     epoch_ms: u64,
     epoch_frame: u64,
+    progress_seen: bool,
 }
 static mut DEVICE: Option<Device> = None;
 static mut CAPTURE: CaptureRing = CaptureRing::EMPTY;
@@ -131,6 +132,7 @@ pub fn init() -> Result<(), i64> {
             observed: [0; SLOTS],
             epoch_ms: 0,
             epoch_frame: 0,
+            progress_seen: false,
         });
         crate::log!(
             "audio: ICH AC97 48000Hz stereo S16, 33 kernel DMA pages, polled INTx disabled\n"
@@ -184,6 +186,7 @@ impl Device {
         self.queued = 0;
         self.lengths.fill(0);
         self.observed.fill(0);
+        self.progress_seen = false;
         self.played = 0;
         self.draining = false;
         self.starved = false;
@@ -196,6 +199,7 @@ impl Device {
         }
         unsafe {
             if CAPTURE.owner != 0 && CAPTURE_SOURCE & CAPTURE_INTERNAL != 0 {
+                fence(Ordering::Acquire);
                 let bytes = core::slice::from_raw_parts(
                     memory::direct(self.pages[self.head + 1]).add(before as usize * 2),
                     (samples - before) as usize * 2,
@@ -222,30 +226,33 @@ impl Device {
         if self.error != 0 {
             return Err(self.error);
         }
-        let status = inw(self.port + 0x16);
+        let mut snapshot = None;
+        for _ in 0..8 {
+            let current = usize::from(inb(self.port + 0x14) & 31);
+            let remaining = inw(self.port + 0x18);
+            let status = inw(self.port + 0x16);
+            if usize::from(inb(self.port + 0x14) & 31) == current {
+                snapshot = Some((current, remaining, status));
+                break;
+            }
+        }
+        let (current, remaining, status) = snapshot.ok_or(UNAVAILABLE)?;
         if status & FIFO != 0 {
             self.error = UNAVAILABLE;
             outb(self.port + 0x1b, 0);
             return Err(self.error);
         }
-        let mut current = usize::from(inb(self.port + 0x14) & 31);
-        let mut remaining = inw(self.port + 0x18);
-        for _ in 0..8 {
-            let next = usize::from(inb(self.port + 0x14) & 31);
-            if next == current {
-                break;
-            }
-            current = next;
-            remaining = inw(self.port + 0x18);
-        }
         let distance = (current + SLOTS - self.head) % SLOTS;
+        self.progress_seen |= remaining != 0
+            || (distance != 0 && distance < self.queued)
+            || status & (LAST | HALTED) == (LAST | HALTED);
         // After LVI completes, CIV still names that old slot until DMA advances.
         if distance < self.queued {
             for _ in 0..distance {
                 self.complete();
             }
         }
-        if self.queued != 0 && self.head == current && status & LAST != 0 {
+        if self.queued != 0 && self.head == current && status & (LAST | HALTED) == (LAST | HALTED) {
             self.complete();
         }
         outw(self.port + 0x16, status & 0x1c);
@@ -260,7 +267,7 @@ impl Device {
                 outb(self.port + 0x1b, 0);
                 return Err(self.error);
             }
-            if status & HALTED == 0 || remaining != 0 {
+            if self.progress_seen && (status & HALTED == 0 || remaining != 0) {
                 partial = u64::from(self.lengths[self.head] - remaining) / 2;
             }
             self.observed((partial * 2) as u16);
@@ -322,6 +329,7 @@ pub fn write(pid: u64, bytes: &[u8]) -> Result<usize, i64> {
         if device.queued == 0 && device.running {
             device.epoch_ms = clock::millis();
             device.epoch_frame = device.played;
+            device.progress_seen = false;
         }
         core::ptr::copy_nonoverlapping(
             bytes.as_ptr(),
@@ -374,6 +382,7 @@ pub fn control(pid: u64, operation: u64, value: u64) -> Result<(), i64> {
                     let (played, _) = device.poll()?;
                     device.epoch_ms = clock::millis();
                     device.epoch_frame = played;
+                    device.progress_seen = false;
                 }
                 outb(device.port + 0x1b, 1);
                 device.running = true;
@@ -462,7 +471,9 @@ pub fn capture_open(pid: u64, source: u64) -> Result<u64, i64> {
         let device = DEVICE.as_mut().ok_or(UNAVAILABLE)?;
         // Establish the consumed cursor BEFORE enabling the tap. Queued or
         // historical PCM is never presented as newly played audio.
-        device.poll()?;
+        if source & CAPTURE_INTERNAL != 0 {
+            device.poll()?;
+        }
         let next = CAPTURE_NEXT
             .checked_add(1)
             .filter(|n| *n <= i64::MAX as u64)

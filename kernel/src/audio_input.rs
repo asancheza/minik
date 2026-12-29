@@ -8,6 +8,7 @@ use minik_abi::*;
 
 const SLOTS: usize = 32;
 const SAMPLES: u16 = CAPTURE_SAMPLES as u16;
+static mut QUARANTINED: i64 = 0;
 pub struct Input {
     mixer: u16,
     port: u16,
@@ -16,6 +17,7 @@ pub struct Input {
     observed: u16,
     frames: u64,
     epoch: u64,
+    progress_seen: bool,
     saved: [u16; 4],
 }
 unsafe fn wait(port: u16, mask: u16) -> Result<(), i64> {
@@ -29,6 +31,9 @@ unsafe fn wait(port: u16, mask: u16) -> Result<(), i64> {
 }
 impl Input {
     pub unsafe fn open(mixer: u16, port: u16) -> Result<Self, i64> {
+        if QUARANTINED != 0 {
+            return Err(QUARANTINED);
+        }
         // Never take over an already running input engine.
         if inb(port + 0x0b) & 1 != 0 {
             return Err(BUSY);
@@ -70,6 +75,7 @@ impl Input {
             observed: 0,
             frames: 0,
             epoch: 0,
+            progress_seen: false,
             saved,
         };
         // MIC selected on both ADC channels, unity record gain. The microphone
@@ -112,6 +118,7 @@ impl Input {
         self.observed = 0;
         self.frames = 0;
         self.epoch = clock::millis();
+        self.progress_seen = false;
         outb(self.port + 0x0b, 1);
         Ok(())
     }
@@ -121,6 +128,7 @@ impl Input {
             return Err(UNAVAILABLE);
         }
         if samples != self.observed {
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
             let bytes = core::slice::from_raw_parts(
                 memory::direct(self.pages[self.head + 1]).add(self.observed as usize * 2),
                 (samples - self.observed) as usize * 2,
@@ -149,6 +157,12 @@ impl Input {
         if status & 16 != 0 || remaining > SAMPLES {
             return Err(UNAVAILABLE);
         }
+        // PICB can still be zero before the first descriptor is loaded. It is
+        // not proof that the submitted buffer has already reached the ADC.
+        self.progress_seen |= current != 0 || remaining != 0 || status & 4 != 0;
+        if !self.progress_seen {
+            return Ok(());
+        }
         let completed = (current + SLOTS - self.head) % SLOTS;
         for _ in 0..completed {
             self.consume(SAMPLES, ring)?;
@@ -163,7 +177,9 @@ impl Input {
             // with a fresh clock epoch so the missing interval stays a gap.
             self.start()?;
         } else {
-            self.consume(SAMPLES - remaining, ring)?;
+            if status & 1 == 0 || remaining != 0 {
+                self.consume(SAMPLES - remaining, ring)?;
+            }
             if completed != 0 {
                 outb(self.port + 5, ((self.head + SLOTS - 1) % SLOTS) as u8);
             }
@@ -174,7 +190,10 @@ impl Input {
     pub unsafe fn close(&mut self) -> Result<(), i64> {
         outb(self.port + 0x0b, 0);
         // Never free a page that a non-halting engine might still access.
-        wait(self.port + 6, 1)?;
+        if let Err(error) = wait(self.port + 6, 1) {
+            QUARANTINED = error;
+            return Err(error);
+        }
         for page in &mut self.pages {
             if *page != 0 {
                 core::ptr::write_bytes(memory::direct(*page), 0, 4096);

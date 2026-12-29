@@ -136,6 +136,12 @@ fn actual_driver_consumption_adc_session_errors_and_reclaim() {
         );
         io::REGS[0x2018] = 8;
         audio::control(8, AUDIO_PLAY, 0).unwrap();
+        io::REGS[0x2018] = 0;
+        assert_eq!(
+            audio::capture_read(99, first).unwrap().frames,
+            0,
+            "zero PICB during DMA startup is not consumed output"
+        );
         io::REGS[0x2018] = 4;
         let p = audio::capture_read(99, first).unwrap();
         assert_eq!(p.frames, 2);
@@ -175,6 +181,12 @@ fn actual_driver_consumption_adc_session_errors_and_reclaim() {
         for (i, sample) in [10, 20, 30, 40].into_iter().enumerate() {
             pcm.add(i).write(sample);
         }
+        io::REGS[0x2008] = 0;
+        assert_eq!(
+            audio::capture_read(99, next).unwrap().frames,
+            0,
+            "zero PICB before the first loaded descriptor is not ADC samples"
+        );
         io::REGS[0x2008] = 2044;
         let p = audio::capture_read(99, next).unwrap();
         assert_eq!(p.source, CAPTURE_MICROPHONE);
@@ -194,6 +206,39 @@ fn actual_driver_consumption_adc_session_errors_and_reclaim() {
         audio::capture_retire(99);
         assert_eq!(memory::count(), 33, "retirement releases all input DMA");
         assert_eq!(audio::capture_read(99, next).err(), Some(PERMISSION));
+        audio::open(8, 48000, 2, 16).unwrap();
+        audio::write(8, &submitted).unwrap();
+        io::REGS[0x2018] = 8;
+        audio::control(8, AUDIO_PLAY, 0).unwrap();
+        io::REGS[0x2018] = 4;
+        assert_eq!(audio::status(8).unwrap().played_frames, 2);
+        let both = audio::capture_open(99, CAPTURE_BOTH).unwrap();
+        assert_eq!(
+            audio::capture_read(99, both).unwrap().frames,
+            0,
+            "no historical PCM on opt-in"
+        );
+        io::REGS[0x2018] = 2;
+        io::REGS[0x2008] = 2046;
+        let p = audio::capture_read(99, both).unwrap();
+        assert_eq!((p.source, p.frames), (CAPTURE_INTERNAL, 1));
+        assert_eq!(&p.samples[..2], &[5, 6]);
+        let p = audio::capture_read(99, both).unwrap();
+        assert_eq!(
+            (p.source, p.frames),
+            (CAPTURE_MICROPHONE, 1),
+            "both sources remain distinguishable"
+        );
+        io::REGS[0x2006] = 16;
+        assert_eq!(audio::capture_read(99, both).err(), Some(UNAVAILABLE));
+        audio::capture_close(99, both).unwrap();
+        assert_eq!(
+            memory::count(),
+            33,
+            "input error still reclaims DMA on close"
+        );
+        assert_eq!(audio::status(8).unwrap().played_frames, 3);
+        audio::close(8).unwrap();
         let last = audio::capture_open(99, CAPTURE_MICROPHONE).unwrap();
         io::HANG_STOP = true;
         assert_eq!(audio::capture_close(99, last), Err(TIMED_OUT));
