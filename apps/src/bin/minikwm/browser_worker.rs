@@ -59,6 +59,7 @@ impl PreviewSink {
         // Published only once. Neither task mutates this snapshot thereafter.
         unsafe { *job.preview.get() = Some(preview) };
         job.preview_ready.store(true, Ordering::Release);
+        os::display::notify();
         Ok(())
     }
 }
@@ -220,6 +221,7 @@ extern "C" fn run(argument: usize) -> i64 {
     }
     // No access to page or its backing mappings after this publication.
     job.done.store(true, Ordering::Release);
+    os::display::notify();
     0
 }
 
@@ -347,6 +349,36 @@ impl Browser {
         self.submit(Command::Url(target));
     }
 
+    fn script_deadline(&self, now: u64) -> Option<u64> {
+        let page = self.page.as_ref()?;
+        if page.code == 0
+            || page.page_error == Some(minik_apps::engine::Error::Interrupted)
+            || page.resources_incomplete
+        {
+            return None;
+        }
+        let due = page.vm.next_turn_deadline()?;
+        // Page::tick reports the existing checked-clock error once. Never
+        // truncate a long guest uptime into the VM epoch or spin on that error.
+        if now > u64::from(u32::MAX)
+            && page.engine.script_error == Some(minik_apps::engine::js::Error::Arithmetic)
+        {
+            return None;
+        }
+        Some(u64::from(due).max(now))
+    }
+
+    pub fn wake_deadline(&self, now: u64) -> u64 {
+        if let Some(job) = &self.job {
+            return if job.job().done.load(Ordering::Acquire) {
+                now
+            } else {
+                self.progress_tick.saturating_add(250).max(now)
+            };
+        }
+        self.script_deadline(now).unwrap_or_else(|| now.saturating_add(1000))
+    }
+
     pub fn tick(&mut self, now: u64) -> bool {
         self.now = now;
         let mut changed = false;
@@ -394,14 +426,7 @@ impl Browser {
             }
             return true;
         }
-        if self
-            .page
-            .as_ref()
-            .is_some_and(|page| page.code != 0
-                && page.page_error != Some(minik_apps::engine::Error::Interrupted)
-                && !page.resources_incomplete
-                && page.vm.ready_turn())
-        {
+        if self.script_deadline(now).is_some_and(|due| due <= now) {
             self.submit(Command::Tick(now));
             changed = true;
         }

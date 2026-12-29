@@ -5033,10 +5033,8 @@ fn run() -> os::Result<()> {
             // Preserve the existing active simulation/capture servicing cadence.
             deadline = deadline.min(now.saturating_add(4));
         }
-        if c.browser.is_some() {
-            // Browser owns its JS timers. Its deadline/notify adapter is a
-            // separate coordinated change; do not strand a ready JS turn.
-            deadline = deadline.min(now.saturating_add(16));
+        if let Some(browser) = &c.browser {
+            deadline = deadline.min(browser.wake_deadline(now));
         }
         if c.world.as_ref().is_some_and(world::CachedPicture::cached) && c.settings.prefs.motion {
             // Motion's elapsed-time accumulator clips deltas at 250 ms.

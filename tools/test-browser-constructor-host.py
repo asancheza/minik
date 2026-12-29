@@ -34,7 +34,7 @@ def main():
     page_fields = block(page, "pub(super) struct Page {")
     page_operations = "\n".join(block(page, anchor) for anchor in (
         "fn layout_content(", "fn relayout(", "fn complete_partial_layout(",
-        "fn discard_cancelled(", "fn compatibility(",
+        "fn discard_cancelled(", "fn compatibility(", "pub fn tick(",
     ))
     intrinsic = "\n".join(block(page, anchor) for anchor in (
         "struct IntrinsicStore {", "impl IntrinsicStore {", "impl Drop for IntrinsicStore {",
@@ -52,7 +52,19 @@ def main():
     assert constructors.count("&mut arenas.objects,") == 1
     constructors = constructors.replace("&mut arenas.objects,", "&mut arenas.objects[..host_storage_len()],")
     wrapper = block(worker, "pub struct Browser {")
-    wrapper += "\nimpl Browser {\n" + block(worker, "pub fn new(profile: bool, scale: i32)") + "\n}"
+    wrapper += "\nimpl Browser {\n" + "\n".join(block(worker, anchor) for anchor in (
+        "pub fn new(profile: bool, scale: i32)", "fn script_deadline(",
+        "pub fn wake_deadline(", "pub fn tick(", "fn sync_editing(",
+    )) + r'''
+    fn submit(&mut self,command:Command) {
+        match command {
+            Command::Tick(now)=>{self.page.as_mut().unwrap().tick(now);}
+            _=>panic!("HOST clock tests only submit bounded VM turns"),
+        }
+    }
+    fn viewport(&mut self,_:Rect) {panic!("unexpected HOST viewport submission")}
+}
+'''
     source = r'''
 #![allow(dead_code)]
 use minik_apps::wm::Rect;
@@ -68,6 +80,10 @@ mod os {
     pub const TIMED_OUT:i64=-13;
     pub const UNAVAILABLE:i64=-23;
     pub type Result<T>=core::result::Result<T,i64>;
+    pub mod display {
+        pub static NOTIFIES:core::sync::atomic::AtomicUsize=core::sync::atomic::AtomicUsize::new(0);
+        pub fn notify() {NOTIFIES.fetch_add(1,core::sync::atomic::Ordering::Release);}
+    }
     pub mod request {
         static ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
         pub struct Control(core::sync::atomic::AtomicBool);
@@ -75,6 +91,7 @@ mod os {
             pub fn new()->Self {Self(core::sync::atomic::AtomicBool::new(false))}
             pub fn cancel(&self) {self.0.store(true,core::sync::atomic::Ordering::Release)}
             pub fn cancelled(&self)->bool {self.0.load(core::sync::atomic::Ordering::Acquire)}
+            pub fn stage(&self)->&'static str {"HOST"}
         }
         pub fn phase(_:u8) {}
         pub fn check()->super::Result<()> {
@@ -164,6 +181,7 @@ mod os {
 ''' .replace("BUFFER_PATH", str(root / "user/src/buffer.rs")) + models + r'''
 mod browser {
     use super::{NativeModel,os};
+    use os::http::Error;
     use core::fmt::Write;
     use minik_apps::{browser::{HISTORY,LINKS,URL},engine::{self,Engine,NONE}};
     use os::buffer::Buffer;
@@ -228,6 +246,7 @@ mod browser {
         if error!=0 {os::request::set_error(error)}
         false
     }
+    fn report(&mut self,_:Result<(),Error>) {}
     fn rebuild_links(&mut self,_:&os::http::Url) {
         self.links=self.engine.nodes[..self.engine.count].iter()
             .filter(|node|node.href.len>0 && node.bounds.h>0).count();
@@ -247,6 +266,15 @@ mod worker {
     pub(super) struct PreviewSink(NonNull<Job>);
 ''' + shared + wrapper + r'''
     pub(super) fn page(b:&Browser)->&Page {b.page.as_ref().unwrap()}
+    pub(super) fn page_mut(b:&mut Browser)->&mut Page {b.page.as_mut().unwrap()}
+    pub(super) fn begin_clock_job(b:&mut Browser) {
+        let p=b.page.take().unwrap();
+        b.job=Some(Shared::new(p,Command::Tick(0)).ok().unwrap());
+        b.progress_tick=5000;
+    }
+    pub(super) fn finish_clock_job(b:&mut Browser) {
+        b.job.as_ref().unwrap().job().done.store(true,Ordering::Release);
+    }
     pub(super) fn recover(p:&mut Page,control:&os::request::Control,expired:bool) {
         complete_resources(p,control,expired,None)
     }
@@ -264,6 +292,74 @@ mod worker {
     }
 }
 pub use worker::Browser;
+#[test]
+fn worker_deadlines_dispatch_future_vm_turns_without_polling_or_advancing_queries() {
+    os::memory::reset(0,"");
+    os::request::set_error(0);
+    let mut b=Browser::new(true,1).unwrap();
+    assert_eq!(b.wake_deadline(1000),2000);
+    {
+        let p=worker::page_mut(&mut b);
+        p.code=200;
+        p.current.write_str("https://clock.test/").unwrap();
+        p.engine.parse_markup(b"<p>Clock</p>",false,os::html::entity).unwrap();
+        p.vm.set_clock(1000).unwrap();
+        p.vm.run_external_classic(&mut p.engine,b"let calls=0;setTimeout(()=>calls++,10);").unwrap();
+    }
+    for now in [1000,1009] {
+        assert_eq!(b.wake_deadline(now),1010);
+        assert!(!b.tick(now));
+        assert_eq!(worker::page(&b).vm.next_turn_deadline(),Some(1010));
+    }
+    assert!(b.tick(1010));
+    assert_eq!(b.wake_deadline(1010),2010);
+    {
+        let p=worker::page_mut(&mut b);
+        p.vm.run_external_classic(&mut p.engine,b"if(calls!==1){missing();}").unwrap();
+    }
+    worker::begin_clock_job(&mut b);
+    assert_eq!(b.wake_deadline(5001),5250);
+    worker::finish_clock_job(&mut b);
+    assert_eq!(b.wake_deadline(5001),5001);
+    assert!(b.tick(5001));
+    assert_eq!(b.wake_deadline(5001),6001);
+    drop(b);
+    let state=os::memory::STATE.lock().unwrap();
+    assert!(state.live.is_empty());assert_eq!(state.allocated,state.unmapped);
+}
+#[test]
+fn worker_deadlines_do_not_wrap_long_guest_uptime_into_the_vm_clock_or_spin_on_failure() {
+    os::memory::reset(0,"");
+    os::request::set_error(0);
+    let mut b=Browser::new(true,1).unwrap();
+    let max=u64::from(u32::MAX);
+    {
+        let p=worker::page_mut(&mut b);
+        p.code=200;
+        p.current.write_str("https://clock.test/").unwrap();
+        p.engine.parse_markup(b"<p>Clock</p>",false,os::html::entity).unwrap();
+        p.vm.set_clock(u32::MAX-1).unwrap();
+        p.vm.run_external_classic(&mut p.engine,b"setTimeout(()=>{},1);").unwrap();
+    }
+    assert_eq!(b.wake_deadline(max-1),max);
+    assert!(!b.tick(max-1));
+    assert!(b.tick(max));
+    assert_eq!(b.wake_deadline(max),max+1000);
+    {
+        let p=worker::page_mut(&mut b);
+        p.vm.run_external_classic(&mut p.engine,b"setTimeout(()=>{},0);").unwrap();
+    }
+    assert_eq!(b.wake_deadline(max+1),max+1);
+    assert!(b.tick(max+1));
+    assert_eq!(worker::page(&b).engine.script_error,Some(engine::js::Error::Arithmetic));
+    assert_eq!(b.wake_deadline(max+1),max+1001);
+    assert!(!b.tick(max+1));
+    assert_eq!(b.wake_deadline(1u64<<40),(1u64<<40)+1000);
+    assert_eq!(b.wake_deadline(u64::MAX),u64::MAX);
+    drop(b);
+    let state=os::memory::STATE.lock().unwrap();
+    assert!(state.live.is_empty());assert_eq!(state.allocated,state.unmapped);
+}
 #[test]
 fn mapped_constructor_defaults_reopen_and_drop_last() {
     for profile in [false,true] {

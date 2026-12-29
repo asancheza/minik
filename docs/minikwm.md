@@ -35,11 +35,11 @@ apply backpressure; queued input is retained rather than dropped or spun on.
 The kernel companion also observes the existing graphical-console master.
 Notes debounce, GUI transaction/paint/ping deadlines and telemetry remain
 scheduled. Active playback/simulation/capture keep their existing servicing
-cadence; Store's descriptorless child uses a50ms observation timer. Browser's
-coordinated deadline/notification adapter is separate from this WM commit;
-until imported, Browser keeps a conservative16ms timer. No idle4ms timer
-remains when those active services are absent. Guest blocking/wakeup and race
-qualification still require the matching kernel dispatch/wait commit.
+cadence; Store's descriptorless child uses a50ms observation timer. Browser
+publishes preview/completion wakeups and contributes its actual JS turn
+deadline, with a250ms active-job progress deadline and1s when idle. No idle4ms
+timer remains when those active services are absent. Guest blocking/wakeup and
+race qualification still require Native execution.
 The integrated kernel companion supplies that dispatch and marks only the WM
 calling thread interactive; newly spawned workers remain normal priority.
 HOST scheduler/job-policy checks do not qualify Native wake latency or fairness.
@@ -473,6 +473,18 @@ also checks the document generation admitted by the current operation.
 `tools/test-browser-constructor-host.py` exercises these real Page/Engine/worker
 publication decisions with explicit HOST font/network shims; it is not native
 Apple rendering evidence and does not add unsupported scripts or font formats.
+
+For the desktop-wait completion API, Browser publishes notifications after its
+preview/completion release stores and exposes an absolute guest-millisecond
+`wake_deadline(now)`: active jobs refresh progress at 250ms, idle pages at 1s,
+and pending VM jobs/events/timers use their actual deadline. The query never
+advances the VM clock or runs a callback; due turns still use the owned worker.
+It no longer asks `ready_turn()` against a frozen VM clock before admitting a
+future timer's first turn. The VM retains its existing checked u32 clock domain:
+guest uptime is never truncated into that domain. A pending turn beyond its
+range reports the existing arithmetic/clock error once, then avoids a busy loop.
+These notification hooks require the desktop completion API; they do not enable
+parallel HTTP or relax the resource/cancellation budget.
 
 Normal 512-page launches retain the 512-node, 128-rule, 96KiB-string, 64-link
 and eight-stylesheet budgets. Their buffered HTTP responses are now limited

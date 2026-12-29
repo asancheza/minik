@@ -14,6 +14,58 @@ mod set;
 mod template;
 mod url;
 
+#[cfg(test)]
+mod deadline_tests {
+    use crate::engine::tests::{script, with_engine};
+
+    #[test]
+    fn deadline_queries_leave_clock_queues_and_callbacks_untouched() {
+        with_engine(|engine, vm| {
+            assert_eq!(vm.next_turn_deadline(), None);
+            vm.set_clock(1000).unwrap();
+            script(engine, vm, b"let calls=0;setTimeout(()=>calls++,10);").unwrap();
+            for _ in 0..3 {
+                assert_eq!(vm.next_turn_deadline(), Some(1010));
+                assert_eq!(vm.now, 1000);
+                assert!(!vm.ready_turn());
+            }
+            vm.job_count = 1;
+            assert_eq!(vm.next_turn_deadline(), Some(1000));
+            assert_eq!(vm.job_count, 1);
+            vm.job_count = 0;
+            vm.event_count = 1;
+            assert_eq!(vm.next_turn_deadline(), Some(1000));
+            assert_eq!(vm.event_count, 1);
+            vm.event_count = 0;
+            script(engine, vm, b"if(calls!==0){missing();}").unwrap();
+            vm.set_clock(1011).unwrap();
+            assert_eq!(vm.next_turn_deadline(), Some(1010));
+            assert!(vm.ready_turn());
+            vm.pump(engine, 1011).unwrap();
+            script(engine, vm, b"if(calls!==1){missing();}").unwrap();
+            assert_eq!(vm.next_turn_deadline(), None);
+        });
+    }
+
+    #[test]
+    fn deadline_queries_preserve_checked_clock_boundary_and_timer_cancellation() {
+        with_engine(|engine, vm| {
+            vm.set_clock(u32::MAX - 2).unwrap();
+            script(engine, vm, b"const id=setTimeout(()=>missing(),1);clearTimeout(id);").unwrap();
+            assert_eq!(vm.next_turn_deadline(), None);
+            script(engine, vm, b"setTimeout(()=>{},2);").unwrap();
+            assert_eq!(vm.next_turn_deadline(), Some(u32::MAX));
+            assert_eq!(vm.now, u32::MAX - 2);
+            vm.pump(engine, u32::MAX).unwrap();
+            assert_eq!(vm.next_turn_deadline(), None);
+            assert_eq!(vm.set_clock(0), Err(super::Error::Arithmetic));
+            assert_eq!(vm.now, u32::MAX);
+            script(engine, vm, b"setTimeout(()=>{},1);").unwrap_err();
+            assert_eq!(vm.next_turn_deadline(), None);
+        });
+    }
+}
+
 pub const ASTS: usize = 2048;
 pub const BINDINGS: usize = 128;
 pub const OBJECTS: usize = 64;
@@ -2282,9 +2334,20 @@ impl<'a> Vm<'a> {
         Ok(())
     }
     pub fn ready_turn(&self) -> bool {
-        self.job_count != 0
-            || self.event_count != 0
-            || self.timers.iter().any(|t| t.id != 0 && t.due <= self.now)
+        self.next_turn_deadline().is_some_and(|due| due <= self.now)
+    }
+    /// Absolute guest milliseconds in this VM's checked u32 clock domain.
+    /// Inspect only: never advance the clock or dispatch callbacks.
+    pub fn next_turn_deadline(&self) -> Option<u32> {
+        if self.job_count != 0 || self.event_count != 0 {
+            Some(self.now)
+        } else {
+            self.timers
+                .iter()
+                .filter(|timer| timer.id != 0)
+                .map(|timer| timer.due)
+                .min()
+        }
     }
     fn new_scope(&mut self, parent: u16, function: bool) -> Result<u16, Error> {
         if self.scope_count == self.scopes.len() {
