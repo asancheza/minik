@@ -3368,6 +3368,10 @@ fn run() -> os::Result<()> {
                 let rx = (d.x + (dx / i64::from(scale)) as i32).clamp(0, width - 1);
                 let ry = (d.y + (dy / i64::from(scale)) as i32).clamp(0, height - 1);
                 if display.recorder.borrow().contains(rx, ry) {
+                    if let Some(weather) = &mut c.weather {
+                        if weather.widget_input.dragging() { weather.save(); }
+                        weather.widget_input.cancel();
+                    }
                     d.pointer(dx / i64::from(scale), dy / i64::from(scale), 0);
                     d.buttons = event.buttons;
                     if d.buttons & !buttons & 1 != 0 {
@@ -4479,6 +4483,11 @@ fn run() -> os::Result<()> {
             }
         }
         if c.background_workspace != d.workspace {
+            // Focusing an app can change workspace without switch_workspace().
+            if let Some(weather) = &mut c.weather {
+                if weather.widget_input.dragging() { weather.save(); }
+                weather.widget_input.cancel();
+            }
             c.background_workspace = d.workspace;
             let choice = c.settings.prefs.backgrounds[d.workspace as usize];
             // Explicit CLI wallpaper remains an override until a Settings selection.

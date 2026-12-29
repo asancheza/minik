@@ -19,6 +19,8 @@ is clamped to the usable display; it appears only on its saved workspace,
 behind windows and outside fullscreen. Clicking its body without dragging
 opens Weather with the same city. Closing the app retains the shared cache
 for a pinned widget; without a visible widget it cancels pending network work.
+App-focus workspace changes and Screen Recorder pointer capture also end
+widget dragging, queuing the last placement for saving before releasing it.
 Minimize/zoom/fullscreen and application workspaces use the normal WM paths.
 
 Preferences are separate from desktop Preferences: `/data/weather.json`
