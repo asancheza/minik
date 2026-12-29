@@ -34,6 +34,11 @@ without a capture/pawn move end in an automatic draw (no claim dialog).
 Repetition uses exact packed positions, including effective en-passant rights,
 with at most 101 reversible positions retained.
 
+In Prism Grove, clicking the selected gem again or pressing `X` clears the
+selection with visible confirmation. A swap that makes no match releases the
+selection without spending a move; clicking a non-neighbour instead selects
+that gem as the new source. Neither action changes the board or score.
+
 Checkers is **English/American 8x8**, not international 10x10: men move/capture
 forward, kings step/capture diagonally in either direction, captures and
 continuations are compulsory, and crowning ends the turn. There is no

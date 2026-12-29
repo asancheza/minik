@@ -380,6 +380,70 @@ fn worst_case_solitaire_piles_keep_ranks_and_hit_slices_visible() {
 }
 
 #[test]
+fn prism_failed_swap_releases_selection_and_distant_gems_reselect_without_spending_moves() {
+    for (w, h) in [(320, 320), (576, 476), (1180, 680)] {
+        let r = rect(23, 39, w, h);
+        let mut a = Arcade::new(Kind::Prism, 0);
+        if let Game::Prism(b) = &mut a.game {
+            b.cells = core::array::from_fn(|i| ((i % 8 + 2 * (i / 8)) % 6 + 1) as u8);
+            b.cells[0] = 1;
+            b.cells[1] = 2;
+            b.cells[2] = 1;
+            b.cells[9] = 1;
+        }
+        let before = match &a.game {
+            Game::Prism(b) => b.cells,
+            _ => unreachable!(),
+        };
+        let (board, cell) = a.layout(r).unwrap();
+        let click = |a: &mut Arcade, at: usize| {
+            assert!(a.pointer(
+                r,
+                board.x + (at % 8) as i32 * cell + cell / 2,
+                board.y + (at / 8) as i32 * cell + cell / 2,
+                1,
+                1
+            ));
+        };
+        click(&mut a, 30);
+        assert_eq!(a.swap_from, Some(30));
+        click(&mut a, 31);
+        assert_eq!(a.swap_from, None);
+        assert_eq!(a.notice, "No match - no move spent");
+        click(&mut a, 63);
+        assert_eq!(a.swap_from, Some(63));
+        click(&mut a, 1);
+        assert_eq!(a.swap_from, Some(1));
+        click(&mut a, 1);
+        assert_eq!(a.swap_from, None);
+        for key in [GameKey::Reveal, GameKey::Drop] {
+            assert!(a.key(key, 2));
+            assert_eq!(a.swap_from, Some(1));
+            assert!(a.key(GameKey::Erase, 3));
+            assert_eq!(a.swap_from, None);
+            assert!(a.key(key, 4));
+            assert!(a.key(key, 5));
+            assert_eq!(a.swap_from, None);
+        }
+        assert_eq!(a.notice, "Selection cleared");
+        assert!(matches!(&a.game, Game::Prism(b)
+            if b.cells == before && b.moves == 20 && b.score == 0
+                && b.phase == crate::match3::Phase::Idle));
+        let mut p = Probe::new(r);
+        a.draw(&mut p, r);
+        let tile = rect(board.x + cell, board.y, cell - 2, cell - 2);
+        assert!(p.shapes.iter().any(|(s, c)| *s == tile && *c != 0xf9b75e));
+        assert!(!p.shapes.iter().any(|(s, c)| *s == tile && *c == 0xf9b75e));
+        assert!(p.labels.iter().any(|text| text == "Selection cleared"));
+        click(&mut a, 1);
+        click(&mut a, 9);
+        assert_eq!(a.swap_from, None);
+        assert!(matches!(&a.game, Game::Prism(b)
+            if b.moves == 19 && b.phase == crate::match3::Phase::Clearing));
+    }
+}
+
+#[test]
 fn classics_pointer_modes_moves_promotions_restart_and_solitaire_sequences() {
     for (w, h) in [(576, 476), (1180, 680), (320, 360)] {
         let r = rect(23, 39, w, h);

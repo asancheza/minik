@@ -698,14 +698,14 @@ impl Arcade {
                 match key {
                     GameKey::Erase => {
                         self.swap_from = None;
-                        self.notice = "";
+                        self.notice = "Selection cleared";
                         true
                     }
                     GameKey::Reveal | GameKey::Drop => {
                         if let Some(from) = self.swap_from {
                             if from == self.cursor {
                                 self.swap_from = None;
-                                self.notice = "";
+                                self.notice = "Selection cleared";
                             } else {
                                 match b.swap(from, self.cursor) {
                                     Ok(()) => {
@@ -714,10 +714,12 @@ impl Arcade {
                                         self.last_tick = now;
                                     }
                                     Err(match3::SwapError::NoMatch) => {
-                                        self.notice = "No match - no move spent"
+                                        self.swap_from = None;
+                                        self.notice = "No match - no move spent";
                                     }
                                     Err(match3::SwapError::NotAdjacent) => {
-                                        self.notice = "Choose an adjacent gem"
+                                        self.swap_from = Some(self.cursor);
+                                        self.notice = "Choose an adjacent gem";
                                     }
                                     Err(_) => self.notice = "Board is not ready",
                                 }
