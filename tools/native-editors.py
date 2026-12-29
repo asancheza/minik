@@ -17,6 +17,7 @@ control = runpy.run_path(str(ROOT / "tools/control-center.py"))
 gui = control["gui"]
 keys, text, read_for = gui["keys"], gui["text"], gui["read_for"]
 NOTE = "Minik native notes\n\nA real text file on MinikFS.\nOriginal editor, native keyboard and display.\n"
+KILO_SAVED = "bytes written on disk"
 WM = "45e3e9fd595b0d678fbc67b1207ef4911458d43fffb7cd1d2cfa6e762ca06b8b"
 ISO = "d804c7dbfa57728bf217156d12f2a433efa7eadb5a8ee07c5ce3e977b4e3df49"
 FRAMER = "61a81ae937b0c284006cad607427a77a084c63d3872ace5d5e70a6d065620bbb"
@@ -47,11 +48,20 @@ def validate_inputs(directory):
     required = {"boot.iso", "kernel.elf", "seed.img", "framer.py",
                 "payloads/minikwm", "payloads/nano", "payloads/vim", "payloads/kilo"}
     assert len(paths) == len(set(paths)) and required <= set(paths)
+    checkout_paths = {record["checkout_path"] for record in manifest["files"]
+                      if "checkout_path" in record}
+    assert {"tools/native-editors.py", "tools/test-native-editors.py",
+            "apps/assets/mono-gray.bin"} <= checkout_paths
     for record in manifest["files"]:
         assert not Path(record["path"]).is_absolute() and ".." not in Path(record["path"]).parts
         path = directory / record["path"]
         assert path.is_file() and not path.is_symlink(), path
         assert path.stat().st_size == record["bytes"] and digest(path) == record["sha256"], path
+        if "checkout_path" in record:
+            relative = Path(record["checkout_path"])
+            assert not relative.is_absolute() and ".." not in relative.parts
+            checkout = ROOT / relative
+            assert checkout.stat().st_size == record["bytes"] and digest(checkout) == record["sha256"], checkout
     assert digest(directory / "boot.iso") == ISO
     assert digest(directory / "kernel.elf") == KERNEL
     assert digest(directory / "framer.py") == FRAMER
@@ -62,12 +72,13 @@ def validate_inputs(directory):
     return manifest
 
 
-def verify_disk(path, manifest):
+def verify_disk(path, manifest, edited=True):
     import minikfs5 as fs
 
     expected = dict(manifest["disk_files_sha256"])
-    for name in ("nano", "vim", "kilo"):
-        expected["/data/" + name + "-note.txt"] = hashlib.sha256(("X" + NOTE).encode()).hexdigest()
+    if edited:
+        for name in ("nano", "vim", "kilo"):
+            expected["/data/" + name + "-note.txt"] = hashlib.sha256(("X" + NOTE).encode()).hexdigest()
     observed = {}
     with path.open("rb") as image:
         nodes = fs.validate(image)
@@ -94,7 +105,8 @@ def verify_disk(path, manifest):
             assert not block, "extra allocated file extent"
             observed[destination] = hashlib.sha256(contents).hexdigest()
     assert observed == expected, "saved notes or supposedly unchanged payloads differ"
-    return {"files": len(observed), "exact_saved_notes": ["nano", "vim", "kilo"],
+    return {"files": len(observed), "exact_saved_notes": ["nano", "vim", "kilo"] if edited else [],
+            "note_state": "edited-X-prefix" if edited else "original-fixtures",
             "v5_extents_bitmap_checksums_no_orphans": True, "sha256": digest(path)}
 
 
@@ -233,7 +245,7 @@ def run(directory, evidence, manifest):
                 output("written")
             else:
                 keys(monitor, "ctrl", "s")
-                output("written to disk")
+                output(KILO_SAVED)
             saved = glyphs(name + "-saved", "XMinik native notes", row, caret)
             if name == "vim":
                 text(monitor, ":q\r")

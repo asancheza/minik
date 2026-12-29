@@ -29,6 +29,9 @@ def main():
     parser.add_argument("--terminal-ppm", type=Path, required=True)
     parser.add_argument("--blank", type=Path, required=True,
                         help="Stopped legacy blank read only; offline V5 fixture creation.")
+    parser.add_argument("--kilo-source", type=Path, required=True,
+                        help="Actual prepared Kilo C source used by the rebuilt executable.")
+    parser.add_argument("--inputs", type=Path, help="Also validate an actual sealed ALL_THREE capsule.")
     args = parser.parse_args()
     subprocess.Popen = forbidden
     socket.socket = NoSocket
@@ -37,6 +40,10 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert len(module.gui["terminal"]["native_font"]()) == 95
+    kilo = args.kilo_source.read_text()
+    save = kilo[kilo.index("int editorSave(void)"):kilo.index("writeerr:", kilo.index("int editorSave(void)"))]
+    saved = re.findall(r'editorSetStatusMessage\("%d ([^"]+)", len\);', save)
+    assert saved == [module.KILO_SAVED], (saved, module.KILO_SAVED)
     assert hashlib.sha256(args.framer.read_bytes()).hexdigest() == module.FRAMER
     framer_type = runpy.run_path(str(args.framer))["SerialCommandFramer"]
     cleaner = module.gui["terminal_output"]
@@ -74,6 +81,10 @@ def main():
     assert rows, "retained real glyphs not recognized"
     assert not module.gui["terminal"]["framebuffer_rows"](
         (width, height, bytes(len(body))), "focus-input-still-live", font), "blank pixels accepted"
+    assert not module.gui["terminal"]["framebuffer_rows"](
+        (width, height, body), "focus-input-still-dead", font), "wrong text accepted"
+    assert not module.gui["terminal"]["framebuffer_rows"](
+        (width, height, body), "focus-input-still-live", font, left=161), "wrong region accepted"
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         (directory / "manifest.json").write_text(json.dumps({
@@ -143,10 +154,15 @@ def main():
     assert sum(isinstance(node.func, ast.Name) and node.func.id == "Minik" for node in calls) == 1
     assert not any(isinstance(node.func, ast.Name) and node.func.id in ("provision", "upgrade")
                    for node in calls), "runner contains a formatter or extra guest path"
+    if args.inputs:
+        manifest = module.validate_inputs(args.inputs.resolve())
+        assert module.verify_disk(args.inputs / "seed.img", manifest, edited=False)["files"] == 67
+        print("ALL_THREE capsule/source/atlas and exact original67-file V5 seed validated offline.")
     print("PASS: actual transitive imports/font, full-context framer and ANSI exit boundaries; "
           "real Nano failure remains failure; retained real glyphs accepted and blank rejected; "
           "incomplete Vim and each unchanged old ELF labeled rebuilt blocked; "
           "actual stopped V5 saved-note/exact-inventory guards; "
+          "Kilo save marker matches actual prepared production C source; "
           "constructor-failure recording; exactly one constructor/no formatter path. "
           "No process/socket/guest started, no native editor PASS.")
 

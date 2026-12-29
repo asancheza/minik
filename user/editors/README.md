@@ -138,6 +138,8 @@ round trips, not a direct termios snapshot before the shell restores its mode.
 It does not inherit earlier core acceptance or relabel historical failed gates.
 `tools/test-native-editors.py` preflights imports and oracles with process/socket
 creation forbidden and retained real evidence; it is not native acceptance.
+It checks Kilo's save acknowledgement against the actual prepared production C
+source. Sealed inputs also pin the runner, its checkout helpers and glyph atlas.
 
 `make check-editors-guest CPUS=1` uses the same real pyte grid and a private v4 disk
 with `build/editors/minik.iso`. Build that isolated ISO without starting guests:
