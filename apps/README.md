@@ -46,6 +46,18 @@ failed construction; reopening does not accumulate abandoned mappings.
 errors and exact reclamation against the rich build without applying the
 default profile's smaller script-source limits to it.
 
+### Photos landscape assets
+
+The current native Photos frontend opens `/data/photos`. Stage the six numbered
+PNGs from `apps/photos/` there, and retain `apps/photos/NOTICE` separately as
+`/data/photos-NOTICE` so attribution is available without appearing as an
+unsupported seventh image. Do not overwrite existing user photographs.
+These licensed scenic derivatives retain their original bytes, dimensions and
+CC BY-SA 4.0 credits. Each fits the existing 256KiB image-input and 128Ki-pixel
+limits; no decoder, stack or process quota is increased. The HOST regression
+decodes every distributed image through the current shared decoder. This does
+not constitute a new composed native Photos boot qualification.
+
 ### Typography boundaries
 
 The document engine retains bounded `font-family` lists and weights, including

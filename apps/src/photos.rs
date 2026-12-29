@@ -145,4 +145,46 @@ mod tests {
         }
         assert_eq!(Bitmap::parse(b"\x89PNG").unwrap_err(), Error::Unsupported);
     }
+
+    #[test]
+    fn distributed_landscapes_fit_the_current_shared_decoder() {
+        use crate::image::{self, Size};
+        let fixtures: [(&[u8], u32, u32); 6] = [
+            (include_bytes!("../photos/01-moraine-lake.png"), 480, 256),
+            (
+                include_bytes!("../photos/02-skogafoss-waterfall.png"),
+                480,
+                256,
+            ),
+            (include_bytes!("../photos/03-myvatn-aurora.png"), 443, 295),
+            (
+                include_bytes!("../photos/04-litli-hrutur-volcano.png"),
+                443,
+                295,
+            ),
+            (include_bytes!("../photos/05-dyrholaey-coast.png"), 443, 295),
+            (include_bytes!("../photos/06-deadvlei-dunes.png"), 443, 295),
+        ];
+        let mut scratch = std::vec![0; image::SCRATCH];
+        let mut pixels = std::vec![0; 192 * 128 * 4];
+        for (input, width, height) in fixtures {
+            assert!(input.len() <= image::INPUT && input.len() <= INPUT_LIMIT);
+            let natural = Size { width, height };
+            assert!(natural.pixels().is_ok());
+            pixels.fill(0);
+            let decoded = image::decode(
+                input,
+                &mut scratch,
+                &mut pixels,
+                Size {
+                    width: 192,
+                    height: 128,
+                },
+            )
+            .unwrap();
+            assert_eq!(decoded.natural, natural);
+            assert!(decoded.raster.width <= 192 && decoded.raster.height <= 128);
+            assert!(pixels.chunks_exact(4).any(|pixel| pixel[..3] != [0, 0, 0]));
+        }
+    }
 }

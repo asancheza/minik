@@ -1,0 +1,80 @@
+Minik native Photos: landscape collection
+
+The six PNGs are real photographs, not generated scenes. Each original is
+licensed under Creative Commons Attribution-ShareAlike 4.0 International.
+The resized derivatives in this directory are distributed under that same
+CC BY-SA 4.0 license; this does not change the independent software license.
+
+License: https://creativecommons.org/licenses/by-sa/4.0/
+License text: https://creativecommons.org/licenses/by-sa/4.0/legalcode.en
+You must retain appropriate author credit, the source and license links, and
+the modification notice when redistributing these images. Adapted image
+material must retain the same or a compatible license. No photographer
+endorses Minik. Keep this NOTICE with distributed assets and screenshot
+collections; attribute the authors alongside publicly displayed screenshots.
+
+Retrieved 2026-12-26 from Wikimedia Commons. The selected 960-pixel JPEG
+derivatives were proportionally reduced and converted to lossless PNG using
+macOS sips, with conversion to sRGB. There was no cropping, content generation,
+retouching or additional saturation/contrast enhancement. The Moraine Lake
+original is a stitched panorama, as identified by its photographer.
+Every native image is at most 480 pixels per side, below 128 Ki pixels and
+below 256 KiB, so the original native decoder can keep the whole raster.
+
+01-moraine-lake.png
+Title: Moraine Lake at sunrise, Alberta, Canada
+Original: 1 moraine lake pano 2019.jpg
+Copyright and credit: Chensiyuan
+Source: https://commons.wikimedia.org/wiki/File:1_moraine_lake_pano_2019.jpg
+License: CC BY-SA 4.0
+Native derivative: 480 x 256 pixels
+
+02-skogafoss-waterfall.png
+Title: Skogafoss waterfall, Iceland
+Original: Skogafoss July 2014.JPG (the source title uses the Icelandic accent)
+Copyright and credit: Martin Falbisoner
+Source: https://commons.wikimedia.org/wiki/File:Sk%C3%B3gafoss_July_2014.JPG
+License: CC BY-SA 4.0
+Native derivative: 480 x 256 pixels
+
+03-myvatn-aurora.png
+Title: Northern lights over Myvatn, Iceland
+Original: 039 Northern lights over Myvatn (Iceland) Photo by Giles Laurent.jpg
+Copyright and credit: Giles Laurent, gileslaurent.com, License CC BY-SA
+Author: https://gileslaurent.com
+Source: https://commons.wikimedia.org/wiki/File:039_Northern_lights_over_M%C3%BDvatn_(Iceland)_Photo_by_Giles_Laurent.jpg
+License: CC BY-SA 4.0
+Native derivative: 443 x 295 pixels
+
+04-litli-hrutur-volcano.png
+Title: Volcano eruption at Litli-Hrutur, Iceland, photographed with a drone
+Original: 001 Volcano eruption of Litli-Hrutur in Iceland in 2023 Photo by Giles Laurent.jpg
+Copyright and credit: Giles Laurent, gileslaurent.com, License CC BY-SA
+Author: https://gileslaurent.com
+Source: https://commons.wikimedia.org/wiki/File:001_Volcano_eruption_of_Litli-Hr%C3%BAtur_in_Iceland_in_2023_Photo_by_Giles_Laurent.jpg
+License: CC BY-SA 4.0
+Native derivative: 443 x 295 pixels
+
+05-dyrholaey-coast.png
+Title: Dyrholaey basalt sea arch, Iceland
+Original: Dyrholaey, Sudurland, Islandia, 2014-08-17, DD 140.jpg
+Copyright and credit: Diego Delso
+Source: https://commons.wikimedia.org/wiki/File:Dyrh%C3%B3laey,_Su%C3%B0urland,_Islandia,_2014-08-17,_DD_140.jpg
+License: CC BY-SA 4.0
+Native derivative: 443 x 295 pixels
+
+06-deadvlei-dunes.png
+Title: Deadvlei dunes and preserved camel thorn trees, Namibia
+Original: 054a Dead camel thorn trees in Deadvlei Photo by Giles Laurent.jpg
+Copyright and credit: Giles Laurent, gileslaurent.com, License CC BY-SA
+Author: https://gileslaurent.com
+Source: https://commons.wikimedia.org/wiki/File:054a_Dead_camel_thorn_trees_in_Deadvlei_Photo_by_Giles_Laurent.jpg
+License: CC BY-SA 4.0
+Native derivative: 443 x 295 pixels
+
+Staging: copy only the six numbered PNGs to /data/photos. Keep this NOTICE
+outside that directory, for example /data/photos-NOTICE, so it is not displayed
+as an unsupported seventh image. Do not overwrite or delete existing user
+images. These assets replace only Minik's previous versioned planet demo.
+Native proof: tools/desktop-photos.py --gallery --iso <private-core.iso>
+--binary <minikwm> --evidence build/photos-landscapes [--cpus 4 --scale 2].
