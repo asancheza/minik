@@ -506,7 +506,7 @@ impl Video {
                     let color = u32::from(frame.rgb[at]) << 16
                         | u32::from(frame.rgb[at + 1]) << 8
                         | u32::from(frame.rgb[at + 2]);
-                    row.pixels[(x - row.x) as usize] = color;
+                    row.pixels[(x - row.x) as usize] = color | 0xff000000;
                     remainder += frame.width as usize;
                     while remainder >= span {
                         remainder -= span;

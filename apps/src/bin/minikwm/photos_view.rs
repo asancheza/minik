@@ -681,6 +681,6 @@ fn raster(
             (row.physical_y - target.y * s) as usize,
             (target.w * s) as usize,
             (target.h * s) as usize,
-        );
+        ) | 0xff000000;
     }
 }

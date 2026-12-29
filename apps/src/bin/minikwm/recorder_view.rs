@@ -123,6 +123,9 @@ impl Recorder {
     pub fn take_full_repaint(&mut self) -> bool {
         core::mem::take(&mut self.full_repaint)
     }
+    pub fn needs_scene(&self) -> bool {
+        self.live.is_some()
+    }
     pub fn sample(&mut self, width: usize, height: usize, x: usize, y: usize, pixels: &[u32]) {
         if let Some(s) = &mut self.live {
             if !s.clock.paused() {

@@ -51,13 +51,93 @@ mod widgets;
 mod whiteboard_view;
 #[path = "minikwm/voice_memos_view.rs"]
 mod voice_memos_view;
+#[path = "minikwm/upload.rs"]
+mod upload;
+#[path = "minikwm/composition.rs"]
+mod composition;
+#[path = "minikwm/layers.rs"]
+mod layers;
+#[path = "minikwm/cursor_backing.rs"]
+mod cursor_backing;
+
+struct CursorBacking {
+    address: u64,
+    state: cursor_backing::Backing,
+}
+impl CursorBacking {
+    fn new() -> os::Result<Self> {
+        Ok(Self {
+            address: os::memory::reserve(2, os::VM_READ | os::VM_WRITE)?,
+            state: cursor_backing::Backing::new(),
+        })
+    }
+    fn capture(&mut self, x: u64, y: u64, pixels: &[u32]) {
+        let storage = unsafe {
+            core::slice::from_raw_parts_mut(self.address as *mut u32, cursor_backing::PIXELS)
+        };
+        self.state.capture(storage, x, y, pixels);
+    }
+}
+impl Drop for CursorBacking {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, 2) {
+            os::eprintln!("wm: pointer backing unmap error={}", error);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Target {
+    handle: u64,
+    x: u64,
+    y: u64,
+    alpha: bool,
+    sample_only: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Scene,
+    Backdrop,
+    Window(usize),
+    Overlay,
+}
+
+struct Upload {
+    address: u64,
+    batch: upload::Batch,
+}
+impl Upload {
+    fn new() -> os::Result<Self> {
+        Ok(Self {
+            address: os::memory::reserve(4, os::VM_READ | os::VM_WRITE)?,
+            batch: upload::Batch::default(),
+        })
+    }
+    fn append(&mut self, x: u64, y: u64, pixels: &[u32]) -> bool {
+        let storage = unsafe { core::slice::from_raw_parts_mut(self.address as *mut u32, 4096) };
+        self.batch.append(storage, x, y, pixels)
+    }
+}
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if let Err(error) = os::memory::unmap(self.address, 4) {
+            os::eprintln!("wm: upload storage unmap error={}", error);
+        }
+    }
+}
 
 struct Output<'a> {
     // Drop capture before GPU teardown; Session drops audio before file sync.
     recorder: core::cell::RefCell<recorder_view::Recorder>,
+    upload: core::cell::RefCell<Upload>,
+    cursor_backing: core::cell::RefCell<CursorBacking>,
     lease: &'a Display,
     info: os::DisplayInfo,
     gpu: Option<(os::graphics::Compositor<'a>, os::GpuTexture)>,
+    layers: core::cell::RefCell<layers::Layers>,
+    target: core::cell::Cell<Target>,
+    scale: i32,
     pending: core::cell::RefCell<PendingInput>,
     paint_trace: PaintTrace,
 }
@@ -72,8 +152,13 @@ impl<'a> Output<'a> {
             lease,
             info: lease.info,
             gpu: None,
+            layers: core::cell::RefCell::new(layers::Layers::new()),
+            target: core::cell::Cell::new(Target::default()),
+            scale,
             paint_trace: PaintTrace::new(args.split_whitespace().any(|arg| arg == "--trace")),
             recorder: core::cell::RefCell::new(recorder_view::Recorder::new()),
+            upload: core::cell::RefCell::new(Upload::new()?),
+            cursor_backing: core::cell::RefCell::new(CursorBacking::new()?),
             pending: core::cell::RefCell::new(PendingInput {
                 events: [os::DisplayInput::default(); 64],
                 head: 0,
@@ -115,7 +200,7 @@ impl<'a> Output<'a> {
                 output.info.height = height;
                 output.gpu = Some(pair);
                 os::println!(
-                    "minikwm: VirGL native scanout {}x{}; CPU-rasterized UI in one GPU quad",
+                    "minikwm: VirGL native scanout {}x{}; retained per-window GPU layers; CPU raster",
                     width,
                     height
                 );
@@ -157,34 +242,58 @@ impl<'a> Output<'a> {
         Ok(())
     }
     fn span(&self, x: u64, y: u64, pixels: &mut [u32]) -> os::Result<()> {
-        self.paint_trace.span(pixels.len(), || {
-            if let Some((gpu, texture)) = &self.gpu {
-                for pixel in pixels.iter_mut() {
-                    *pixel |= 0xff000000;
-                }
-                gpu.upload(texture.handle, x, y, pixels)
-            } else {
-                self.lease.span(x, y, pixels)
+        let target = self.target.get();
+        if target.sample_only {
+            self.recorder.borrow_mut().sample(
+                self.info.width as usize, self.info.height as usize, x as usize, y as usize, pixels,
+            );
+            return Ok(());
+        }
+        if self.gpu.is_some() && !target.alpha {
+            for pixel in pixels.iter_mut() {
+                *pixel |= 0xff000000;
             }
-        })?;
-        self.recorder.borrow_mut().sample(
-            self.info.width as usize, self.info.height as usize, x as usize, y as usize, pixels,
-        );
+        }
+        let (upload_x, upload_y) = (x - target.x, y - target.y);
+        if !self.upload.borrow_mut().append(upload_x, upload_y, pixels) {
+            self.flush()?;
+            if !self.upload.borrow_mut().append(upload_x, upload_y, pixels) {
+                return Err(os::INVALID);
+            }
+        }
+        if !self.layers.borrow().enabled {
+            self.recorder.borrow_mut().sample(
+                self.info.width as usize, self.info.height as usize, x as usize, y as usize, pixels,
+            );
+        }
         Ok(())
     }
+    fn target(&self, target: Target) -> os::Result<()> {
+        self.flush()?;
+        self.target.set(target);
+        Ok(())
+    }
+    fn flush(&self) -> os::Result<()> {
+        let mut upload = self.upload.borrow_mut();
+        let Upload { address, batch } = &mut *upload;
+        let pixels = unsafe { core::slice::from_raw_parts(*address as *const u32, 4096) };
+        batch.flush(pixels, |x, y, width, height, pixels| {
+            self.paint_trace.span(pixels.len(), || {
+                if let Some((gpu, texture)) = &self.gpu {
+                    let handle = self.target.get().handle;
+                    gpu.upload_block(if handle == 0 { texture.handle } else { handle },
+                        x, y, width as u64, height as u64, width as u64, pixels)
+                } else {
+                    self.lease.block(x, y, width as u64, height as u64, width as u64, pixels)
+                }
+            })
+        })
+    }
     fn present(&self) -> os::Result<()> {
+        self.flush()?;
         if let Some((gpu, texture)) = &self.gpu {
-            gpu.present(
-                0,
-                &[os::GpuLayer {
-                    handle: texture.handle,
-                    source_width: texture.width,
-                    source_height: texture.height,
-                    width: texture.width,
-                    height: texture.height,
-                    ..os::GpuLayer::default()
-                }],
-            )?;
+            let (layers, count) = self.layers.borrow().frame(*texture, self.scale);
+            gpu.present(0, &layers[..count])?;
         }
         self.recorder.borrow_mut().presented();
         Ok(())
@@ -370,7 +479,7 @@ impl Row<'_> {
         let start = left.max(self.x);
         let end = right.min(self.x + self.pixels.len() as i32);
         if start < end {
-            self.pixels[(start - self.x) as usize..(end - self.x) as usize].fill(color);
+            self.pixels[(start - self.x) as usize..(end - self.x) as usize].fill(color | 0xff000000);
         }
     }
     fn rect(&mut self, r: Rect, color: u32) {
@@ -380,7 +489,7 @@ impl Row<'_> {
         let start = (r.x * self.scale).max(self.x);
         let end = ((r.x + r.w) * self.scale).min(self.x + self.pixels.len() as i32);
         if start < end {
-            self.pixels[(start - self.x) as usize..(end - self.x) as usize].fill(color);
+            self.pixels[(start - self.x) as usize..(end - self.x) as usize].fill(color | 0xff000000);
         }
     }
     fn text(&mut self, x: i32, y: i32, text: &str, color: u32) {
@@ -469,9 +578,9 @@ impl Row<'_> {
         if x >= self.x && x < self.x + self.pixels.len() as i32 {
             let pixel = &mut self.pixels[(x - self.x) as usize];
             if alpha == 255 {
-                *pixel = color;
+                *pixel = color | 0xff000000;
             } else if alpha != 0 {
-                *pixel = ui::blend(*pixel, color, alpha);
+                *pixel = composition::over(*pixel, color, alpha);
             }
         }
     }
@@ -841,7 +950,11 @@ fn paint<T>(
     } else {
         None
     };
-    let (result, counts) = display.paint_trace.submit(compose, present);
+    let (result, counts) = display.paint_trace.submit(|| {
+        let value = compose()?;
+        display.flush()?;
+        Ok(value)
+    }, present);
     match result {
         Ok(value) => {
             if let Some((id, started)) = ticket {
@@ -880,7 +993,7 @@ fn render(
     reason: PaintReason,
 ) -> os::Result<()> {
     paint(display, desktop, content, dirty, reason,
-        || render_pixels(display, desktop, content, dirty),
+        || render_pixels(display, desktop, content, dirty, reason),
         || display.present())
 }
 fn render_pixels(
@@ -888,7 +1001,102 @@ fn render_pixels(
     desktop: &Desktop,
     content: &Content,
     dirty: Rect,
+    reason: PaintReason,
 ) -> os::Result<()> {
+    let Some((gpu, _)) = &display.gpu else {
+        if matches!(reason, PaintReason::CursorOld) && restore_cursor(display, desktop, content, dirty)? {
+            return Ok(());
+        }
+        return raster_pixels(display, desktop, content, dirty, Pass::Scene);
+    };
+    let reset = display.layers.borrow_mut().prepare(gpu, desktop, content.scale)?;
+    let screen = Rect {
+        x: 0, y: 0,
+        w: display.info.width as i32 / content.scale, h: display.info.height as i32 / content.scale,
+    };
+    let dirty = if reset { screen } else { dirty };
+    let (enabled, overlay, windows) = {
+        let layers = display.layers.borrow();
+        (layers.enabled, layers.overlay, layers.windows)
+    };
+    if !enabled {
+        display.target(Target::default())?;
+        if matches!(reason, PaintReason::CursorOld) && !reset && restore_cursor(display, desktop, content, dirty)? {
+            return Ok(());
+        }
+        return raster_pixels(display, desktop, content, dirty, Pass::Scene);
+    }
+    let cursor = matches!(reason, PaintReason::CursorOld | PaintReason::CursorNew) && !reset;
+    if !cursor {
+        display.target(Target::default())?;
+        raster_pixels(display, desktop, content, dirty, Pass::Backdrop)?;
+        for window in windows.into_iter().flatten() {
+            if let Some(area) = layers::intersect(window.rect, dirty) {
+                display.target(Target {
+                    handle: window.texture.handle,
+                    x: (window.rect.x * content.scale) as u64,
+                    y: (window.rect.y * content.scale) as u64,
+                    alpha: true,
+                    ..Target::default()
+                })?;
+                raster_pixels(display, desktop, content, area, Pass::Window(window.id))?;
+            }
+        }
+    }
+    display.target(Target {
+        handle: overlay.ok_or(os::INVALID)?.handle, alpha: true, ..Target::default()
+    })?;
+    raster_pixels(display, desktop, content, dirty, Pass::Overlay)?;
+    display.flush()?;
+    if display.recorder.borrow().needs_scene() {
+        display.target(Target { sample_only: true, ..Target::default() })?;
+        raster_pixels(display, desktop, content, dirty, Pass::Scene)?;
+    }
+    display.target(Target::default())
+}
+fn physical_area(display: &Output<'_>, r: Rect, scale: i32) -> Option<cursor_backing::Area> {
+    layers::intersect(r, Rect {
+        x: 0, y: 0, w: display.info.width as i32 / scale, h: display.info.height as i32 / scale,
+    }).map(|r| ((r.x * scale) as u64, (r.y * scale) as u64,
+        (r.w * scale) as usize, (r.h * scale) as usize))
+}
+fn restore_cursor(
+    display: &Output<'_>, desktop: &Desktop, content: &Content, dirty: Rect,
+) -> os::Result<bool> {
+    let Some(area) = physical_area(display, dirty, content.scale) else { return Ok(true) };
+    let backing = display.cursor_backing.borrow();
+    if !backing.state.ready(area) {
+        return Ok(false);
+    }
+    let storage = unsafe {
+        core::slice::from_raw_parts(backing.address as *const u32, cursor_backing::PIXELS)
+    };
+    let mut pixels = [0u32; 36];
+    for row in 0..area.3 {
+        pixels[..area.2].copy_from_slice(backing.state.row(storage, row));
+        let mut output = Row {
+            x: area.0 as i32, y: (area.1 as i32 + row as i32) / content.scale,
+            physical_y: area.1 as i32 + row as i32,
+            scale: content.scale, large_font: content.large_font, inter2: content.inter2,
+            pixels: &mut pixels[..area.2],
+        };
+        draw_cursor(&mut output, desktop);
+        display.span(area.0, area.1 + row as u64, output.pixels)?;
+    }
+    Ok(true)
+}
+fn raster_pixels(
+    display: &Output<'_>,
+    desktop: &Desktop,
+    content: &Content,
+    dirty: Rect,
+    pass: Pass,
+) -> os::Result<()> {
+    if pass == Pass::Scene {
+        if let Some(area) = physical_area(display, desktop.cursor(), content.scale) {
+            display.cursor_backing.borrow_mut().state.prepare(area);
+        }
+    }
     let mut pixels = [0u32; 960];
     let scale = content.scale;
     let width = display.info.width as i32 / scale;
@@ -924,7 +1132,7 @@ fn render_pixels(
         while x < right {
             let mut end = (x + 960).min(right);
             // Opaque coverage boundaries avoid rasterizing obscured clients while dragging.
-            for id in desktop.order.into_iter().rev() {
+            for id in desktop.order.into_iter().rev().filter(|_| pass == Pass::Scene) {
                 if !desktop.visible(id) || desktop.fullscreen.is_some_and(|current| current != id) {
                     continue;
                 }
@@ -948,7 +1156,9 @@ fn render_pixels(
                 inter2: content.inter2,
                 pixels: &mut pixels[..count],
             };
-            if let Some(photo) = &content.world {
+            if matches!(pass, Pass::Window(_) | Pass::Overlay) {
+                row.pixels.fill(0);
+            } else if let Some(photo) = &content.world {
                 photo.row(x as u32, physical_y as u32, row.pixels);
             } else {
                 for (i, pixel) in row.pixels.iter_mut().enumerate() {
@@ -961,23 +1171,29 @@ fn render_pixels(
                     };
                 }
             }
+            if matches!(pass, Pass::Backdrop | Pass::Scene) {
+                for pixel in row.pixels.iter_mut() {
+                    *pixel |= 0xff000000;
+                }
+            }
+            if matches!(pass, Pass::Backdrop | Pass::Scene) {
             if content.world.is_none()
                 && content.wallpaper.is_empty()
-                && !desktop.order.iter().any(|id| {
+                && !(pass == Pass::Scene && desktop.order.iter().any(|id| {
                     desktop.visible(*id)
                         && !desktop.fullscreen.is_some_and(|current| current != *id)
                         && opaque_window_span(desktop.windows[*id], y, scale)
                             .is_some_and(|(a, b)| x >= a && end <= b)
-                })
+                }))
             {
                 launcher::backdrop(&mut row, width, height, content.active_background);
             }
             if desktop.fullscreen.is_none() {
-                if !desktop.order.iter().any(|id| {
+                if !(pass == Pass::Scene && desktop.order.iter().any(|id| {
                     desktop.visible(*id)
                         && opaque_window_span(desktop.windows[*id], y, scale)
                             .is_some_and(|(a, b)| x >= a && end <= b)
-                }) {
+                })) {
                     content
                         .widgets
                         .draw(&mut row, width, content.settings.prefs.accent_color());
@@ -1030,11 +1246,15 @@ fn render_pixels(
                     );
                 }
             }
+            }
             for (position, id) in desktop.order.into_iter().enumerate() {
+                if pass != Pass::Scene && pass != Pass::Window(id) {
+                    continue;
+                }
                 if !desktop.visible(id) || desktop.fullscreen.is_some_and(|current| current != id) {
                     continue;
                 }
-                if desktop.order[position + 1..].iter().any(|next| {
+                if pass == Pass::Scene && desktop.order[position + 1..].iter().any(|next| {
                     desktop.visible(*next)
                         && !desktop.fullscreen.is_some_and(|current| current != *next)
                         && opaque_window_span(desktop.windows[*next], y, scale)
@@ -1360,6 +1580,7 @@ fn render_pixels(
                     }
                 }
             }
+            if matches!(pass, Pass::Scene | Pass::Overlay) {
             if desktop.fullscreen.is_none() {
                 let dock = launcher::dock(width, height);
                 row.icon_round(
@@ -1590,7 +1811,11 @@ fn render_pixels(
                 content.settings.prefs.accent_color(),
             );
             display.recorder.borrow().draw(&mut row);
+            if pass == Pass::Scene {
+                display.cursor_backing.borrow_mut().capture(x as u64, physical_y as u64, row.pixels);
+            }
             draw_cursor(&mut row, desktop);
+            }
             display.span(x as u64, physical_y as u64, row.pixels)?;
             x += count as i32;
         }
@@ -1693,6 +1918,10 @@ fn render_video_pixels(
     let video = content.video.as_ref().expect("video");
     let window = desktop.windows[App::Video.window_id()];
     let image = video.picture(window);
+    if display.gpu.is_some() {
+        render_pixels(display, desktop, content, image, PaintReason::Video)?;
+        return os::monotonic_ms();
+    }
     let scale = content.scale;
     let left = (image.x * scale).max(0);
     let right = ((image.x + image.w) * scale).min(display.info.width as i32);
@@ -1715,6 +1944,7 @@ fn render_video_pixels(
                 pixels: &mut pixels[..count],
             };
             video.draw_frame(&mut row, window);
+            display.cursor_backing.borrow_mut().capture(x as u64, y as u64, row.pixels);
             draw_cursor(&mut row, desktop);
             display.span(x as u64, y as u64, row.pixels)?;
             x += count as i32;

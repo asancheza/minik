@@ -1,5 +1,57 @@
 # MinikWM native desktop v1
 
+## Desktop fluidity worktree (source / HOST only)
+
+The bounded block transport adds `DISPLAY_BLOCK`314 and
+`GPU_UPLOAD_BLOCK`315; the old scanline calls remain available. A source
+extent, including stride padding, is at most4096 pixels/16KiB and32 rows.
+The WM aggregates adjacent row fragments in four mapped pages, flushes before
+switching surfaces/presenting, and still samples the Recorder's final scene.
+GPU protocol packets remain within the existing4KiB command bound; this is
+not an asynchronous GPU submission or a quota increase.
+
+The CPU renderer retains the scene beneath the pointer in two mapped pages.
+An old-pointer repaint can restore those pixels without rerasterizing clients;
+partial coverage is tracked, so an incomplete/stale backing is never reused.
+Other CPU damage still uses the existing clipped/occlusion-aware raster path.
+
+`--gpu` now keeps independent backdrop, per-visible-window and foreground
+textures, including straight-alpha window shadows and rounded corners. At most
+six window textures fit the existing eight-texture limit. Pointer-only damage
+updates the foreground, not window content. Unaffected textures and same-size
+window handles are retained. Geometry/context changes conservatively repaint
+the scene; movement does not yet avoid all window rerasterization. Exceeding
+the existing texture/64MiB budget explicitly selects the correct CPU-composed
+single-texture GPU path, without changing quotas or dropping windows. Resource
+fallback is not retried on every pointer event. While recording, a separate
+software composition supplies the Recorder rather than treating transparent
+layer uploads as final framebuffer pixels.
+
+Pure Rust HOST checks (no C build, guest, ISO or GPU execution):
+
+```sh
+CARGO_TARGET_DIR=target/desktop-host cargo test --offline -p minik-abi --lib
+rustc --edition 2021 --test kernel/src/gpu_protocol.rs -o target/desktop-host/gpu-tests
+target/desktop-host/gpu-tests
+rustc --edition 2021 --test apps/src/bin/minikwm/upload.rs -o target/desktop-host/upload-tests
+target/desktop-host/upload-tests
+rustc --edition 2021 --test apps/src/bin/minikwm/cursor_backing.rs -o target/desktop-host/cursor-tests
+target/desktop-host/cursor-tests
+rustc --edition 2021 --test apps/src/bin/minikwm/composition.rs -o target/desktop-host/composition-tests
+target/desktop-host/composition-tests
+rustc --edition 2021 --crate-name minik_abi --crate-type rlib abi/src/lib.rs -o target/desktop-host/libminik_abi.rlib
+rustc --edition 2021 --test tools/desktop-layers-host.rs --extern minik_abi=target/desktop-host/libminik_abi.rlib -o target/desktop-host/layers-tests
+target/desktop-host/layers-tests
+python3 tools/check-recorder-native.py
+```
+
+The layer tests execute the real planner against a bounded HOST resource shim;
+they are **not** VirGL draws or native presentation evidence. Native block
+validation/ownership, complete CPU/GPU pixels, real input-to-frame latency,
+composed/present timings, syscall counts, memory/reclaim and actual private-VM
+visible output still need qualification. GPU resource readback and black CPU
+shadow screendumps do not establish that visible output works.
+
 ## Weather app and desktop widget (source / HOST qualified)
 
 Open **Applications > Weather**. Click the search field (or `/` / Meta+L),
