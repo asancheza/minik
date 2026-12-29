@@ -287,7 +287,7 @@ pub struct Preferences {
     pub light: bool,
     pub accent: u8,
     pub footer: bool,
-    pub background: u8,
+    pub backgrounds: [u8; 4],
     pub motion: bool,
 }
 impl Default for Preferences {
@@ -296,7 +296,7 @@ impl Default for Preferences {
             light: false,
             accent: 0,
             footer: true,
-            background: 0,
+            backgrounds: [0; 4],
             motion: false,
         }
     }
@@ -307,9 +307,15 @@ impl Preferences {
             b"MDP1" => 1,
             b"MDP2" => 2,
             b"MDP3" => 3,
+            b"MDP4" => 4,
             _ => return None,
         };
-        if bytes.len() != if version == 3 { 9 } else { 8 }
+        let length = match version {
+            4 => 12,
+            3 => 9,
+            _ => 8,
+        };
+        if bytes.len() != length
             || bytes[4] > 1
             || bytes[5] > 2
             || bytes[6]
@@ -318,7 +324,8 @@ impl Preferences {
                     2 => 5,
                     _ => 17,
                 }
-            || (version == 3 && bytes[7] > 1)
+            || (version >= 3 && bytes[7] > 1)
+            || (version == 4 && bytes[8..11].iter().any(|choice| *choice > 8))
             || *bytes.last()? != b'\n'
         {
             return None;
@@ -327,20 +334,27 @@ impl Preferences {
             light: bytes[4] != 0,
             accent: bytes[5],
             footer: bytes[6] & 1 != 0,
-            background: bytes[6] >> 1,
-            motion: version == 3 && bytes[7] != 0,
+            backgrounds: if version == 4 {
+                [bytes[6] >> 1, bytes[8], bytes[9], bytes[10]]
+            } else {
+                [bytes[6] >> 1; 4]
+            },
+            motion: version >= 3 && bytes[7] != 0,
         })
     }
-    pub fn encode(self) -> [u8; 9] {
+    pub fn encode(self) -> [u8; 12] {
         [
             b'M',
             b'D',
             b'P',
-            b'3',
+            b'4',
             u8::from(self.light),
             self.accent,
-            u8::from(self.footer) | self.background << 1,
+            u8::from(self.footer) | self.backgrounds[0] << 1,
             u8::from(self.motion),
+            self.backgrounds[1],
+            self.backgrounds[2],
+            self.backgrounds[3],
             b'\n',
         ]
     }
@@ -370,7 +384,7 @@ mod tests {
                                 light: light != 0,
                                 accent,
                                 footer: footer != 0,
-                                background,
+                                backgrounds: [background; 4],
                                 motion: false,
                             }
                         );
@@ -378,7 +392,7 @@ mod tests {
                     }
                     let mdp1 = [b'M', b'D', b'P', b'1', light, accent, footer, b'\n'];
                     let value = Preferences::decode(&mdp1).unwrap();
-                    assert_eq!(value.background, 0);
+                    assert_eq!(value.backgrounds, [0; 4]);
                     assert!(!value.motion);
                     assert_eq!(value.light, light != 0);
                     assert_eq!(value.accent, accent);
@@ -518,14 +532,19 @@ mod tests {
             light: true,
             accent: 2,
             footer: false,
-            background: 2,
+            backgrounds: [2; 4],
             motion: false,
         };
         assert_eq!(Preferences::decode(&p.encode()), Some(p));
         for background in 0..9 {
             for motion in [false, true] {
                 let value = Preferences {
-                    background,
+                    backgrounds: [
+                        background,
+                        (background + 1) % 9,
+                        (background + 2) % 9,
+                        (background + 3) % 9,
+                    ],
                     motion,
                     ..p
                 };
@@ -536,6 +555,13 @@ mod tests {
             b"MDP3\x00\x00\x12\x00\n".as_slice(),
             b"MDP3\x00\x00\x00\x02\n",
             b"MDP3\x00\x00\x00\x00\nx",
+            b"MDP4\x00\x00\x00\x00\x00\x00\n",
+            b"MDP4\x00\x00\x00\x00\x09\x00\x00\n",
+            b"MDP4\x00\x00\x00\x00\x00\x09\x00\n",
+            b"MDP4\x00\x00\x00\x00\x00\x00\x09\n",
+            b"MDP4\x00\x00\x12\x00\x00\x00\x00\n",
+            b"MDP4\x00\x00\x00\x02\x00\x00\x00\n",
+            b"MDP4\x00\x00\x00\x00\x00\x00\x00\nx",
         ] {
             assert!(Preferences::decode(corrupt).is_none());
         }
@@ -545,19 +571,47 @@ mod tests {
         assert_eq!(
             Preferences::decode(b"MDP1\x01\x02\x01\n")
                 .unwrap()
-                .background,
-            0
+                .backgrounds,
+            [0; 4]
         );
         assert_eq!(Preferences::decode(b"MDP2\x01\x02\x06\n"), None);
         assert_eq!(Preferences::decode(b"MDP1\x01\x02\x02\n"), None);
         for background in 0..3 {
             for footer in [false, true] {
                 let value = Preferences {
-                    background,
+                    backgrounds: [background; 4],
                     footer,
                     ..p
                 };
                 assert_eq!(Preferences::decode(&value.encode()), Some(value));
+            }
+        }
+
+    }
+
+    #[test]
+    fn photograph_preferences_migrate_and_preserve_independent_workspace_choices() {
+        for background in 0..9 {
+            for motion in 0..=1 {
+                let old = [b'M', b'D', b'P', b'3', 1, 2, 1 | background << 1, motion, b'\n'];
+                let mut value = Preferences::decode(&old).unwrap();
+                assert_eq!(value.backgrounds, [background; 4]);
+                assert_eq!(value.motion, motion != 0);
+                for workspace in 0..4 {
+                    let previous = value;
+                    value.backgrounds[workspace] = (background + workspace as u8 + 1) % 9;
+                    let reopened = Preferences::decode(&value.encode()).unwrap();
+                    assert_eq!(reopened, value);
+                    for other in 0..4 {
+                        if other != workspace {
+                            assert_eq!(reopened.backgrounds[other], previous.backgrounds[other]);
+                        }
+                    }
+                    assert_eq!(reopened.light, previous.light);
+                    assert_eq!(reopened.accent, previous.accent);
+                    assert_eq!(reopened.footer, previous.footer);
+                    assert_eq!(reopened.motion, previous.motion);
+                }
             }
         }
     }

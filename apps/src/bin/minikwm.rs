@@ -199,7 +199,7 @@ impl<'a> Output<'a> {
                 &mut row,
                 self.info.width as i32 / scale,
                 self.info.height as i32 / scale,
-                content.settings.prefs.background,
+                content.active_background,
             );
         } else {
             let (pw, ph) = content.wallpaper_dimensions;
@@ -632,6 +632,8 @@ struct Content {
     wallpaper_dimensions: (usize, usize),
     world: Option<world::CachedPicture>,
     world_motion: world::Motion,
+    background_workspace: u8,
+    active_background: u8,
     mines: Option<MinesWidget>,
     tetris: Option<TetrisWidget>,
     arcade: Option<arcade_client::Games>,
@@ -951,7 +953,7 @@ fn render_pixels(
                             .is_some_and(|(a, b)| x >= a && end <= b)
                 })
             {
-                launcher::backdrop(&mut row, width, height, content.settings.prefs.background);
+                launcher::backdrop(&mut row, width, height, content.active_background);
             }
             if desktop.fullscreen.is_none() {
                 if !desktop.order.iter().any(|id| {
@@ -1116,7 +1118,7 @@ fn render_pixels(
                     if active { 0xf1f1f5 } else { 0xb2b3bd },
                 );
                 if id == 0 {
-                    row.client(r, |row| content.settings.draw(row, r));
+                    row.client(r, |row| content.settings.draw(row, r, desktop.workspace));
                     continue;
                 }
                 if id == 1 {
@@ -1716,6 +1718,8 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
         core::ptr::addr_of_mut!((*pointer).wallpaper_dimensions).write((0, 0));
         core::ptr::addr_of_mut!((*pointer).world).write(None);
         core::ptr::addr_of_mut!((*pointer).world_motion).write(world::Motion::default());
+        core::ptr::addr_of_mut!((*pointer).background_workspace).write(0);
+        core::ptr::addr_of_mut!((*pointer).active_background).write(0);
         core::ptr::addr_of_mut!((*pointer).mines).write(None);
         core::ptr::addr_of_mut!((*pointer).tetris).write(None);
         core::ptr::addr_of_mut!((*pointer).arcade).write(None);
@@ -2356,9 +2360,10 @@ fn run() -> os::Result<()> {
         );
     }
     let mut c = content(&display, scale)?;
-    let saved_background = c.settings.prefs.background;
+    let saved_background = c.settings.prefs.backgrounds[0];
+    c.active_background = saved_background;
     if saved_background >= 3 && !args.split_whitespace().any(|arg| arg == "--wallpaper") {
-        c.settings.prefs.background = 0;
+        c.active_background = 0;
         match world::CachedPicture::load(
             saved_background,
             Size {
@@ -2368,7 +2373,7 @@ fn run() -> os::Result<()> {
         ) {
             Ok(photo) => {
                 c.world = Some(photo);
-                c.settings.prefs.background = saved_background;
+                c.active_background = saved_background;
                 os::println!(
                     "world: restored photograph={saved_background} motion={}",
                     c.settings.prefs.motion
@@ -3702,7 +3707,7 @@ fn run() -> os::Result<()> {
                         !chrome && d.visible(id) && r.contains(d.x, d.y) && d.y >= r.y + 40;
                     if client_click {
                         if id == 0 {
-                            c.settings.click(d.x, d.y, r);
+                            c.settings.click(d.x, d.y, r, d.workspace);
                         }
                         if id == 1 {
                             c.files_app.click(d.x, d.y, r);
@@ -4279,6 +4284,58 @@ fn run() -> os::Result<()> {
                 }
             }
         }
+        if c.background_workspace != d.workspace {
+            c.background_workspace = d.workspace;
+            let choice = c.settings.prefs.backgrounds[d.workspace as usize];
+            // Explicit CLI wallpaper remains an override until a Settings selection.
+            if c.wallpaper.is_empty() && choice != c.active_background {
+                if let Some(old) = c.world.as_mut() {
+                    old.suspend_cache();
+                }
+                let candidate = if choice < 3 {
+                    Ok(None)
+                } else {
+                    world::CachedPicture::load(
+                        choice,
+                        Size {
+                            width: display.info.width as u32,
+                            height: display.info.height as u32,
+                        },
+                    )
+                    .map(Some)
+                };
+                match candidate {
+                    Ok(candidate) => {
+                        c.world = candidate;
+                        c.active_background = choice;
+                        os::println!(
+                            "world: workspace={} restored={choice}",
+                            d.workspace + 1
+                        );
+                    }
+                    Err(error) => {
+                        c.world = None;
+                        c.active_background = 0;
+                        c.settings.status.set("").expect("empty");
+                        let _ = write!(
+                            c.settings.status,
+                            "Workspace {} background failed: {error}; temporary Aurora; saved choice retained",
+                            d.workspace + 1
+                        );
+                        os::eprintln!("world: {}", c.settings.status.as_str());
+                    }
+                }
+                c.world_motion = world::Motion::default();
+            }
+            dirty = Some(Rect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            });
+            only_cursor = false;
+            world_input = true;
+        }
         if c.settings.need_thumbnails {
             c.settings.need_thumbnails = false;
             match world::Thumbnails::load() {
@@ -4297,7 +4354,7 @@ fn run() -> os::Result<()> {
             });
             only_cursor = false;
         }
-        if let Some(choice) = c.settings.background_request.take() {
+        if let Some((workspace, choice)) = c.settings.background_request.take() {
             if let Some(old) = c.world.as_mut() {
                 old.suspend_cache();
             }
@@ -4319,12 +4376,15 @@ fn run() -> os::Result<()> {
             match candidate {
                 Ok(candidate) => {
                     let previous = c.settings.prefs;
-                    c.settings.prefs.background = choice;
+                    c.settings.prefs.backgrounds[workspace as usize] = choice;
                     if c.settings.save(previous) {
-                        c.world = candidate;
-                        c.wallpaper = &[];
-                        c.wallpaper_dimensions = (0, 0);
-                        c.world_motion = world::Motion::default();
+                        if workspace == d.workspace {
+                            c.world = candidate;
+                            c.active_background = choice;
+                            c.wallpaper = &[];
+                            c.wallpaper_dimensions = (0, 0);
+                            c.world_motion = world::Motion::default();
+                        }
                         if let Some(item) = world::photo(choice) {
                             c.settings.status.set("").expect("empty");
                             let _ = write!(
@@ -4334,7 +4394,8 @@ fn run() -> os::Result<()> {
                             );
                         }
                         os::println!(
-                            "world: selected={choice} source={}; motion={}",
+                            "world: workspace={} selected={choice} source={}; motion={}",
+                            workspace + 1,
                             if choice < 3 {
                                 "original"
                             } else {

@@ -1063,7 +1063,7 @@ impl Files {
 
 pub struct Settings {
     pub prefs: Preferences,
-    pub background_request: Option<u8>,
+    pub background_request: Option<(u8, u8)>,
     pub thumbnails: Option<minik_apps::world::Thumbnails>,
     pub need_thumbnails: bool,
     pub status: Text<160>,
@@ -1094,7 +1094,7 @@ impl Settings {
         };
         match os::text::Input::open(Some(PREFS)) {
             Ok(input) => {
-                let mut bytes = [0; 10];
+                let mut bytes = [0; 13];
                 match input.read(&mut bytes) {
                     Ok(n) => match Preferences::decode(&bytes[..n]) {
                         Some(p) => {
@@ -1182,7 +1182,7 @@ impl Settings {
         })();
         match result {
             Ok(()) => {
-                os::println!("preferences: saved background={}", self.prefs.background);
+                os::println!("preferences: saved backgrounds={:?}", self.prefs.backgrounds);
                 let _ = self.status.set(
                     "Preferences saved and flushed (in-place, not a power-failure transaction)",
                 );
@@ -1220,7 +1220,7 @@ impl Settings {
             }
         }
     }
-    pub fn click(&mut self, x: i32, y: i32, r: Rect) {
+    pub fn click(&mut self, x: i32, y: i32, r: Rect, workspace: u8) {
         if self.section == 1 && x >= r.x + 198 && y >= r.y + 420 && y < r.y + 448 {
             let previous = self.prefs;
             self.prefs.motion = !self.prefs.motion;
@@ -1230,7 +1230,7 @@ impl Settings {
         if self.section == 1 && x >= r.x + 198 && y >= r.y + 448 {
             for index in 0..6 {
                 if Self::photo_rect(r, index).contains(x, y) {
-                    self.background_request = Some(index as u8 + 3);
+                    self.background_request = Some((workspace, index as u8 + 3));
                     return;
                 }
             }
@@ -1252,7 +1252,10 @@ impl Settings {
                 1 => self.prefs.accent = (self.prefs.accent + 1) % 3,
                 2 => self.prefs.footer = !self.prefs.footer,
                 3 => {
-                    self.background_request = Some((self.prefs.background + 1) % 3);
+                    self.background_request = Some((
+                        workspace,
+                        (self.prefs.backgrounds[workspace as usize] + 1) % 3,
+                    ));
                     return;
                 }
                 _ => return,
@@ -1260,7 +1263,7 @@ impl Settings {
             self.save(previous);
         }
     }
-    pub fn draw(&self, row: &mut Row<'_>, r: Rect) {
+    pub fn draw(&self, row: &mut Row<'_>, r: Rect, workspace: u8) {
         let ink = if self.prefs.light { 0x273044 } else { 0xdce1ec };
         let muted = if self.prefs.light { 0x687185 } else { 0x929bad };
         let card = if self.prefs.light { 0xffffff } else { 0x2b303b };
@@ -1268,7 +1271,7 @@ impl Settings {
             row.sized_text(
                 r.x + 218,
                 r.y + 423,
-                if self.prefs.motion && self.prefs.background < 3 {
+                if self.prefs.motion && self.prefs.backgrounds[workspace as usize] < 3 {
                     "Photo motion: on (choose a photo)"
                 } else if self.prefs.motion {
                     "Photo motion: on (pauses during input)"
@@ -1282,7 +1285,7 @@ impl Settings {
                 let b = Self::photo_rect(r, index);
                 row.rect(
                     b,
-                    if self.prefs.background == index as u8 + 3 {
+                    if self.prefs.backgrounds[workspace as usize] == index as u8 + 3 {
                         self.prefs.accent_color()
                     } else {
                         card
@@ -1508,18 +1511,40 @@ impl Settings {
             card,
             255,
         );
-        row.text(x + 20, r.y + 84, labels[self.section], ink);
+        row.text(
+            x + 20,
+            r.y + 84,
+            if self.section == 1 {
+                [
+                    "Appearance - Workspace 1",
+                    "Appearance - Workspace 2",
+                    "Appearance - Workspace 3",
+                    "Appearance - Workspace 4",
+                ][workspace as usize]
+            } else {
+                labels[self.section]
+            },
+            ink,
+        );
         row.sized_text(
             x + 20,
             r.y + 124,
-            "Real native state and saved preferences",
+            if self.section == 1 {
+                "Background changes only this workspace"
+            } else {
+                "Real native state and saved preferences"
+            },
             muted,
             12,
         );
         row.sized_text(
             x + 20,
             r.y + 150,
-            "Enter refreshes system information",
+            if self.section == 1 {
+                "Theme, accent and photo motion are shared"
+            } else {
+                "Enter refreshes system information"
+            },
             muted,
             12,
         );
@@ -1536,7 +1561,7 @@ impl Settings {
                 } else {
                     "Desktop status bar: hidden"
                 },
-                match self.prefs.background {
+                match self.prefs.backgrounds[workspace as usize] {
                     1 => "Built-in background: Sunset (click)",
                     2 => "Built-in background: Graphite (click)",
                     0 => "Built-in background: Aurora (click)",

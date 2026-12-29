@@ -171,10 +171,26 @@ direct video presentation, caps long clock gaps and never queues repaints.
 The interval is at least400ms; no JPEG decode or allocation occurs per frame.
 An explicit `--wallpaper` still overrides the saved photograph at startup.
 
-`MDP3` is nine bytes: magic, light, accent, footer/background, motion, newline.
-Choices0..2 retain the procedural backgrounds;3..8 select photographs. Existing
-MDP1/MDP2 files decode with motion off. Invalid fields and trailing bytes are
-rejected explicitly. Selection decodes a candidate before saving and rolls back
+Settings opens on the workspace where it is invoked. **Appearance - Workspace
+1/2/3/4** selects and saves only that workspace's background; switching by the
+workspace controls, keyboard or focusing an app restores the corresponding
+choice before the desktop repaint. Theme, accent, footer and photo-motion
+preferences remain shared. The nine choices are the three procedural
+backgrounds and six photographs above.
+
+`MDP4` is twelve bytes: magic, light, accent, footer/workspace-1 background,
+motion, backgrounds for workspaces 2/3/4, newline. Choices0..2 retain the
+procedural backgrounds;3..8 select photographs. MDP1/MDP2/MDP3 preferences migrate
+their single background to all four workspaces, preserving the existing look;
+MDP1/MDP2 decode with motion off. Invalid fields and trailing bytes are rejected
+explicitly. Settings stores this in `/data/desktop.prefs`; restarting restores
+each saved choice without retaining four decoded photographs in RAM. Only the
+active photograph/cache is kept, with unchanged quotas. An explicit
+`--wallpaper` is still a global command-line override until a background is
+selected in Settings. A failed workspace photo load reports the error and uses
+temporary Aurora without overwriting the saved choice.
+
+Selection decodes a candidate before saving and rolls back
 on save failure. The old presentation cache may be temporarily released; a
 failed cache restoration retains direct-sampled pixels and pauses motion.
 Saves remain in-place and flushed, not power-loss-atomic; a partial write may

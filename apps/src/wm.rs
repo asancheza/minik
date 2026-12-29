@@ -220,7 +220,7 @@ impl Desktop {
     }
     pub fn open_app(&mut self, id: usize, app: App) {
         assert_eq!(id, app.window_id());
-        if !self.opened[id] {
+        if !self.opened[id] || app == App::Settings {
             self.spaces[id] = self.workspace;
         }
         self.apps[id] = app;
@@ -574,6 +574,25 @@ mod tests {
         d.close(office);
         assert_eq!(d.drag, Some(video));
         assert!(!d.opened[office]);
+    }
+
+    #[test]
+    fn opening_settings_edits_the_current_workspace_without_moving_other_apps() {
+        let mut d = Desktop::new(1280, 800);
+        let settings = App::Settings.window_id();
+        let files = App::Files.window_id();
+        for workspace in 0..4 {
+            d.switch_workspace(workspace);
+            d.open_app(settings, App::Settings);
+            assert_eq!(d.workspace, workspace);
+            assert_eq!(d.spaces[settings], workspace);
+            assert!(d.visible_app(App::Settings));
+            assert_eq!(d.focused(), settings);
+            assert_eq!(d.spaces[files], 0);
+        }
+        d.open_app(files, App::Files);
+        assert_eq!(d.workspace, 0);
+        assert_eq!(d.spaces[settings], 3);
     }
 
     #[test]
