@@ -1686,6 +1686,19 @@ Reopening before retirement can visibly report a busy loader; retry afterward.
 The existing TLS allocator lease and image decoder guard remain exclusive;
 font decoder scratch is caller-owned, not borrowed from another UI task.
 
+Page construction initializes its existing two-page model mapping in place
+rather than passing a complete Page through nested `Result` temporaries.
+Fallible client/storage/cache acquisitions retain RAII ownership before field
+initialization; the backing arena transfers last and still drops last. A failed
+TLS preallocation also drops the fully initialized model. The mapping count,
+page limits, worker ownership and defaults are unchanged; memory diagnostics
+include the model mapping now present when the snapshot runs.
+`CARGO_BUILD_JOBS=2 python3 tools/test-browser-constructor-host.py` compiles the
+actual constructors and Engine/VM with explicit HOST syscall/cache shims,
+checking all acquisition failures, drop order, close/reopen and both profile
+configurations. It is not native stack/admission qualification: the next native
+build must establish the complete constructor/callee chain and stack margin.
+
 The preview reuses `minik_user::html` and contains at most 192 lines of 76
 ASCII columns in its own four-page mapping. Non-ASCII source text follows
 that renderer's escaped-byte representation. `TRUNCATED` is explicit.

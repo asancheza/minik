@@ -318,7 +318,7 @@ pub(super) struct Page {
     _arenas: ArenaAllocation,
 }
 impl Page {
-    pub fn new(profile: bool, device_scale: i32) -> Result<Self, os::http::Error> {
+    pub fn new(profile: bool, device_scale: i32) -> Result<NativeModel<Self>, os::http::Error> {
         if cfg!(feature = "web-fonts") && !profile {
             os::eprintln!("browser: web-fonts build requires --desktop-profile; use the default build for 512-page browsing");
             return Err(os::http::Error::System(os::INVALID));
@@ -355,15 +355,37 @@ impl Page {
     >(
         arenas: &'static mut Arenas<DOM, RULES, STRINGS, BODY>,
         allocation: ArenaAllocation,
-    ) -> Result<Self, os::http::Error> {
+    ) -> Result<NativeModel<Self>, os::http::Error> {
         let link_capacity = if DOM > engine::NODES {
             DESKTOP_LINKS
         } else {
             LINKS
         };
-        let mut b = Self {
-            client: os::http::Client::with_bounded_buffers(&mut arenas.headers, &mut arenas.body)?,
-            engine: Engine::new(
+        let client = os::http::Client::with_bounded_buffers(&mut arenas.headers, &mut arenas.body)?;
+        let storage = engine::js::Storage::new(
+            &mut arenas.objects,
+            &mut arenas.properties,
+            &mut arenas.timers,
+            &mut arenas.listeners,
+            &mut arenas.events,
+            &mut arenas.actions,
+        )
+        .map_err(|_| os::http::Error::Limit)?;
+        let images = unsafe {
+            NativeModel::from_reserved(images::Cache::new(DOM > engine::NODES)?)
+        };
+        let fonts = core::cell::RefCell::new(unsafe {
+            NativeModel::from_reserved(fonts::Cache::new(DOM > engine::NODES, 1)?)
+        });
+        let pages = core::mem::size_of::<Self>().div_ceil(os::PAGE_SIZE);
+        let address = os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?;
+        let page_allocation = ArenaAllocation { address, pages };
+        let pointer = address as *mut Self;
+        // All fallible inputs own their cleanup before any Page field is written.
+        // Initialize the existing model mapping, never a by-value Page temporary.
+        let mut b = unsafe {
+            core::ptr::addr_of_mut!((*pointer).client).write(client);
+            core::ptr::addr_of_mut!((*pointer).engine).write(Engine::new(
                 &mut arenas.nodes,
                 &mut arenas.rules,
                 &mut arenas.paints,
@@ -375,64 +397,54 @@ impl Page {
                 } else {
                     128
                 }],
-            ),
-            vm: engine::js::Vm::new(
+            ));
+            core::ptr::addr_of_mut!((*pointer).vm).write(engine::js::Vm::new(
                 &mut arenas.ast,
                 &mut arenas.bindings,
-                engine::js::Storage::new(
-                    &mut arenas.objects,
-                    &mut arenas.properties,
-                    &mut arenas.timers,
-                    &mut arenas.listeners,
-                    &mut arenas.events,
-                    &mut arenas.actions,
-                )
-                .map_err(|_| os::http::Error::Limit)?,
-            ),
-            link_has_target: &mut arenas.link_has_target[..link_capacity],
-            link_nodes: &mut arenas.link_nodes[..link_capacity],
-            links: 0,
-            selected: 0,
-            scroll: 0,
-            width: 480,
-            viewport_height: 160,
-            history: &mut arenas.history,
-            lengths: [0; HISTORY],
-            scrolls: [0; HISTORY],
-            horizontal_scrolls: [0; HISTORY],
-            selections: [0; HISTORY],
-            depth: 0,
-            current: Buffer::default(),
-            address: Buffer::default(),
-            editing: true,
-            status: Buffer::default(),
-            code: 0,
-            page_error: None,
-            preview_sink: None,
-            peak_owned: 0,
-            stylesheet_loaded: 0,
-            stylesheet_failures: 0,
-            stylesheet_error: None,
-            stylesheet_http_error: None,
-            stylesheet_mime_error: false,
-            stylesheet_request_limit: false,
-            stylesheet_requests: if DOM > engine::NODES { 16 } else { 8 },
-            script_load_error: None,
-            module_fetches: [(engine::Span::default(), NONE); engine::js::MODULES],
-            module_requests: 0,
-            frame_limit: if DOM > engine::NODES { 2048 } else { 512 },
-            images: unsafe {
-                NativeModel::from_reserved(images::Cache::new(DOM > engine::NODES)?)
-            },
-            fonts: core::cell::RefCell::new(unsafe {
-                NativeModel::from_reserved(fonts::Cache::new(DOM > engine::NODES, 1)?)
-            }),
-            intrinsic: None,
-            referrer_allowed: true,
-            image_limited: false,
-            device_scale: 1,
-            _arenas: allocation,
+                storage,
+            ));
+            core::ptr::addr_of_mut!((*pointer).link_has_target).write(&mut arenas.link_has_target[..link_capacity]);
+            core::ptr::addr_of_mut!((*pointer).link_nodes).write(&mut arenas.link_nodes[..link_capacity]);
+            core::ptr::addr_of_mut!((*pointer).links).write(0);
+            core::ptr::addr_of_mut!((*pointer).selected).write(0);
+            core::ptr::addr_of_mut!((*pointer).scroll).write(0);
+            core::ptr::addr_of_mut!((*pointer).width).write(480);
+            core::ptr::addr_of_mut!((*pointer).viewport_height).write(160);
+            core::ptr::addr_of_mut!((*pointer).history).write(&mut arenas.history);
+            core::ptr::addr_of_mut!((*pointer).lengths).write([0; HISTORY]);
+            core::ptr::addr_of_mut!((*pointer).scrolls).write([0; HISTORY]);
+            core::ptr::addr_of_mut!((*pointer).horizontal_scrolls).write([0; HISTORY]);
+            core::ptr::addr_of_mut!((*pointer).selections).write([0; HISTORY]);
+            core::ptr::addr_of_mut!((*pointer).depth).write(0);
+            core::ptr::addr_of_mut!((*pointer).current).write(Buffer::default());
+            core::ptr::addr_of_mut!((*pointer).address).write(Buffer::default());
+            core::ptr::addr_of_mut!((*pointer).editing).write(true);
+            core::ptr::addr_of_mut!((*pointer).status).write(Buffer::default());
+            core::ptr::addr_of_mut!((*pointer).code).write(0);
+            core::ptr::addr_of_mut!((*pointer).page_error).write(None);
+            core::ptr::addr_of_mut!((*pointer).preview_sink).write(None);
+            core::ptr::addr_of_mut!((*pointer).peak_owned).write(0);
+            core::ptr::addr_of_mut!((*pointer).stylesheet_loaded).write(0);
+            core::ptr::addr_of_mut!((*pointer).stylesheet_failures).write(0);
+            core::ptr::addr_of_mut!((*pointer).stylesheet_error).write(None);
+            core::ptr::addr_of_mut!((*pointer).stylesheet_http_error).write(None);
+            core::ptr::addr_of_mut!((*pointer).stylesheet_mime_error).write(false);
+            core::ptr::addr_of_mut!((*pointer).stylesheet_request_limit).write(false);
+            core::ptr::addr_of_mut!((*pointer).stylesheet_requests).write(if DOM > engine::NODES { 16 } else { 8 });
+            core::ptr::addr_of_mut!((*pointer).script_load_error).write(None);
+            core::ptr::addr_of_mut!((*pointer).module_fetches).write([(engine::Span::default(), NONE); engine::js::MODULES]);
+            core::ptr::addr_of_mut!((*pointer).module_requests).write(0);
+            core::ptr::addr_of_mut!((*pointer).frame_limit).write(if DOM > engine::NODES { 2048 } else { 512 });
+            core::ptr::addr_of_mut!((*pointer).images).write(images);
+            core::ptr::addr_of_mut!((*pointer).fonts).write(fonts);
+            core::ptr::addr_of_mut!((*pointer).intrinsic).write(None);
+            core::ptr::addr_of_mut!((*pointer).referrer_allowed).write(true);
+            core::ptr::addr_of_mut!((*pointer).image_limited).write(false);
+            core::ptr::addr_of_mut!((*pointer).device_scale).write(1);
+            core::ptr::addr_of_mut!((*pointer)._arenas).write(allocation);
+            NativeModel::from_reserved(&mut *pointer)
         };
+        core::mem::forget(page_allocation);
         b.status
             .write_str("TYPE HTTP[S] URL THEN ENTER; CTRL-L: NEW URL")?;
         b.memory_snapshot();

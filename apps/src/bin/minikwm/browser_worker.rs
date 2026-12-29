@@ -201,7 +201,7 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(profile: bool, scale: i32) -> Result<Self, os::http::Error> {
-        let page = NativeModel::new(Page::new(profile, scale)?).map_err(os::http::Error::System)?;
+        let page = Page::new(profile, scale)?;
         Ok(Self {
             page: Some(page),
             job: None,
