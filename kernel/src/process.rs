@@ -4525,9 +4525,10 @@ fn schedule() -> *const Frame {
             let blockers = core::array::from_fn::<_, MAX_TASKS, _>(|waiter| {
                 let mut mask = 0u32;
                 for holder in 0..MAX_TASKS {
-                    if TASKS[holder].job_started
-                        && (TASKS[waiter].waiting_job == TASKS[holder].tid
-                            || matches!((jobs[holder], jobs[waiter]), (Some(a), Some(b)) if holder != waiter && crate::job_policy::blocks(a, b)))
+                    if holder != waiter
+                        && (TASKS[holder].job_started
+                            && TASKS[waiter].waiting_job == TASKS[holder].tid
+                            || matches!((jobs[holder], jobs[waiter]), (Some(a), Some(b)) if crate::job_policy::waits_for(b, a)))
                     {
                         mask |= 1 << holder;
                     }
