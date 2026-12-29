@@ -3,6 +3,7 @@
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/x509_crt.h"
+#include "mbedtls/asn1.h"
 #include "mbedtls/sha256.h"
 #include "roots.h"
 #include <string.h>
@@ -160,8 +161,9 @@ void minik_tls_free(void) {
     active = 0;
 }
 
-int minik_tls_open(uint64_t handle, const char *hostname, uint32_t *flags,
-                  unsigned char *buffer) {
+static int open_session(uint64_t handle, const char *hostname, uint32_t *flags,
+                        unsigned char *buffer, const unsigned char *ca,
+                        size_t ca_length) {
     if (active || !buffer)
         return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
     arena = buffer;
@@ -180,16 +182,25 @@ int minik_tls_open(uint64_t handle, const char *hostname, uint32_t *flags,
                                      (const unsigned char *)"Minik TLS", 9);
     if (result != 0)
         return result;
-    size_t offset = 0;
-    while (offset < sizeof(roots)) {
-        size_t length = ((size_t)roots[offset] << 24) |
-                        ((size_t)roots[offset + 1] << 16) |
-                        ((size_t)roots[offset + 2] << 8) | roots[offset + 3];
-        offset += 4;
-        if ((result = mbedtls_x509_crt_parse_der_nocopy(&authorities,
-                                                      roots + offset, length)) != 0)
+    if (ca) {
+        /* Copy into this session's arena; caller storage need not outlive open.
+           This chain replaces (never appends to) the compiled trust bundle. */
+        if ((result = mbedtls_x509_crt_parse_der(&authorities, ca, ca_length)) != 0)
             return result;
-        offset += length;
+        if (!authorities.ca_istrue || authorities.next)
+            return MBEDTLS_ERR_X509_BAD_INPUT_DATA;
+    } else {
+        size_t offset = 0;
+        while (offset < sizeof(roots)) {
+            size_t length = ((size_t)roots[offset] << 24) |
+                            ((size_t)roots[offset + 1] << 16) |
+                            ((size_t)roots[offset + 2] << 8) | roots[offset + 3];
+            offset += 4;
+            if ((result = mbedtls_x509_crt_parse_der_nocopy(&authorities,
+                                                          roots + offset, length)) != 0)
+                return result;
+            offset += length;
+        }
     }
     if ((result = mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_CLIENT,
                                              MBEDTLS_SSL_TRANSPORT_STREAM,
@@ -207,6 +218,25 @@ int minik_tls_open(uint64_t handle, const char *hostname, uint32_t *flags,
     result = mbedtls_ssl_handshake(&ssl);
     *flags = mbedtls_ssl_get_verify_result(&ssl);
     return result;
+}
+
+int minik_tls_open(uint64_t handle, const char *hostname, uint32_t *flags,
+                  unsigned char *buffer) {
+    return open_session(handle, hostname, flags, buffer, NULL, 0);
+}
+
+int minik_tls_open_with_ca(uint64_t handle, const char *hostname, uint32_t *flags,
+                          unsigned char *buffer, const unsigned char *ca,
+                          size_t ca_length) {
+    if (!hostname || !hostname[0] || !flags || !ca || !ca_length || ca_length > 8192)
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    unsigned char *cursor = (unsigned char *)ca;
+    size_t content_length = 0;
+    if (mbedtls_asn1_get_tag(&cursor, ca + ca_length, &content_length,
+                            MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0 ||
+        content_length != (size_t)(ca + ca_length - cursor))
+        return MBEDTLS_ERR_X509_BAD_INPUT_DATA;
+    return open_session(handle, hostname, flags, buffer, ca, ca_length);
 }
 
 int minik_tls_read(unsigned char *data, size_t length) {

@@ -9,6 +9,14 @@ extern "C" {
         flags: *mut u32,
         arena: *mut u8,
     ) -> c_int;
+    fn minik_tls_open_with_ca(
+        handle: u64,
+        hostname: *const c_char,
+        flags: *mut u32,
+        arena: *mut u8,
+        ca: *const u8,
+        ca_length: usize,
+    ) -> c_int;
     fn minik_tls_read(data: *mut u8, length: usize) -> c_int;
     fn minik_tls_write(data: *const u8, length: usize) -> c_int;
     fn minik_tls_next_request(data: *const u8, length: usize) -> c_int;
@@ -234,6 +242,28 @@ pub struct Tls {
 
 impl Tls {
     pub fn open(handle: u64, hostname: &str, additional_bytes: usize) -> Result<Self, Error> {
+        Self::open_session(handle, hostname, additional_bytes, None)
+    }
+
+    /// Explicit per-connection DER CA, copied into the leased TLS arena.
+    /// Does not consult, append to, or mutate the process's compiled root bundle.
+    /// Hostname, validity, chain and signature verification remain mandatory.
+    pub fn open_with_ca(handle: u64, hostname: &str, additional_bytes: usize, ca: &[u8])
+        -> Result<Self, Error>
+    {
+        if ca.is_empty() || ca.len() > 8192 || hostname.is_empty() || hostname.len() > 253
+            || hostname.split('.').any(|label| label.is_empty() || label.len() > 63
+                || label.starts_with('-') || label.ends_with('-')
+                || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            return Err(Error::TlsPlatform("scoped CA or hostname input", crate::INVALID));
+        }
+        Self::open_session(handle, hostname, additional_bytes, Some(ca))
+    }
+
+    fn open_session(handle: u64, hostname: &str, additional_bytes: usize, ca: Option<&[u8]>)
+        -> Result<Self, Error>
+    {
         let lease = Lease::acquire()?;
         let time = unsafe { raw_syscall(UNIX_TIME, 0, 0, 0, 0) };
         if time < 0 {
@@ -243,12 +273,17 @@ impl Tls {
         name[..hostname.len()].copy_from_slice(hostname.as_bytes());
         let arena = Arena::new(additional_bytes)?;
         let mut flags = 0;
-        if unsafe { minik_tls_test_trust() } != 0 {
+        if ca.is_none() && unsafe { minik_tls_test_trust() } != 0 {
             crate::println!("TLS: TEST TRUST BUNDLE (not for production)");
         }
         IO_ERROR.store(0, Ordering::Relaxed);
-        let result =
-            unsafe { minik_tls_open(handle, name.as_ptr().cast(), &mut flags, arena.pointer()) };
+        let result = unsafe {
+            match ca {
+                None => minik_tls_open(handle, name.as_ptr().cast(), &mut flags, arena.pointer()),
+                Some(ca) => minik_tls_open_with_ca(handle, name.as_ptr().cast(), &mut flags,
+                    arena.pointer(), ca.as_ptr(), ca.len()),
+            }
+        };
         let session = Self {
             _lease: lease,
             _arena: arena,
