@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Modern WM native VirGL readback/input proof on an exclusively created private disk."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import runpy
+import struct
 import subprocess
 import tempfile
 import time
@@ -14,17 +16,33 @@ from smoke import Minik, ROOT, contains, free_pages
 from minikwm import Monitor, key, move, mouse, screenshot, send
 
 provision=runpy.run_path(str(ROOT/"tools/disk-image.py"))["provision"]
-upgrade=runpy.run_path(str(ROOT/"tools/upgrade-image.py"))["upgrade"]
+image_support=runpy.run_path(str(ROOT/"tools/upgrade-image.py"))
+upgrade=image_support["upgrade"]
 visible=runpy.run_path(str(ROOT/"tools/desktop-visible-output.py"))
 
 
-def main():
+def selected_sidebar_y(image):
+    width, height, pixels = image
+    assert (width, height) == (1280, 800), "private X11 viewport changed"
+    selected = [y for y in range(80, 240) for x in range(100)
+                if pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+                == bytes.fromhex("1958b7")]
+    assert len(selected) >= 300, "no visible selected Settings sidebar row"
+    return sum(selected) / len(selected)
+
+
+def arguments():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--iso",type=Path,required=True)
     p.add_argument("--binary",type=Path,required=True)
     p.add_argument("--evidence",type=Path,required=True)
     p.add_argument("--cpus",type=int,choices=(2,4),default=2)
-    args=p.parse_args()
+    return p.parse_args()
+
+
+def main(args=None):
+    if args is None:
+        args=arguments()
     args.evidence.mkdir(parents=True,exist_ok=True)
     root=Path(tempfile.mkdtemp(prefix="gpu-desktop-",dir=args.evidence)).resolve()
     blank,disk=root/"blank.img",root/"desktop.img"
@@ -64,12 +82,25 @@ def main():
         owned=re.search(r"process pid=\d+ owned=(\d+) name=minikwm \(syscall193\)",ready)
         assert owned,ready
         # Actual PS/2 input changes settings, followed by a GPU-fenced repaint.
-        move(qmp,(70-640)*2,(238-400)*2)
+        # Window y=40: Appearance occupies sidebar y=200..235, not Displays y=238.
+        move(qmp,(70-640)*2,(216-400)*2)
         mouse(qmp,button=True)
         mouse(qmp,button=False)
-        guest.until("pointer=70,238 buttons=0",timeout=300)
+        guest.until("pointer=70,216 buttons=0",timeout=300)
         guest.until("minikwm: repaint complete",timeout=300)
-        _, _, changed_pixels = visible["await_presented"](root/"gpu-visible-after-input.ppm", initial_visible)
+        after_input, _, changed_pixels = visible["await_presented"](root/"gpu-visible-after-input.ppm", initial_visible)
+        initial_selection = selected_sidebar_y(initial_visible)
+        selection_deadline = time.monotonic() + 15
+        while True:
+            appearance_shift = selected_sidebar_y(after_input) - initial_selection
+            # At this private viewport, one 36-logical-pixel sidebar row is
+            # about22 presented pixels; Displays is two rows/about44 pixels.
+            if 18 <= appearance_shift <= 26:
+                break
+            assert time.monotonic() < selection_deadline, (
+                f"Appearance was not visibly selected: sidebar shift={appearance_shift}")
+            after_input = visible["capture"](":99", root/"gpu-visible-after-input.ppm")
+            time.sleep(0.05)
         move(qmp,600,140)
         mouse(qmp,button=True)
         mouse(qmp,button=False)
@@ -79,7 +110,7 @@ def main():
         released=guest.until("minik> ",timeout=120)
         contains(released,"gpu: compositor released")
         assert free_pages(guest.command("mem"))==baseline
-        contains(guest.command("cat /data/desktop.prefs"),"MDP1")
+        contains(guest.command("cat /data/desktop.prefs"),"MDP4")
         # A new CPU launch uses the original physical Limine mode, never the GPU's size.
         send(guest,"/data/minikwm settings")
         ready_cpu=guest.until("(ESC exits)",timeout=120)
@@ -88,9 +119,23 @@ def main():
         image=screenshot(qmp,root/"cpu-after-gpu.ppm")
         assert image[:2]==tuple(map(int,mode.groups()))
         cpu_palette_counts = visible["require_minik_pixels"](image)
+        sidebar_at = (400 * image[0] + 40) * 3
+        assert image[2][sidebar_at:sidebar_at + 3] == bytes.fromhex("e9edf4"), (
+            "restored CPU Settings did not load persisted light appearance")
         key(qmp,"f10")
         guest.until("minik> ",timeout=120)
         assert free_pages(guest.command("mem"))==baseline
+        guest.halt()
+        stopped = disk.read_bytes()
+        nodes = image_support["validate_image"](stopped)
+        preferences = None
+        for index, node in enumerate(nodes):
+            if node is not None and node[3] == b"/data/desktop.prefs":
+                length = struct.unpack_from("<I", stopped, 512 + index * 64 + 4)[0]
+                offset = image_support["METADATA"] + index * image_support["LARGE_CAPACITY"]
+                preferences = stopped[offset:offset + length]
+        assert preferences == b"MDP4\x01\x00\x01\x00\x00\x00\x00\n", preferences
+        (root/"desktop.prefs").write_bytes(preferences)
         trace = guest.transcript.decode(errors="replace")
         paints = []
         for line in trace.splitlines():
@@ -106,7 +151,13 @@ def main():
                  "visible_output":"actual GTK presented pixels captured from private Xvfb; not resource readback",
                  "visible_window_palette_counts":visible_counts,
                  "visible_pixels_changed_after_input":changed_pixels,
+                 "appearance_selected_sidebar_shift_pixels":appearance_shift,
                  "cpu_fallback_window_palette_counts":cpu_palette_counts,
+                 "cpu_reloaded_persisted_light_sidebar_rgb":"e9edf4",
+                 "persisted_preferences_hex":preferences.hex(),
+                 "persisted_preferences_sha256":hashlib.sha256(preferences).hexdigest(),
+                 "iso_sha256":hashlib.sha256(args.iso.read_bytes()).hexdigest(),
+                 "wm_sha256":hashlib.sha256(args.binary.read_bytes()).hexdigest(),
                  "paint_trace":paints,
                  "timing_scope":"guest input dequeue to fenced present; not physical input arrival",
                  "submission_scope":"spans-ok counts successful block upload syscalls, not all syscalls",
@@ -114,7 +165,6 @@ def main():
                  "cleanup":"free-page baseline restored; original CPU scanout restored",
                  "physical_host_gpu":"UNVERIFIED; software VirGL test only"}
         (root/"results.json").write_text(json.dumps(results,indent=2))
-        guest.halt()
         print(json.dumps({"evidence":str(root),**results},indent=2))
     finally:
         if qmp:qmp.socket.close()
@@ -123,6 +173,7 @@ def main():
 
 
 if __name__=="__main__":
+    args=arguments()
     os.environ["DISPLAY"]=":99"
     os.environ["LIBGL_ALWAYS_SOFTWARE"]="1"
     server=subprocess.Popen(["Xvfb",":99","-screen","0","1280x800x24"],
@@ -131,7 +182,7 @@ if __name__=="__main__":
         time.sleep(1)
         if server.poll() is not None:
             raise RuntimeError(server.stderr.read().decode())
-        main()
+        main(args)
     finally:
         server.terminate()
         server.wait(timeout=10)
