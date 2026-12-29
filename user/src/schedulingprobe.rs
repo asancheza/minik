@@ -346,9 +346,10 @@ pub fn run(args: &str) -> i32 {
     let before = get(os::runtime::task_scheduling_info());
     get(thread::sleep_ms(20));
     let after = get(os::runtime::task_scheduling_info());
+    // The sleep deadline is rounded to milliseconds; its minimum duration is 19 ms.
     check(
         after.syscalls > before.syscalls
-            && after.syscall_latency_us >= before.syscall_latency_us + 20_000,
+            && after.syscall_latency_us >= before.syscall_latency_us + 19_000,
         "trap-to-dispatch latency includes sleep rather than CPU time",
     );
     let cpu = get(os::runtime::scheduler_info(0)).unwrap();
