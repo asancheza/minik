@@ -49,6 +49,9 @@ pub struct Store {
     dirty: bool,
 }
 impl Store {
+    pub fn background_job(&self) -> bool {
+        self.job.is_some()
+    }
     pub fn new() -> os::Result<&'static mut Self> {
         let pages = core::mem::size_of::<Self>().div_ceil(os::PAGE_SIZE);
         let pointer = os::allocate_pages(pages)?.cast::<Self>();

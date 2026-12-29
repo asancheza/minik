@@ -983,6 +983,37 @@ impl Host {
         }
         changed
     }
+    pub fn wait_sources(&self, fds: &mut [os::PollFd; 16], now: u64) -> (usize, u64) {
+        let mut count = 0;
+        let mut deadline = u64::MAX;
+        for channel in self.channels.iter().flatten() {
+            fds[count] = os::PollFd {
+                fd: channel.output.0 as i64, events: os::POLL_READ, revents: 0,
+            };
+            count += 1;
+            if channel.tx_len != 0 {
+                fds[count] = os::PollFd {
+                    fd: channel.input.0 as i64, events: os::POLL_WRITE, revents: 0,
+                };
+                count += 1;
+            } else if !channel.awaiting && channel.count != 0 {
+                deadline = now;
+            }
+            if channel.awaiting {
+                deadline = deadline.min(channel.started.saturating_add(DEADLINE));
+            }
+            if channel.header_len != 0 || channel.receiving.is_some() {
+                deadline = deadline.min(channel.rx_started.saturating_add(DEADLINE));
+            }
+            if !channel.awaiting && channel.paint_requested {
+                deadline = deadline.min(channel.paint_started.saturating_add(250));
+            }
+            if !channel.awaiting && channel.guard == gui::CloseGuard::Waiting {
+                deadline = deadline.min(channel.started.saturating_add(1000));
+            }
+        }
+        (count, deadline)
+    }
     pub fn pump(&mut self, now: u64, desktop: &mut Desktop, trace: bool) -> bool {
         let mut changed = false;
         let mut budget = ReadBudget {

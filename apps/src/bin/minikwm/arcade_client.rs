@@ -48,6 +48,9 @@ pub struct Games {
     menu: LowerMenu,
 }
 impl Games {
+    pub fn needs_tick(&self) -> bool {
+        !self.menu.open && self.game.as_ref().is_some_and(|game| !game.paused)
+    }
     pub fn new(kind: Option<Kind>, now: u64) -> os::Result<Self> {
         let choice = kind.map(Choice::Native);
         Ok(Self {

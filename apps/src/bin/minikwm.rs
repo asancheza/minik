@@ -140,6 +140,7 @@ struct Output<'a> {
     scale: i32,
     pending: core::cell::RefCell<PendingInput>,
     paint_trace: PaintTrace,
+    last_input: core::cell::Cell<Option<(u64, u64)>>,
 }
 struct PendingInput {
     events: [os::DisplayInput; 64],
@@ -156,6 +157,7 @@ impl<'a> Output<'a> {
             target: core::cell::Cell::new(Target::default()),
             scale,
             paint_trace: PaintTrace::new(args.split_whitespace().any(|arg| arg == "--trace")),
+            last_input: core::cell::Cell::new(None),
             recorder: core::cell::RefCell::new(recorder_view::Recorder::new()),
             upload: core::cell::RefCell::new(Upload::new()?),
             cursor_backing: core::cell::RefCell::new(CursorBacking::new()?),
@@ -294,6 +296,9 @@ impl<'a> Output<'a> {
         if let Some((gpu, texture)) = &self.gpu {
             let (layers, count) = self.layers.borrow().frame(*texture, self.scale);
             gpu.present(0, &layers[..count])?;
+            if self.paint_trace.sampler().is_some() {
+                os::println!("wm: gpu-present layers={}", count);
+            }
         }
         self.recorder.borrow_mut().presented();
         Ok(())
@@ -950,9 +955,13 @@ fn paint<T>(
     } else {
         None
     };
+    let mut composed = None;
     let (result, counts) = display.paint_trace.submit(|| {
         let value = compose()?;
         display.flush()?;
+        if ticket.is_some() {
+            composed = Some(os::monotonic_ms()?);
+        }
         Ok(value)
     }, present);
     match result {
@@ -965,10 +974,15 @@ fn paint<T>(
                     );
                     error
                 })?;
+                let composed = composed.expect("successful traced composition clock");
                 os::println!(
-                    "wm: paint-end id={} compose-submit-ms={} spans-ok={} physical-pixels-ok={} retained-surface-samples={}",
+                    "wm: paint-end id={} compose-submit-ms={} spans-ok={} physical-pixels-ok={} retained-surface-samples={} compose-ms={} present-ms={} input-seq={} input-dequeue-to-present-ms={}",
                     id, finished.saturating_sub(started), counts.spans,
-                    counts.physical_pixels, counts.surface_samples
+                    counts.physical_pixels, counts.surface_samples,
+                    composed.saturating_sub(started),
+                    finished.saturating_sub(composed),
+                    display.last_input.get().map_or(0, |(seq, _)| seq),
+                    display.last_input.get().map_or(0, |(_, at)| finished.saturating_sub(at))
                 );
             }
             Ok(value)
@@ -1027,10 +1041,16 @@ fn render_pixels(
         return raster_pixels(display, desktop, content, dirty, Pass::Scene);
     }
     let cursor = matches!(reason, PaintReason::CursorOld | PaintReason::CursorNew) && !reset;
+    let client_only = matches!(reason,
+        PaintReason::Video | PaintReason::VideoControls | PaintReason::ExternalDamage
+            | PaintReason::Loading | PaintReason::Navigation) && !reset;
+    let widget_only = matches!(reason, PaintReason::Widget) && !reset;
     if !cursor {
-        display.target(Target::default())?;
-        raster_pixels(display, desktop, content, dirty, Pass::Backdrop)?;
-        for window in windows.into_iter().flatten() {
+        if !client_only {
+            display.target(Target::default())?;
+            raster_pixels(display, desktop, content, dirty, Pass::Backdrop)?;
+        }
+        for window in windows.into_iter().flatten().filter(|_| !widget_only) {
             if let Some(area) = layers::intersect(window.rect, dirty) {
                 display.target(Target {
                     handle: window.texture.handle,
@@ -1043,10 +1063,12 @@ fn render_pixels(
             }
         }
     }
-    display.target(Target {
-        handle: overlay.ok_or(os::INVALID)?.handle, alpha: true, ..Target::default()
-    })?;
-    raster_pixels(display, desktop, content, dirty, Pass::Overlay)?;
+    if !client_only {
+        display.target(Target {
+            handle: overlay.ok_or(os::INVALID)?.handle, alpha: true, ..Target::default()
+        })?;
+        raster_pixels(display, desktop, content, dirty, Pass::Overlay)?;
+    }
     display.flush()?;
     if display.recorder.borrow().needs_scene() {
         display.target(Target { sample_only: true, ..Target::default() })?;
@@ -3049,7 +3071,9 @@ fn run() -> os::Result<()> {
     let mut performance = VideoPerformance::default();
     let mut last_poll = os::monotonic_ms()?;
     let mut external_pending_damage: Option<Rect> = None;
+    let (mut wait_calls, mut waited_ms, mut wait_report_at) = (0u64, 0u64, 0u64);
     loop {
+        let completion_epoch = os::display::completion_epoch();
         let poll = os::monotonic_ms()?;
         let interval = poll.saturating_sub(last_poll);
         last_poll = poll;
@@ -3073,6 +3097,12 @@ fn run() -> os::Result<()> {
             let Some(event) = display.input()? else {
                 break;
             };
+            if trace {
+                let sequence = display.last_input.get().map_or(1, |(seq, _)| seq.saturating_add(1));
+                let now = os::monotonic_ms()?;
+                display.last_input.set(Some((sequence, now)));
+                os::println!("wm: input-begin seq={} at-ms={}", sequence, now);
+            }
             world_input = true;
             let old = d.windows;
             let cursor = d.cursor();
@@ -4975,7 +5005,65 @@ fn run() -> os::Result<()> {
         if recorder_changed {
             render(&display, &d, &c, recorder_view::Recorder::bounds(), PaintReason::Widget)?;
         }
-        os::thread::sleep_ms(4)?;
+        let now = os::monotonic_ms()?;
+        let mut fds = [os::PollFd::default(); 16];
+        let (count, external_deadline) = c.external.wait_sources(&mut fds, now);
+        let mut deadline = (now / 1000 + 1).saturating_mul(1000).min(external_deadline);
+        if let Some(notes) = &c.notes {
+            deadline = deadline.min(notes.wake_deadline());
+        }
+        if c.store.as_ref().is_some_and(|store| store.background_job()) {
+            // Store's existing child-completion API has no descriptor.
+            deadline = deadline.min(now.saturating_add(50));
+        }
+        if c.music.as_ref().is_some_and(|music| music.playback().playing) {
+            deadline = deadline.min(now.saturating_add(10));
+        }
+        if c.video.as_ref().is_some_and(|video| video.playing()) {
+            deadline = deadline.min(now.saturating_add(4));
+        }
+        if c.mines.as_ref().is_some_and(|game| !game.paused)
+            || c.tetris.as_ref().is_some_and(|game| !game.paused)
+            || c.arcade.as_ref().is_some_and(arcade_client::Games::needs_tick)
+            || display.recorder.borrow().needs_scene()
+            || c.voice_memos.is_some()
+        {
+            // Preserve the existing active simulation/capture servicing cadence.
+            deadline = deadline.min(now.saturating_add(4));
+        }
+        if c.browser.is_some() {
+            // Browser owns its JS timers. Its deadline/notify adapter is a
+            // separate coordinated change; do not strand a ready JS turn.
+            deadline = deadline.min(now.saturating_add(16));
+        }
+        if c.world.as_ref().is_some_and(world::CachedPicture::cached) && c.settings.prefs.motion {
+            // Motion's elapsed-time accumulator clips deltas at 250 ms.
+            deadline = deadline.min(now.saturating_add(100));
+        }
+        let input_ready = c.external.input_ready();
+        if external_pending_damage.is_some()
+            || input_ready && display.pending.borrow().len != 0
+        {
+            continue;
+        }
+        let events = os::DESKTOP_READY_COMPLETION | os::DESKTOP_READY_FDS | os::DESKTOP_READY_DEADLINE
+            | if input_ready { os::DESKTOP_READY_INPUT } else { 0 };
+        let wait_started = if trace { os::monotonic_ms()? } else { 0 };
+        let ready = display.lease.wait_events(
+            deadline,
+            Some((os::display::completion_word(), completion_epoch)),
+            &mut fds[..count], events,
+        )?;
+        if trace {
+            let finished = os::monotonic_ms()?;
+            wait_calls += 1;
+            waited_ms += finished.saturating_sub(wait_started);
+            if finished >= wait_report_at {
+                os::println!("wm: wait-summary calls={} parked-ms={} last-ready={} sources={} fds={}",
+                    wait_calls, waited_ms, ready, events, count);
+                wait_report_at = finished.saturating_add(1000);
+            }
+        }
     }
 }
 

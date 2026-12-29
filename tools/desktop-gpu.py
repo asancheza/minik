@@ -15,6 +15,7 @@ from minikwm import Monitor, key, move, mouse, screenshot, send
 
 provision=runpy.run_path(str(ROOT/"tools/disk-image.py"))["provision"]
 upgrade=runpy.run_path(str(ROOT/"tools/upgrade-image.py"))["upgrade"]
+visible=runpy.run_path(str(ROOT/"tools/desktop-visible-output.py"))
 
 
 def main():
@@ -55,6 +56,11 @@ def main():
         contains(ready,"VirGL native scanout 2560x1600")
         contains(ready,"native GPU menu/window/cursor pixels verified")
         contains(ready,"scale=2 logical=1280x800 native-font=32px")
+        layer_counts = [int(value) for value in re.findall(r"wm: gpu-present layers=(\d+)", ready)]
+        assert layer_counts and max(layer_counts) >= 3, "no independent window GPU submission"
+        # This is the GTK window actually presented on our private Xvfb, not
+        # virgl resource readback and not QMP's black CPU shadow framebuffer.
+        initial_visible, visible_counts, _ = visible["await_presented"](root/"gpu-visible-before.ppm")
         owned=re.search(r"process pid=\d+ owned=(\d+) name=minikwm \(syscall193\)",ready)
         assert owned,ready
         # Actual PS/2 input changes settings, followed by a GPU-fenced repaint.
@@ -63,6 +69,7 @@ def main():
         mouse(qmp,button=False)
         guest.until("pointer=70,238 buttons=0",timeout=300)
         guest.until("minikwm: repaint complete",timeout=300)
+        _, _, changed_pixels = visible["await_presented"](root/"gpu-visible-after-input.ppm", initial_visible)
         move(qmp,600,140)
         mouse(qmp,button=True)
         mouse(qmp,button=False)
@@ -83,10 +90,24 @@ def main():
         key(qmp,"f10")
         guest.until("minik> ",timeout=120)
         assert free_pages(guest.command("mem"))==baseline
+        trace = guest.transcript.decode(errors="replace")
+        paints = []
+        for line in trace.splitlines():
+            if "wm: paint-end " not in line:
+                continue
+            fields = dict(re.findall(r"([\w-]+)=(\d+)", line))
+            paints.append({key: int(value) for key, value in fields.items()})
         results={"native_gpu_scanout":[2560,1600],"scale":2,
                  "gpu_pixels":"menu/window/cursor readback checked by native WM",
                  "input":"native PS/2 Settings change and persistent flush",
-                 "composition":"CPU-rasterized whole desktop uploaded to one real GPU quad",
+                 "composition":"independent retained backdrop/window/foreground GPU layers",
+                 "gpu_layers_submitted":max(layer_counts),
+                 "visible_output":"actual GTK presented pixels captured from private Xvfb; not resource readback",
+                 "visible_window_palette_counts":visible_counts,
+                 "visible_pixels_changed_after_input":changed_pixels,
+                 "paint_trace":paints,
+                 "timing_scope":"guest input dequeue to fenced present; not physical input arrival",
+                 "submission_scope":"spans-ok counts successful block upload syscalls, not all syscalls",
                  "owned_pages_syscall193":int(owned[1]),"cpus":args.cpus,
                  "cleanup":"free-page baseline restored; original CPU scanout restored",
                  "physical_host_gpu":"UNVERIFIED; software VirGL test only"}

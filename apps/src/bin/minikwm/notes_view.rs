@@ -387,6 +387,19 @@ impl Notes {
             self.report(result);
         }
     }
+    pub fn wake_deadline(&self) -> u64 {
+        let save = if self.modified && self.last_edit != u64::MAX {
+            self.last_edit.saturating_add(900)
+        } else {
+            u64::MAX
+        };
+        let search = if self.search_pending {
+            self.last_edit.saturating_add(350)
+        } else {
+            u64::MAX
+        };
+        save.min(search)
+    }
     pub fn take_dirty(&mut self) -> bool {
         core::mem::replace(&mut self.dirty, false)
     }

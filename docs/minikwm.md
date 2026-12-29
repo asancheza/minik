@@ -27,6 +27,20 @@ fallback is not retried on every pointer event. While recording, a separate
 software composition supplies the Recorder rather than treating transparent
 layer uploads as final framebuffer pixels.
 
+The WM replaces its unconditional4ms sleep with `DESKTOP_WAIT`316:
+PS/2 readiness, external-client pipe readability/pending writes, a process-local
+completion epoch and an absolute timer deadline share one wait. The epoch is
+sampled **before** draining work. Input readiness is masked while GUI queues
+apply backpressure; queued input is retained rather than dropped or spun on.
+The kernel companion also observes the existing graphical-console master.
+Notes debounce, GUI transaction/paint/ping deadlines and telemetry remain
+scheduled. Active playback/simulation/capture keep their existing servicing
+cadence; Store's descriptorless child uses a50ms observation timer. Browser's
+coordinated deadline/notification adapter is separate from this WM commit;
+until imported, Browser keeps a conservative16ms timer. No idle4ms timer
+remains when those active services are absent. Guest blocking/wakeup and race
+qualification still require the matching kernel dispatch/wait commit.
+
 Pure Rust HOST checks (no C build, guest, ISO or GPU execution):
 
 ```sh
@@ -51,6 +65,12 @@ validation/ownership, complete CPU/GPU pixels, real input-to-frame latency,
 composed/present timings, syscall counts, memory/reclaim and actual private-VM
 visible output still need qualification. GPU resource readback and black CPU
 shadow screendumps do not establish that visible output works.
+`tools/desktop-gpu.py` now also requires at least three submitted layers,
+captures the actual GTK presented window through its own private Xvfb display,
+requires Minik window-control pixels and requires those presented pixels to
+change after PS/2 input. `python3 tools/test-desktop-visible-output.py` tests
+format decoding and black/generic-output rejection using synthetic HOST
+pixels; it does not claim that a native run has passed the new gate.
 
 ## Weather app and desktop widget (source / HOST qualified)
 
@@ -1494,10 +1514,11 @@ physical mode fails clearly rather than scaling a1280x800 capture.
 
 `--gpu` uses the separately verified root/non-jail Display-borrowing VirGL API.
 `--gpu-mode WIDTHxHEIGHT` selects a real GPU scanout independently of the CPU
-framebuffer; scale2 defaults to2560x1600. This modern frontend rasterizes the
-desktop on CPU, uploads opaque BGRA8 rows into one texture, and presents one
-real fenced GPU quad. It does **not** claim independent per-window GPU layers,
-GPU text rendering, a hardware Mac GPU proof or60FPS. GPU initialization failures
+framebuffer; scale2 defaults to2560x1600. The previously qualified frontend
+rasterized the whole scene on CPU into one GPU quad. The current source
+candidate uses the independent retained window layers and bounded fallback
+described above; that change is not yet a renewed Native qualification.
+There is no GPU text rendering, hardware Mac GPU proof or60FPS claim. GPU initialization failures
 are logged and fallback uses the **original actual** CPU mode; a too-small
 fallback cannot satisfy scale2. Closing the GPU restores the original CPU
 scanout. Native menu/window/cursor resource readback checks the rendered output.
