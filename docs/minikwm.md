@@ -1,6 +1,6 @@
 # MinikWM native desktop v1
 
-## Desktop fluidity worktree (source / HOST only)
+## Bounded desktop dispatch and layered rendering
 
 The bounded block transport adds `DISPLAY_BLOCK`314 and
 `GPU_UPLOAD_BLOCK`315; the old scanline calls remain available. A source
@@ -38,8 +38,9 @@ scheduled. Active playback/simulation/capture keep their existing servicing
 cadence; Store's descriptorless child uses a50ms observation timer. Browser
 publishes preview/completion wakeups and contributes its actual JS turn
 deadline, with a250ms active-job progress deadline and1s when idle. No idle4ms
-timer remains when those active services are absent. Guest blocking/wakeup and
-race qualification still require Native execution.
+timer remains when those active services are absent. The focused Native gates
+are recorded below and in [I/O concurrency](io-concurrency.md); they are not
+a general input-latency or race-freedom guarantee.
 The integrated kernel companion supplies that dispatch and marks only the WM
 calling thread interactive; newly spawned workers remain normal priority.
 HOST scheduler/job-policy checks do not qualify Native wake latency or fairness.
@@ -63,17 +64,48 @@ python3 tools/check-recorder-native.py
 ```
 
 The layer tests execute the real planner against a bounded HOST resource shim;
-they are **not** VirGL draws or native presentation evidence. Native block
-validation/ownership, complete CPU/GPU pixels, real input-to-frame latency,
-composed/present timings, syscall counts, memory/reclaim and actual private-VM
-visible output still need qualification. GPU resource readback and black CPU
-shadow screendumps do not establish that visible output works.
+they are **not** VirGL draws or native presentation evidence. GPU resource
+readback and black CPU shadow screendumps alone do not establish that visible
+output works.
 `tools/desktop-gpu.py` now also requires at least three submitted layers,
 captures the actual GTK presented window through its own private Xvfb display,
 requires Minik window-control pixels and requires those presented pixels to
 change after PS/2 input. `python3 tools/test-desktop-visible-output.py` tests
 format decoding and black/generic-output rejection using synthetic HOST
-pixels; it does not claim that a native run has passed the new gate.
+pixels; that HOST suite alone is not Native qualification.
+
+### Native functional qualification (2026-12-29)
+
+The qualified production source is
+`7fe7da12c918a5d9541a1cf3d465fd6f46fda3e9`, using the same private ISO
+(`9526618f0cba20dda7b379dd680cefd4c6da2565cbbe09fec49f3df8994e64ae`)
+and staged WM
+(`f73545da45d4ab70084b7d674c564316320321fa07553a7df2ea7729e7176f35`)
+for the GPU and Silent video runs, without rebuilding between them.
+The 2-CPU/128 MiB guest submitted five independent layers. Separate real X11
+captures changed 34,825 displayed pixels after PS/2 input; resource readback,
+MDP4 preference persistence, nonblack CPU scanout restoration and a CPU reload
+of those preferences also passed. Free-page baselines were restored and the
+passing guests halted normally. Earlier incomplete fixture attempts remain
+nonpassing evidence.
+
+This was software VirGL: llvmpipe LLVM 15.0.6, Mesa 22.3.6,
+`accelerated=no`. Full-scene guest composition took 3876-4476ms
+(about 3.9-4.5s), with fenced presentation taking 82-157ms. Cursor-only
+composition was usually 3-7ms with one 48ms outlier, excluding presentation.
+These guest-side timings are not physical input-arrival latency, and block
+upload counters are not total syscall counts. The retained CPU backing covers
+cursor damage, not a complete per-window raster cache; geometry changes still
+conservatively rerasterize. This is functional qualification, **not overall
+fluidity, FPS, physical-host GPU acceleration or UTM qualification**.
+
+Silent video was explicitly selected before Start. Actual recording/saved
+indicators were observed, and the newly exported MKV decoded on HOST after
+guest shutdown: two real composed-scene frames, zero audio tracks, and actual
+Settings/Recorder/wallpaper pixels. Its software capture composition is
+separate from GPU presentation proof. See [Screen Recorder](screen-recorder.md)
+for the recording scope and remaining audio/timing gates. The global kernel
+ticket gate remains; Browser connection reuse is sequential, not parallel HTTPS.
 
 ## Weather app and desktop widget (source / HOST qualified)
 
@@ -1574,9 +1606,9 @@ physical mode fails clearly rather than scaling a1280x800 capture.
 `--gpu` uses the separately verified root/non-jail Display-borrowing VirGL API.
 `--gpu-mode WIDTHxHEIGHT` selects a real GPU scanout independently of the CPU
 framebuffer; scale2 defaults to2560x1600. The previously qualified frontend
-rasterized the whole scene on CPU into one GPU quad. The current source
-candidate uses the independent retained window layers and bounded fallback
-described above; that change is not yet a renewed Native qualification.
+rasterized the whole scene on CPU into one GPU quad. The independent retained
+window layers and bounded fallback now have the focused private-guest
+qualification above, using software VirGL rather than a physical host GPU.
 There is no GPU text rendering, hardware Mac GPU proof or60FPS claim. GPU initialization failures
 are logged and fallback uses the **original actual** CPU mode; a too-small
 fallback cannot satisfy scale2. Closing the GPU restores the original CPU
@@ -1597,7 +1629,8 @@ Repeat with4CPUs at128MiB. Files/Settings proof verifies actual operations,
 delete cancellation, original file retention, saved preferences reloaded after
 a private reboot, exact physical32px Inter glyph coverage pixels and free-page
 baseline restoration. GPU proof uses real native readback and PS/2 input;
-active QEMU GL does not provide a CPU screendump, so it does not fake a GPU
+active QEMU GL does not provide a CPU screendump, so presented output is
+captured separately through private X11 rather than faking a GPU framebuffer
 screenshot. The post-close CPU screenshot is real. Historical pre-client
 snapshot/polish harnesses below are not evidence for these new app interfaces.
 

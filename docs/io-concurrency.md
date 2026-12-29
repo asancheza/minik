@@ -247,7 +247,8 @@ It requires leaf progress before release, both exact nonoverwritten writes,
 one shared final offset, exact joins and frame reclamation. The same runner
 checks desktop source masks, empty/nonempty poll arrays, completion
 registration, deadlines, invalid output pointers and the block transport.
-Source/HOST success does not imply this Native gate has run.
+Source/HOST success alone does not imply this Native gate has run; the
+qualified source and scope are recorded below.
 
 `tools/io-progress.py --cpus 1 2 4` holds one native TCP receive per CPU,
 then requires unrelated MicroPython user/console progress before any peer
@@ -275,6 +276,20 @@ write only afterward. The device remains failed and the disk dirty; no
 pending operation is acknowledged as committed. Both focused runners are
 part of `make check`, alongside the existing storage/DAC/error/compatibility
 suites and unchanged published native application payloads.
+
+For production source `7fe7da12c918a5d9541a1cf3d465fd6f46fda3e9`,
+the 2026-12-29 private Native round passed 26 guests with 26 observed normal
+halts and no panic in saved transcripts, across 1/2/4 CPUs at 128 MiB. It covered
+the scheduling/desktop contracts and shared-OFD aliases, held network progress
+and retirement, held disk writes, FLUSH, timeout/late-DMA slot reuse, plus
+threads, groups and SMP. The previously failing held-disk fixture now gives
+each jailed progress child its own PTY and RAM cwd; this is not a kernel
+credential or permission relaxation. Existing stack canaries passed with a
+minimum measured dispatch margin of 29,376 bytes, above the 8192-byte gate.
+Canonical raw/staged WM admission remained 494/512 pages with the existing
+64 KiB entry stack and no new kernel feature or quota.
+These focused passes do not remove the global FIFO gate or establish overall
+desktop fluidity, physical-hardware timing, or unrelated device-IRQ gates.
 
 `python3 tools/device-irqs.py --cpus 1 2 4 --progress` adds actual IRQ
 evidence to those held-receive/pwritev/FLUSH/timeout and active-kill/late-DMA

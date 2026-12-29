@@ -1,4 +1,4 @@
-# Screen Recorder (implementation; Native gate pending)
+# Screen Recorder (Silent video Native proof; audio gates remain)
 
 Open **Screen Recorder** in MinikWM's brand menu, or **Meta+F4**. Opening the panel
 does not start capture. Meta+F4 requires no Ctrl, Alt or Shift; F4 without Meta
@@ -29,12 +29,15 @@ video sampling intervals, lost PCM frames, ADC stalls and errors.
 
 ## What is actually recorded
 
-The desktop's real final CPU-composited scanline pixels are sampled **only after
-successful span submission**, including actual clients, overlays and cursor.
-GPU mode uses the same desktop image uploaded to the existing single GPU quad;
-a frame is eligible to write only after successful presentation. This is not a
-new rendering preview, re-rendered mock, a host screenshot or direct device
-mapping. Start/resume force a full repaint before recording the first image.
+In CPU mode, the desktop's real final composited scanline pixels are sampled
+**only after successful span submission**, including actual clients, overlays
+and cursor.
+With independent GPU layers, a separate software composition of the actual
+final scene supplies the Recorder; individual layer uploads are not treated
+as final framebuffer pixels. A frame is eligible to write only after successful
+presentation. This is not a re-rendered mock, host screenshot or direct device
+mapping, but neither is it GPU scanout readback or independent proof of GPU
+presentation. Start/resume force a full repaint before recording the first image.
 Only one current **160x100 top-down BGR24** sample image (48,000 bytes, 12 mapped
 pages) is retained, updated by actual damage; no video history is held in RAM.
 The whole desktop is nearest-neighbor downsampled to that fixed resolution.
@@ -92,7 +95,24 @@ block; failure of truncation is separately reported. A failed start may retain
 a small empty/header-only file at its displayed path. Completed prefixes are
 retained for inspection, not called a complete successful recording.
 
-## Checks and remaining gate
+## Native Silent video qualification (2026-12-29)
+
+Source `7fe7da12c918a5d9541a1cf3d465fd6f46fda3e9` passed an explicitly
+started/stopped Silent video run in a private 2-CPU/128 MiB QEMU guest using the
+same ISO/WM as the five-layer GPU proof described in [MinikWM](minikwm.md).
+Actual source selection, Recording and Saved indicators were observed through
+private X11. After guest shutdown, HOST ffprobe/ffmpeg consumed the new MKV:
+two video frames at 6273/7679ms, zero audio tracks, with a decoded frame matching
+the composed Settings title, Recorder overlay and surrounding wallpaper.
+Free pages returned to the original baseline and the guest halted normally.
+The recording SHA256 is
+`97605b3851c3d3013b87f7bfa8bb0a4a7c69f84a209e531572aef5d5b974f340`.
+
+The renderer was software llvmpipe (`accelerated=no`), not physical-host GPU
+acceleration or UTM. This proves that bounded Silent video path, not a new FPS,
+AV-sync, physical microphone, audio-track or overall responsiveness guarantee.
+
+## Checks and remaining gates
 
 Run on HOST, without recording anything or creating a VM:
 
@@ -119,12 +139,11 @@ native recording qualification. Full Cargo Native checking currently needs
 the repository's external `/opt/mbedtls`/certificate and cross-C toolchain;
 the macOS host lacks those prerequisites.
 
-Still required after coordinated integration and explicit environment approval:
-build/link the real kernel/user/WM with its existing toolchain; boot a separately
-authorized test environment; explicitly enable only permitted input; manually
-start/stop recordings in CPU and GPU modes with changing desktop pixels and
-known real playback/microphone sources; decode the resulting files and measure
-timestamps, losses, responsiveness and filesystem capacity/reclaim; exercise
-pause/resume, close, privilege retirement and missing devices. No existing VM,
-UTM bundle, companion, release artifact or immutable `fuente1b12864` binary was
-changed, and no recording has been started by this implementation work.
+The focused Silent video proof above does not complete the other Native gates.
+Under separate environment approval, explicitly enable only permitted input
+and qualify real playback/microphone tracks, timestamps, losses, responsiveness
+and filesystem capacity limits; exercise pause/resume, close, privilege
+retirement and missing devices in CPU/GPU modes. A new source or environment
+still requires the real kernel/user/WM build and its own qualification.
+The private proof did not change a live UTM bundle, companion, release artifact
+or immutable `fuente1b12864` binary.
