@@ -128,6 +128,8 @@ impl Drop for Upload {
         }
     }
 }
+#[path = "minikwm/photo_booth_view.rs"]
+mod photo_booth_view;
 
 struct Output<'a> {
     // Drop capture before GPU teardown; Session drops audio before file sync.
@@ -776,6 +778,7 @@ struct Content {
     whiteboard: Option<whiteboard_view::Whiteboard>,
     voice_memos: Option<voice_memos_view::VoiceMemos>,
     weather: Option<NativeModel<minik_apps::weather_native::Session>>,
+    photo_booth: Option<photo_booth_view::PhotoBooth>,
     calendar: Option<NativeModel<calendar_view::CalendarView>>,
     activity: Option<NativeModel<activity_view::Activity>>,
     photos: Option<photos_view::Photos>,
@@ -817,6 +820,9 @@ fn shortcut_modal(desktop: &Desktop, content: &Content) -> bool {
         || (desktop.visible(desktop.focused())
             && desktop.apps[desktop.focused()] == App::VoiceMemos
             && content.voice_memos.as_ref().is_some_and(|memos| memos.modal()))
+        || (desktop.visible(desktop.focused())
+            && desktop.apps[desktop.focused()] == App::PhotoBooth
+            && content.photo_booth.as_ref().is_some_and(|camera| camera.modal()))
 }
 impl Content {
     fn arcade_key(&mut self, key: GameKey, now: u64) -> bool {
@@ -1448,6 +1454,10 @@ fn raster_pixels(
                         row.client(r, |row| memos.draw(row, r));
                         continue;
                     }
+                    if let Some(camera) = content.photo_booth.as_ref().filter(|_| desktop.apps[id] == App::PhotoBooth) {
+                        row.client(r, |row| camera.draw(row, r));
+                        continue;
+                    }
                     if let Some(calendar) = content
                         .calendar
                         .as_ref()
@@ -2031,6 +2041,7 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
         core::ptr::addr_of_mut!((*pointer).whiteboard).write(None);
         core::ptr::addr_of_mut!((*pointer).voice_memos).write(None);
         core::ptr::addr_of_mut!((*pointer).weather).write(None);
+        core::ptr::addr_of_mut!((*pointer).photo_booth).write(None);
         core::ptr::addr_of_mut!((*pointer).calendar).write(None);
         core::ptr::addr_of_mut!((*pointer).activity).write(None);
         core::ptr::addr_of_mut!((*pointer).photos).write(None);
@@ -2256,6 +2267,7 @@ fn open_application(
         App::Whiteboard => c.whiteboard.is_some(),
         App::VoiceMemos => c.voice_memos.is_some(),
         App::Weather => c.weather.is_some(),
+        App::PhotoBooth => c.photo_booth.is_some(),
         App::Calendar => c.calendar.is_some(),
         App::Activity => c.activity.is_some(),
         App::Photos => c.photos.is_some(),
@@ -2297,6 +2309,7 @@ fn open_application(
             App::Whiteboard => c.whiteboard = Some(whiteboard_view::Whiteboard::new()?),
             App::VoiceMemos => c.voice_memos = Some(voice_memos_view::VoiceMemos::new()?),
             App::Weather => c.weather = Some(NativeModel::new(minik_apps::weather_native::Session::new())?),
+            App::PhotoBooth => c.photo_booth = Some(photo_booth_view::PhotoBooth::new()),
             App::Calendar => {
                 let mut model = create_calendar()?;
                 model.load();
@@ -2344,7 +2357,7 @@ fn open_application(
                 w: 780,
                 h: 520,
             },
-            App::Whiteboard | App::VoiceMemos => Rect {
+            App::Whiteboard | App::VoiceMemos | App::PhotoBooth => Rect {
                 x: 16,
                 y: 48,
                 w: (display.info.width as i32 / c.scale - 32).clamp(320, 980),
@@ -2550,6 +2563,7 @@ fn menu_action(
                         weather.key(key, bytes, d.workspace);
                         if !pinned && weather.model.settings.widget { c.widgets.visible = true; }
                     }
+                    App::PhotoBooth => c.photo_booth.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Photos => c.photos.as_mut().ok_or(os::UNAVAILABLE)?.key(key, bytes),
                     App::Browser => {
                         let browser = c.browser.as_mut().ok_or(os::UNAVAILABLE)?;
@@ -2609,6 +2623,10 @@ fn menu_action(
             );
         }
         Action::Quit => {
+            if c.photo_booth.as_mut().is_some_and(|camera| !camera.close()) {
+                open_application(App::PhotoBooth, c, d, console, options, display)?;
+                return Ok(false);
+            }
             if c.voice_memos.as_mut().is_some_and(|memos| !memos.close()) {
                 open_application(App::VoiceMemos, c, d, console, options, display)?;
                 return Ok(false);
@@ -3142,6 +3160,11 @@ fn run() -> os::Result<()> {
                 let mut bytes = [0; 8];
                 let count = keyboard.key(event.key, &mut bytes);
                 if event.key == 68 {
+                    if c.photo_booth.as_mut().is_some_and(|camera| !camera.close()) {
+                        open_application(App::PhotoBooth, &mut c, &mut d, &mut console, &options, &display)?;
+                        dirty = Some(d.windows[d.focused()]);
+                        continue;
+                    }
                     if c.voice_memos.as_mut().is_some_and(|memos| !memos.close()) {
                         open_application(App::VoiceMemos, &mut c, &mut d, &mut console, &options, &display)?;
                         dirty = Some(d.windows[d.focused()]);
@@ -3493,6 +3516,11 @@ fn run() -> os::Result<()> {
                     ) {
                         let r = d.windows[d.focused()];
                         dirty = Some(if address_only { video::Video::address_damage(r) } else { r });
+                    }
+                } else if d.apps[d.focused()] == App::PhotoBooth && d.visible(d.focused()) {
+                    if event.key & 128 == 0 || event.key >= 256 {
+                        c.photo_booth.as_mut().expect("photo booth").key(event.key as u16, &bytes[..count]);
+                        dirty = Some(dirty.map_or(d.windows[d.focused()], |r| r.union(d.windows[d.focused()])));
                     }
                 } else if d.apps[d.focused()] == App::VoiceMemos && d.visible(d.focused()) {
                     if event.key & 128 == 0 || event.key >= 256 {
@@ -4086,6 +4114,14 @@ fn run() -> os::Result<()> {
                                         dirty = Some(r);
                                     }
                                 }
+                                0 if manager && id >= 2 && d.apps[d.focused()] == App::PhotoBooth => {
+                                    if c.photo_booth.as_mut().expect("photo booth").close() {
+                                        c.photo_booth = None;
+                                        d.close(id);
+                                    } else {
+                                        dirty = Some(r);
+                                    }
+                                }
                                 0 if manager && id >= 2 && d.apps[d.focused()] == App::VoiceMemos => {
                                     if c.voice_memos.as_mut().expect("voice memos").close() {
                                         c.voice_memos = None;
@@ -4194,6 +4230,9 @@ fn run() -> os::Result<()> {
                                     }
                                     dirty = Some(Rect { x: 0, y: 0, w: width, h: height });
                                 }
+                            }
+                            if d.apps[d.focused()] == App::PhotoBooth && d.buttons & !buttons & 1 != 0 {
+                                c.photo_booth.as_mut().expect("photo booth").click(d.x, d.y, r);
                             }
                             if d.apps[d.focused()] == App::Notes {
                                 let notes = c.notes.as_mut().expect("notes");
@@ -4494,6 +4533,14 @@ fn run() -> os::Result<()> {
             }
         }
         let now = os::monotonic_ms()?;
+        if let Some(camera) = &mut c.photo_booth {
+            camera.service(now, d.visible_app(App::PhotoBooth));
+            if camera.take_dirty() && d.visible_app(App::PhotoBooth) {
+                only_cursor = false;
+                let area = d.windows[App::PhotoBooth.window_id()];
+                dirty = Some(dirty.map_or(area, |r| r.union(area)));
+            }
+        }
         if let Some(memos) = &mut c.voice_memos {
             memos.service(now);
             if memos.take_dirty() && d.visible_app(App::VoiceMemos) {

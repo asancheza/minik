@@ -35,8 +35,9 @@ pub enum App {
     Whiteboard,
     VoiceMemos,
     Weather,
+    PhotoBooth,
 }
-pub const APPS: [App; 25] = [
+pub const APPS: [App; 26] = [
     App::Files,
     App::Settings,
     App::Browser,
@@ -62,6 +63,7 @@ pub const APPS: [App; 25] = [
     App::Whiteboard,
     App::VoiceMemos,
     App::Weather,
+    App::PhotoBooth,
 ];
 pub const WINDOWS: usize = APPS.len() + 1;
 impl App {
@@ -96,6 +98,7 @@ impl App {
             Self::Whiteboard => "Whiteboard",
             Self::VoiceMemos => "Voice Memos",
             Self::Weather => "Weather",
+            Self::PhotoBooth => "Photo Booth",
         }
     }
 }

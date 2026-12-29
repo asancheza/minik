@@ -702,6 +702,15 @@ behavior are unchanged; no kernel quota or stack limit is increased.
 blue corner, green border, blended red/blue center and rounded PNG pixels.
 It retains the unchanged-document render assertion and existing memory limits.
 
+## Photo Booth (source / HOST checks only)
+
+Photo Booth adds an opt-in real-camera preview/photo window and a visible,
+separately started macOS camera companion. The companion uses verified TLS on
+loopback, an explicitly imported app-scoped CA and ephemeral pairing; it never
+activates the Mac microphone. See [setup, privacy, limits and pending guest
+gates](photo-booth.md). Source/HOST checks are not a real-camera or UTM claim,
+and this app is not part of the frozen `1b12864` release.
+
 ## Whiteboard (local-only, HOST-checked source)
 
 Whiteboard is a built-in Minik window available from Applications and F4 search,

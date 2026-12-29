@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>MinikCameraCompanion</string>
+  <key>CFBundleIdentifier</key><string>org.minik.camera-companion</string>
+  <key>CFBundleName</key><string>Minik Camera Companion</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>NSCameraUsageDescription</key><string>Share your camera with your explicitly paired local Minik guest while Start is active. Stop or close to revoke access. No microphone.</string>
+</dict></plist>

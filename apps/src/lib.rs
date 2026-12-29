@@ -45,6 +45,7 @@ pub mod office_sheets;
 pub mod office_storage;
 pub mod office_ui;
 pub mod paint_trace;
+pub mod photo_booth;
 pub mod photos;
 pub mod quick_search;
 pub mod recorder;
