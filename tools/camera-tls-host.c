@@ -125,6 +125,8 @@ int main(int argc, char **argv) {
     attempt(port, ca, 0, "minik-camera.local", 0, 0);
     attempt(port, ca, 8193, "minik-camera.local", 0, 0);
     attempt(port, ca, length, "minik-camera.local", 0, 1);
+    attempt(port, ca, length, "minik-default.local", 0, 0);
+    attempt(port, other, other_length, "minik-default.local", 1, 1);
     attempt(port, ca, length, "minik-camera.local", 1, 0);
     puts("PASS HOST real mbedTLS: scoped CA, wrong CA/name, invalid bounds/DER, session isolation, default trust unchanged.");
     return 0;

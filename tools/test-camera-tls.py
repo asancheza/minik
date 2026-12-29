@@ -33,15 +33,20 @@ def main():
                     "-addext", "basicConstraints=critical,CA:TRUE",
                     "-addext", "keyUsage=critical,keyCertSign,cRLSign")
             openssl("x509", "-in", f"{name}.pem", "-outform", "DER", "-out", f"{name}.der")
-        openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                "-nodes", "-keyout", "server.key", "-out", "server.csr",
-                "-subj", "/CN=minik-camera.local")
-        (work / "server.ext").write_text(
-            "basicConstraints=critical,CA:FALSE\n"
-            "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
-            "subjectAltName=DNS:minik-camera.local\n")
-        openssl("x509", "-req", "-in", "server.csr", "-CA", "scoped.pem", "-CAkey", "scoped.key",
-                "-CAcreateserial", "-out", "server.pem", "-days", "1", "-extfile", "server.ext")
+        for name, authority, hostname in [
+            ("server", "scoped", "minik-camera.local"),
+            ("default-server", "default", "minik-default.local"),
+        ]:
+            openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.csr",
+                    "-subj", f"/CN={hostname}")
+            (work / f"{name}.ext").write_text(
+                "basicConstraints=critical,CA:FALSE\n"
+                "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
+                f"subjectAltName=DNS:{hostname}\n")
+            openssl("x509", "-req", "-in", f"{name}.csr", "-CA", f"{authority}.pem",
+                    "-CAkey", f"{authority}.key", "-CAcreateserial", "-out", f"{name}.pem",
+                    "-days", "1", "-extfile", f"{name}.ext")
         environment = dict(os.environ)
         environment.pop("MINIK_TLS_TEST_CA", None)
         subprocess.run(["python3", str(ROOT / "user/tls/roots.py"),
@@ -61,6 +66,14 @@ def main():
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(work / "server.pem", work / "server.key")
         context.set_alpn_protocols(["http/1.1"])
+        default_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        default_context.minimum_version = ssl.TLSVersion.TLSv1_2
+        default_context.load_cert_chain(work / "default-server.pem", work / "default-server.key")
+        default_context.set_alpn_protocols(["http/1.1"])
+        def select_identity(tls, name, _):
+            if name == "minik-default.local":
+                tls.context = default_context
+        context.sni_callback = select_identity
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(4)

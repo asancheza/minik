@@ -187,7 +187,7 @@ static int open_session(uint64_t handle, const char *hostname, uint32_t *flags,
            This chain replaces (never appends to) the compiled trust bundle. */
         if ((result = mbedtls_x509_crt_parse_der(&authorities, ca, ca_length)) != 0)
             return result;
-        if (!authorities.ca_istrue || authorities.next)
+        if (!authorities.MBEDTLS_PRIVATE(ca_istrue) || authorities.next)
             return MBEDTLS_ERR_X509_BAD_INPUT_DATA;
     } else {
         size_t offset = 0;
