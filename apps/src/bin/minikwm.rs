@@ -2667,6 +2667,8 @@ fn run() -> os::Result<()> {
         _ => return Err(os::INVALID),
     };
     let display = Output::open(&lease, args, scale)?;
+    os::runtime::set_scheduling_class(os::SCHEDULING_INTERACTIVE)?;
+    os::println!("minikwm: interactive UI thread; newly spawned workers remain normal");
     if display.info.width / (scale as u64) < 1024 || display.info.height / (scale as u64) < 768 {
         os::eprintln!("minikwm: scale2 needs >=2048x1536 physical pixels; no viewer zoom");
         return Err(os::UNAVAILABLE);

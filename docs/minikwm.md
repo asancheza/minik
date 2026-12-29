@@ -40,6 +40,9 @@ coordinated deadline/notification adapter is separate from this WM commit;
 until imported, Browser keeps a conservative16ms timer. No idle4ms timer
 remains when those active services are absent. Guest blocking/wakeup and race
 qualification still require the matching kernel dispatch/wait commit.
+The integrated kernel companion supplies that dispatch and marks only the WM
+calling thread interactive; newly spawned workers remain normal priority.
+HOST scheduler/job-policy checks do not qualify Native wake latency or fairness.
 
 Pure Rust HOST checks (no C build, guest, ISO or GPU execution):
 
