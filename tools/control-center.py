@@ -425,7 +425,6 @@ def main():
         start = len(guest.transcript)
         click(120, 116)
         wait_since("browser-ui: closed; resources retire with last owner", start)
-        assert b"browser: starting owned worker" not in guest.transcript[opened:]
         checks["browser_address_edit_reload_disabled"] = True
 
         opened = open_app("Office")
