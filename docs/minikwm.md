@@ -1,5 +1,87 @@
 # MinikWM native desktop v1
 
+## Arcade classics (source / HOST checks only)
+
+The existing desktop Arcade selector now contains thirteen games, including
+Chess, Checkers and Solitaire. Open **Arcade**, then **Games** (or `G`).
+Left/Right visits every entry; Up/Down moves rows, including the final odd
+Solitaire row. Enter/Space selects. At compact heights the popup scrolls its
+visible rows with selection; its two header arrows also work with the pointer.
+Command-line entry points use the existing dispatcher:
+`minikwm chess`, `minikwm checkers`, `minikwm solitaire`, or `minikwm arcade`.
+
+Chess and Checkers start with **two local players**. Click the mode label or
+press `N` to alternate between local play and **Human vs light CPU**. White
+(bottom) is human and moves first; Black is the optional CPU. The label and
+turn/check/result status stay visible. Click source and destination, or use
+Arrows and Enter/Space; `X` cancels selection. The CPU is deliberately shallow:
+128 candidate pairs per active tick, at most 32 batches per move/jump, with
+no recursive search, external engine, service or allocation. Completed moves
+are revalidated through the same rules as local input. Capture chains in
+Checkers use another bounded batch for each required jump.
+
+Chess supports king-safe legal moves, check/mate, castling (including attacked
+transit squares), en passant and all four promotions. Before promoting, choose
+`1:Q`, `2:R`, `3:B`, or `4:N` using the buttons or digits; Queen is the default.
+Piece labels are `K Q R B N P` with contrasting White/Black tokens and a legend
+on wide windows. Stalemate, dead material, threefold repetition and fifty moves
+without a capture/pawn move end in an automatic draw (no claim dialog).
+Repetition uses exact packed positions, including effective en-passant rights,
+with at most 101 reversible positions retained.
+
+Checkers is **English/American 8x8**, not international 10x10: men move/capture
+forward, kings step/capture diagonally in either direction, captures and
+continuations are compulsory, and crowning ends the turn. There is no
+longest-capture requirement or flying king. No legal moves loses; 40 moves by
+each side with neither a capture nor a man move are adjudicated a draw.
+
+Solitaire is single-player **Klondike draw-one**, with seven tableau columns,
+stock, waste and four suit foundations. Click stock (or Space) to draw one or
+recycle the waste, with unlimited redeals. Select a face-up card/descending
+alternating-color sequence and then a destination column; only Kings enter
+empty columns. Foundations ascend Ace to King in suit, accept one card at a
+time, and can return their top card to a legal column. `F` sends the selected
+card (or keyboard cursor's top card) to its foundation. Exposed hidden cards
+flip automatically. Arrows/Enter select cards, `X` clears selection and `R`
+shuffles a fresh deal; four complete foundations win. Deals are shuffled, not
+guaranteed solvable; there is no undo, automatic solver or persistent disk save.
+
+`P` pauses/resumes and `R` restarts (preserving local/CPU mode). Switching
+games, opening the lower menu or losing desktop focus keeps the full model
+and suspends CPU work using the existing pause lifecycle. Returning to a
+paused game requires `P`; there is no catch-up CPU burst. Current-game
+selection, a pending capture chain/promotion choice, a partly scanned CPU
+move, all Solitaire piles, and the original games' notes/RNG are retained.
+
+All thirteen views use the client rectangle rather than the old maximum
+cell/pitch caps. Boards center and grow within width and height while keeping
+square cells; Breakout preserves its playfield aspect ratio, Tetris centers
+its board/HUD group, and Solitaire keeps card proportions with adaptive
+tableau overlap. Wide board-game windows use spare side space for controls.
+Drawing and pointer input share layout calculations, including the resized
+buttons and Solitaire's exposed card slices. Very small clients show an
+explicit enlarge message rather than overlapping piles; a 19-card Solitaire
+column needs more height than an initial deal (HOST exercised at 320x360).
+
+HOST validation uses the library's existing model/Painter tests at normal,
+wide and compact sizes, plus the real desktop Arcade dispatcher compiled
+against a **HOST-only allocator/logging shim**:
+
+```sh
+CARGO_BUILD_JOBS=2 cargo test -p minik-apps --lib -- --test-threads=1
+CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_PANIC=unwind cargo build -p minik-apps --lib
+rustc --edition 2021 --test tools/arcade-client-host.rs \
+  -L dependency=target/debug/deps \
+  --extern minik_apps=target/debug/libminik_apps.rlib -o target/arcade-client-host
+target/arcade-client-host
+```
+
+Serial library execution avoids contention between unrelated JPEG tests over
+their shared decoder. These checks do **not** establish Native rendering,
+compositor latency, runtime stack watermarks, guest memory/reclaim or UTM/ISO
+qualification. No kernel, profiles, quotas, stack sizes, Store limit or
+modern-media defaults are changed.
+
 ## Current combined-cut qualification
 
 The combined runtime cut `1155f01482b6c394e4dba6e0b371621211cf6758`

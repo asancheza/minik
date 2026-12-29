@@ -226,28 +226,30 @@ impl Games {
             Some(Choice::Tetris) => tetris.expect("selected tetris").draw(p, game_rect),
             None => {
                 p.fill(game_rect, 0x171d2b);
-                p.text(r.x + 12, r.y + 16, "ARCADE", 0xe8edf8, 24);
-                p.text(
-                    r.x + 12,
-                    r.y + 52,
-                    "Ten native games. Choose below.",
-                    0x57d8c3,
-                    12,
-                );
-                p.text(
-                    r.x + 12,
-                    r.y + 76,
-                    "Games / G opens the lower menu.",
-                    0xe8edf8,
-                    12,
-                );
-                p.text(
-                    r.x + 12,
-                    r.y + 100,
-                    "States retained. P resumes a paused game.",
-                    0xe8edf8,
-                    12,
-                );
+                for (offset, text, color, size) in [
+                    (16, "ARCADE", 0xe8edf8, 24),
+                    (52, "Thirteen native games. Choose below.", 0x57d8c3, 12),
+                    (76, "Games / G opens the lower menu.", 0xe8edf8, 12),
+                    (
+                        100,
+                        "States retained. P resumes a paused game.",
+                        0xe8edf8,
+                        12,
+                    ),
+                ] {
+                    if offset + i32::from(size) > game_rect.h {
+                        continue;
+                    }
+                    let count =
+                        ((game_rect.w - 24) / minik_apps::ui::text_advance(size)).max(0) as usize;
+                    p.text(
+                        r.x + 12,
+                        r.y + offset,
+                        &text[..text.len().min(count)],
+                        color,
+                        size,
+                    );
+                }
             }
         }
         self.menu.draw(p, r, self.choice);
@@ -285,6 +287,9 @@ impl Games {
             return;
         };
         match &game.game {
+            Game::Chess(b)=>os::println!("arcade kind=chess turn={} state={:?} mode={:?} paused={}",b.position.turn,b.state,b.mode,game.paused),
+            Game::Checkers(b)=>os::println!("arcade kind=checkers turn={} chain={:?} state={:?} mode={:?} paused={}",b.position.turn,b.position.chain,b.state,b.mode,game.paused),
+            Game::Solitaire(b)=>os::println!("arcade kind=solitaire moves={} stock={} won={} paused={}",b.moves,b.stock_count(),b.won(),game.paused),
             Game::Snake(b)=>os::println!("arcade kind=snake head={} len={} state={:?} paused={}",b.body[0],b.len,b.state,game.paused),
             Game::Sokoban(b)=>os::println!("arcade kind=sokoban level={} moves={} pushes={} won={} paused={}",b.level,b.moves,b.pushes,b.won,game.paused),
             Game::Breakout(b)=>{let(x,y)=b.ball();os::println!("arcade kind=breakout x={} y={} paddle={} score={} lives={} bricks={} won={} lost={} serving={} paused={}",

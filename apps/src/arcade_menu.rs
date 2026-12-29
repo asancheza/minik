@@ -12,7 +12,7 @@ pub enum Choice {
     Tetris,
 }
 impl Choice {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Native(Kind::Snake),
         Self::Native(Kind::Sokoban),
         Self::Native(Kind::Breakout),
@@ -23,6 +23,9 @@ impl Choice {
         Self::Native(Kind::Defense),
         Self::Mines,
         Self::Tetris,
+        Self::Native(Kind::Chess),
+        Self::Native(Kind::Checkers),
+        Self::Native(Kind::Solitaire),
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -67,10 +70,19 @@ impl LowerMenu {
             return Action::None;
         }
         self.selected = match key {
-            GameKey::Left => (self.selected + 9) % 10,
-            GameKey::Right => (self.selected + 1) % 10,
-            GameKey::Up => (self.selected + 8) % 10,
-            GameKey::Down => (self.selected + 2) % 10,
+            GameKey::Left => (self.selected + Choice::ALL.len() - 1) % Choice::ALL.len(),
+            GameKey::Right => (self.selected + 1) % Choice::ALL.len(),
+            GameKey::Up | GameKey::Down => {
+                let rows = Choice::ALL.len().div_ceil(2);
+                let row = (self.selected / 2
+                    + if matches!(key, GameKey::Up) {
+                        rows - 1
+                    } else {
+                        1
+                    })
+                    % rows;
+                (row * 2 + self.selected % 2).min(Choice::ALL.len() - 1)
+            }
             GameKey::Reveal | GameKey::Drop => return Action::Choose(Choice::ALL[self.selected]),
             _ => return Action::None,
         };
@@ -83,7 +95,7 @@ impl LowerMenu {
         rect(r.x + 8, r.y + r.h - 36, (r.w - 16).max(0), 28)
     }
     fn rows(r: Rect) -> usize {
-        ((r.h - 94) / 32).clamp(1, 5) as usize
+        ((r.h - 94) / 32).clamp(1, Choice::ALL.len().div_ceil(2) as i32) as usize
     }
     pub fn popup(r: Rect) -> Option<Rect> {
         if r.w < 240 || r.h < 126 {
@@ -96,13 +108,13 @@ impl LowerMenu {
     fn first(&self, r: Rect) -> usize {
         (self.selected / 2)
             .saturating_sub(Self::rows(r) - 1)
-            .min(5 - Self::rows(r))
+            .min(Choice::ALL.len().div_ceil(2) - Self::rows(r))
     }
     pub fn item(&self, r: Rect, index: usize) -> Option<Rect> {
         let popup = Self::popup(r)?;
         let row = index / 2;
         let first = self.first(r);
-        if index >= 10 || row < first || row >= first + Self::rows(r) {
+        if index >= Choice::ALL.len() || row < first || row >= first + Self::rows(r) {
             return None;
         }
         let w = (popup.w - 24) / 2;
@@ -131,7 +143,7 @@ impl LowerMenu {
             if rect(popup.x + popup.w - 40, popup.y + 4, 32, 24).contains(x, y) {
                 return self.key(GameKey::Down);
             }
-            for index in 0..10 {
+            for index in 0..Choice::ALL.len() {
                 if self.item(r, index).is_some_and(|item| item.contains(x, y)) {
                     self.selected = index;
                     return Action::Choose(Choice::ALL[index]);
@@ -205,7 +217,7 @@ mod tests {
         for (w, h) in [(576, 520), (320, 180), (240, 126)] {
             let r = rect(112, 144, w, h);
             let mut menu = LowerMenu::new(true, 0);
-            for index in 0..10 {
+            for index in 0..Choice::ALL.len() {
                 menu.selected = index;
                 let item = menu.item(r, index).unwrap();
                 assert!(r.contains(item.x, item.y));
@@ -228,7 +240,7 @@ mod tests {
         menu.key(GameKey::Left);
         assert!(matches!(
             menu.key(GameKey::Reveal),
-            Action::Choose(Choice::Tetris)
+            Action::Choose(Choice::Native(Kind::Solitaire))
         ));
         assert!(matches!(menu.pointer(r, 500, 10, 1), Action::Changed));
         assert!(!menu.open);

@@ -1,6 +1,6 @@
 //! Rampart Vale: original fixed-capacity archer defense with a native 2.5D view.
 use crate::{
-    graphical_games::{number, rect, Painter, ACCENT, INK},
+    graphical_games::{number_size, rect, text_fit, Painter, ACCENT, INK},
     wm::Rect,
 };
 
@@ -342,14 +342,25 @@ impl Board {
         paused: bool,
         notice: &str,
     ) {
-        for (label, value, offset) in [
-            ("Gold", u64::from(self.gold), 8),
-            ("City", u64::from(self.health), 120),
-            ("Wave", u64::from(self.wave), 232),
-            ("Score", self.score, 344),
-        ] {
-            p.text(r.x + offset, r.y + 40, label, INK, 12);
-            number(p, r.x + offset + 44, r.y + 40, value);
+        for (i, (label, value)) in [
+            ("Gold", u64::from(self.gold)),
+            ("City", u64::from(self.health)),
+            ("Wave", u64::from(self.wave)),
+            ("Score", self.score),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = r.x + 8 + i as i32 * (r.w - 16) / 4;
+            let size = if r.w < 440 { 8 } else { 12 };
+            p.text(x, r.y + 40, label, INK, size);
+            number_size(
+                p,
+                x + if size == 8 { 28 } else { 44 },
+                r.y + 40,
+                value,
+                size,
+            );
         }
         for depth in 0..WIDTH + HEIGHT - 1 {
             for x in 0..WIDTH {
@@ -462,18 +473,18 @@ impl Board {
             ACCENT,
             12,
         );
-        p.text(
-            map.x + 152,
-            controls + 3,
-            "Click grass: build (30 gold)",
+        text_fit(
+            p,
+            rect(map.x + 152, controls + 3, r.x + r.w - 8 - map.x - 152, 16),
+            "Grass: build (30)",
             ACCENT,
             12,
         );
-        p.text(
-            map.x,
-            controls + 30,
+        text_fit(
+            p,
+            rect(r.x + 8, controls + 30, r.w - 16, 16),
             if notice.is_empty() {
-                "Arrows + Enter: build   P: pause   R: restart"
+                "Arrows + Enter: build / P: pause / R: reset"
             } else {
                 notice
             },

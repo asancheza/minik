@@ -64,7 +64,18 @@ pub(crate) fn toolbar(p: &mut impl Painter, r: Rect, state: &str) {
     p.fill(r, BACK);
     p.text(r.x + 8, r.y + 8, "Restart", ACCENT, 12);
     p.text(r.x + 94, r.y + 8, "Pause", ACCENT, 12);
-    p.text(r.x + 172, r.y + 8, state, INK, 12);
+    text_fit(p, rect(r.x + 172, r.y + 8, r.w - 180, 20), state, INK, 12);
+}
+
+pub(crate) fn text_fit(p: &mut impl Painter, r: Rect, text: &str, color: u32, size: u16) {
+    let count = (r.w / crate::ui::text_advance(size)).max(0) as usize;
+    let end = text
+        .char_indices()
+        .nth(count)
+        .map_or(text.len(), |(i, _)| i);
+    if end > 0 {
+        p.text(r.x, r.y, &text[..end], color, size);
+    }
 }
 
 pub(crate) fn toolbar_key(r: Rect, x: i32, y: i32, buttons: u64) -> Option<GameKey> {
@@ -145,11 +156,14 @@ impl MinesWidget {
         true
     }
 
-    fn layout(r: Rect) -> Option<(Rect, i32)> {
-        let cell = ((r.w - 16) / MINE_WIDTH as i32)
-            .min((r.h - 116) / MINE_WIDTH as i32)
-            .min(32);
-        (cell >= 12).then(|| (rect(r.x + 8, r.y + 68, cell * 9, cell * 9), cell))
+    pub(crate) fn layout(r: Rect) -> Option<(Rect, i32)> {
+        let cell = ((r.w - 16) / MINE_WIDTH as i32).min((r.h - 116) / MINE_WIDTH as i32);
+        (cell >= 12).then(|| {
+            (
+                rect(r.x + (r.w - cell * 9) / 2, r.y + 68, cell * 9, cell * 9),
+                cell,
+            )
+        })
     }
 
     pub fn pointer(&mut self, r: Rect, x: i32, y: i32, pressed: u64, now_ms: u64) -> bool {
@@ -238,16 +252,16 @@ impl MinesWidget {
                 );
             }
         }
-        p.text(
-            r.x + 8,
-            board.y + board.h + 8,
+        text_fit(
+            p,
+            rect(r.x + 8, board.y + board.h + 8, r.w - 16, 16),
             "Left: reveal  Right: flag",
             INK,
             12,
         );
-        p.text(
-            r.x + 8,
-            board.y + board.h + 24,
+        text_fit(
+            p,
+            rect(r.x + 8, board.y + board.h + 24, r.w - 16, 16),
             "Arrows / Enter / F / P / R",
             INK,
             12,
@@ -263,6 +277,20 @@ pub struct TetrisWidget {
 }
 
 impl TetrisWidget {
+    pub(crate) fn layout(r: Rect) -> Option<(Rect, i32)> {
+        let cell = ((r.w - 148) / WIDTH as i32).min((r.h - 76) / HEIGHT as i32);
+        (cell >= 8).then(|| {
+            (
+                rect(
+                    r.x + (r.w - cell * WIDTH as i32 - 132) / 2,
+                    r.y + 44,
+                    cell * WIDTH as i32,
+                    cell * HEIGHT as i32,
+                ),
+                cell,
+            )
+        })
+    }
     pub fn new(now_ms: u64) -> Self {
         let mut random = Random::new(now_ms);
         Self {
@@ -337,14 +365,10 @@ impl TetrisWidget {
                 "BLOCKS"
             },
         );
-        let cell = ((r.w - 132) / WIDTH as i32)
-            .min((r.h - 76) / HEIGHT as i32)
-            .min(28);
-        if cell < 8 {
+        let Some((board, cell)) = Self::layout(r) else {
             p.text(r.x + 8, r.y + 36, "Enlarge window to play", INK, 12);
             return;
-        }
-        let board = rect(r.x + 8, r.y + 44, cell * WIDTH as i32, cell * HEIGHT as i32);
+        };
         let side = board.x + board.w + 12;
         p.text(side, board.y, "Score", INK, 12);
         number(p, side, board.y + 20, self.game.score);
@@ -406,7 +430,8 @@ mod tests {
         w.key(GameKey::Reveal, 20);
         assert_eq!(w.game.safe_revealed, 0);
         w.key(GameKey::Flag, 30);
-        assert!(w.pointer(r, 20, 90, 1, 40));
+        let (board, cell) = MinesWidget::layout(r).unwrap();
+        assert!(w.pointer(r, board.x + cell / 2, board.y + cell / 2, 1, 40));
         assert!(!w.game.mines[0]);
         assert!(w.game.safe_revealed > 0);
         w.tick(2040);

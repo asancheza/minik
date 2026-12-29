@@ -4,6 +4,26 @@ pub use crate::mines::State;
 mod model;
 pub use model::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Local,
+    Cpu,
+}
+impl Mode {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Local => Self::Cpu,
+            Self::Cpu => Self::Local,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "2 local players",
+            Self::Cpu => "Human vs light CPU",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,13 +1,14 @@
 //! Native game clients sharing the desktop's bounded painter/input contract.
 use crate::{
     board_games::{self as shared, Connect4, ConnectState, Direction, MoveError, Snake},
-    breakout, defense, game2048,
+    breakout, checkers, chess, classic_games, defense, game2048,
     graphical_games::{
-        number, number_size, rect, toolbar, toolbar_key, GameKey, Painter, ACCENT, BACK, INK,
+        number, number_size, rect, text_fit, toolbar, toolbar_key, GameKey, Painter, ACCENT, BACK,
+        INK,
     },
     match3,
     mines::State,
-    sokoban, sudoku,
+    sokoban, solitaire, sudoku,
     wm::Rect,
 };
 
@@ -21,9 +22,12 @@ pub enum Kind {
     Sudoku,
     Prism,
     Defense,
+    Chess,
+    Checkers,
+    Solitaire,
 }
 impl Kind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Snake,
         Self::Sokoban,
         Self::Breakout,
@@ -32,6 +36,9 @@ impl Kind {
         Self::Sudoku,
         Self::Prism,
         Self::Defense,
+        Self::Chess,
+        Self::Checkers,
+        Self::Solitaire,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -43,6 +50,9 @@ impl Kind {
             Self::Sudoku => "Sudoku",
             Self::Prism => "Prism Grove",
             Self::Defense => "Rampart Vale",
+            Self::Chess => "Chess",
+            Self::Checkers => "Checkers",
+            Self::Solitaire => "Solitaire",
         }
     }
     pub fn slug(self) -> &'static str {
@@ -55,6 +65,9 @@ impl Kind {
             Self::Sudoku => "sudoku",
             Self::Prism => "prism",
             Self::Defense => "defense",
+            Self::Chess => "chess",
+            Self::Checkers => "checkers",
+            Self::Solitaire => "solitaire",
         }
     }
     pub fn parse(text: &str) -> Option<Self> {
@@ -71,6 +84,9 @@ pub enum Game {
     Sudoku(sudoku::Board),
     Prism(match3::Board),
     Defense(defense::Board),
+    Chess(chess::Board),
+    Checkers(checkers::Board),
+    Solitaire(solitaire::Board),
 }
 
 pub struct Arcade {
@@ -120,6 +136,9 @@ pub struct SavedGames {
     sudoku: Option<Saved<sudoku::Board>>,
     prism: Option<Saved<match3::Board>>,
     defense: Option<Saved<defense::Board>>,
+    chess: Option<Saved<chess::Board>>,
+    checkers: Option<Saved<checkers::Board>>,
+    solitaire: Option<Saved<solitaire::Board>>,
     notes: [u16; 81],
     notes_mode: bool,
     swap_from: Option<usize>,
@@ -135,6 +154,9 @@ impl Default for SavedGames {
             sudoku: None,
             prism: None,
             defense: None,
+            chess: None,
+            checkers: None,
+            solitaire: None,
             notes: [0; 81],
             notes_mode: false,
             swap_from: None,
@@ -151,6 +173,33 @@ impl SavedGames {
             self.swap_from = a.swap_from;
         }
         match a.game {
+            Game::Chess(model) => {
+                self.chess = Some(Saved {
+                    model,
+                    paused: a.paused,
+                    cursor: a.cursor,
+                    notice: a.notice,
+                    random: a.random,
+                })
+            }
+            Game::Checkers(model) => {
+                self.checkers = Some(Saved {
+                    model,
+                    paused: a.paused,
+                    cursor: a.cursor,
+                    notice: a.notice,
+                    random: a.random,
+                })
+            }
+            Game::Solitaire(model) => {
+                self.solitaire = Some(Saved {
+                    model,
+                    paused: a.paused,
+                    cursor: a.cursor,
+                    notice: a.notice,
+                    random: a.random,
+                })
+            }
             Game::Snake(model) => {
                 self.snake = Some(Saved {
                     model,
@@ -227,6 +276,15 @@ impl SavedGames {
     }
     pub fn restore(&mut self, kind: Kind, now: u64) -> (Arcade, bool) {
         let saved = match kind {
+            Kind::Chess => self.chess.take().map(|s| s.restore(kind, Game::Chess, now)),
+            Kind::Checkers => self
+                .checkers
+                .take()
+                .map(|s| s.restore(kind, Game::Checkers, now)),
+            Kind::Solitaire => self
+                .solitaire
+                .take()
+                .map(|s| s.restore(kind, Game::Solitaire, now)),
             Kind::Snake => self.snake.take().map(|s| s.restore(kind, Game::Snake, now)),
             Kind::Sokoban => self
                 .sokoban
@@ -314,6 +372,38 @@ fn defense_notice(result: Result<(), defense::BuildError>) -> &'static str {
     }
 }
 
+fn control_count(kind: Kind) -> usize {
+    match kind {
+        Kind::Sudoku => 11,
+        Kind::Sokoban => 2,
+        Kind::Connect4 => 3,
+        _ => 4,
+    }
+}
+fn control_rect(board: Rect, index: usize, count: usize) -> Rect {
+    let start = (board.w * index as i32 + count as i32 - 1) / count as i32;
+    let end = (board.w * (index + 1) as i32 + count as i32 - 1) / count as i32;
+    rect(board.x + start, board.y + board.h + 8, end - start, 24)
+}
+fn control_key(kind: Kind, index: usize) -> GameKey {
+    match kind {
+        Kind::Sudoku => match index {
+            0..=8 => GameKey::Digit(index as u8 + 1),
+            9 => GameKey::Erase,
+            _ => GameKey::Notes,
+        },
+        Kind::Sokoban => {
+            if index == 0 {
+                GameKey::Undo
+            } else {
+                GameKey::Next
+            }
+        }
+        Kind::Connect4 => [GameKey::Left, GameKey::Reveal, GameKey::Right][index],
+        _ => [GameKey::Left, GameKey::Up, GameKey::Down, GameKey::Right][index],
+    }
+}
+
 impl Arcade {
     pub fn new(kind: Kind, now: u64) -> Self {
         let mut random = game2048::Random::new(now);
@@ -326,6 +416,9 @@ impl Arcade {
             Kind::Sudoku => Game::Sudoku(sudoku::Board::default()),
             Kind::Prism => Game::Prism(match3::Board::new(&mut random)),
             Kind::Defense => Game::Defense(defense::Board::default()),
+            Kind::Chess => Game::Chess(chess::Board::default()),
+            Kind::Checkers => Game::Checkers(checkers::Board::default()),
+            Kind::Solitaire => Game::Solitaire(solitaire::Board::new(&mut random)),
         };
         Self {
             kind,
@@ -350,14 +443,37 @@ impl Arcade {
             Game::Sudoku(b) => b.complete(),
             Game::Prism(b) => b.state != match3::State::Playing,
             Game::Defense(b) => matches!(b.state, defense::State::Won | defense::State::Lost),
+            Game::Chess(b) => b.state != chess::State::Playing,
+            Game::Checkers(b) => b.state != checkers::State::Playing,
+            Game::Solitaire(b) => b.won(),
         }
     }
     pub fn restart(&mut self, now: u64) {
+        let mode = match &self.game {
+            Game::Chess(b) => Some(b.mode),
+            Game::Checkers(b) => Some(b.mode),
+            _ => None,
+        };
         let level = match &self.game {
             Game::Sokoban(b) => b.level,
             _ => 0,
         };
-        *self = Self::new(self.kind, now);
+        // Continue the gameplay RNG so a new Solitaire deal is not identical
+        // when restart events share a clock tick.
+        let seed = if self.kind == Kind::Solitaire {
+            self.random.below(usize::MAX) as u64
+        } else {
+            now
+        };
+        *self = Self::new(self.kind, seed);
+        self.last_tick = now;
+        if let Some(mode) = mode {
+            match &mut self.game {
+                Game::Chess(b) => b.mode = mode,
+                Game::Checkers(b) => b.mode = mode,
+                _ => {}
+            }
+        }
         if let Game::Sokoban(b) = &mut self.game {
             *b = sokoban::Board::new(level);
         }
@@ -369,6 +485,22 @@ impl Arcade {
             return false;
         }
         match &mut self.game {
+            Game::Chess(b) if elapsed >= 16 => {
+                self.last_tick = now;
+                let changed = b.cpu_tick();
+                if changed {
+                    self.notice = "";
+                }
+                changed
+            }
+            Game::Checkers(b) if elapsed >= 16 => {
+                self.last_tick = now;
+                let changed = b.cpu_tick();
+                if changed {
+                    self.notice = "";
+                }
+                changed
+            }
             Game::Snake(b) if elapsed >= 180 => {
                 b.tick(&mut self.random);
                 self.last_tick = now;
@@ -411,6 +543,9 @@ impl Arcade {
             self.last_tick = now;
             return true;
         }
+        if classic_games::is_classic(self.kind) {
+            return classic_games::key(self, key);
+        }
         if !self.paused {
             if let Game::Sokoban(b) = &mut self.game {
                 if matches!(key, GameKey::Undo) {
@@ -427,6 +562,7 @@ impl Arcade {
         }
         let dir = direction(key);
         match &mut self.game {
+            Game::Chess(_) | Game::Checkers(_) | Game::Solitaire(_) => unreachable!(),
             Game::Defense(b) => {
                 if let Some(dir) = dir {
                     if let Some(next) = dir.move_cell(self.cursor, defense::WIDTH, defense::HEIGHT)
@@ -598,38 +734,69 @@ impl Arcade {
         }
     }
     pub fn layout(&self, r: Rect) -> Option<(Rect, i32)> {
-        let (cols, rows, max) = match self.kind {
-            Kind::Snake => (24, 14, 24),
-            Kind::Sokoban => (10, 8, 40),
-            Kind::Tiles => (4, 4, 76),
-            Kind::Connect4 => (7, 6, 48),
-            Kind::Sudoku => (9, 9, 32),
-            Kind::Prism => (8, 8, 40),
-            Kind::Defense => (0, 0, 0),
-            Kind::Breakout => (0, 0, 0),
+        if classic_games::is_classic(self.kind) {
+            return classic_games::layout(self, r).map(|l| (l.board, l.cell));
+        }
+        let (cols, rows) = match self.kind {
+            Kind::Snake => (24, 14),
+            Kind::Sokoban => (10, 8),
+            Kind::Tiles => (4, 4),
+            Kind::Connect4 => (7, 6),
+            Kind::Sudoku => (9, 9),
+            Kind::Prism => (8, 8),
+            Kind::Defense | Kind::Breakout => (0, 0),
+            Kind::Chess | Kind::Checkers | Kind::Solitaire => unreachable!(),
         };
         if self.kind == Kind::Defense {
-            let cell = ((r.w - 16) / 18).min((r.h - 188) / 9).min(28);
-            return (cell >= 20).then(|| (rect(r.x + 8, r.y + 64, cell * 18, cell * 9 + 48), cell));
+            let cell = ((r.w - 16) / 18).min((r.h - 188) / 9);
+            return (cell >= 10).then(|| {
+                (
+                    rect(
+                        r.x + (r.w - cell * 18) / 2,
+                        r.y + 64,
+                        cell * 18,
+                        cell * 9 + 48,
+                    ),
+                    cell,
+                )
+            });
         }
         if self.kind == Kind::Breakout {
-            let width = (r.w - 16).min(480).min((r.h - 140) * 480 / 300);
-            return (width >= 240).then(|| (rect(r.x + 8, r.y + 64, width, width * 300 / 480), 0));
+            let width = (r.w - 16).min((r.h - 140) * 480 / 300);
+            return (width >= 160).then(|| {
+                (
+                    rect(r.x + (r.w - width) / 2, r.y + 64, width, width * 300 / 480),
+                    0,
+                )
+            });
         }
-        let cell = ((r.w - 16) / cols).min((r.h - 140) / rows).min(max);
+        let cell = ((r.w - 16) / cols).min((r.h - 140) / rows);
         (cell
             >= match self.kind {
                 Kind::Snake => 8,
-                Kind::Sudoku => 30,
-                Kind::Prism => 30,
-                Kind::Tiles => 52,
-                _ => 16,
+                Kind::Sudoku => 16,
+                Kind::Prism => 14,
+                Kind::Tiles => 24,
+                _ => 12,
             })
-        .then(|| (rect(r.x + 8, r.y + 64, cell * cols, cell * rows), cell))
+        .then(|| {
+            (
+                rect(
+                    r.x + (r.w - cell * cols) / 2,
+                    r.y + 64,
+                    cell * cols,
+                    cell * rows,
+                ),
+                cell,
+            )
+        })
     }
     pub fn pointer(&mut self, r: Rect, x: i32, y: i32, pressed: u64, now: u64) -> bool {
         if let Some(key) = toolbar_key(r, x, y, pressed) {
             return self.key(key, now);
+        }
+        if classic_games::is_classic(self.kind) {
+            return classic_games::pointer(self, r, x, y, pressed);
         }
         let Some((board, cell)) = self.layout(r) else {
             return false;
@@ -663,30 +830,13 @@ impl Arcade {
             return false;
         }
         if y >= controls && y < controls + 24 && x >= board.x && x < board.x + board.w {
-            let key = match self.kind {
-                Kind::Sudoku => {
-                    let button = (x - board.x) / (board.w / 11).min(26);
-                    match button {
-                        0..=8 => GameKey::Digit(button as u8 + 1),
-                        9 => GameKey::Erase,
-                        _ => GameKey::Notes,
-                    }
+            let count = control_count(self.kind);
+            for index in 0..count {
+                if control_rect(board, index, count).contains(x, y) {
+                    return self.key(control_key(self.kind, index), now);
                 }
-                Kind::Sokoban => {
-                    if x < board.x + 70 {
-                        GameKey::Undo
-                    } else {
-                        GameKey::Next
-                    }
-                }
-                _ => match (x - board.x) / 70 {
-                    0 => GameKey::Left,
-                    1 => GameKey::Up,
-                    2 => GameKey::Down,
-                    _ => GameKey::Right,
-                },
-            };
-            return self.key(key, now);
+            }
+            return false;
         }
         if self.paused || self.finished() || !board.contains(x, y) {
             return false;
@@ -776,16 +926,51 @@ impl Arcade {
                 defense::State::Won => "CITY SAVED",
                 defense::State::Lost => "CITY FALLEN",
             },
+            Game::Chess(b) => b.status(),
+            Game::Checkers(b) => b.status(),
+            Game::Solitaire(b) => {
+                if b.won() {
+                    "YOU WIN - KLONDIKE"
+                } else {
+                    "KLONDIKE DRAW ONE"
+                }
+            }
         }
     }
     pub fn draw(&self, p: &mut impl Painter, r: Rect) {
         toolbar(p, r, self.status());
+        if classic_games::is_classic(self.kind) {
+            classic_games::draw(self, p, r);
+            return;
+        }
         let Some((board, cell)) = self.layout(r) else {
             p.text(r.x + 8, r.y + 40, "Enlarge window to play", INK, 12);
             return;
         };
         let label_y = r.y + 40;
+        if board.x - r.x >= 170 {
+            let side = rect(r.x + 8, board.y, board.x - r.x - 24, r.h - 64);
+            text_fit(p, side, self.kind.name(), ACCENT, 16);
+            for (i, text) in [
+                "P: pause / resume",
+                "R: restart",
+                "G: choose game",
+                "State kept in menu",
+            ]
+            .iter()
+            .enumerate()
+            {
+                text_fit(
+                    p,
+                    rect(side.x, side.y + 32 + i as i32 * 22, side.w, 20),
+                    text,
+                    INK,
+                    12,
+                );
+            }
+        }
         match &self.game {
+            Game::Chess(_) | Game::Checkers(_) | Game::Solitaire(_) => unreachable!(),
             Game::Defense(b) => {
                 b.draw(p, r, board, cell, self.cursor, self.paused, self.notice);
                 return;
@@ -818,7 +1003,13 @@ impl Arcade {
                     if self.paused || b.cells[i] == 0 {
                         continue;
                     }
-                    let gem = rect(tile.x + 6, tile.y + 6, tile.w - 12, tile.h - 12);
+                    let inset = (cell / 6).max(2);
+                    let gem = rect(
+                        tile.x + inset,
+                        tile.y + inset,
+                        tile.w - inset * 2,
+                        tile.h - inset * 2,
+                    );
                     let color = PRISM_COLORS[usize::from(b.cells[i] - 1)];
                     let color = if b.phase == match3::Phase::Clearing && b.matched & (1 << i) != 0 {
                         INK
@@ -827,16 +1018,16 @@ impl Arcade {
                     };
                     draw_gem(p, gem, b.cells[i], color);
                 }
-                p.text(
-                    board.x,
-                    board.y + board.h + 8,
-                    "Click two neighbours / Arrows + Enter",
+                text_fit(
+                    p,
+                    rect(r.x + 8, board.y + board.h + 8, r.w - 16, 16),
+                    "Two neighbours / Arrows + Enter",
                     ACCENT,
                     12,
                 );
-                p.text(
-                    board.x,
-                    board.y + board.h + 28,
+                text_fit(
+                    p,
+                    rect(r.x + 8, board.y + board.h + 28, r.w - 16, 16),
                     if !self.notice.is_empty() {
                         self.notice
                     } else if b.reshuffled {
@@ -847,9 +1038,9 @@ impl Arcade {
                     INK,
                     12,
                 );
-                p.text(
-                    board.x,
-                    board.y + board.h + 50,
+                text_fit(
+                    p,
+                    rect(r.x + 8, board.y + board.h + 50, r.w - 16, 16),
                     "X: cancel   P: pause   R: restart",
                     ACCENT,
                     12,
@@ -953,7 +1144,14 @@ impl Arcade {
                         },
                     );
                     if value != 0 && !self.paused {
-                        number_size(p, x + 8, y + cell / 2 - 10, value as u64, 16);
+                        let size = if cell < 52 { 8 } else { 16 };
+                        number_size(
+                            p,
+                            x + 4,
+                            y + (cell - i32::from(size)) / 2,
+                            value as u64,
+                            size,
+                        );
                     }
                 }
             }
@@ -1017,13 +1215,13 @@ impl Arcade {
                     } else {
                         for d in 1..=9 {
                             if self.notes[i] & (1 << d) != 0 {
-                                number_size(
-                                    p,
-                                    x + ((d - 1) % 3) * cell / 3,
-                                    y + ((d - 1) / 3) * cell / 3,
-                                    d as u64,
-                                    8,
-                                );
+                                let nx = x + ((d - 1) % 3) * cell / 3;
+                                let ny = y + ((d - 1) / 3) * cell / 3;
+                                if cell >= 24 {
+                                    number_size(p, nx, ny, d as u64, 8);
+                                } else {
+                                    p.fill(rect(nx + 1, ny + 1, 2, 2), ACCENT);
+                                }
                             }
                         }
                     }
@@ -1036,40 +1234,63 @@ impl Arcade {
         }
         let controls = board.y + board.h + 8;
         if self.kind == Kind::Sudoku {
-            let width = (board.w / 11).min(26);
             for (i, text) in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "X", "N"]
                 .iter()
                 .enumerate()
             {
-                let x = board.x + i as i32 * width;
-                p.fill(rect(x, controls, width - 2, 22), 0x35405a);
-                p.text(x + 3, controls + 2, text, ACCENT, 12);
+                let button = control_rect(board, i, 11);
+                p.fill(rect(button.x, controls, button.w - 2, 22), 0x35405a);
+                p.text(
+                    button.x + (button.w - crate::ui::text_advance(12)) / 2,
+                    controls + 2,
+                    text,
+                    ACCENT,
+                    12,
+                );
             }
         } else if self.kind == Kind::Sokoban {
-            p.text(board.x, controls, "Undo", ACCENT, 12);
-            p.text(board.x + 70, controls, "Next level", ACCENT, 12);
+            for (i, text) in ["Undo", "Next"].iter().enumerate() {
+                let button = control_rect(board, i, 2);
+                p.fill(rect(button.x, controls, button.w - 2, 22), 0x35405a);
+                p.text(
+                    button.x + 4,
+                    controls + 2,
+                    text,
+                    ACCENT,
+                    if button.w < 38 { 8 } else { 12 },
+                );
+            }
         } else {
-            p.text(
-                board.x,
-                controls,
-                if self.kind == Kind::Breakout {
-                    "Mouse / Left Right   Click / Space: serve"
+            if self.kind == Kind::Breakout {
+                text_fit(
+                    p,
+                    rect(r.x + 8, controls, r.w - 16, 16),
+                    "Mouse / arrows  Click / Space: serve",
+                    ACCENT,
+                    12,
+                );
+            } else {
+                let labels: &[&str] = if self.kind == Kind::Connect4 {
+                    &["Left", "Drop", "Right"]
                 } else {
-                    "Left      Up        Down      Right"
-                },
-                ACCENT,
-                12,
-            );
+                    &["Left", "Up", "Down", "Right"]
+                };
+                for (i, text) in labels.iter().enumerate() {
+                    let button = control_rect(board, i, labels.len());
+                    p.fill(rect(button.x, controls, button.w - 2, 22), 0x35405a);
+                    p.text(button.x + 4, controls + 2, text, ACCENT, 12);
+                }
+            }
         }
-        p.text(
-            board.x,
-            controls + 26,
+        text_fit(
+            p,
+            rect(r.x + 8, controls + 26, r.w - 16, 16),
             match self.kind {
-                Kind::Snake => "Space: start  Arrows: steer  P: pause  R: reset",
-                Kind::Sokoban => "Arrows: move  U: undo (128)  N: next  R: reset",
-                Kind::Sudoku => "Click / Arrows: select  Digits / X / N  R: reset",
-                Kind::Connect4 => "Click column / Arrows + Space  Two local players",
-                _ => "Arrows / mouse  P: pause  R: reset",
+                Kind::Snake => "Space: start / Arrows / P: pause / R: reset",
+                Kind::Sokoban => "Arrows / U: undo / N: next / R: reset",
+                Kind::Sudoku => "Select / Digits / X: clear / N: notes",
+                Kind::Connect4 => "Click column / Arrows + Space / 2 local",
+                _ => "Arrows / mouse / P: pause / R: reset",
             },
             INK,
             12,
@@ -1077,8 +1298,12 @@ impl Arcade {
     }
 }
 
-fn disc(p: &mut impl Painter, x: i32, y: i32, r: i32, color: u32) {
-    for dy in -r..=r {
+pub(crate) fn disc(p: &mut impl Painter, x: i32, y: i32, r: i32, color: u32) {
+    let rows = p.scanline().map_or(-r..=r, |line| (line - y)..=(line - y));
+    for dy in rows {
+        if dy.abs() > r {
+            continue;
+        }
         let mut dx = r;
         while dx * dx + dy * dy > r * r {
             dx -= 1;

@@ -2,6 +2,8 @@
 
 pub mod arcade;
 pub mod arcade_menu;
+#[cfg(test)]
+mod arcade_view_tests;
 pub mod board_games;
 pub mod breakout;
 pub mod browser;
@@ -10,6 +12,9 @@ pub mod calculator_client;
 pub mod calculator_frontend;
 pub mod calculator_ui;
 pub mod calendar;
+pub mod checkers;
+pub mod chess;
+pub mod classic_games;
 pub mod console;
 pub mod defense;
 pub mod desktop;
@@ -44,6 +49,7 @@ pub mod photos;
 pub mod quick_search;
 pub mod retained_surface;
 pub mod sokoban;
+pub mod solitaire;
 pub mod store;
 pub mod sudoku;
 pub mod tetris;
