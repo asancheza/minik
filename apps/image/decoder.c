@@ -8,7 +8,7 @@ typedef struct {
     size_t capacity, used;
     uint32_t width, height;
     uint64_t samples[4];
-    int failed;
+    int failed, rgb565;
 } image_arena;
 /* The Rust entry point serializes calls; nothing survives a decode. */
 static image_arena *active;
@@ -89,9 +89,10 @@ static int image_jpeg(const uint8_t *input, size_t length, int *w, int *h) {
         if (active->samples[component] != (uint64_t)active->width * active->height) return 0;
     int rgb = j->s->img_n == 3 &&
         (j->rgb == 3 || (j->app14_color_transform == 0 && !j->jfif));
+    uint8_t converted[640 * 4];
     for (uint32_t y = 0; y < active->height; y++) {
         size_t at = (size_t)y * active->width;
-        uint8_t *out = active->output + at * 4;
+        uint8_t *out = active->rgb565 ? converted : active->output + at * 4;
         if (j->s->img_n == 3 && !rgb) {
             j->YCbCr_to_RGB_kernel(out, j->img_comp[0].data + at,
                 j->img_comp[1].data + at, j->img_comp[2].data + at, active->width, 4);
@@ -101,6 +102,14 @@ static int image_jpeg(const uint8_t *input, size_t length, int *w, int *h) {
                 out[x*4+1] = j->img_comp[rgb ? 1 : 0].data[at+x];
                 out[x*4+2] = j->img_comp[rgb ? 2 : 0].data[at+x];
                 out[x*4+3] = 255;
+            }
+        }
+        if (active->rgb565) {
+            for (uint32_t x = 0; x < active->width; x++) {
+                uint16_t v = (uint16_t)((out[x*4] >> 3) << 11 |
+                    (out[x*4+1] >> 2) << 5 | out[x*4+2] >> 3);
+                active->output[(at+x)*2] = (uint8_t)v;
+                active->output[(at+x)*2+1] = (uint8_t)(v >> 8);
             }
         }
     }
@@ -138,11 +147,12 @@ static int valid_png(const uint8_t *input, size_t length) {
     return 0;
 }
 /* 1 success, -1 corrupt/unsupported, -2 bounded working memory exhausted. */
-int minik_image_decode(const uint8_t *input, size_t length,
+static int image_decode(const uint8_t *input, size_t length,
                        uint8_t *scratch, size_t capacity,
                        uint8_t *rgba, uint32_t width, uint32_t height,
-                       uint32_t *natural_width, uint32_t *natural_height) {
+                       uint32_t *natural_width, uint32_t *natural_height, int rgb565) {
     if (!length || length > 256 * 1024 || !width || !height) return -1;
+    if (rgb565 && width > 640) return -1;
     int jpeg = length >= 2 && input[0] == 255 && input[1] == 216;
     int gif = length >= 14 && (!memcmp(input, "GIF87a", 6) || !memcmp(input, "GIF89a", 6));
     if (gif && input[length-1] != 0x3b) return -1;
@@ -150,7 +160,7 @@ int minik_image_decode(const uint8_t *input, size_t length,
     size_t padding = (16 - ((uintptr_t)scratch & 15)) & 15;
     if (capacity < padding) return -2;
     image_arena arena = { .memory=scratch+padding, .output=rgba, .capacity=capacity-padding,
-        .width=width, .height=height };
+        .width=width, .height=height, .rgb565=rgb565 };
     active = &arena;
     int w = 0, h = 0, channels = 0;
     if (!stbi_info_from_memory(input, (int)length, &w, &h, &channels) ||
@@ -173,15 +183,34 @@ int minik_image_decode(const uint8_t *input, size_t length,
     uint8_t *decoded = stbi_load_from_memory(input, (int)length, &w, &h, &channels, 4);
     if (!decoded || arena.failed) { active = NULL; return arena.failed ? -2 : -1; }
     if (!jpeg) {
+        if (rgb565) {
+            for (size_t i = 0; i < (size_t)w * h; i++)
+                if (decoded[i*4+3] != 255) { active = NULL; return -1; }
+        }
         for (uint32_t y = 0; y < height; y++) {
             const uint8_t *row = decoded + ((uint64_t)y * h / height) * w * 4;
-            for (uint32_t x = 0; x < width; x++)
-                memcpy(rgba + ((size_t)y * width + x) * 4,
-                       row + ((uint64_t)x * w / width) * 4, 4);
+            for (uint32_t x = 0; x < width; x++) {
+                const uint8_t *p = row + ((uint64_t)x * w / width) * 4;
+                size_t at = (size_t)y * width + x;
+                if (rgb565) {
+                    uint16_t v = (uint16_t)((p[0] >> 3) << 11 | (p[1] >> 2) << 5 | p[2] >> 3);
+                    rgba[at*2] = (uint8_t)v; rgba[at*2+1] = (uint8_t)(v >> 8);
+                } else memcpy(rgba + at * 4, p, 4);
+            }
         }
     }
     *natural_width = (uint32_t)w;
     *natural_height = (uint32_t)h;
     active = NULL;
     return 1;
+}
+int minik_image_decode(const uint8_t *input, size_t length, uint8_t *scratch,
+                      size_t capacity, uint8_t *rgba, uint32_t width, uint32_t height,
+                      uint32_t *natural_width, uint32_t *natural_height) {
+    return image_decode(input,length,scratch,capacity,rgba,width,height,natural_width,natural_height,0);
+}
+int minik_image_decode565(const uint8_t *input, size_t length, uint8_t *scratch,
+                         size_t capacity, uint8_t *pixels, uint32_t width, uint32_t height,
+                         uint32_t *natural_width, uint32_t *natural_height) {
+    return image_decode(input,length,scratch,capacity,pixels,width,height,natural_width,natural_height,1);
 }

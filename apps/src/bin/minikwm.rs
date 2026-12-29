@@ -8,6 +8,7 @@ use minik_apps::graphical_games::{GameKey, MinesWidget, Painter, TetrisWidget};
 use minik_apps::paint_trace::{Reason as PaintReason, Trace as PaintTrace};
 use minik_apps::ui;
 use minik_apps::wm::{glyph, App, Desktop, Rect};
+use minik_apps::{image::Size, world};
 use minik_user::{self as os, buffer::Buffer, display::Display};
 minik_user::entry!(main);
 #[path = "minikwm/activity_view.rs"]
@@ -180,7 +181,9 @@ impl<'a> Output<'a> {
         };
         let scale = content.scale;
         let mut menu_pixel = [0u32];
-        if content.wallpaper.is_empty() {
+        if let Some(picture) = &content.world {
+            picture.row(8, 8, &mut menu_pixel);
+        } else if content.wallpaper.is_empty() {
             let mut row = Row {
                 x: 8,
                 y: 8 / scale,
@@ -625,6 +628,8 @@ struct Content {
     files_app: desktop_apps::Files,
     settings: desktop_apps::Settings,
     wallpaper_dimensions: (usize, usize),
+    world: Option<world::CachedPicture>,
+    world_motion: world::Motion,
     mines: Option<MinesWidget>,
     tetris: Option<TetrisWidget>,
     arcade: Option<arcade_client::Games>,
@@ -918,14 +923,21 @@ fn render_pixels(
                 inter2: content.inter2,
                 pixels: &mut pixels[..count],
             };
-            for (i, pixel) in row.pixels.iter_mut().enumerate() {
-                *pixel = if content.wallpaper.is_empty() {
-                    background
-                } else {
-                    ui::rgb565(wallpaper_row[(x as usize + i) * pw / display.info.width as usize])
-                };
+            if let Some(photo) = &content.world {
+                photo.row(x as u32, physical_y as u32, row.pixels);
+            } else {
+                for (i, pixel) in row.pixels.iter_mut().enumerate() {
+                    *pixel = if content.wallpaper.is_empty() {
+                        background
+                    } else {
+                        ui::rgb565(
+                            wallpaper_row[(x as usize + i) * pw / display.info.width as usize],
+                        )
+                    };
+                }
             }
-            if content.wallpaper.is_empty()
+            if content.world.is_none()
+                && content.wallpaper.is_empty()
                 && !desktop.order.iter().any(|id| {
                     desktop.visible(*id)
                         && !desktop.fullscreen.is_some_and(|current| current != *id)
@@ -1692,6 +1704,8 @@ fn content(display: &Output<'_>, scale: i32) -> os::Result<ContentArena> {
             display.info.height as i32 / scale,
         ));
         core::ptr::addr_of_mut!((*pointer).wallpaper_dimensions).write((0, 0));
+        core::ptr::addr_of_mut!((*pointer).world).write(None);
+        core::ptr::addr_of_mut!((*pointer).world_motion).write(world::Motion::default());
         core::ptr::addr_of_mut!((*pointer).mines).write(None);
         core::ptr::addr_of_mut!((*pointer).tetris).write(None);
         core::ptr::addr_of_mut!((*pointer).arcade).write(None);
@@ -2318,6 +2332,34 @@ fn run() -> os::Result<()> {
         );
     }
     let mut c = content(&display, scale)?;
+    let saved_background = c.settings.prefs.background;
+    if saved_background >= 3 && !args.split_whitespace().any(|arg| arg == "--wallpaper") {
+        c.settings.prefs.background = 0;
+        match world::CachedPicture::load(
+            saved_background,
+            Size {
+                width: display.info.width as u32,
+                height: display.info.height as u32,
+            },
+        ) {
+            Ok(photo) => {
+                c.world = Some(photo);
+                c.settings.prefs.background = saved_background;
+                os::println!(
+                    "world: restored photograph={saved_background} motion={}",
+                    c.settings.prefs.motion
+                );
+            }
+            Err(error) => {
+                c.settings.status.set("").expect("empty");
+                let _ = write!(
+                    c.settings.status,
+                    "Restore photograph failed: {error}; original Aurora remains"
+                );
+                os::eprintln!("world: {}", c.settings.status.as_str());
+            }
+        }
+    }
     c.launcher.open = apps_mode;
     c.widgets.visible = apps_mode;
     let options = AppOptions {
@@ -2416,9 +2458,9 @@ fn run() -> os::Result<()> {
     }
     d.windows[0] = Rect {
         x: 30,
-        y: 64,
+        y: 40,
         w: 720,
-        h: 490,
+        h: 640,
     };
     d.windows[1] = Rect {
         x: width - 700,
@@ -2690,6 +2732,8 @@ fn run() -> os::Result<()> {
         let cursor_start = d.cursor();
         let mut only_cursor = dirty.is_none();
         let mut pointer_event = false;
+        let mut world_input = false;
+        let mut world_activity = false;
         for _ in 0..32 {
             let light = c.settings.prefs.light;
             if !c.external.sync(&mut d, scale, light) || !c.external.input_ready() {
@@ -2698,6 +2742,7 @@ fn run() -> os::Result<()> {
             let Some(event) = display.input()? else {
                 break;
             };
+            world_input = true;
             let old = d.windows;
             let cursor = d.cursor();
             let focus = d.focused();
@@ -3792,6 +3837,17 @@ fn run() -> os::Result<()> {
                     event.errors
                 );
             }
+            if trace && event.kind == 2 {
+                os::println!(
+                    "world: input pointer={},{} buttons={} settings-window={},{} drag={}",
+                    d.x,
+                    d.y,
+                    d.buttons,
+                    d.windows[0].x,
+                    d.windows[0].y,
+                    d.drag.is_some()
+                );
+            }
         }
         if let Some(console) = &console {
             flush_input(console, &mut pending, &mut pending_len)?;
@@ -3984,6 +4040,7 @@ fn run() -> os::Result<()> {
                 && (dirty.is_none() || only_cursor)
                 && c.video.as_ref().expect("video").playing()
             {
+                world_activity = true;
                 let (scale_submit, present) = render_video_frame(&display, &d, &c)?;
                 performance.scale_submit_ms += scale_submit;
                 performance.present_ms += present;
@@ -4155,12 +4212,146 @@ fn run() -> os::Result<()> {
                 }
             }
         }
+        if c.settings.need_thumbnails {
+            c.settings.need_thumbnails = false;
+            match world::Thumbnails::load() {
+                Ok(thumbs) => c.settings.thumbnails = Some(thumbs),
+                Err(error) => {
+                    c.settings.status.set("").expect("empty");
+                    let _ = write!(c.settings.status, "Thumbnail load failed: {error}");
+                    os::eprintln!("world: {}", c.settings.status.as_str());
+                }
+            }
+            dirty = Some(Rect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            });
+            only_cursor = false;
+        }
+        if let Some(choice) = c.settings.background_request.take() {
+            if let Some(old) = c.world.as_mut() {
+                old.suspend_cache();
+            }
+            let candidate = if choice < 3 {
+                Ok(None)
+            } else {
+                world::CachedPicture::load(
+                    choice,
+                    Size {
+                        width: display.info.width as u32,
+                        height: display.info.height as u32,
+                    },
+                )
+                .map(Some)
+            };
+            if trace {
+                report_memory("world-candidate")?;
+            }
+            match candidate {
+                Ok(candidate) => {
+                    let previous = c.settings.prefs;
+                    c.settings.prefs.background = choice;
+                    if c.settings.save(previous) {
+                        c.world = candidate;
+                        c.wallpaper = &[];
+                        c.wallpaper_dimensions = (0, 0);
+                        c.world_motion = world::Motion::default();
+                        if let Some(item) = world::photo(choice) {
+                            c.settings.status.set("").expect("empty");
+                            let _ = write!(
+                                c.settings.status,
+                                "{} / {} / full credits: /data/world/NOTICE.md",
+                                item.name, item.credit
+                            );
+                        }
+                        os::println!(
+                            "world: selected={choice} source={}; motion={}",
+                            if choice < 3 {
+                                "original"
+                            } else {
+                                "native JPEG decoded/cached"
+                            },
+                            c.settings.prefs.motion
+                        );
+                        if trace {
+                            report_memory("world-selected")?;
+                        }
+                    } else {
+                        drop(candidate);
+                        if trace {
+                            report_memory("world-save-rollback")?;
+                        }
+                    }
+                }
+                Err(error) => {
+                    c.settings.status.set("").expect("empty");
+                    let _ = write!(
+                        c.settings.status,
+                        "Photograph load failed: {error}; previous background retained"
+                    );
+                    os::eprintln!("world: {}", c.settings.status.as_str());
+                }
+            }
+            dirty = Some(Rect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            });
+            only_cursor = false;
+            world_input = true;
+            if let Some(old) = c.world.as_mut() {
+                if let Err(error) = old.restore_cache() {
+                    c.settings.status.set("").expect("empty");
+                    let _ = write!(
+                        c.settings.status,
+                        "Cache restore failed: {error}; previous source retained; motion paused"
+                    );
+                    os::eprintln!("world: {}", c.settings.status.as_str());
+                }
+            }
+            if trace {
+                report_memory("world-commit-or-rollback")?;
+            }
+        }
+        let busy = world_input
+            || world_activity
+            || d.drag.is_some()
+            || d.buttons != 0
+            || dirty.is_some();
+        let motion_enabled = c.settings.prefs.motion;
+        let animate = c.world.as_ref().is_some_and(world::CachedPicture::cached)
+            && c.world_motion
+                .tick(os::monotonic_ms()?, motion_enabled, busy);
+        let motion_started = if animate { os::monotonic_ms()? } else { 0 };
+        if animate {
+            let phase = c.world_motion.phase();
+            c.world.as_mut().expect("world photo").refresh(phase);
+            dirty = Some(Rect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            });
+            only_cursor = false;
+            if trace {
+                os::println!(
+                    "world: animated phase={phase} cached JPEG; input/drag pause enforced"
+                );
+            }
+        }
         if let Some(dirty) = dirty {
             if only_cursor && pointer_event {
                 render(&display, &d, &c, cursor_start, PaintReason::CursorOld)?;
                 render(&display, &d, &c, d.cursor(), PaintReason::CursorNew)?;
             } else {
                 render(&display, &d, &c, dirty, PaintReason::Dirty)?;
+            }
+            if animate {
+                c.world_motion
+                    .rendered(os::monotonic_ms()?.saturating_sub(motion_started));
             }
             if trace {
                 if only_cursor && pointer_event {

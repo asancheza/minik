@@ -51,6 +51,7 @@ pub mod ui;
 pub mod utilities;
 pub mod web;
 pub mod wm;
+pub mod world;
 
 #[cfg(test)]
 mod wm_menu_tests;

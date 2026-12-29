@@ -288,6 +288,7 @@ pub struct Preferences {
     pub accent: u8,
     pub footer: bool,
     pub background: u8,
+    pub motion: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -296,17 +297,29 @@ impl Default for Preferences {
             accent: 0,
             footer: true,
             background: 0,
+            motion: false,
         }
     }
 }
 impl Preferences {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != 8
-            || (&bytes[..4] != b"MDP1" && &bytes[..4] != b"MDP2")
+        let version = match bytes.get(..4)? {
+            b"MDP1" => 1,
+            b"MDP2" => 2,
+            b"MDP3" => 3,
+            _ => return None,
+        };
+        if bytes.len() != if version == 3 { 9 } else { 8 }
             || bytes[4] > 1
             || bytes[5] > 2
-            || bytes[6] > if &bytes[..4] == b"MDP1" { 1 } else { 5 }
-            || bytes[7] != b'\n'
+            || bytes[6]
+                > match version {
+                    1 => 1,
+                    2 => 5,
+                    _ => 17,
+                }
+            || (version == 3 && bytes[7] > 1)
+            || *bytes.last()? != b'\n'
         {
             return None;
         }
@@ -315,17 +328,19 @@ impl Preferences {
             accent: bytes[5],
             footer: bytes[6] & 1 != 0,
             background: bytes[6] >> 1,
+            motion: version == 3 && bytes[7] != 0,
         })
     }
-    pub fn encode(self) -> [u8; 8] {
+    pub fn encode(self) -> [u8; 9] {
         [
             b'M',
             b'D',
             b'P',
-            b'2',
+            b'3',
             u8::from(self.light),
             self.accent,
             u8::from(self.footer) | self.background << 1,
+            u8::from(self.motion),
             b'\n',
         ]
     }
@@ -338,6 +353,40 @@ impl Preferences {
 mod tests {
     extern crate std;
     use super::*;
+    #[test]
+    fn legacy_preferences_keep_every_original_field_and_disable_photo_motion() {
+        for light in 0..=1 {
+            for accent in 0..=2 {
+                for footer in 0..=1 {
+                    for background in 0..=2 {
+                        let mdp2 = [
+                            b'M', b'D', b'P', b'2', light, accent,
+                            footer | background << 1, b'\n',
+                        ];
+                        let value = Preferences::decode(&mdp2).unwrap();
+                        assert_eq!(
+                            value,
+                            Preferences {
+                                light: light != 0,
+                                accent,
+                                footer: footer != 0,
+                                background,
+                                motion: false,
+                            }
+                        );
+                        assert_eq!(Preferences::decode(&value.encode()), Some(value));
+                    }
+                    let mdp1 = [b'M', b'D', b'P', b'1', light, accent, footer, b'\n'];
+                    let value = Preferences::decode(&mdp1).unwrap();
+                    assert_eq!(value.background, 0);
+                    assert!(!value.motion);
+                    assert_eq!(value.light, light != 0);
+                    assert_eq!(value.accent, accent);
+                    assert_eq!(value.footer, footer != 0);
+                }
+            }
+        }
+    }
     #[test]
     fn focus_expiry_is_monotonic_bounded_and_independent_of_media() {
         let start = 80_123;
@@ -470,8 +519,26 @@ mod tests {
             accent: 2,
             footer: false,
             background: 2,
+            motion: false,
         };
         assert_eq!(Preferences::decode(&p.encode()), Some(p));
+        for background in 0..9 {
+            for motion in [false, true] {
+                let value = Preferences {
+                    background,
+                    motion,
+                    ..p
+                };
+                assert_eq!(Preferences::decode(&value.encode()), Some(value));
+            }
+        }
+        for corrupt in [
+            b"MDP3\x00\x00\x12\x00\n".as_slice(),
+            b"MDP3\x00\x00\x00\x02\n",
+            b"MDP3\x00\x00\x00\x00\nx",
+        ] {
+            assert!(Preferences::decode(corrupt).is_none());
+        }
         assert_eq!(Preferences::decode(b"MDP1\x01\x03\x01\n"), None);
         assert_eq!(Preferences::decode(b"MDP1"), None);
         assert_eq!(Preferences::decode(b"MDP1\x01\x02\x01\nx"), None);

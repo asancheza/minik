@@ -32,6 +32,51 @@ production companion contains exactly64 files:63 assets and quiet
 `/data/desktop-startup`, without diagnostic `--trace`, probe, test notes,
 the test `hello` document or private media fixtures.
 
+## World photograph backgrounds (source port)
+
+The World unit from `d66c28fcc8e3070d0444a9c34ce72a4d7642d016` is
+recontextualized on the current desktop without replacing its in-place content
+initialization, Control Center, retained renderer or font/layout fixes.
+This port has HOST checks only, not a new Native, UTM, combined-memory or
+performance qualification. Historical standalone World results do not qualify
+this larger runtime. `tools/world-backgrounds.py` retains that older standalone
+fixture's geometry and ELF limit; it is not the current combined-cut runner.
+
+Settings Appearance keeps Aurora, Sunset and Graphite and adds six licensed
+photographs: Mount Fuji, the Swiss Alps, Perito Moreno, Selfoss, Grand Canyon
+and Lofoten. Install all fourteen files from `apps/assets/world-backgrounds/`
+under `/data/world/`, including `NOTICE.md` and `manifest.json`; the twelve JPEG
+derivatives/thumbnails total 164924 bytes and are not embedded in the ELF.
+Full author, source, license and modification notices and SHA-256 hashes are
+preserved. These are actual photographs, not generated landscapes.
+The new companion therefore needs fourteen additional files and, if absent,
+one `world` directory inode, not the historical exact64-file claim above;
+validate its real V5 node/block capacity and unchanged 64MiB disk limit before
+assembly.
+
+One 384x240 RGB565 source and a bounded 512-pixel-wide, at-most-480-row
+presentation cache are retained. The common 16:10 cache is 512x320; thumbnails
+are six 96x60 rasters. Interpolation is not HiDPI source detail or GPU execution.
+Known self/ancestor quotas are checked without raising the default512 or
+explicit desktop2048 page limits, 64KiB stack or Store 1MiB limit. Allocation
+or file errors are reported and retain the prior source and crop.
+
+Motion is opt-in and off by default. Its 120-second active-time cycle zooms
+at most 12%, pauses for input, dragging, held buttons, pending damage and
+direct video presentation, caps long clock gaps and never queues repaints.
+The interval is at least400ms; no JPEG decode or allocation occurs per frame.
+An explicit `--wallpaper` still overrides the saved photograph at startup.
+
+`MDP3` is nine bytes: magic, light, accent, footer/background, motion, newline.
+Choices0..2 retain the procedural backgrounds;3..8 select photographs. Existing
+MDP1/MDP2 files decode with motion off. Invalid fields and trailing bytes are
+rejected explicitly. Selection decodes a candidate before saving and rolls back
+on save failure. The old presentation cache may be temporarily released; a
+failed cache restoration retains direct-sampled pixels and pauses motion.
+Saves remain in-place and flushed, not power-loss-atomic; a partial write may
+be rejected on the next launch. No new native memory/reclaim or audio/browser
+concurrency guarantee follows from HOST tests.
+
 ## Native Control Center
 
 Meta+F3 or the top-right two-toggle button opens the same keyboard/mouse panel.

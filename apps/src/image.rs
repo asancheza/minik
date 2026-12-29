@@ -88,6 +88,10 @@ pub struct Decoded {
     pub raster: Size,
 }
 static LOCK: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+pub(crate) static DECODE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -95,6 +99,17 @@ impl Drop for Guard {
     }
 }
 unsafe extern "C" {
+    fn minik_image_decode565(
+        input: *const u8,
+        length: usize,
+        scratch: *mut u8,
+        capacity: usize,
+        pixels: *mut u8,
+        width: u32,
+        height: u32,
+        natural_width: *mut u32,
+        natural_height: *mut u32,
+    ) -> i32;
     fn minik_image_decode(
         input: *const u8,
         length: usize,
@@ -129,6 +144,54 @@ pub fn decode(
     };
     let result = unsafe {
         minik_image_decode(
+            input.as_ptr(),
+            input.len(),
+            scratch.as_mut_ptr(),
+            scratch.len(),
+            output.as_mut_ptr(),
+            size.width,
+            size.height,
+            &mut natural.width,
+            &mut natural.height,
+        )
+    };
+    match result {
+        1 => Ok(Decoded {
+            natural,
+            raster: size,
+        }),
+        -2 => Err(Error::Capacity),
+        _ => Err(Error::Format),
+    }
+}
+
+/// Opaque JPEG/PNG output, little-endian RGB565, same bounded decoder and lock.
+pub fn decode565(
+    input: &[u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    size: Size,
+) -> Result<Decoded, Error> {
+    if input.len() > INPUT
+        || scratch.len() > SCRATCH
+        || size.width > 640
+        || size.pixels()? * 2 > output.len()
+    {
+        return Err(Error::Capacity);
+    }
+    if LOCK
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        return Err(Error::Busy);
+    }
+    let _guard = Guard;
+    let mut natural = Size {
+        width: 0,
+        height: 0,
+    };
+    let result = unsafe {
+        minik_image_decode565(
             input.as_ptr(),
             input.len(),
             scratch.as_mut_ptr(),
@@ -451,7 +514,7 @@ pub fn select_candidate<'a>(
 mod tests {
     extern crate std;
     use super::*;
-    static DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::DECODE_TEST_LOCK as DECODE_LOCK;
     #[test]
     fn responsive_candidates_use_slot_and_real_dpr() {
         assert_eq!(select("one 1x, two 2x", "", 800, 1), Ok("one"));
@@ -598,6 +661,60 @@ mod tests {
         let transparent = Rgba::new(&[255, 0, 0, 255, 0, 0, 0, 0], size).unwrap();
         assert_eq!(transparent.sample(source, source, 1, 0, Fit::Fill), Some([255, 0, 0, 191]));
         assert_eq!(Rgba::new(&[0; 4], size).err(), Some(Error::Capacity));
+    }
+    #[test]
+    fn opaque_jpeg_png_share_decoder_with_bounded_rgb565_output() {
+        let _decoder = DECODE_LOCK.lock().unwrap();
+        let mut scratch = std::vec![0; 64 * 1024];
+        let mut output = [0u8; 32];
+        let size = Size {
+            width: 4,
+            height: 4,
+        };
+        for input in [
+            include_bytes!("../image/fixtures/red.jpg").as_slice(),
+            include_bytes!("../image/fixtures/red.png").as_slice(),
+        ] {
+            decode565(input, &mut scratch, &mut output, size).unwrap();
+            let color = crate::ui::rgb565(u16::from_le_bytes([output[0], output[1]]));
+            assert!((212..=228).contains(&(color >> 16)));
+            assert!((24..=36).contains(&((color >> 8) & 255)));
+            assert!((32..=48).contains(&(color & 255)));
+            assert_eq!(
+                decode565(input, &mut scratch, &mut output[..2], size),
+                Err(Error::Capacity)
+            );
+        }
+        assert_eq!(
+            decode565(
+                include_bytes!("../image/fixtures/transparent.png"),
+                &mut scratch,
+                &mut output,
+                size
+            ),
+            Err(Error::Format)
+        );
+        let mut rgba = [0u8; 64];
+        decode(
+            include_bytes!("../image/fixtures/transparent.png"),
+            &mut scratch,
+            &mut rgba,
+            size,
+        )
+        .unwrap();
+        assert_eq!(rgba[3], 128);
+        assert_eq!(
+            decode565(
+                include_bytes!("../image/fixtures/corner-alpha.png"),
+                &mut scratch,
+                &mut output,
+                Size {
+                    width: 1,
+                    height: 1
+                },
+            ),
+            Err(Error::Format)
+        );
     }
     #[test]
     fn own_jpeg_and_png_decode_actual_pixels_scaled_and_bounded() {

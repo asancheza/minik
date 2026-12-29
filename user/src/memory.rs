@@ -14,7 +14,8 @@ pub fn reserved_pages() -> usize {
     RESERVED_PAGES.load(Ordering::Acquire)
 }
 
-pub(crate) fn current_limit() -> usize {
+/// Configured self quota; does not change or reserve it.
+pub fn current_limit() -> usize {
     CURRENT_LIMIT.load(Ordering::Acquire)
 }
 

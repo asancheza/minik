@@ -1063,15 +1063,30 @@ impl Files {
 
 pub struct Settings {
     pub prefs: Preferences,
+    pub background_request: Option<u8>,
+    pub thumbnails: Option<minik_apps::world::Thumbnails>,
+    pub need_thumbnails: bool,
     pub status: Text<160>,
     query: Text<32>,
     section: usize,
     info: [Text<96>; 6],
 }
 impl Settings {
+    pub fn photo_rect(r: Rect, index: usize) -> Rect {
+        let stride = (r.w - 216) / 3;
+        Rect {
+            x: r.x + 198 + index as i32 % 3 * stride,
+            y: r.y + 448 + index as i32 / 3 * 74,
+            w: (stride - 6).min(180),
+            h: 72,
+        }
+    }
     pub fn new(width: u64, height: u64, scale: i32) -> Self {
         let mut s = Self {
             prefs: Preferences::default(),
+            background_request: None,
+            thumbnails: None,
+            need_thumbnails: false,
             status: Text::default(),
             query: Text::default(),
             section: 0,
@@ -1079,7 +1094,7 @@ impl Settings {
         };
         match os::text::Input::open(Some(PREFS)) {
             Ok(input) => {
-                let mut bytes = [0; 9];
+                let mut bytes = [0; 10];
                 match input.read(&mut bytes) {
                     Ok(n) => match Preferences::decode(&bytes[..n]) {
                         Some(p) => {
@@ -1153,7 +1168,7 @@ impl Settings {
             error(&mut self.status, "Read system state", e);
         }
     }
-    fn save(&mut self, previous: Preferences) {
+    pub fn save(&mut self, previous: Preferences) -> bool {
         let result = (|| {
             match os::create(PREFS, false) {
                 Ok(()) | Err(os::EXISTS) => {}
@@ -1171,10 +1186,12 @@ impl Settings {
                 let _ = self.status.set(
                     "Preferences saved and flushed (in-place, not a power-failure transaction)",
                 );
+                true
             }
             Err(e) => {
                 self.prefs = previous;
                 error(&mut self.status, "Save failed; appearance restored", e);
+                false
             }
         }
     }
@@ -1204,10 +1221,25 @@ impl Settings {
         }
     }
     pub fn click(&mut self, x: i32, y: i32, r: Rect) {
+        if self.section == 1 && x >= r.x + 198 && y >= r.y + 420 && y < r.y + 448 {
+            let previous = self.prefs;
+            self.prefs.motion = !self.prefs.motion;
+            self.save(previous);
+            return;
+        }
+        if self.section == 1 && x >= r.x + 198 && y >= r.y + 448 {
+            for index in 0..6 {
+                if Self::photo_rect(r, index).contains(x, y) {
+                    self.background_request = Some(index as u8 + 3);
+                    return;
+                }
+            }
+        }
         if x < r.x + 180 && y >= r.y + 124 {
             let index = ((y - r.y - 124) / 36) as usize;
             if index < 5 {
                 self.section = index;
+                self.need_thumbnails = index == 1 && self.thumbnails.is_none();
                 self.refresh();
             }
         } else if self.section == 1 && y >= r.y + 224 && y < r.y + 416 {
@@ -1219,7 +1251,10 @@ impl Settings {
             match (y - r.y - 224) / 48 {
                 1 => self.prefs.accent = (self.prefs.accent + 1) % 3,
                 2 => self.prefs.footer = !self.prefs.footer,
-                3 => self.prefs.background = (self.prefs.background + 1) % 3,
+                3 => {
+                    self.background_request = Some((self.prefs.background + 1) % 3);
+                    return;
+                }
                 _ => return,
             }
             self.save(previous);
@@ -1229,6 +1264,49 @@ impl Settings {
         let ink = if self.prefs.light { 0x273044 } else { 0xdce1ec };
         let muted = if self.prefs.light { 0x687185 } else { 0x929bad };
         let card = if self.prefs.light { 0xffffff } else { 0x2b303b };
+        if self.section == 1 {
+            row.sized_text(
+                r.x + 218,
+                r.y + 423,
+                if self.prefs.motion && self.prefs.background < 3 {
+                    "Photo motion: on (choose a photo)"
+                } else if self.prefs.motion {
+                    "Photo motion: on (pauses during input)"
+                } else {
+                    "Photo motion: off - static (click)"
+                },
+                ink,
+                12,
+            );
+            for (index, item) in minik_apps::world::PHOTOS.iter().enumerate() {
+                let b = Self::photo_rect(r, index);
+                row.rect(
+                    b,
+                    if self.prefs.background == index as u8 + 3 {
+                        self.prefs.accent_color()
+                    } else {
+                        card
+                    },
+                );
+                if let Some(thumbs) = &self.thumbnails {
+                    for px in 0..96 {
+                        let py = row.y - b.y - 2;
+                        if (0..60).contains(&py) {
+                            row.rect(
+                                Rect {
+                                    x: b.x + 2 + px,
+                                    y: b.y + 2 + py,
+                                    w: 1,
+                                    h: 1,
+                                },
+                                thumbs.pixel(index, px as u32, py as u32),
+                            );
+                        }
+                    }
+                }
+                row.sized_text(b.x + 2, b.y + 64, item.name, ink, 8);
+            }
+        }
         row.rect(
             Rect {
                 x: r.x + 1,
@@ -1461,7 +1539,8 @@ impl Settings {
                 match self.prefs.background {
                     1 => "Built-in background: Sunset (click)",
                     2 => "Built-in background: Graphite (click)",
-                    _ => "Built-in background: Aurora (click)",
+                    0 => "Built-in background: Aurora (click)",
+                    _ => "Photograph selected (click for original backgrounds)",
                 },
             ],
             2 => [
