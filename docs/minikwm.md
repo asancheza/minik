@@ -1,5 +1,37 @@
 # MinikWM native desktop v1
 
+## Current combined-cut qualification
+
+The combined runtime cut `1155f01482b6c394e4dba6e0b371621211cf6758`
+is accepted **only for the scoped normal2/128 MiB core**, not for either
+overall combined gate. Both overall failures remain retained. The corrected
+second runner exercised the contextual menus, a real paused Video frame,
+Office menu undo/redo and native save/reopen with its unsaved-work guard,
+actual Preview PDF pixels, Control Center/Focus/Terminal BEL and retained
+workspace output. A separate fresh desktop exercised all twelve Music
+indices in Playing state alongside the real Apple worker, without Terminal.
+This does not prove complete playback of all twelve tracks, gap-free audio,
+physical speakers, full Apple fidelity or simultaneous Terminal/Music/Apple.
+
+The three completed diagnostic desktop lifecycles returned to the exact
+27391-page and process baselines. That baseline begins **after** real quiet
+production autostart and recovery; it is not a cold pre-desktop baseline.
+The static ELF frame audit is not a runtime stack watermark or a renewed
+native 32-depth qualification. This combined cut has no HiDPI qualification.
+
+The subsequent independent CLI lifecycle failed before Nano displayed its
+editor: ANSI size-reply initialization returned `Would block`, and Nano
+exited with status1. The reviewed `08bd` parser/deadline correction does
+**not** resolve this current Nano GUI failure. Vim and Kilo were not attempted.
+The fourth CLI desktop was aborted, without a final reclaim or clean guest
+halt claim. Historical editor evidence below does not qualify this cut.
+
+Distribution requires the freshly assembled kernel ISO **plus its separate
+current companion**; the ISO is not an autonomous desktop image. The clean
+production companion contains exactly64 files:63 assets and quiet
+`/data/desktop-startup`, without diagnostic `--trace`, probe, test notes,
+the test `hello` document or private media fixtures.
+
 ## Native Control Center
 
 Meta+F3 or the top-right two-toggle button opens the same keyboard/mouse panel.
@@ -372,9 +404,10 @@ actual menu against all 23 registered identities, keyboard/pointer disabled
 items, contextual labels/help, and real Office New/Open/Save, clipboard and
 undo/redo models including the unsaved-work guard. Drawing/Control Center
 are explicit host stubs; these checks do not prove GUI transport, disk saves
-or framebuffer output. The new contextual layout has an offline native
-build, but its coordinated native UI gate remains pending; historical dock/
-menu screenshots below are not evidence for the changed contextual layout.
+or framebuffer output. The current combined cut has the scoped normal2
+native evidence described above; that does not make either overall gate,
+CLI or HiDPI accepted. Historical dock/menu screenshots below are not
+evidence for the changed contextual layout.
 
 ### Menubar clock and Control Center
 
@@ -2589,6 +2622,8 @@ There is no UTF-8 font, full xterm/DEC compatibility, extended colors, origin
 mode, application keypad, bracketed paste, OSC effects or terminal mouse input.
 Underline/dim and other unsupported SGR attributes are not rendered.
 
+The following are historical checkpoints, not acceptance of the current
+combined cut; see its Nano initialization failure above.
 `/data/nano /data/note.txt` is genuine upstream native nano, not a simulated
 editor: PS/2 typing, Ctrl-O/Enter save, Ctrl-X exit and subsequent `cat` are
 verified on a private guest disk. Genuine upstream Vim 9.1.0000 also runs with
