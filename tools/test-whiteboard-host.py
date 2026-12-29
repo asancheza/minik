@@ -11,6 +11,79 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def arena_hook_checks():
+    native = (ROOT / "apps/src/bin/minikwm.rs").read_text()
+    before = native.index("let preferences_before = c.settings.prefs;")
+    before += len("let preferences_before = c.settings.prefs;")
+    event_hook = native[before:native.index("c.files_app.layout(", before)]
+    start = native.index("if d.apps[d.focused()] == App::Arcade",
+                         native.index("let previous_menu = c.menu.open;"))
+    end = native.index("{", start)
+    depth = 1
+    while depth:
+        end += 1
+        depth += (native[end] == "{") - (native[end] == "}")
+    pointer_hook = native[end + 1:native.index("if d.buttons & !buttons != 0", end)]
+    return r'''
+use wm::App;
+#[derive(Default)]
+struct Capture { open:bool }
+#[derive(Default)]
+struct CaptureMenu { open:Option<u8> }
+#[derive(Default)]
+struct PointerBoard { cancelled:usize, dispatched:usize }
+impl PointerBoard {
+    fn cancel_pointer(&mut self) { self.cancelled+=1; }
+    fn dragging(&self)->bool { self.cancelled==0 }
+    fn pointer(&mut self,_:Rect,_:i32,_:i32,_:bool,_:bool) { self.dispatched+=1; }
+}
+struct ArenaContent {
+    whiteboard:Option<PointerBoard>, launcher:Capture, search:Capture, menu:CaptureMenu,
+}
+struct HostContentArena(Box<ArenaContent>);
+impl core::ops::Deref for HostContentArena {
+    type Target=ArenaContent;
+    fn deref(&self)->&Self::Target { &self.0 }
+}
+impl core::ops::DerefMut for HostContentArena {
+    fn deref_mut(&mut self)->&mut Self::Target { &mut self.0 }
+}
+fn actual_event_hook(c:&mut HostContentArena,d:&wm::Desktop) {
+''' + event_hook + r'''
+}
+fn actual_pointer_hook(c:&mut HostContentArena,d:&wm::Desktop,menu_capture:bool,
+    space_capture:bool)->(Option<Rect>,bool) {
+    let buttons=d.buttons;
+    let mut dirty:Option<Rect>=None;
+    let mut only_cursor=true;
+''' + pointer_hook + r'''
+    (dirty,only_cursor)
+}
+#[test]
+fn whiteboard_native_arena_dispatch_borrows_and_captures() {
+    let mut d=wm::Desktop::new(1280,800);
+    d.open_app(App::Whiteboard.window_id(),App::Whiteboard);
+    for flags in 0..32 {
+        let content=||HostContentArena(Box::new(ArenaContent {
+            whiteboard:Some(PointerBoard::default()),
+            launcher:Capture{open:flags&1!=0}, search:Capture{open:flags&2!=0},
+            menu:CaptureMenu{open:if flags&4!=0 {Some(0)} else {None}},
+        }));
+        let mut c=content();
+        actual_event_hook(&mut c,&d);
+        assert_eq!(c.whiteboard.as_ref().unwrap().cancelled,usize::from(flags&7!=0));
+        let mut c=content();
+        let (dirty,only_cursor)=actual_pointer_hook(&mut c,&d,flags&8!=0,flags&16!=0);
+        let board=c.whiteboard.as_ref().unwrap();
+        assert_eq!(board.cancelled,usize::from(flags!=0));
+        assert_eq!(board.dispatched,usize::from(flags==0));
+        assert_eq!(dirty.is_some(),flags==0);
+        assert_eq!(only_cursor,flags!=0);
+    }
+}
+'''
+
+
 def main():
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="whiteboard-host-", dir=ROOT / "build") as directory:
@@ -319,7 +392,7 @@ fn whiteboard_native_adapter_host_io_and_clipping() {
     assert_eq!(MAPPINGS.load(Ordering::SeqCst),0);
     assert!(FILES.lock().unwrap().iter().all(Option::is_none));
 }
-''')
+''' + arena_hook_checks())
         binary = work / "checks"
         subprocess.run(
             ["rustc", "--test", "--edition=2021", "--cfg", 'target_os="none"',

@@ -2773,10 +2773,11 @@ fn run() -> os::Result<()> {
             let active = d.active();
             let buttons = d.buttons;
             let preferences_before = c.settings.prefs;
+            let cancel_whiteboard_pointer = !d.visible_app(App::Whiteboard)
+                || d.apps[d.focused()] != App::Whiteboard
+                || c.launcher.open || c.search.open || c.menu.open.is_some();
             if let Some(board) = &mut c.whiteboard {
-                if !d.visible_app(App::Whiteboard) || d.apps[d.focused()] != App::Whiteboard
-                    || c.launcher.open || c.search.open || c.menu.open.is_some()
-                {
+                if cancel_whiteboard_pointer {
                     board.cancel_pointer();
                 }
             }
@@ -3408,11 +3409,12 @@ fn run() -> os::Result<()> {
                         dirty = Some(d.windows[d.focused()]);
                     }
                 }
+                let cancel_whiteboard_pointer = !d.visible_app(App::Whiteboard)
+                    || d.apps[d.focused()] != App::Whiteboard
+                    || menu_capture || space_capture || c.launcher.open || c.search.open
+                    || c.menu.open.is_some() || d.drag.is_some();
                 if let Some(board) = &mut c.whiteboard {
-                    if !d.visible_app(App::Whiteboard) || d.apps[d.focused()] != App::Whiteboard
-                        || menu_capture || space_capture || c.launcher.open || c.search.open
-                        || c.menu.open.is_some() || d.drag.is_some()
-                    {
+                    if cancel_whiteboard_pointer {
                         board.cancel_pointer();
                     } else if board.dragging() {
                         board.pointer(d.windows[d.focused()], d.x, d.y, d.buttons & 1 != 0, buttons & 1 != 0);
