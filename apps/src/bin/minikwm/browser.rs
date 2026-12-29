@@ -295,6 +295,8 @@ pub(super) struct Page {
     pub status: Buffer<512>,
     code: u16,
     page_error: Option<engine::Error>,
+    resources_incomplete: bool,
+    document_generation: u64,
     preview_sink: Option<worker::PreviewSink>,
     peak_owned: u64,
     stylesheet_loaded: usize,
@@ -422,6 +424,8 @@ impl Page {
             core::ptr::addr_of_mut!((*pointer).status).write(Buffer::default());
             core::ptr::addr_of_mut!((*pointer).code).write(0);
             core::ptr::addr_of_mut!((*pointer).page_error).write(None);
+            core::ptr::addr_of_mut!((*pointer).resources_incomplete).write(false);
+            core::ptr::addr_of_mut!((*pointer).document_generation).write(0);
             core::ptr::addr_of_mut!((*pointer).preview_sink).write(None);
             core::ptr::addr_of_mut!((*pointer).peak_owned).write(0);
             core::ptr::addr_of_mut!((*pointer).stylesheet_loaded).write(0);
@@ -562,11 +566,14 @@ impl Page {
         if result.is_ok() {
             os::request::phase(11);
             let changed = self.load_visible_fonts();
-            if os::request::check().is_err() {
-                result = Err(engine::Error::Interrupted);
-            } else if changed {
-                os::request::phase(10);
-                result = self.layout_content();
+            match os::request::check() {
+                Err(os::TIMED_OUT) if !changed => self.resources_incomplete = true,
+                Err(_) => result = Err(engine::Error::Interrupted),
+                Ok(()) if changed => {
+                    os::request::phase(10);
+                    result = self.layout_content();
+                }
+                Ok(()) => {}
             }
         }
         if let Err(e) = result {
@@ -623,13 +630,57 @@ impl Page {
             .scroll
             .clamp(0, (self.engine.height - self.viewport_height).max(0));
     }
+    fn complete_partial_layout(&mut self) -> Result<(), engine::Error> {
+        self.resources_incomplete = true;
+        self.fonts.get_mut().invalidate_paints();
+        self.engine.set_viewport(self.width, self.viewport_height);
+        let result = self.layout_content();
+        if result.is_ok() {
+            self.page_error = None;
+            self.scroll = self
+                .scroll
+                .clamp(0, (self.engine.height - self.viewport_height).max(0));
+        } else {
+            self.engine.paint_count = 0;
+            self.page_error = result.err();
+        }
+        result
+    }
+    fn discard_cancelled(&mut self, previous: &str, previous_depth: usize) {
+        self.vm.reset();
+        self.images.reset();
+        self.fonts.get_mut().reset();
+        let _ = self.engine.parse_markup(b"", true, os::html::entity);
+        self.code = 0;
+        self.page_error = None;
+        self.resources_incomplete = false;
+        self.links = 0;
+        self.selected = 0;
+        self.scroll = 0;
+        self.depth = previous_depth;
+        self.current.clear();
+        self.current.write_str(previous).expect("same URL bound");
+        self.address.clear();
+        self.address.write_str(previous).expect("same URL bound");
+        self.editing = false;
+        self.status.clear();
+        self.status
+            .write_str("CANCELLED: VIEW CLEARED; PREVIOUS URL/HISTORY RETAINED")
+            .expect("label");
+    }
     fn compatibility(&mut self) {
         self.status.clear();
         if self.page_error == Some(engine::Error::Interrupted) {
-            self.status.write_str("HTML TEXT FALLBACK: 30S WORK DEADLINE; CSS/JS/IMAGES INCOMPLETE; ")
+            self.status.write_str("HTML TEXT FALLBACK: WORK DEADLINE; CSS/JS/IMAGES INCOMPLETE; ")
                 .expect("bounded status");
         } else if let Some(e) = self.page_error {
             write!(self.status, "PAGE ERROR: {}; ", e).expect("bounded status");
+        } else if self.resources_incomplete {
+            self.status.write_str("PARTIAL VISUAL: RESOURCE DEADLINE; CSS/JS/IMAGES INCOMPLETE; ")
+                .expect("bounded status");
+            if self.code >= 400 {
+                write!(self.status, "HTTP ERROR {}; ", self.code).expect("bounded status");
+            }
         } else if self.code >= 400 {
             write!(
                 self.status,
@@ -798,6 +849,8 @@ impl Page {
         self.scroll = 0;
         self.code = response.status;
         self.page_error = None;
+        self.resources_incomplete = false;
+        self.document_generation = self.document_generation.wrapping_add(1);
         self.engine.set_scripting(true);
         let parsed = self
             .engine

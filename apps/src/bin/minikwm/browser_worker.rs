@@ -11,6 +11,7 @@ use minik_user::{self as os, buffer::Buffer};
 use minik_apps::browser::{Preview, WIDTH};
 
 const LOAD_BUDGET_MS: u64 = 30_000;
+const COMPLETION_BUDGET_MS: u64 = 5_000;
 
 enum Command {
     Url(Buffer<URL>),
@@ -28,6 +29,8 @@ struct Job {
     command: UnsafeCell<Option<Command>>,
     preview_ready: AtomicBool,
     preview: UnsafeCell<Option<NativeModel<Preview>>>,
+    previous: Buffer<URL>,
+    previous_depth: usize,
 }
 
 pub(super) struct PreviewSink(NonNull<Job>);
@@ -69,6 +72,11 @@ impl Shared {
             Err(error) => return Err((error, page)),
         };
         let pointer = NonNull::new(address as *mut Job).expect("reserved mapping");
+        let mut previous = Buffer::<URL>::default();
+        previous
+            .write_str(page.current.text())
+            .expect("same URL bound");
+        let previous_depth = page.depth;
         unsafe { pointer.as_ptr().write(Job {
             references: AtomicUsize::new(1),
             done: AtomicBool::new(false),
@@ -77,6 +85,8 @@ impl Shared {
             command: UnsafeCell::new(Some(command)),
             preview_ready: AtomicBool::new(false),
             preview: UnsafeCell::new(None),
+            previous,
+            previous_depth,
         }) };
         Ok(Self(pointer))
     }
@@ -90,7 +100,15 @@ impl Shared {
     fn take_page(&self) -> Option<NativeModel<Page>> {
         assert!(self.job().done.load(Ordering::Acquire));
         // Release/acquire publishes the exclusively worker-owned page.
-        unsafe { (*self.job().page.get()).take() }
+        let mut page = unsafe { (*self.job().page.get()).take() };
+        // Cancellation may arrive after the worker's final check but before
+        // the WM consumes its result. Never publish that abandoned generation.
+        if self.job().control.cancelled() {
+            if let Some(page) = &mut page {
+                page.discard_cancelled(self.job().previous.text(), self.job().previous_depth);
+            }
+        }
+        page
     }
     fn preview(&self) -> Option<&Preview> {
         if !self.job().preview_ready.load(Ordering::Acquire) { return None; }
@@ -110,59 +128,81 @@ impl Drop for Shared {
     }
 }
 
+fn complete_resources(
+    page: &mut Page,
+    control: &os::request::Control,
+    expired: bool,
+    interrupted_generation: Option<u64>,
+) {
+    if !expired
+        || control.cancelled()
+        || page.page_error != Some(minik_apps::engine::Error::Interrupted)
+        || interrupted_generation == Some(page.document_generation)
+    {
+        return;
+    }
+    // The original job deadline and cooperative engine checks still apply.
+    // This phase performs no font/image/script/network work.
+    os::request::phase(10);
+    let result = page.complete_partial_layout();
+    page.compatibility();
+    if let Err(error) = result {
+        os::eprintln!("browser: partial visual completion: {}", error);
+    } else {
+        match os::http::Url::parse(page.current.text()) {
+            Ok(base) => page.rebuild_links(&base),
+            Err(error) => {
+                page.links = 0;
+                os::eprintln!("browser: partial page URL: {}", error);
+                write!(page.status, "; URL ERROR: {}", error).expect("bounded URL error");
+            }
+        }
+        os::println!(
+            "browser: partial visual completion paints={} height={}",
+            page.engine.paint_count,
+            page.engine.height
+        );
+    }
+}
+
 extern "C" fn run(argument: usize) -> i64 {
     let shared = Shared(NonNull::new(argument as *mut Job).expect("worker reference"));
     let job = shared.job();
     let command = unsafe { (*job.command.get()).take().expect("worker command") };
     let page = unsafe { (*job.page.get()).as_mut().expect("exclusive page") };
-    let mut previous = Buffer::<URL>::default();
-    previous.write_str(page.current.text()).expect("same URL bound");
-    let previous_depth = page.depth;
+    let interrupted_generation = (page.page_error == Some(minik_apps::engine::Error::Interrupted))
+        .then_some(page.document_generation);
     match job.control.enter(LOAD_BUDGET_MS) {
         Ok(scope) => {
             page.preview_sink = Some(PreviewSink(shared.0));
             page.engine.set_work_check(Some(|| os::request::check().is_ok()));
-            match command {
-                Command::Url(url) => {
-                    let result = page.navigate(url.text());
-                    page.report(result);
+            let expired = scope.reserve_completion(COMPLETION_BUDGET_MS, || {
+                match command {
+                    Command::Url(url) => {
+                        let result = page.navigate(url.text());
+                        page.report(result);
+                    }
+                    Command::Key(code, bytes, length) => {
+                        page.key(code, &bytes[..length]);
+                    }
+                    Command::Click(x, y, rect) => {
+                        page.click(x, y, rect);
+                    }
+                    Command::Viewport(rect) => page.viewport(rect),
+                    Command::Tick(now) => {
+                        page.tick(now);
+                    }
                 }
-                Command::Key(code, bytes, length) => {
-                    page.key(code, &bytes[..length]);
-                }
-                Command::Click(x, y, rect) => {
-                    page.click(x, y, rect);
-                }
-                Command::Viewport(rect) => page.viewport(rect),
-                Command::Tick(now) => {
-                    page.tick(now);
-                }
-            }
+                matches!(os::request::check(), Err(os::TIMED_OUT))
+            });
+            complete_resources(page, &job.control, expired, interrupted_generation);
             page.preview_sink = None;
             page.engine.set_work_check(None);
             drop(scope);
             if job.control.cancelled() {
                 // Single-arena storage cannot retain the old paint tree.
                 // Discard all effects of an abandoned load, including timers.
-                page.vm.reset();
-                page.images.reset();
-                page.fonts.get_mut().reset();
-                let _ = page.engine.parse_markup(b"", true, os::html::entity);
-                page.code = 0;
-                page.page_error = None;
-                page.links = 0;
-                page.selected = 0;
-                page.scroll = 0;
-                page.depth = previous_depth;
-                page.current.clear();
-                page.current.write_str(previous.text()).expect("same bound");
-                page.address.clear();
-                page.address.write_str(previous.text()).expect("same bound");
-                page.editing = false;
-                page.status.clear();
-                page.status
-                    .write_str("CANCELLED: VIEW CLEARED; PREVIOUS URL/HISTORY RETAINED")
-                    .expect("label");
+                page.discard_cancelled(job.previous.text(), job.previous_depth);
                 os::println!("browser: cancelled worker retired");
             }
         }
@@ -359,6 +399,7 @@ impl Browser {
             .as_ref()
             .is_some_and(|page| page.code != 0
                 && page.page_error != Some(minik_apps::engine::Error::Interrupted)
+                && !page.resources_incomplete
                 && page.vm.ready_turn())
         {
             self.submit(Command::Tick(now));
@@ -596,8 +637,12 @@ impl Browser {
     fn text_preview(&self) -> Option<&Preview> {
         if let Some(job) = &self.job {
             job.preview()
-        } else if self.page.as_ref().is_some_and(|page|
-            page.page_error == Some(minik_apps::engine::Error::Interrupted)) {
+        } else if self.page.as_ref().is_some_and(|page| {
+            page.page_error == Some(minik_apps::engine::Error::Interrupted)
+                || (page.resources_incomplete
+                    && page.page_error.is_some()
+                    && page.engine.paint_count == 0)
+        }) {
             self.preview.as_deref()
         } else {
             None

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile real Browser/Page constructors with real Engine/VM and explicit HOST shims."""
+"""Test real Browser/Page construction, partial layout and publication with HOST shims."""
 import argparse
 from pathlib import Path
 import re
@@ -32,6 +32,17 @@ def main():
     constructors = block(page, "pub fn new(profile: bool, device_scale: i32)")
     constructors += block(page, "fn from_arenas<")
     page_fields = block(page, "pub(super) struct Page {")
+    page_operations = "\n".join(block(page, anchor) for anchor in (
+        "fn layout_content(", "fn relayout(", "fn complete_partial_layout(",
+        "fn discard_cancelled(", "fn compatibility(",
+    ))
+    intrinsic = "\n".join(block(page, anchor) for anchor in (
+        "struct IntrinsicStore {", "impl IntrinsicStore {", "impl Drop for IntrinsicStore {",
+    ))
+    shared = "struct Shared(NonNull<Job>);\n" + "\n".join(block(worker, anchor) for anchor in (
+        "enum Command {", "struct Job {", "impl Shared {",
+        "impl Drop for Shared {", "fn complete_resources(",
+    ))
     initialized = re.findall(r"addr_of_mut!\(\(\*pointer\)\.(\w+)\)", constructors)
     if initialized:
         fields = re.findall(r"^    (?:pub )?(\w+):", page_fields, re.M)
@@ -48,12 +59,31 @@ use minik_apps::wm::Rect;
 #[macro_export] macro_rules! host_log { ($($t:tt)*) => { eprintln!($($t)*) }; }
 mod os {
     pub use crate::host_log as eprintln;
+    pub use crate::host_log as println;
     pub const PAGE_SIZE:usize=4096;
     pub const VM_READ:u64=1;
     pub const VM_WRITE:u64=2;
     pub const NO_MEMORY:i64=-12;
     pub const INVALID:i64=-22;
+    pub const TIMED_OUT:i64=-13;
+    pub const UNAVAILABLE:i64=-23;
     pub type Result<T>=core::result::Result<T,i64>;
+    pub mod request {
+        static ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
+        pub struct Control(core::sync::atomic::AtomicBool);
+        impl Control {
+            pub fn new()->Self {Self(core::sync::atomic::AtomicBool::new(false))}
+            pub fn cancel(&self) {self.0.store(true,core::sync::atomic::Ordering::Release)}
+            pub fn cancelled(&self)->bool {self.0.load(core::sync::atomic::Ordering::Acquire)}
+        }
+        pub fn phase(_:u8) {}
+        pub fn check()->super::Result<()> {
+            let e=ERROR.load(core::sync::atomic::Ordering::Acquire);
+            if e==0 {Ok(())} else {Err(e)}
+        }
+        pub fn set_error(e:i64) {ERROR.store(e,core::sync::atomic::Ordering::Release)}
+    }
+    pub mod html {pub fn entity(_: &[u8])->Option<u8>{None}}
     pub fn error_message(_:i64)->&'static str {"HOST injected failure"}
     #[path="BUFFER_PATH"] pub mod buffer;
     pub mod memory {
@@ -101,6 +131,13 @@ mod os {
         pub const BODY_LIMIT:usize=1024*1024;
         #[derive(Debug,Clone,Copy,PartialEq,Eq)]
         pub enum Error {System(i64),Limit}
+        impl core::fmt::Display for Error {
+            fn fmt(&self,f:&mut core::fmt::Formatter<'_>)->core::fmt::Result {write!(f,"{:?}",self)}
+        }
+        pub struct Url;
+        impl Url {pub fn parse(s:&str)->Result<Self,Error>{
+            if s.starts_with("https://") {Ok(Self)} else {Err(Error::Limit)}
+        }}
         impl From<i64> for Error {fn from(e:i64)->Self {Self::System(e)}}
         impl From<core::fmt::Error> for Error {fn from(_:core::fmt::Error)->Self {Self::Limit}}
         pub struct Client {headers:&'static mut [u8],body:&'static mut [u8],tls:Option<u64>}
@@ -136,35 +173,65 @@ mod browser {
     const DESKTOP_LINKS:usize=512;
     const DESKTOP_ATTRIBUTES:usize=8192;
     const BASIC_BODY:usize=96*1024;
-    struct IntrinsicStore;
     #[derive(Clone,Copy)] enum ScriptLoadError {}
+    impl core::fmt::Display for ScriptLoadError {
+        fn fmt(&self,_:&mut core::fmt::Formatter<'_>)->core::fmt::Result {match *self {}}
+    }
+    fn metrics()->engine::Metrics<'static> {engine::Metrics::fixed(|_|8,|_|16)}
     mod images {
         use super::os;
-        pub struct Cache {pub profile:bool}
+        pub const ENTRIES:usize=16;
+        pub struct Cache {pub profile:bool,pub loaded:usize,pub failed:usize}
         impl Cache {
             pub fn new(profile:bool)->Result<&'static mut Self,os::http::Error> {
                 os::memory::fail_stage("images")?;
                 let p=os::memory::reserve(1,3)? as *mut Self;
-                unsafe {p.write(Self{profile});Ok(&mut *p)}
+                unsafe {p.write(Self{profile,loaded:0,failed:0});Ok(&mut *p)}
             }
+            pub fn reset(&mut self) {self.loaded=0;self.failed=0;}
         }
     }
     mod fonts {
         use super::os;
-        pub struct Cache {pub profile:bool,pub scale:i32}
+        pub struct Cache {
+            pub profile:bool,pub scale:i32,pub loaded:usize,pub failed:usize,
+            pub fallback:core::cell::Cell<usize>,pub error:Option<minik_apps::font::Error>,
+            pub advance:i32,
+        }
         impl Cache {
             pub fn new(profile:bool,scale:i32)->Result<&'static mut Self,os::http::Error> {
                 os::memory::fail_stage("fonts")?;
                 let p=os::memory::reserve(1,3)? as *mut Self;
-                unsafe {p.write(Self{profile,scale});Ok(&mut *p)}
+                unsafe {p.write(Self{profile,scale,loaded:0,failed:0,
+                    fallback:core::cell::Cell::new(0),error:None,advance:8});Ok(&mut *p)}
             }
             pub fn scale(&mut self,scale:i32) {self.scale=scale.clamp(1,4)}
+            pub fn reset(&mut self) {self.loaded=0;self.failed=0;self.error=None;}
+            pub fn invalidate_paints(&mut self) {}
+            pub fn has_text_metrics(&self)->bool {false}
+        }
+        impl minik_apps::engine::TextMetrics for Cache {
+            fn advance(&self,_:&str,_:u16,_:u16,_:char)->Result<Option<i32>,minik_apps::font::Error>{
+                Ok(Some(self.advance*64))
+            }
+            fn height(&self,_:&str,_:u16,_:u16)->Result<Option<i32>,minik_apps::font::Error>{
+                Ok(Some(16))
+            }
         }
     }
     fn host_storage_len()->usize {
         if os::memory::STATE.lock().unwrap().stage=="storage" {0} else {engine::js::OBJECTS}
     }
-''' + arenas + page_fields + "\nimpl Page {\n" + constructors + r'''
+''' + arenas + intrinsic + page_fields + "\nimpl Page {\n" + constructors + page_operations + r'''
+    fn load_visible_fonts(&mut self)->bool {
+        let error=FONT_PHASE_ERROR.swap(0,core::sync::atomic::Ordering::AcqRel);
+        if error!=0 {os::request::set_error(error)}
+        false
+    }
+    fn rebuild_links(&mut self,_:&os::http::Url) {
+        self.links=self.engine.nodes[..self.engine.count].iter()
+            .filter(|node|node.href.len>0 && node.bounds.h>0).count();
+    }
     fn memory_snapshot(&mut self) {
         assert!(os::memory::contains(self as *const Self as u64),
             "Page constructor must initialize its model mapping, not a by-value stack Page");
@@ -173,13 +240,28 @@ mod browser {
 }
 mod worker {
     use super::{Page,NativeModel,os,Buffer,URL};
+    use core::{cell::UnsafeCell,ptr::NonNull,sync::atomic::{AtomicBool,AtomicUsize,Ordering}};
+    use core::fmt::Write;
     use crate::Rect;
     use minik_apps::browser::Preview;
-    struct Shared;
-    enum Command {Url(Buffer<URL>),Key(u64,[u8;8],usize),Click(i32,i32,Rect),Viewport(Rect),Tick(u64)}
-    pub(super) struct PreviewSink;
-''' + wrapper + r'''
+    pub(super) struct PreviewSink(NonNull<Job>);
+''' + shared + wrapper + r'''
     pub(super) fn page(b:&Browser)->&Page {b.page.as_ref().unwrap()}
+    pub(super) fn recover(p:&mut Page,control:&os::request::Control,expired:bool) {
+        complete_resources(p,control,expired,None)
+    }
+    pub(super) fn recover_after_navigation(p:&mut Page,generation:u64) {
+        complete_resources(p,&os::request::Control::new(),true,Some(generation))
+    }
+    pub(super) fn late_cancel(p:NativeModel<Page>)->NativeModel<Page> {
+        let job=Shared::new(p,Command::Tick(0)).ok().unwrap();
+        let page=unsafe {(*job.job().page.get()).as_mut().unwrap()};
+        page.current.clear();page.current.write_str("https://abandoned.test/").unwrap();
+        page.depth+=1;
+        job.job().done.store(true,Ordering::Release);
+        job.job().control.cancel();
+        job.take_page().unwrap()
+    }
 }
 pub use worker::Browser;
 #[test]
@@ -199,7 +281,7 @@ fn mapped_constructor_defaults_reopen_and_drop_last() {
             assert_eq!(p.engine.nodes.len(),if profile {DESKTOP_DOM} else {engine::NODES});
             assert_eq!(p.status.text(),"TYPE HTTP[S] URL THEN ENTER; CTRL-L: NEW URL");
             assert!(p.current.text().is_empty() && p.address.text().is_empty());
-            assert!(p.page_error.is_none() && p.preview_sink.is_none() && p.intrinsic.is_none());
+            assert!(p.page_error.is_none() && !p.resources_incomplete && p.preview_sink.is_none() && p.intrinsic.is_none());
             assert!(p.stylesheet_error.is_none() && p.stylesheet_http_error.is_none());
             assert!(p.script_load_error.is_none() && p.depth==0 && p.code==0 && p.links==0);
             assert!(p.lengths.iter().all(|n|*n==0) && p.selections.iter().all(|n|*n==0));
@@ -244,6 +326,110 @@ fn web_font_profile_rejection_precedes_allocation() {
         assert_eq!(os::memory::STATE.lock().unwrap().calls,0);
     }
 }
+    static LAYOUT_ALLOWED:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(true);
+    static FONT_PHASE_ERROR:core::sync::atomic::AtomicI64=core::sync::atomic::AtomicI64::new(0);
+    fn work_allowed()->bool {LAYOUT_ALLOWED.load(core::sync::atomic::Ordering::Acquire)}
+    fn fixture()->NativeModel<Page> {
+        os::memory::reset(0,"");
+        os::request::set_error(0);FONT_PHASE_ERROR.store(0,core::sync::atomic::Ordering::Release);
+        let mut p=Page::new(true,1).unwrap();
+        p.current.write_str("https://current.test/").unwrap();p.code=200;
+        p.width=600;p.viewport_height=200;
+        p.engine.parse_markup(b"<style>h1{background:#123456}</style><h1>Current document</h1><a href='/next'>Next</a>",
+            false,os::html::entity).unwrap();
+        p.engine.external_stylesheet(b"h1{background-color:#123456}").unwrap();
+        p.stylesheet_loaded=1;
+        p.engine.set_work_check(Some(work_allowed));
+        p
+    }
+    #[test]
+    fn resource_deadline_before_layout_produces_visual_without_hiding_js_errors() {
+        let mut p=fixture();
+        LAYOUT_ALLOWED.store(false,core::sync::atomic::Ordering::Release);
+        assert_eq!(p.layout_content(),Err(engine::Error::Interrupted));
+        p.page_error=Some(engine::Error::Interrupted);
+        p.engine.script_error=Some(engine::js::Error::Syntax);
+        LAYOUT_ALLOWED.store(true,core::sync::atomic::Ordering::Release);
+        worker::recover(&mut p,&os::request::Control::new(),true);
+        assert_eq!(p.page_error,None);assert!(p.resources_incomplete && p.engine.paint_count>0);
+        assert!(p.engine.paints[..p.engine.paint_count].iter().any(|paint|paint.color==0x123456));
+        assert!(p.status.text().starts_with("PARTIAL VISUAL: RESOURCE DEADLINE"));
+        assert!(p.status.text().contains("JS ERROR:") && p.status.text().contains("FONTS OK"));
+        assert_eq!(p.links,1);
+    }
+    #[test]
+    fn font_phase_deadline_recomputes_complete_paints_using_current_metrics() {
+        let mut p=fixture();
+        LAYOUT_ALLOWED.store(true,core::sync::atomic::Ordering::Release);
+        p.layout_content().unwrap();
+        let before=p.engine.height;
+        p.fonts.get_mut().advance=48;
+        p.page_error=Some(engine::Error::Interrupted);p.engine.paint_count=0;
+        worker::recover(&mut p,&os::request::Control::new(),true);
+        assert!(p.engine.paint_count>0 && p.engine.height>before);
+        assert!(p.resources_incomplete && p.page_error.is_none());
+    }
+    #[test]
+    fn font_timeout_retains_valid_first_paint_but_cancellation_does_not() {
+        let mut p=fixture();
+        LAYOUT_ALLOWED.store(true,core::sync::atomic::Ordering::Release);
+        FONT_PHASE_ERROR.store(os::TIMED_OUT,core::sync::atomic::Ordering::Release);
+        p.relayout();
+        assert!(p.page_error.is_none() && p.resources_incomplete && p.engine.paint_count>0);
+        os::request::set_error(0);
+        FONT_PHASE_ERROR.store(os::UNAVAILABLE,core::sync::atomic::Ordering::Release);
+        p.relayout();
+        assert_eq!(p.page_error,Some(engine::Error::Interrupted));assert_eq!(p.engine.paint_count,0);
+    }
+    #[test]
+    fn exhausted_completion_keeps_text_fallback_and_cancellation_never_recovers() {
+        let mut p=fixture();
+        p.page_error=Some(engine::Error::Interrupted);
+        LAYOUT_ALLOWED.store(false,core::sync::atomic::Ordering::Release);
+        worker::recover(&mut p,&os::request::Control::new(),true);
+        assert_eq!(p.page_error,Some(engine::Error::Interrupted));assert_eq!(p.engine.paint_count,0);
+        assert!(p.status.text().contains("HTML TEXT FALLBACK") && !p.status.text().contains("PARTIAL VISUAL:"));
+        LAYOUT_ALLOWED.store(true,core::sync::atomic::Ordering::Release);
+        p.resources_incomplete=false;
+        worker::recover(&mut p,&os::request::Control::new(),false);
+        assert!(!p.resources_incomplete && p.page_error.is_some() && p.engine.paint_count==0);
+        let control=os::request::Control::new();control.cancel();
+        worker::recover(&mut p,&control,true);
+        assert!(!p.resources_incomplete && p.page_error.is_some() && p.engine.paint_count==0);
+    }
+    #[test]
+    fn late_cancelled_generation_discards_paints_and_does_not_replace_previous_url() {
+        let mut p=fixture();
+        LAYOUT_ALLOWED.store(true,core::sync::atomic::Ordering::Release);
+        p.page_error=Some(engine::Error::Interrupted);
+        worker::recover(&mut p,&os::request::Control::new(),true);
+        assert!(p.engine.paint_count>0);
+        let mut p=worker::late_cancel(p);
+        assert_eq!(p.current.text(),"https://current.test/");
+        assert!(p.code==0 && p.engine.paint_count==0 && !p.resources_incomplete && p.links==0);
+        assert!(p.status.text().starts_with("CANCELLED:"));
+        p.engine.parse_markup(b"<h1>Next generation only</h1>",false,os::html::entity).unwrap();
+        p.layout_content().unwrap();
+        assert!(p.engine.paints[..p.engine.paint_count].iter()
+            .filter(|paint|paint.text_node!=NONE)
+            .all(|paint|!p.engine.text(paint.text).contains("Current")));
+    }
+    #[test]
+    fn failed_navigation_never_promotes_previous_interrupted_document_to_success() {
+        let mut p=fixture();
+        LAYOUT_ALLOWED.store(true,core::sync::atomic::Ordering::Release);
+        p.page_error=Some(engine::Error::Interrupted);
+        let generation=p.document_generation;
+        worker::recover_after_navigation(&mut p,generation);
+        assert!(p.page_error.is_some() && !p.resources_incomplete && p.engine.paint_count==0);
+        p.engine.parse_markup(b"<h1>New response</h1>",false,os::html::entity).unwrap();
+        p.document_generation=p.document_generation.wrapping_add(1);
+        worker::recover_after_navigation(&mut p,generation);
+        assert!(p.page_error.is_none() && p.resources_incomplete && p.engine.paint_count>0);
+        assert!(p.engine.paints[..p.engine.paint_count].iter()
+            .filter(|paint|paint.text_node!=NONE)
+            .all(|paint|!p.engine.text(paint.text).contains("Current")));
+    }
 }
 ''' + block(native, "fn create_browser(profile: bool, scale: i32)")
     with tempfile.TemporaryDirectory(prefix="minik-browser-constructor-") as directory:

@@ -266,6 +266,24 @@ zero-validity checks protect their types, and admission writes complete records
 before advancing the corresponding counters. This avoids charging all unused
 profile capacity before the first document.
 
+Document/resource work already runs on an owned background task with cooperative
+socket polling; adding another thread does not supply missing web APIs. The
+unchanged 30-second job deadline now reserves its final five seconds for one
+CPU-only layout of the current DOM and already loaded CSS/fonts. This completion
+does not fetch resources, extend the deadline or relax engine/memory budgets.
+A font-resource timeout keeps an already valid first paint when its metrics
+have not changed; changed metrics require a complete new layout. Successful
+completion is labelled `PARTIAL VISUAL: RESOURCE DEADLINE`, retaining the
+CSS/JavaScript/font diagnostics and suspending automatic script turns until
+reload. If completion fails, the text preview and actual layout error remain.
+Cancellation/close/new navigation discard the abandoned generation, including
+a cancellation arriving after worker completion but before WM consumption.
+An unsuccessful fetch cannot promote a previous interrupted document: completion
+also checks the document generation admitted by the current operation.
+`tools/test-browser-constructor-host.py` exercises these real Page/Engine/worker
+publication decisions with explicit HOST font/network shims; it is not native
+Apple rendering evidence and does not add unsupported scripts or font formats.
+
 Normal 512-page launches retain the 512-node, 128-rule, 96KiB-string, 64-link
 and eight-stylesheet budgets. Their buffered HTTP responses are now limited
 to 96KiB, including stylesheets: larger responses return an explicit HTTP

@@ -114,6 +114,25 @@ pub struct Scope<'a> {
     _owner: PhantomData<*mut ()>,
 }
 
+impl Scope<'_> {
+    /// Reserve part of the existing deadline for CPU-only completion, without
+    /// extending the job or making cancellation recoverable.
+    pub fn reserve_completion<T>(&self, milliseconds: u64, work: impl FnOnce() -> T) -> T {
+        struct Restore<'a>(&'a Control, u64);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.deadline.store(self.1, Ordering::Release);
+            }
+        }
+        let deadline = self._control.deadline.load(Ordering::Acquire);
+        let _restore = Restore(self._control, deadline);
+        self._control
+            .deadline
+            .store(deadline.saturating_sub(milliseconds), Ordering::Release);
+        work()
+    }
+}
+
 impl Drop for Scope<'_> {
     fn drop(&mut self) {
         OWNER.store(0, Ordering::Release);

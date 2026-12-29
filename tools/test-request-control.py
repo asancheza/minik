@@ -57,6 +57,33 @@ fn reset(){NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);}
  NOW.store(150,Ordering::Relaxed);assert_eq!(request::timeout(3000),Ok(50));
  NOW.store(200,Ordering::Relaxed);assert_eq!(request::check(),Err(TIMED_OUT));
 }
+#[test] fn completion_reservation_keeps_total_deadline_and_cancellation() {
+ reset();let c=request::Control::new();let scope=c.enter(30_000).unwrap();
+ scope.reserve_completion(5000,||{
+  assert_eq!(request::timeout(30_000),Ok(25_000));
+  NOW.store(25_100,Ordering::Relaxed);
+  assert_eq!(request::check(),Err(TIMED_OUT));
+ });
+ assert_eq!(request::timeout(30_000),Ok(5000));
+ NOW.store(30_100,Ordering::Relaxed);assert_eq!(request::check(),Err(TIMED_OUT));
+ drop(scope);reset();let c=request::Control::new();let scope=c.enter(30_000).unwrap();
+ scope.reserve_completion(5000,||{c.cancel();assert_eq!(request::check(),Err(UNAVAILABLE));});
+ assert_eq!(request::check(),Err(UNAVAILABLE));
+}
+#[test] fn reservation_restores_only_its_deadline_on_unwind_and_never_resets_progress() {
+ reset();let c=request::Control::new();let scope=c.enter(30_000).unwrap();
+ request::received(20);
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+  scope.reserve_completion(5000,||{
+   request::received(7);
+   scope.reserve_completion(40_000,||assert_eq!(request::check(),Err(TIMED_OUT)));
+   assert_eq!(request::timeout(30_000),Ok(25_000));
+   panic!("HOST completion unwind");
+  });
+ }));
+ assert!(result.is_err());assert_eq!(request::timeout(30_000),Ok(30_000));
+ assert_eq!(c.progress(150).bytes,27);
+}
 #[test] fn body_progress_and_cpu_phases_are_owner_scoped_without_extending_budget() {
  reset();let c=request::Control::new();let _scope=c.enter(1000).unwrap();
  request::stage(1,"example.test").unwrap();
