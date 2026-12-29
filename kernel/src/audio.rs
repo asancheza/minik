@@ -4,7 +4,7 @@ use crate::{
     io::{inb, inl, inw, outb, outl, outw},
     memory,
 };
-use core::sync::atomic::{Ordering, fence};
+use core::sync::atomic::{fence, Ordering};
 use minik_abi::*;
 
 const SLOTS: usize = 32;
@@ -31,8 +31,18 @@ struct Device {
     stream_muted: bool,
     master_volume: u16,
     master_muted: bool,
+    observed: [u16; SLOTS],
+    epoch_ms: u64,
+    epoch_frame: u64,
+    progress_seen: bool,
 }
 static mut DEVICE: Option<Device> = None;
+static mut CAPTURE: CaptureRing = CaptureRing::EMPTY;
+static mut CAPTURE_PID: u64 = 0;
+static mut CAPTURE_SOURCE: u64 = 0;
+static mut CAPTURE_NEXT: u64 = 0;
+static mut INPUT: Option<crate::audio_input::Input> = None;
+static mut INPUT_ERROR: i64 = 0;
 
 unsafe fn pci(slot: u8, function: u8, register: u8) -> u32 {
     outl(
@@ -119,6 +129,10 @@ pub fn init() -> Result<(), i64> {
             stream_muted: false,
             master_volume: 1000,
             master_muted: false,
+            observed: [0; SLOTS],
+            epoch_ms: 0,
+            epoch_frame: 0,
+            progress_seen: false,
         });
         crate::log!(
             "audio: ICH AC97 48000Hz stereo S16, 33 kernel DMA pages, polled INTx disabled\n"
@@ -153,6 +167,7 @@ impl Device {
     }
     unsafe fn reset(&mut self) -> Result<(), i64> {
         self.stop()?;
+        self.poll()?;
         outb(self.port + 0x1b, 2);
         let start = clock::millis();
         while inb(self.port + 0x1b) & 2 != 0 {
@@ -170,14 +185,40 @@ impl Device {
         self.tail = 0;
         self.queued = 0;
         self.lengths.fill(0);
+        self.observed.fill(0);
+        self.progress_seen = false;
         self.played = 0;
         self.draining = false;
         self.starved = false;
         Ok(())
     }
+    fn observed(&mut self, samples: u16) {
+        let before = self.observed[self.head];
+        if samples <= before {
+            return;
+        }
+        unsafe {
+            if CAPTURE.owner != 0 && CAPTURE_SOURCE & CAPTURE_INTERNAL != 0 {
+                fence(Ordering::Acquire);
+                let bytes = core::slice::from_raw_parts(
+                    memory::direct(self.pages[self.head + 1]).add(before as usize * 2),
+                    (samples - before) as usize * 2,
+                );
+                let frame = self.played + u64::from(before) / 2;
+                CAPTURE.push(
+                    CAPTURE_INTERNAL,
+                    self.epoch_ms + frame.saturating_sub(self.epoch_frame) * 1000 / 48000,
+                    bytes,
+                );
+            }
+        }
+        self.observed[self.head] = samples;
+    }
     fn complete(&mut self) {
+        self.observed(self.lengths[self.head]);
         self.played += u64::from(self.lengths[self.head]) / 2;
         self.lengths[self.head] = 0;
+        self.observed[self.head] = 0;
         self.head = (self.head + 1) % SLOTS;
         self.queued -= 1;
     }
@@ -185,30 +226,33 @@ impl Device {
         if self.error != 0 {
             return Err(self.error);
         }
-        let status = inw(self.port + 0x16);
+        let mut snapshot = None;
+        for _ in 0..8 {
+            let current = usize::from(inb(self.port + 0x14) & 31);
+            let remaining = inw(self.port + 0x18);
+            let status = inw(self.port + 0x16);
+            if usize::from(inb(self.port + 0x14) & 31) == current {
+                snapshot = Some((current, remaining, status));
+                break;
+            }
+        }
+        let (current, remaining, status) = snapshot.ok_or(UNAVAILABLE)?;
         if status & FIFO != 0 {
             self.error = UNAVAILABLE;
             outb(self.port + 0x1b, 0);
             return Err(self.error);
         }
-        let mut current = usize::from(inb(self.port + 0x14) & 31);
-        let mut remaining = inw(self.port + 0x18);
-        for _ in 0..8 {
-            let next = usize::from(inb(self.port + 0x14) & 31);
-            if next == current {
-                break;
-            }
-            current = next;
-            remaining = inw(self.port + 0x18);
-        }
         let distance = (current + SLOTS - self.head) % SLOTS;
+        self.progress_seen |= remaining != 0
+            || (distance != 0 && distance < self.queued)
+            || status & (LAST | HALTED) == (LAST | HALTED);
         // After LVI completes, CIV still names that old slot until DMA advances.
         if distance < self.queued {
             for _ in 0..distance {
                 self.complete();
             }
         }
-        if self.queued != 0 && self.head == current && status & LAST != 0 {
+        if self.queued != 0 && self.head == current && status & (LAST | HALTED) == (LAST | HALTED) {
             self.complete();
         }
         outw(self.port + 0x16, status & 0x1c);
@@ -223,9 +267,10 @@ impl Device {
                 outb(self.port + 0x1b, 0);
                 return Err(self.error);
             }
-            if status & HALTED == 0 || remaining != 0 {
+            if self.progress_seen && (status & HALTED == 0 || remaining != 0) {
                 partial = u64::from(self.lengths[self.head] - remaining) / 2;
             }
+            self.observed((partial * 2) as u16);
         }
         let queued = self.lengths.iter().map(|n| u64::from(*n) / 2).sum::<u64>();
         Ok((self.played + partial, queued.saturating_sub(partial)))
@@ -281,6 +326,11 @@ pub fn write(pid: u64, bytes: &[u8]) -> Result<usize, i64> {
             return Err(WOULD_BLOCK);
         }
         let slot = device.tail;
+        if device.queued == 0 && device.running {
+            device.epoch_ms = clock::millis();
+            device.epoch_frame = device.played;
+            device.progress_seen = false;
+        }
         core::ptr::copy_nonoverlapping(
             bytes.as_ptr(),
             memory::direct(device.pages[slot + 1]),
@@ -291,6 +341,7 @@ pub fn write(pid: u64, bytes: &[u8]) -> Result<usize, i64> {
         descriptor.add(1).write_volatile((bytes.len() / 2) as u32);
         fence(Ordering::SeqCst);
         device.lengths[slot] = (bytes.len() / 2) as u16;
+        device.observed[slot] = 0;
         device.tail = (slot + 1) % SLOTS;
         device.queued += 1;
         device.starved = false;
@@ -327,11 +378,18 @@ pub fn control(pid: u64, operation: u64, value: u64) -> Result<(), i64> {
                 if device.queued == 0 {
                     return Err(WOULD_BLOCK);
                 }
+                if !device.running {
+                    let (played, _) = device.poll()?;
+                    device.epoch_ms = clock::millis();
+                    device.epoch_frame = played;
+                    device.progress_seen = false;
+                }
                 outb(device.port + 0x1b, 1);
                 device.running = true;
             }
             AUDIO_PAUSE if value == 0 => {
                 device.stop()?;
+                device.poll()?;
             }
             AUDIO_FLUSH if value == 0 => {
                 device.reset()?;
@@ -353,8 +411,7 @@ pub fn master(pid: u64, operation: u64, value: u64) -> Result<i64, i64> {
     crate::display::check(pid)?;
     if !matches!(operation, AUDIO_MASTER_SET | AUDIO_MASTER_GET)
         || (operation == AUDIO_MASTER_GET && value != 0)
-        || (operation == AUDIO_MASTER_SET
-            && (value & !0x1ffff != 0 || value & 0xffff > 1000))
+        || (operation == AUDIO_MASTER_SET && (value & !0x1ffff != 0 || value & 0xffff > 1000))
     {
         return Err(INVALID);
     }
@@ -383,6 +440,7 @@ pub fn close(pid: u64) -> Result<(), i64> {
     result
 }
 pub fn retire(pid: u64) {
+    capture_retire(pid);
     if unsafe {
         DEVICE
             .as_ref()
@@ -394,6 +452,88 @@ pub fn retire(pid: u64) {
                 pid,
                 error
             );
+        }
+    }
+}
+
+pub fn capture_open(pid: u64, source: u64) -> Result<u64, i64> {
+    crate::display::check(pid)?;
+    if !matches!(source, CAPTURE_INTERNAL | CAPTURE_MICROPHONE | CAPTURE_BOTH) {
+        return Err(INVALID);
+    }
+    unsafe {
+        if CAPTURE.owner != 0 {
+            return Err(BUSY);
+        }
+        if INPUT_ERROR != 0 {
+            return Err(INPUT_ERROR);
+        }
+        let device = DEVICE.as_mut().ok_or(UNAVAILABLE)?;
+        // Establish the consumed cursor BEFORE enabling the tap. Queued or
+        // historical PCM is never presented as newly played audio.
+        if source & CAPTURE_INTERNAL != 0 {
+            device.poll()?;
+        }
+        let next = CAPTURE_NEXT
+            .checked_add(1)
+            .filter(|n| *n <= i64::MAX as u64)
+            .ok_or(TOO_LARGE)?;
+        if source & CAPTURE_MICROPHONE != 0 {
+            INPUT = Some(crate::audio_input::Input::open(device.mixer, device.port)?);
+        }
+        CAPTURE_NEXT = next;
+        CAPTURE_PID = pid;
+        CAPTURE_SOURCE = source;
+        CAPTURE.clear(next);
+        Ok(next)
+    }
+}
+pub fn capture_read(pid: u64, handle: u64) -> Result<AudioPacket, i64> {
+    crate::display::check(pid)?;
+    unsafe {
+        if CAPTURE_PID != pid || pid == 0 || CAPTURE.owner != handle || handle == 0 {
+            return Err(PERMISSION);
+        }
+        if CAPTURE_SOURCE & CAPTURE_INTERNAL != 0 {
+            DEVICE.as_mut().ok_or(UNAVAILABLE)?.poll()?;
+        }
+        if let Some(input) = &mut INPUT {
+            input.poll(&mut CAPTURE)?;
+        }
+        Ok(CAPTURE.pop())
+    }
+}
+pub fn capture_close(pid: u64, handle: u64) -> Result<(), i64> {
+    unsafe {
+        if CAPTURE_PID != pid || pid == 0 || CAPTURE.owner != handle || handle == 0 {
+            return Err(PERMISSION);
+        }
+        let result = if let Some(input) = &mut INPUT {
+            input.close()
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            INPUT_ERROR = error;
+            crate::log!(
+                "audio input: stop failed {} DMA quarantined until reboot\n",
+                error
+            );
+        } else {
+            INPUT = None;
+        }
+        CAPTURE.clear(0);
+        CAPTURE_PID = 0;
+        CAPTURE_SOURCE = 0;
+        result
+    }
+}
+pub fn capture_retire(pid: u64) {
+    unsafe {
+        if CAPTURE_PID == pid && pid != 0 {
+            if let Err(error) = capture_close(pid, CAPTURE.owner) {
+                crate::log!("audio capture: retirement failed {}\n", error);
+            }
         }
     }
 }

@@ -2933,6 +2933,31 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 }
             }
         }
+        AUDIO_CAPTURE_OPEN | AUDIO_CAPTURE_READ | AUDIO_CAPTURE_CLOSE => {
+            crate::access::admin()?;
+            let pid = unsafe { PROCESSES[current()].pid };
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            match frame.rax {
+                AUDIO_CAPTURE_OPEN => {
+                    if b != 0 { return Err(INVALID); }
+                    return crate::audio::capture_open(pid, a).map(|handle| handle as i64);
+                }
+                AUDIO_CAPTURE_READ => {
+                    unsafe {
+                        PROCESSES[current()].space.check_write(b, size_of::<AudioPacket>())?;
+                    }
+                    let packet = crate::audio::capture_read(pid, a)?;
+                    write_value(b, &packet)?;
+                }
+                _ => {
+                    if b != 0 { return Err(INVALID); }
+                    crate::audio::capture_close(pid, a)?;
+                }
+            }
+            Ok(0)
+        }
         AUDIO_OPEN | AUDIO_WRITE | AUDIO_STATUS | AUDIO_CONTROL | AUDIO_CLOSE => {
             crate::access::admin()?;
             let pid = unsafe { PROCESSES[current()].pid };
