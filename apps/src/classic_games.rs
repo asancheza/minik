@@ -8,6 +8,7 @@ use crate::{
     solitaire::{self, Place},
     wm::Rect,
 };
+mod chess_pieces;
 
 pub fn is_classic(kind: Kind) -> bool {
     matches!(kind, Kind::Chess | Kind::Checkers | Kind::Solitaire)
@@ -447,22 +448,77 @@ pub fn draw(a: &Arcade, p: &mut impl Painter, r: Rect) {
         _ => return,
     };
     let cells = cells.expect("board game");
+    if a.kind == Kind::Chess {
+        p.fill(
+            rect(l.board.x - 4, l.board.y - 2, l.board.w + 8, l.board.h + 8),
+            0x111a27,
+        );
+        p.fill(
+            rect(l.board.x - 3, l.board.y - 3, l.board.w + 6, l.board.h + 6),
+            0x374b60,
+        );
+    }
     for (i, piece) in cells.iter().enumerate() {
         let tile = l.square(i);
-        p.fill(
-            tile,
-            if (i / 8 + i % 8) % 2 == 0 {
+        let light = (i / 8 + i % 8) % 2 == 0;
+        let background = if a.kind == Kind::Chess {
+            if selected == Some(i) {
+                0x73999d
+            } else if light {
+                0xbdccd4
+            } else {
+                0x536e80
+            }
+        } else {
+            if light {
                 0x9cae9b
             } else {
                 0x41645c
-            },
-        );
+            }
+        };
+        p.fill(tile, background);
         if selected == Some(i) {
             outline(p, tile, 0xf9b75e);
         } else if a.cursor == i {
             outline(p, tile, ACCENT);
         }
+        if a.kind == Kind::Chess && l.cell >= 30 {
+            let ink = if light { 0x35485d } else { 0xd8e5ee };
+            if i % 8 == 0 {
+                p.text(
+                    tile.x + 2,
+                    tile.y + 1,
+                    ["8", "7", "6", "5", "4", "3", "2", "1"][i / 8],
+                    ink,
+                    8,
+                );
+            }
+            if i / 8 == 7 {
+                p.text(
+                    tile.x + 2,
+                    tile.y + tile.h - 11,
+                    ["a", "b", "c", "d", "e", "f", "g", "h"][i % 8],
+                    ink,
+                    8,
+                );
+            }
+        }
         if a.paused || *piece == 0 {
+            continue;
+        }
+        if a.kind == Kind::Chess {
+            let inset = (l.cell / 12).max(2);
+            chess_pieces::draw(
+                p,
+                rect(
+                    tile.x + inset,
+                    tile.y + inset,
+                    tile.w - inset * 2,
+                    tile.h - inset * 2,
+                ),
+                *piece,
+                background,
+            );
             continue;
         }
         let inset = (l.cell / 7).max(3);
@@ -473,25 +529,15 @@ pub fn draw(a: &Arcade, p: &mut impl Painter, r: Rect) {
             tile.h - inset * 2,
         );
         let color = if *piece > 0 { 0xf2eee2 } else { 0x171d2b };
-        if a.kind == Kind::Checkers {
-            crate::arcade::disc(
-                p,
-                tile.x + l.cell / 2,
-                tile.y + l.cell / 2,
-                token.w / 2,
-                color,
-            );
-        } else {
-            p.fill(token, color);
-        }
+        crate::arcade::disc(
+            p,
+            tile.x + l.cell / 2,
+            tile.y + l.cell / 2,
+            token.w / 2,
+            color,
+        );
         let ink = if *piece > 0 { 0x171d2b } else { 0xf2eee2 };
-        let text = if a.kind == Kind::Chess {
-            ["", "P", "N", "B", "R", "Q", "K"][piece.unsigned_abs() as usize]
-        } else if piece.abs() == 2 {
-            "K"
-        } else {
-            "o"
-        };
+        let text = if piece.abs() == 2 { "K" } else { "o" };
         let size = if l.cell < 30 {
             8
         } else if l.cell < 48 {
@@ -509,31 +555,35 @@ pub fn draw(a: &Arcade, p: &mut impl Painter, r: Rect) {
     }
     let help = l.board.y + l.board.h + 8;
     if let Game::Chess(b) = &a.game {
-        for (i, (value, text)) in [
-            (chess::QUEEN, "1:Q"),
-            (chess::ROOK, "2:R"),
-            (chess::BISHOP, "3:B"),
-            (chess::KNIGHT, "4:N"),
+        for (i, (value, digit)) in [
+            (chess::QUEEN, "1"),
+            (chess::ROOK, "2"),
+            (chess::BISHOP, "3"),
+            (chess::KNIGHT, "4"),
         ]
         .iter()
         .enumerate()
         {
             let button = rect(r.x + 8 + i as i32 * 52, help, 48, 22);
-            p.fill(
-                button,
-                if b.promotion == *value {
-                    0x407c82
-                } else {
-                    0x293447
-                },
+            let background = if b.promotion == *value {
+                0x407c82
+            } else {
+                0x293447
+            };
+            p.fill(button, background);
+            p.text(button.x + 5, button.y + 3, digit, INK, 12);
+            chess_pieces::draw(
+                p,
+                rect(button.x + 22, button.y + 1, 20, 20),
+                *value * b.position.turn,
+                background,
             );
-            p.text(button.x + 4, button.y + 3, text, INK, 12);
         }
         label(
             p,
             r,
             help + 26,
-            "N/click mode / Arrows + Enter / X: cancel",
+            "N: mode / Arrows + Enter / X: clear",
             ACCENT,
         );
         label(
@@ -541,7 +591,7 @@ pub fn draw(a: &Arcade, p: &mut impl Painter, r: Rect) {
             r,
             help + 44,
             if a.notice.is_empty() {
-                "Promotion: choose Q R B N before moving"
+                "Promotion: choose 1-4, then move"
             } else {
                 a.notice
             },
@@ -582,9 +632,23 @@ pub fn draw(a: &Arcade, p: &mut impl Painter, r: Rect) {
             label(p, side, l.board.y + 28 + n as i32 * 20, text, INK);
         }
         if a.kind == Kind::Chess {
-            label(p, side, l.board.y + 148, "K King / Q Queen", INK);
-            label(p, side, l.board.y + 168, "R Rook / B Bishop", INK);
-            label(p, side, l.board.y + 188, "N Knight / P Pawn", INK);
+            let width = (side.w - 16) / 2;
+            for (i, (piece, name)) in [
+                (chess::KING, "King"),
+                (chess::QUEEN, "Queen"),
+                (chess::ROOK, "Rook"),
+                (chess::BISHOP, "Bishop"),
+                (chess::KNIGHT, "Knight"),
+                (chess::PAWN, "Pawn"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = side.x + 8 + (i % 2) as i32 * width;
+                let y = l.board.y + 148 + (i / 2) as i32 * 28;
+                chess_pieces::draw(p, rect(x, y, 22, 22), piece, 0x171d2b);
+                p.text(x + 27, y + 4, name, INK, if width < 100 { 8 } else { 12 });
+            }
         }
     }
 }

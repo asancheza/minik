@@ -22,9 +22,14 @@ Checkers use another bounded batch for each required jump.
 
 Chess supports king-safe legal moves, check/mate, castling (including attacked
 transit squares), en passant and all four promotions. Before promoting, choose
-`1:Q`, `2:R`, `3:B`, or `4:N` using the buttons or digits; Queen is the default.
-Piece labels are `K Q R B N P` with contrasting White/Black tokens and a legend
-on wide windows. Stalemate, dead material, threefold repetition and fifty moves
+`1` (Queen), `2` (Rook), `3` (Bishop), or `4` (Knight) using the figure buttons
+or digits; Queen is the default. Original graphical silhouettes replace the
+letter blocks: a crossed King, crowned Queen, crenellated Rook, slit-mitre
+Bishop, horse Knight and round-headed Pawn. Contrasting shaded White/Black
+figures scale with the square board; promotion choices match the moving side.
+Board coordinates, selection/focus outlines and a wide-window figure legend
+retain mouse/keyboard operation without new fonts, assets or dependencies.
+Stalemate, dead material, threefold repetition and fifty moves
 without a capture/pawn move end in an automatic draw (no claim dialog).
 Repetition uses exact packed positions, including effective en-passant rights,
 with at most 101 reversible positions retained.
@@ -75,6 +80,18 @@ rustc --edition 2021 --test tools/arcade-client-host.rs \
   --extern minik_apps=target/debug/libminik_apps.rlib -o target/arcade-client-host
 target/arcade-client-host
 ```
+
+The standalone harness can also export the production Arcade/Painter output
+with the bundled font to an explicit HOST-only directory:
+
+```sh
+MINIK_CHESS_HOST_OUTPUT=/absolute/path/to/host-previews \
+  target/arcade-client-host render_graphical_chess_host_previews --ignored --nocapture
+```
+
+These are real HOST software renders, not Native screenshots or UTM evidence.
+The graphical-piece follow-up does not modify or qualify the existing,
+immutable prerelease ISO1b; it requires a later integration/build.
 
 Serial library execution avoids contention between unrelated JPEG tests over
 their shared decoder. These checks do **not** establish Native rendering,

@@ -266,6 +266,92 @@ fn initial_compact_desktop_menu_scrolls_to_and_launches_solitaire_by_pointer() {
 }
 
 #[test]
+#[ignore = "writes real HOST Painter previews only when MINIK_CHESS_HOST_OUTPUT is explicit"]
+fn render_graphical_chess_host_previews() {
+    use std::io::Write;
+    struct Pixels {
+        w: i32,
+        h: i32,
+        pixels: Vec<u32>,
+    }
+    impl Painter for Pixels {
+        fn fill(&mut self, r: Rect, color: u32) {
+            for y in r.y.max(0)..(r.y + r.h).min(self.h) {
+                for x in r.x.max(0)..(r.x + r.w).min(self.w) {
+                    self.pixels[(y * self.w + x) as usize] = color;
+                }
+            }
+        }
+        fn text(&mut self, x: i32, y: i32, text: &str, color: u32, size: u16) {
+            let width = minik_apps::ui::text_advance(size);
+            let height = minik_apps::ui::text_height(size);
+            for (i, ch) in text.chars().enumerate() {
+                for cy in 0..height {
+                    for cx in 0..width {
+                        let (px, py) = (x + i as i32 * width + cx, y + cy);
+                        if px < 0 || px >= self.w || py < 0 || py >= self.h {
+                            continue;
+                        }
+                        let alpha = minik_apps::ui::character_coverage(
+                            ch,
+                            size,
+                            1,
+                            &[],
+                            cx as usize,
+                            cy as usize,
+                        );
+                        let at = (py * self.w + px) as usize;
+                        self.pixels[at] = minik_apps::ui::blend(self.pixels[at], color, alpha);
+                    }
+                }
+            }
+        }
+    }
+    let out = std::env::var_os("MINIK_CHESS_HOST_OUTPUT").expect("explicit HOST output directory");
+    let out = std::path::Path::new(&out);
+    std::fs::create_dir_all(out).unwrap();
+    for (name, w, h) in [
+        ("compact", 320, 364),
+        ("normal", 576, 520),
+        ("maximized", 1180, 724),
+    ] {
+        let r = Rect { x: 0, y: 0, w, h };
+        let mut game = Games::new(Some(Kind::Chess), 0).unwrap();
+        let (mut mines, mut tetris) = (None, None);
+        game.key(GameKey::Notes, 1, &mut mines, &mut tetris);
+        let a = Arcade::new(Kind::Chess, 0);
+        let (board, cell) = a.layout(LowerMenu::game_rect(r)).unwrap();
+        game.pointer(
+            r,
+            board.x + 4 * cell + cell / 2,
+            board.y + 6 * cell + cell / 2,
+            1,
+            2,
+            &mut mines,
+            &mut tetris,
+        );
+        let mut p = Pixels {
+            w,
+            h,
+            pixels: vec![0; (w * h) as usize],
+        };
+        game.draw(&mut p, r, None, None);
+        let path = out.join(format!("host-chess-{name}.ppm"));
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        write!(f, "P6\n{w} {h}\n255\n").unwrap();
+        for pixel in p.pixels {
+            f.write_all(&[(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8])
+                .unwrap();
+        }
+        f.flush().unwrap();
+        println!(
+            "HOST real Arcade/Painter render (not Native): {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
 fn fixed_models_do_not_expand_content_or_retention_into_large_histories() {
     let arcade = core::mem::size_of::<Arcade>();
     let saved = core::mem::size_of::<SavedGames>();
