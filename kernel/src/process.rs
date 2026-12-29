@@ -1591,6 +1591,19 @@ async fn spawn_generic(request: GenericSpawn) -> Result<i64, i64> {
     .map(|pid| pid as i64)
 }
 
+// Keep legacy command scratch out of the vector-spawn future.
+async fn spawn_command(frame: Frame) -> Result<i64, i64> {
+    let mut buffer = [0; MAX_ARGS];
+    let command = read_text(frame.rdi, frame.rsi, &mut buffer)?;
+    let parent = unsafe { PROCESSES[current()].pid };
+    let stdio = if frame.rax == SPAWN_IO {
+        Some(read_value::<[u64; 3]>(frame.rdx)?)
+    } else {
+        None
+    };
+    Ok(spawn_io(command, parent, stdio).await? as i64)
+}
+
 async fn process_syscall(frame: Frame) -> Result<i64, i64> {
     if !matches!(frame.rax, SPAWN | SPAWN_IO | SPAWN_PROFILE_VECTOR)
         && (frame.rsi != 0 || frame.rdx != 0 || frame.r10 != 0)
@@ -1601,17 +1614,6 @@ async fn process_syscall(frame: Frame) -> Result<i64, i64> {
         SPAWN_GENERIC => spawn_generic(read_value::<GenericSpawn>(frame.rdi)?).await,
         EXECUTABLE_INFO => executable_info(frame.rdi).await,
         SPAWN_PTY | SPAWN_PTY_EXT => spawn_pty_syscall(frame.rax, frame.rdi).await,
-        SPAWN | SPAWN_IO => {
-            let mut buffer = [0; MAX_ARGS];
-            let command = read_text(frame.rdi, frame.rsi, &mut buffer)?;
-            let parent = unsafe { PROCESSES[current()].pid };
-            let stdio = if frame.rax == SPAWN_IO {
-                Some(read_value::<[u64; 3]>(frame.rdx)?)
-            } else {
-                None
-            };
-            Ok(spawn_io(command, parent, stdio).await? as i64)
-        }
         SPAWN_VECTOR | SPAWN_PROFILE_VECTOR | LINUX_SPAWN => {
             let profile = if frame.rax == SPAWN_PROFILE_VECTOR {
                 let profile = match frame.rsi {
@@ -4771,14 +4773,14 @@ unsafe fn install_job(index: usize, linux_abi: bool, is_darwin: bool) {
         crate::jobs::install(index, async move { desktop_wait(frame) });
     } else if frame.rax == RUNTIME_PROCESS_INFO && frame.rdx != 0 {
         crate::jobs::install(index, observation_syscall(frame));
+    } else if matches!(frame.rax, SPAWN | SPAWN_IO) {
+        crate::jobs::install(index, spawn_command(frame));
     } else if matches!(
         frame.rax,
         SPAWN_GENERIC
             | EXECUTABLE_INFO
             | SPAWN_PTY
             | SPAWN_PTY_EXT
-            | SPAWN
-            | SPAWN_IO
             | SPAWN_VECTOR
             | SPAWN_PROFILE_VECTOR
             | LINUX_SPAWN
