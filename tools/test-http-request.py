@@ -101,6 +101,7 @@ mod tls {
   pub fn open(_:u64,_:&str,_:usize)->Result<Self,crate::http::Error>{panic!("guest-only TLS")}
   pub fn read(&mut self,_:&mut[u8])->Result<usize,crate::http::Error>{panic!("guest-only TLS read")}
   pub fn send_all(&mut self,_:&[u8])->Result<(),crate::http::Error>{panic!("guest-only TLS send")}
+  pub fn send_next_request_head(&mut self,_:&[u8])->Result<(),crate::http::Error>{panic!("guest-only TLS reuse")}
   pub fn close(&mut self)->Result<(),crate::http::Error>{panic!("guest-only TLS close")}
  }
 }

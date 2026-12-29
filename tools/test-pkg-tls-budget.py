@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Actual portable MbedTLS/bridge host checks, explicitly not native transport."""
+import argparse
 import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--payload", type=Path, default=ROOT / "build/ports-jq/jq")
+args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix="pkg-tls-budget-") as directory:
     work = Path(directory)
     subprocess.run(["python3", str(ROOT / "user/tls/roots.py"),
@@ -19,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix="pkg-tls-budget-") as directory:
                     "/opt/mbedtls/library/sha256.c",
                     "/opt/mbedtls/library/platform_util.c", "-o", str(executable)],
                    check=True)
-    payload = ROOT / "build/ports-jq/jq"
+    payload = args.payload
     output = subprocess.check_output([str(executable), str(payload)], text=True).strip()
     assert output == hashlib.sha256(payload.read_bytes()).hexdigest(), output
-print("PASS host actual TLS budget/receive rejection and incremental SHA of real jq; no guest claim")
+print("PASS host actual TLS transaction budgets, partial/cancelled headers, receive rejection and payload SHA; no handshake/guest claim")

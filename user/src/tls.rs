@@ -11,6 +11,7 @@ extern "C" {
     ) -> c_int;
     fn minik_tls_read(data: *mut u8, length: usize) -> c_int;
     fn minik_tls_write(data: *const u8, length: usize) -> c_int;
+    fn minik_tls_next_request(data: *const u8, length: usize) -> c_int;
     fn minik_tls_close() -> c_int;
     fn minik_tls_free();
     fn minik_tls_test_trust() -> c_int;
@@ -283,6 +284,17 @@ impl Tls {
                 return Err(self.error(result, 0));
             }
             data = &data[result as usize..];
+        }
+        Ok(())
+    }
+
+    /// Only HTTP's fully consumed idle connection may start another transaction.
+    /// Renew the bridge budget after the entire new header is sent, never on a
+    /// partial write; the caller's navigation deadline is independent.
+    pub fn send_next_request_head(&mut self, data: &[u8]) -> Result<(), Error> {
+        let result = unsafe { minik_tls_next_request(data.as_ptr(), data.len()) };
+        if result != 0 {
+            return Err(self.error(result, 0));
         }
         Ok(())
     }

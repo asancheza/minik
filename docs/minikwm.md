@@ -532,6 +532,11 @@ are unchanged. `tools/test-http-request.py` checks real loopback TCP reuse
 (seven mixed-framing requests on one connection versus close-by-default),
 origin/client isolation, retirement, cancellation and non-replay; it does not
 emulate successful TLS or establish native website latency.
+The bridge retains its existing 8192-call/1MiB/60-second transaction ceiling:
+the first request includes its handshake. Only a fully consumed pooled response
+can admit a new header; only a completely sent new header renews those counters,
+retaining that header's actual I/O charges. Partial/failed/cancelled headers do
+not renew anything. This does not reset or extend the navigation deadline.
 Image admission accounts for resident document/response pages and a runtime
 reserve. Explicit cache/mapping failures remain visible in the page status.
 Use the desktop profile for large documents together with images.

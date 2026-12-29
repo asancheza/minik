@@ -221,6 +221,27 @@ int minik_tls_write(const unsigned char *data, size_t length) {
     return mbedtls_ssl_write(&ssl, data, length);
 }
 
+int minik_tls_next_request(const unsigned char *data, size_t length) {
+    if (!active || !length)
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    unsigned previous_calls = io_calls;
+    size_t previous_bytes = io_bytes;
+    long next_started = minik_tls_millis();
+    while (length) {
+        int result = minik_tls_write(data, length);
+        if (result <= 0)
+            return result == 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : result;
+        data += result;
+        length -= (size_t)result;
+    }
+    /* Charge this header to the new transaction only after it is fully sent.
+       The first request never enters here: its handshake stays in its budget. */
+    io_calls -= previous_calls;
+    io_bytes -= previous_bytes;
+    started = next_started;
+    return 0;
+}
+
 int minik_tls_close(void) {
     return mbedtls_ssl_close_notify(&ssl);
 }

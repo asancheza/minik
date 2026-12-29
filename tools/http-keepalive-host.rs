@@ -101,6 +101,9 @@ pub mod tls {
         pub fn send_all(&mut self, _: &[u8]) -> Result<(), crate::http::Error> {
             unreachable!()
         }
+        pub fn send_next_request_head(&mut self, _: &[u8]) -> Result<(), crate::http::Error> {
+            unreachable!()
+        }
         pub fn close(&mut self) -> Result<(), crate::http::Error> {
             unreachable!()
         }
@@ -185,6 +188,7 @@ impl Server {
             while !done.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((socket, _)) => {
+                        socket.set_nonblocking(false).unwrap();
                         let id = a.fetch_add(1, Ordering::AcqRel);
                         live.fetch_add(1, Ordering::AcqRel);
                         let (live, log, done) = (live.clone(), log.clone(), done.clone());
@@ -285,6 +289,13 @@ impl Drop for Server {
 }
 
 fn response(path: &str) -> (Vec<u8>, bool) {
+    if path == "/large" {
+        let body = vec![b'x'; 400 * 1024];
+        let mut wire =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        wire.extend(body);
+        return (wire, false);
+    }
     let fixed = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
     let (wire, close) = match path {
         "/chunked" => ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;ok=yes\r\nhe\r\n3\r\nllo\r\n0\r\nX-Trace: yes\r\n\r\n", false),
@@ -524,6 +535,7 @@ fn resource_streaming_preserves_referrer_buffers_and_invalidates_on_bad_admissio
         assert!(!requests[0].1.contains("secret") && !requests[0].1.contains("private"));
         assert!(!requests[1].1.contains("Referer:"));
     }
+
     assert!(matches!(
         client.get_resource_into(&server.url("/fixed"), None, &mut []),
         Err(http::Error::Limit)
@@ -547,4 +559,34 @@ fn resource_streaming_preserves_referrer_buffers_and_invalidates_on_bad_admissio
         (2, 3),
         "rejected API request must not be sent or reused"
     );
+}
+
+#[test]
+fn aggregate_payload_exceeds_one_mebibyte_without_changing_transaction_limits() {
+    let server = Server::new();
+    let mut client = client(true);
+    let mut staging = vec![0; 400 * 1024];
+    let mut total = 0;
+    for transaction in 0..4 {
+        let response = client
+            .get_resource_into(&server.url("/large"), None, &mut staging)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "transaction {transaction}: {error:?}; counts={:?}",
+                    server.counts()
+                )
+            });
+        assert_eq!(response.body().len(), 400 * 1024);
+        assert!(response.body().iter().all(|&byte| byte == b'x'));
+        total += response.body().len();
+    }
+    assert!(total > http::STREAM_LIMIT);
+    assert_eq!(server.counts(), (1, 4));
+    assert!(matches!(
+        client.get(&server.url("/large")),
+        Err(http::Error::Limit)
+    ));
+    server.closed();
+    assert_eq!(server.counts(), (1, 5));
+    println!("HOST aggregate: {total} decoded bytes / 4 transactions / 1 TCP connection");
 }

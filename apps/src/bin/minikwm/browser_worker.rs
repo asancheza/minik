@@ -204,7 +204,7 @@ extern "C" fn run(argument: usize) -> i64 {
                 // Single-arena storage cannot retain the old paint tree.
                 // Discard all effects of an abandoned load, including timers.
                 page.discard_cancelled(job.previous.text(), job.previous_depth);
-                os::println!("browser: cancelled worker retired");
+                os::println!("browser: cancelled worker returning");
             }
         }
         Err(error) => {

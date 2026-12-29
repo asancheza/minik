@@ -972,6 +972,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
         if cached.as_ref().is_some_and(|connection| !connection.origin.same_origin(&url)) {
             cached = None;
         }
+        let reused = cached.is_some();
         let mut connection = match cached.take() {
             Some(connection) => connection,
             None => {
@@ -995,6 +996,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
         crate::request::stage(4, url.host.text())?;
         // Never replay: send_all may have written a partial request before failing.
         match &mut connection.tls {
+            Some(tls) if reused => tls.send_next_request_head(request.bytes())?,
             Some(tls) => tls.send_all(request.bytes())?,
             None => connection.socket.send_all(request.bytes(), TIMEOUT)?,
         }
