@@ -27,7 +27,10 @@ def main():
             "mod serial { pub fn write(_: &[u8]) {} }\n"
             "mod process { pub fn terminal_cooked() -> bool { false }"
             " pub fn graphical_cooked() -> bool { false }"
-            " pub fn console_input() -> bool { true } }\n"
+            " pub fn console_input() -> bool { true }"
+            " pub fn identity() -> minik_abi::Identity { crate::access::ROOT }"
+            " pub fn jailed() -> bool { false } }\n"
+            f'#[path = "{ROOT / "kernel/src/access.rs"}"] mod access;\n'
             f'#[path = "{ROOT / "kernel/src/console.rs"}"] mod console;\n'
             f'#[path = "{ROOT / "kernel/src/pty.rs"}"] mod pty;\n'
             f'#[path = "{ROOT / "kernel/src/graphical_console.rs"}"] mod graphical_console;\n')

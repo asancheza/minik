@@ -65,6 +65,47 @@ fn pending_retirement(args: &str) -> i32 {
     1
 }
 
+fn isolated_jail_progress(command: &str) -> i64 {
+    let pair = get(os::pty::open());
+    get(os::pty::set(pair.slave, os::Termios::RAW));
+    get(os::pty::flags(pair.master, Some(os::FD_NONBLOCK)));
+    let argv = get(os::arguments::parse(command));
+    // Jail entry transfers its controlling PTY session; never reuse the caller's.
+    // Explicit RAM cwd also avoids reconstructing the caller's held disk cwd.
+    let pid = get(os::pty::spawn_command_extended(
+        "/bin/probe",
+        command,
+        &argv,
+        &os::EnvVectorExt::EMPTY,
+        "/",
+        pair.slave,
+    ));
+    get(os::close(pair.slave));
+    let mut output = [0; 512];
+    loop {
+        let status = get(os::runtime::wait_poll(pid));
+        loop {
+            match os::read(pair.master, &mut output) {
+                Ok(0) | Err(os::WOULD_BLOCK) => break,
+                Ok(count) => get(os::write_all(1, &output[..count])),
+                Err(error) => os::fail("probe: isolated jail output", error),
+            }
+        }
+        if let Some(status) = status {
+            get(os::close(pair.master));
+            return status;
+        }
+        get(os::pty::poll(
+            &mut [os::PollFd {
+                fd: pair.master as i64,
+                events: os::POLL_READ,
+                revents: 0,
+            }],
+            20,
+        ));
+    }
+}
+
 fn pending_disk(args: &str) -> i32 {
     let count = args
         .split_whitespace()
@@ -97,14 +138,12 @@ fn pending_disk(args: &str) -> i32 {
         "host confirms real suspended I/O",
     );
     super::fs_tests::progress();
-    let jail = get(os::spawn("probe jail-ram-progress"));
     check(
-        get(os::wait(jail)) == 0,
+        isolated_jail_progress("probe jail-ram-progress") == 0,
         "RAM jail progress during held disk I/O",
     );
-    let jail = get(os::spawn("probe jail-global-progress"));
     check(
-        get(os::wait(jail)) == 0,
+        isolated_jail_progress("probe jail-global-progress") == 0,
         "global-root jail RAM progress during held disk I/O",
     );
     independent_progress();

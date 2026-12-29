@@ -262,7 +262,11 @@ blkdebug, never an artificial success/counter. The host positively observes
 a suspended backend `pwritev` before releasing an independent process to do
 user computation and clock/CPU/memory/console syscalls. As many writers as
 CPUs share an inherited OFD; completion checks each writer exactly once,
-noninterleaved data, shared offsets and exact resources. A separate
+noninterleaved data, shared offsets and exact resources. A private
+PTY/session per jailed progress child prevents jail entry from transferring the
+driver's controlling terminal away from subsequent children. Their explicit RAM
+cwd avoids resolving the driver's held persistent cwd; jail/terminal permission
+checks and the held-backend progress assertion remain unchanged. A separate
 `flush_to_disk` suspension verifies the dirty header is durable before any
 changed file length is written. Another run leaves the request suspended
 beyond 2000 ms, checks every queued caller's timeout, repeatedly reuses

@@ -609,4 +609,31 @@ mod tests {
         assert_eq!(&bytes, b"new");
         release(index);
     }
+
+    #[test]
+    fn consecutive_jail_children_need_private_sessions_not_an_inherited_terminal() {
+        let _guard = SERIAL.lock().unwrap();
+        let (shared, _) = allocate(7).unwrap();
+        attach(shared, 41, 42).unwrap();
+        jail_session(shared, 41, 42, 99).unwrap();
+        assert_eq!(jail_session(shared, 41, 42, 100), Err(PERMISSION));
+        release(shared);
+
+        let (parent, _) = allocate(7).unwrap();
+        set(parent, Termios::RAW).unwrap();
+        attach(parent, 41, 42).unwrap();
+        assert_eq!(write(parent, true, b"parent"), Ok(6));
+        for child in [99, 100] {
+            let (private, _) = allocate(42).unwrap();
+            attach(private, child, child).unwrap();
+            jail_session(private, child, child, child).unwrap();
+            assert_eq!(control(parent), (41, 42));
+            assert_eq!(jail_session(private, 41, 42, child), Err(PERMISSION));
+            release(private);
+        }
+        let mut bytes = [0; 6];
+        assert_eq!(read(parent, false, &mut bytes), Ok(6));
+        assert_eq!(&bytes, b"parent");
+        release(parent);
+    }
 }
