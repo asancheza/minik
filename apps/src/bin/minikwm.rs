@@ -777,7 +777,7 @@ struct Content {
     whiteboard: Option<whiteboard_view::Whiteboard>,
     voice_memos: Option<voice_memos_view::VoiceMemos>,
     weather: Option<NativeModel<minik_apps::weather_native::Session>>,
-    photo_booth: Option<photo_booth_view::PhotoBooth>,
+    photo_booth: Option<NativeModel<photo_booth_view::PhotoBooth>>,
     calendar: Option<NativeModel<calendar_view::CalendarView>>,
     activity: Option<NativeModel<activity_view::Activity>>,
     photos: Option<photos_view::Photos>,
@@ -2308,7 +2308,9 @@ fn open_application(
             App::Whiteboard => c.whiteboard = Some(whiteboard_view::Whiteboard::new()?),
             App::VoiceMemos => c.voice_memos = Some(voice_memos_view::VoiceMemos::new()?),
             App::Weather => c.weather = Some(NativeModel::new(minik_apps::weather_native::Session::new())?),
-            App::PhotoBooth => c.photo_booth = Some(photo_booth_view::PhotoBooth::new()),
+            App::PhotoBooth => {
+                c.photo_booth = Some(NativeModel::new(photo_booth_view::PhotoBooth::new())?);
+            }
             App::Calendar => {
                 let mut model = create_calendar()?;
                 model.load();
