@@ -8,6 +8,25 @@ pub struct Batch {
 }
 
 impl Batch {
+    pub fn span<E>(
+        &mut self,
+        storage: &mut [u32],
+        x: u64,
+        y: u64,
+        pixels: &[u32],
+        mut submit: impl FnMut(u64, u64, usize, usize, &[u32]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        assert!(!storage.is_empty());
+        for (index, fragment) in pixels.chunks(storage.len()).enumerate() {
+            let fragment_x = x + (index * storage.len()) as u64;
+            if !self.append(storage, fragment_x, y, fragment) {
+                self.flush(storage, &mut submit)?;
+                assert!(self.append(storage, fragment_x, y, fragment));
+            }
+        }
+        Ok(())
+    }
+
     pub fn append(&mut self, storage: &mut [u32], x: u64, y: u64, pixels: &[u32]) -> bool {
         if pixels.is_empty() || self.len + pixels.len() > storage.len() {
             return false;
@@ -158,5 +177,44 @@ mod tests {
             })
             .unwrap();
         assert_eq!(saved, [1, 2]);
+    }
+
+    #[test]
+    fn wide_clipped_strided_spans_preserve_horizontal_tails() {
+        for capacity in [2048, 4096] {
+            let width = capacity + 137;
+            let stride = width + 11;
+            let source: std::vec::Vec<u32> = (0..stride * 3).map(|p| p as u32).collect();
+            let mut storage = std::vec![0; capacity];
+            let mut batch = Batch::default();
+            let mut actual = std::collections::BTreeMap::new();
+            let mut submit = |x, y, w, h, p: &[u32]| {
+                assert_eq!(p.len(), w * h);
+                assert!(p.len() <= capacity && h <= 32);
+                for row in 0..h {
+                    for column in 0..w {
+                        assert!(actual.insert(
+                            (x + column as u64, y + row as u64),
+                            p[row * w + column],
+                        ).is_none());
+                    }
+                }
+                Ok::<_, ()>(())
+            };
+            for row in 0..3 {
+                batch.span(
+                    &mut storage, 91, 17 + row as u64,
+                    &source[row * stride + 17..row * stride + width - 23],
+                    &mut submit,
+                ).unwrap();
+            }
+            batch.flush(&storage, submit).unwrap();
+            let expected: std::collections::BTreeMap<_, _> = (0..3)
+                .flat_map(|row| (17..width - 23).map(move |column| {
+                    ((91 + (column - 17) as u64, 17 + row as u64),
+                     (row * stride + column) as u32)
+                })).collect();
+            assert_eq!(actual, expected);
+        }
     }
 }

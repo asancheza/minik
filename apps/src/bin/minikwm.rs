@@ -124,11 +124,17 @@ impl Upload {
     fn capacity(&self) -> usize {
         self.pages * os::PAGE_SIZE / core::mem::size_of::<u32>()
     }
-    fn append(&mut self, x: u64, y: u64, pixels: &[u32]) -> bool {
+    fn span(
+        &mut self,
+        x: u64,
+        y: u64,
+        pixels: &[u32],
+        submit: impl FnMut(u64, u64, usize, usize, &[u32]) -> os::Result<()>,
+    ) -> os::Result<()> {
         let storage = unsafe {
             core::slice::from_raw_parts_mut(self.address as *mut u32, self.capacity())
         };
-        self.batch.append(storage, x, y, pixels)
+        self.batch.span(storage, x, y, pixels, submit)
     }
 }
 impl Drop for Upload {
@@ -275,16 +281,9 @@ impl<'a> Output<'a> {
             }
         }
         let (upload_x, upload_y) = (x - target.x, y - target.y);
-        let capacity = self.upload.borrow().capacity();
-        for (index, fragment) in pixels.chunks(capacity).enumerate() {
-            let fragment_x = upload_x + (index * capacity) as u64;
-            if !self.upload.borrow_mut().append(fragment_x, upload_y, fragment) {
-                self.flush()?;
-                if !self.upload.borrow_mut().append(fragment_x, upload_y, fragment) {
-                    return Err(os::INVALID);
-                }
-            }
-        }
+        self.upload.borrow_mut().span(upload_x, upload_y, pixels, |x, y, w, h, p| {
+            self.submit_upload(x, y, w, h, p)
+        })?;
         if !self.layers.borrow().enabled {
             self.recorder.borrow_mut().sample(
                 self.info.width as usize, self.info.height as usize, x as usize, y as usize, pixels,
@@ -303,15 +302,20 @@ impl<'a> Output<'a> {
         let Upload { address, batch, .. } = &mut *upload;
         let pixels = unsafe { core::slice::from_raw_parts(*address as *const u32, capacity) };
         batch.flush(pixels, |x, y, width, height, pixels| {
-            self.paint_trace.span(pixels.len(), || {
-                if let Some((gpu, texture)) = &self.gpu {
-                    let handle = self.target.get().handle;
-                    gpu.upload_block(if handle == 0 { texture.handle } else { handle },
-                        x, y, width as u64, height as u64, width as u64, pixels)
-                } else {
-                    self.lease.block(x, y, width as u64, height as u64, width as u64, pixels)
-                }
-            })
+            self.submit_upload(x, y, width, height, pixels)
+        })
+    }
+    fn submit_upload(
+        &self, x: u64, y: u64, width: usize, height: usize, pixels: &[u32],
+    ) -> os::Result<()> {
+        self.paint_trace.span(pixels.len(), || {
+            if let Some((gpu, texture)) = &self.gpu {
+                let handle = self.target.get().handle;
+                gpu.upload_block(if handle == 0 { texture.handle } else { handle },
+                    x, y, width as u64, height as u64, width as u64, pixels)
+            } else {
+                self.lease.block(x, y, width as u64, height as u64, width as u64, pixels)
+            }
         })
     }
     fn present(&self) -> os::Result<()> {
