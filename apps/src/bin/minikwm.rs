@@ -51,6 +51,8 @@ mod widgets;
 mod whiteboard_view;
 #[path = "minikwm/voice_memos_view.rs"]
 mod voice_memos_view;
+#[path = "minikwm/photo_booth_view.rs"]
+mod photo_booth_view;
 #[path = "minikwm/upload.rs"]
 mod upload;
 #[path = "minikwm/composition.rs"]
@@ -128,9 +130,6 @@ impl Drop for Upload {
         }
     }
 }
-#[path = "minikwm/photo_booth_view.rs"]
-mod photo_booth_view;
-
 struct Output<'a> {
     // Drop capture before GPU teardown; Session drops audio before file sync.
     recorder: core::cell::RefCell<recorder_view::Recorder>,
@@ -5077,6 +5076,9 @@ fn run() -> os::Result<()> {
         let mut deadline = (now / 1000 + 1).saturating_mul(1000).min(external_deadline);
         if let Some(notes) = &c.notes {
             deadline = deadline.min(notes.wake_deadline());
+        }
+        if let Some(camera) = &c.photo_booth {
+            deadline = deadline.min(camera.wake_deadline(d.visible_app(App::PhotoBooth)));
         }
         if c.store.as_ref().is_some_and(|store| store.background_job()) {
             // Store's existing child-completion API has no descriptor.

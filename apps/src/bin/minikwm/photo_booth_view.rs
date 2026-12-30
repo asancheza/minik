@@ -97,6 +97,9 @@ impl PhotoBooth {
     pub fn take_dirty(&mut self) -> bool {
         self.client.take_dirty()
     }
+    pub fn wake_deadline(&self, visible: bool) -> u64 {
+        self.client.wake_deadline(visible)
+    }
     pub fn click(&mut self, x: i32, y: i32, r: Rect) {
         if self.field != 0 {
             return;

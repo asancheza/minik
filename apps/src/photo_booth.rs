@@ -176,6 +176,10 @@ impl Freshness {
             .and_then(|elapsed| elapsed.checked_add(self.age_at_receipt))
             .is_some_and(|age| age < FRESH_MS)
     }
+    pub fn deadline(&self) -> Option<u64> {
+        self.received?
+            .checked_add(FRESH_MS.checked_sub(self.age_at_receipt)?)
+    }
 }
 
 pub trait Store {
@@ -284,6 +288,7 @@ mod tests {
         let mut fresh = Freshness::default();
         assert!(!fresh.available(0));
         fresh.accept(&h, 100, 200).unwrap();
+        assert_eq!(fresh.deadline(), Some(2080));
         assert!(fresh.available(2079));
         assert!(!fresh.available(2080));
         assert_eq!(fresh.accept(&h, 200, 201), Err(Error::Stale));
@@ -292,6 +297,20 @@ mod tests {
         // Stop/cancellation discards the pairing's freshness state.
         fresh = Freshness::default();
         assert!(!fresh.available(201));
+        assert_eq!(fresh.deadline(), None);
+    }
+    #[test]
+    fn event_deadline_includes_server_age_and_the_whole_request() {
+        let mut fresh = Freshness::default();
+        let header = Header { length: 4, sequence: 1, age_ms: 1990 };
+        fresh.accept(&header, 2000, 2005).unwrap();
+        assert_eq!(fresh.deadline(), Some(2010));
+        assert!(fresh.available(2009));
+        assert!(!fresh.available(2010));
+        let header = Header { age_ms: 0, ..header };
+        let mut near_wrap = Freshness::default();
+        near_wrap.accept(&header, u64::MAX - 1, u64::MAX - 1).unwrap();
+        assert_eq!(near_wrap.deadline(), None);
     }
     struct FakeStore {
         saved: bool,

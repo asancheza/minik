@@ -106,6 +106,10 @@ impl Shared {
         assert!(self.job().done.load(Ordering::Acquire));
         unsafe { &*self.job().packet.get() }
     }
+    fn retired(&self) -> bool {
+        self.job().done.load(Ordering::Acquire)
+            && self.job().references.load(Ordering::Acquire) == 1
+    }
     fn launch(self) -> Result<Self, Error> {
         self.job().references.fetch_add(1, Ordering::Relaxed);
         let argument = self.0.as_ptr() as usize;
@@ -292,28 +296,21 @@ extern "C" fn run(argument: usize) -> i64 {
         match job.operation {
             Operation::Preview => preview(job, packet),
             // A save already in progress is not reported as cancelled after a commit.
-            Operation::Save => persist(
+            Operation::Save => os::monotonic_ms().map_err(system).and_then(|now| persist(
                 &mut VfsStore,
                 packet.path.as_str(),
                 &packet.jpeg[..packet.length],
                 &packet.freshness,
-                match os::monotonic_ms() {
-                    Ok(now) => now,
-                    Err(e) => {
-                        unsafe {
-                            *job.result.get() = Err(system(e));
-                        }
-                        job.done.store(true, Ordering::Release);
-                        return 0;
-                    }
-                },
-            ),
+                now,
+            )),
         }
     };
     unsafe {
         *job.result.get() = result;
     }
     job.done.store(true, Ordering::Release);
+    drop(shared);
+    os::display::notify();
     0
 }
 
@@ -372,6 +369,20 @@ impl Client {
     }
     pub fn running(&self) -> bool {
         self.enabled
+    }
+    pub fn wake_deadline(&self, visible: bool) -> u64 {
+        if !visible || !self.enabled {
+            return u64::MAX;
+        }
+        let poll = if self.worker.is_none() && !self.capture_requested {
+            self.next
+        } else {
+            u64::MAX
+        };
+        let expiry = self.current.as_ref()
+            .and_then(|frame| frame.packet().freshness.deadline())
+            .unwrap_or(u64::MAX);
+        poll.min(expiry)
     }
     pub fn saving(&self) -> bool {
         self.capture_requested
@@ -481,7 +492,7 @@ impl Client {
             self.stop();
         }
         if let Some(worker) = &self.worker {
-            if worker.job().done.load(Ordering::Acquire) {
+            if worker.retired() {
                 let worker = self.worker.take().expect("completed");
                 let result = unsafe { *worker.job().result.get() };
                 let save = worker.job().operation == Operation::Save;

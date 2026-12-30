@@ -148,6 +148,12 @@ Requests use the existing task-scoped cancellation/deadline mechanism and a
 five-second total budget. No framebuffer or decoder is shared unsafely between
 the worker and WM; completion is acquire/release published. Decoder contention,
 budget/quota failures and cancellation are explicit, not hidden frame queues.
+The WM consumes a completion only after the worker releases its packet reference;
+publishing `done` alone does not permit a third packet during preview-to-Save.
+Every worker exit notifies the event-driven desktop after that release. Visible,
+enabled preview uses explicit next-poll and frame-expiry deadlines; OFF, hidden,
+and pending-worker states do not schedule expired polling deadlines. An explicit
+Save still drains its completion while the window is hidden.
 
 Frames older than two seconds (including server age plus whole request latency),
 repeated sequences, slow/truncated/malformed/oversized responses and disconnected
