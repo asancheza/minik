@@ -107,12 +107,14 @@ mod tests {
 
     #[test]
     fn full_frame_uses_exact_pixels_and_bounded_blocks() {
-        for width in [18, 960, 1280, 2560] {
-            let mut storage = [0; 4096];
+        for (capacity, width) in [2048, 4096].into_iter().flat_map(|capacity| {
+            [18, 960, 1280, 2560].map(|width| (capacity, width))
+        }) {
+            let mut storage = std::vec![0; capacity];
             let mut batch = Batch::default();
             let mut output = std::vec::Vec::new();
             let mut flush = |x, y, w, h, p: &[u32]| {
-                assert!(h <= 32 && w * h <= 4096);
+                assert!(h <= 32 && w * h <= capacity);
                 for row in 0..h {
                     for column in 0..w {
                         assert_eq!(

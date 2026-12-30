@@ -109,23 +109,31 @@ enum Pass {
 
 struct Upload {
     address: u64,
+    pages: usize,
     batch: upload::Batch,
 }
 impl Upload {
-    fn new() -> os::Result<Self> {
+    fn new(desktop_profile: bool) -> os::Result<Self> {
+        let pages = if desktop_profile { 4 } else { 2 };
         Ok(Self {
-            address: os::memory::reserve(4, os::VM_READ | os::VM_WRITE)?,
+            address: os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)?,
+            pages,
             batch: upload::Batch::default(),
         })
     }
+    fn capacity(&self) -> usize {
+        self.pages * os::PAGE_SIZE / core::mem::size_of::<u32>()
+    }
     fn append(&mut self, x: u64, y: u64, pixels: &[u32]) -> bool {
-        let storage = unsafe { core::slice::from_raw_parts_mut(self.address as *mut u32, 4096) };
+        let storage = unsafe {
+            core::slice::from_raw_parts_mut(self.address as *mut u32, self.capacity())
+        };
         self.batch.append(storage, x, y, pixels)
     }
 }
 impl Drop for Upload {
     fn drop(&mut self) {
-        if let Err(error) = os::memory::unmap(self.address, 4) {
+        if let Err(error) = os::memory::unmap(self.address, self.pages) {
             os::eprintln!("wm: upload storage unmap error={}", error);
         }
     }
@@ -164,7 +172,9 @@ impl<'a> Output<'a> {
             last_input: core::cell::Cell::new(None),
             invalidation: core::cell::RefCell::new(invalidation::Frame::new()),
             recorder: core::cell::RefCell::new(recorder_view::Recorder::new()),
-            upload: core::cell::RefCell::new(Upload::new()?),
+            upload: core::cell::RefCell::new(Upload::new(
+                args.split_whitespace().any(|arg| arg == "--desktop-profile"),
+            )?),
             cursor_backing: core::cell::RefCell::new(CursorBacking::new()?),
             pending: core::cell::RefCell::new(PendingInput {
                 events: [os::DisplayInput::default(); 64],
@@ -256,16 +266,23 @@ impl<'a> Output<'a> {
             );
             return Ok(());
         }
+        if pixels.is_empty() {
+            return Err(os::INVALID);
+        }
         if self.gpu.is_some() && !target.alpha {
             for pixel in pixels.iter_mut() {
                 *pixel |= 0xff000000;
             }
         }
         let (upload_x, upload_y) = (x - target.x, y - target.y);
-        if !self.upload.borrow_mut().append(upload_x, upload_y, pixels) {
-            self.flush()?;
-            if !self.upload.borrow_mut().append(upload_x, upload_y, pixels) {
-                return Err(os::INVALID);
+        let capacity = self.upload.borrow().capacity();
+        for (index, fragment) in pixels.chunks(capacity).enumerate() {
+            let fragment_x = upload_x + (index * capacity) as u64;
+            if !self.upload.borrow_mut().append(fragment_x, upload_y, fragment) {
+                self.flush()?;
+                if !self.upload.borrow_mut().append(fragment_x, upload_y, fragment) {
+                    return Err(os::INVALID);
+                }
             }
         }
         if !self.layers.borrow().enabled {
@@ -282,8 +299,9 @@ impl<'a> Output<'a> {
     }
     fn flush(&self) -> os::Result<()> {
         let mut upload = self.upload.borrow_mut();
-        let Upload { address, batch } = &mut *upload;
-        let pixels = unsafe { core::slice::from_raw_parts(*address as *const u32, 4096) };
+        let capacity = upload.capacity();
+        let Upload { address, batch, .. } = &mut *upload;
+        let pixels = unsafe { core::slice::from_raw_parts(*address as *const u32, capacity) };
         batch.flush(pixels, |x, y, width, height, pixels| {
             self.paint_trace.span(pixels.len(), || {
                 if let Some((gpu, texture)) = &self.gpu {

@@ -5,8 +5,12 @@
 The bounded block transport adds `DISPLAY_BLOCK`314 and
 `GPU_UPLOAD_BLOCK`315; the old scanline calls remain available. A source
 extent, including stride padding, is at most4096 pixels/16KiB and32 rows.
-The WM aggregates adjacent row fragments in four mapped pages, flushes before
-switching surfaces/presenting, and still samples the Recorder's final scene.
+The WM aggregates adjacent row fragments in two mapped pages for default
+512-page launches; explicit `--desktop-profile` launches retain the four-page
+batch. Wider spans are split without dropping pixels. This leaves room for
+startup state without raising quotas or changing the desktop-profile batch.
+The WM flushes before switching surfaces/presenting and still samples the
+Recorder's final scene.
 GPU protocol packets remain within the existing4KiB command bound; this is
 not an asynchronous GPU submission or a quota increase.
 
