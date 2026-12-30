@@ -187,6 +187,8 @@ kbd { display: inline-block; padding: 0 4px; border: 1px solid var(--line); bord
 .closing { padding-block: 96px; }
 .closing h2 { font-size: clamp(40px, 5vw, 64px); }
 .footer { display: grid; grid-template-columns: 1fr 1.5fr 1fr auto; align-items: start; gap: 25px; padding-block: 35px 48px; border-top: 1px solid var(--line); }
+.footer.wrap, .gallery-page > .gallery-footer { width: 100%; padding-inline: 32px; }
+@media (max-width: 760px) { .footer.wrap, .gallery-page > .gallery-footer { padding-inline: 16px; } }
 .footer p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.9; }
 .footer > div { display: flex; flex-direction: column; gap: 9px; color: var(--muted); font-size: 11px; }
 .footer-note { color: var(--muted); font: 10px/1.8 ui-monospace, monospace; }

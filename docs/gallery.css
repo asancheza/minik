@@ -1,5 +1,4 @@
 .showcase-page { width: min(1440px, calc(100% - 64px)); }
-.gallery-page > .gallery-footer { width: calc(100% - 64px); max-width: none; margin-inline: auto; }
 .showcase-page .apps-intro { padding: 32px 0 24px; }
 .showcase-page .apps-intro h1, .showcase-page .apps-intro h2 { margin: 0; font-size: clamp(32px, 4vw, 44px); line-height: 1.2; }
 .app-showcase { margin: 0; gap: 32px 24px; }
@@ -18,7 +17,6 @@
 #capture-lightbox-original { margin-left: auto; }
 @media (max-width: 760px) {
   .showcase-page { width: calc(100% - 32px); }
-  .gallery-page > .gallery-footer { width: calc(100% - 32px); }
   .showcase-page .apps-intro { padding-block: 24px 20px; }
   .app-showcase { grid-template-columns: 1fr; gap: 24px; }
   .gallery-footer { gap: 0 20px; }
