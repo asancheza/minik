@@ -352,9 +352,21 @@ pub fn run(args: &str) -> i32 {
             && after.syscall_latency_us >= before.syscall_latency_us + 19_000,
         "trap-to-dispatch latency includes sleep rather than CPU time",
     );
-    let cpu = get(os::runtime::scheduler_info(0)).unwrap();
+    // Migrating tasks need not be serviced on CPU 0.
+    let (mut gate_active, mut services, mut interactive_service) = (false, false, false);
+    for index in 0..4 {
+        if let Some(info) = get(os::runtime::scheduler_info(index)) {
+            gate_active |= info.gate_acquisitions != 0;
+            services |= info.services != 0;
+            interactive_service |= info.interactive_services != 0;
+            os::println!(
+                "probe: scheduler CPU{} gate={} services={} interactive={}",
+                index, info.gate_acquisitions, info.services, info.interactive_services
+            );
+        }
+    }
     check(
-        cpu.gate_acquisitions > 0 && cpu.services > 0 && cpu.interactive_services > 0,
+        gate_active && services && interactive_service,
         "live gate and interactive service metrics",
     );
     check(
