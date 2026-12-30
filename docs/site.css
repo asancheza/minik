@@ -37,6 +37,8 @@ button { cursor: pointer; }
 .skip:focus { top: 12px; }
 .header { position: sticky; top: 0; z-index: 10; background: var(--header); backdrop-filter: blur(16px); border-bottom: 1px solid var(--line); }
 .nav { min-height: 76px; display: flex; align-items: center; gap: 48px; }
+.nav.wrap { width: calc(100% - 64px); }
+@media (max-width: 760px) { .nav.wrap { width: calc(100% - 32px); } }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 23px; font-weight: 600; letter-spacing: -.06em; white-space: nowrap; }
 .brand img { display: block; }
 .version { margin-left: 2px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); font: 10px/1.5 ui-monospace, monospace; letter-spacing: 0; }
