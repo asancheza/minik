@@ -101,7 +101,11 @@ sys.exit(int(os.environ["TEST_QEMU_EXIT"]))
             self.assertEqual(args[args.index("-audiodev") + 1],
                              "pa,id=minikaudio,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16")
             self.assertIn("AC97,audiodev=minikaudio", args)
-            self.assertEqual(args[args.index("-nic") + 1], "none")
+            self.assertNotIn("-nic", args)
+            self.assertEqual(args[args.index("-netdev") + 1], "user,id=net0")
+            self.assertIn("rtl8139,netdev=net0", args)
+            self.assertFalse(any("hostfwd=" in arg for arg in args))
+            self.assertIn("Network: QEMU NAT", result.stdout)
             self.assertIn("file=data.img,format=raw,if=none,id=data,cache=writeback", args)
 
     def test_apple_silicon_selects_cocoa_and_x86_software_emulation(self):
@@ -114,6 +118,9 @@ sys.exit(int(os.environ["TEST_QEMU_EXIT"]))
         self.assertEqual(args[args.index("-audiodev") + 1],
                          "coreaudio,id=minikaudio,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16")
         self.assertIn("AC97,audiodev=minikaudio", args)
+        self.assertEqual(args[args.index("-netdev") + 1], "user,id=net0")
+        self.assertIn("rtl8139,netdev=net0", args)
+        self.assertFalse(any("hostfwd=" in arg for arg in args))
         self.assertIn("pc,accel=tcg", args)
         self.assertIn("qemu64,+nx,+rdrand", args)
 

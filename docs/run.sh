@@ -109,7 +109,7 @@ printf 'Your private writable disk is kept at: %s/data.img\n' "$session"
 printf 'Serial log: %s/serial.log\n' "$session"
 printf 'Resize the QEMU window to scale the desktop.\n'
 printf 'Audio: AC97 playback through %s; microphone capture disabled.\n' "$audio"
-printf 'Starts offline, without host shares or forwarded ports. F10 opens the shell; halt shuts down.\n\n'
+printf 'Network: QEMU NAT, without host shares or forwarded ports. F10 opens the shell; halt shuts down.\n\n'
 
 status=0
 qemu-system-x86_64 \
@@ -120,7 +120,8 @@ qemu-system-x86_64 \
     -cdrom "$cache/minik-desktop-a1baa12.iso" -boot d \
     -drive file=data.img,format=raw,if=none,id=data,cache=writeback \
     -device virtio-blk-pci,drive=data,disable-modern=on \
-    -nic none -serial file:serial.log -monitor none -no-reboot \
+    -netdev user,id=net0 -device rtl8139,netdev=net0 \
+    -serial file:serial.log -monitor none -no-reboot \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 || status=$?
 case "$status" in
     0|33) exit 0 ;;
