@@ -468,12 +468,6 @@ impl Recorder {
         row.text(r.x + 12, r.y + 116, line.text(), 0xffdca0);
         row.text(r.x + 12, r.y + 140, self.path.text(), 0xa9d1ff);
         row.text(r.x + 12, r.y + 164, self.status.text(), 0xffffff);
-        row.text(
-            r.x + 12,
-            r.y + 188,
-            "160x100 BGR / variable timestamps / MKV / no camera or streaming",
-            0xb5c0d0,
-        );
     }
 }
 fn checked(code: i64) -> os::Result<()> {

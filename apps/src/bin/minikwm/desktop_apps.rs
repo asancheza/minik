@@ -1012,17 +1012,6 @@ impl Files {
                 );
             }
         }
-        row.sized_text(
-            r.x + 142,
-            r.y + r.h - 58,
-            if self.more {
-                "PageDown: next page"
-            } else {
-                "PageUp: previous | R refresh"
-            },
-            muted,
-            12,
-        );
         row.rect(
             Rect {
                 x: r.x + 140,
@@ -1526,28 +1515,6 @@ impl Settings {
             },
             ink,
         );
-        row.sized_text(
-            x + 20,
-            r.y + 124,
-            if self.section == 1 {
-                "Background changes only this workspace"
-            } else {
-                "Real native state and saved preferences"
-            },
-            muted,
-            12,
-        );
-        row.sized_text(
-            x + 20,
-            r.y + 150,
-            if self.section == 1 {
-                "Theme, accent and photo motion are shared"
-            } else {
-                "Enter refreshes system information"
-            },
-            muted,
-            12,
-        );
         let lines: [&str; 4] = match self.section {
             1 => [
                 if self.prefs.light {
@@ -1583,7 +1550,7 @@ impl Settings {
             4 => [
                 self.info[2].as_str(),
                 "MinikFS native persistent /data volume",
-                "No invented storage usage or capacity",
+                "",
                 "",
             ],
             _ => [

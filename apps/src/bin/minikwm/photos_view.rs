@@ -520,9 +520,6 @@ impl Photos {
         row.text(r.x + 23, r.y + 101, "Library", text);
         row.text(r.x + 23, r.y + 145, "Local files", text);
         row.sized_text(r.x + 18, r.y + 202, "ON THIS DEVICE", muted, 10);
-        row.sized_text(r.x + 18, r.y + 225, "PNG / JPEG / BMP", muted, 11);
-        row.sized_text(r.x + 18, r.y + 245, "No uploads", muted, 10);
-        row.sized_text(r.x + 18, r.y + 265, "Files unchanged", muted, 10);
         let area = Self::area(r);
         if let Some(image) = &self.image {
             row.text(area.x + 12, area.y + 12, "< Library", text);

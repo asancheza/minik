@@ -505,12 +505,6 @@ impl Activity {
             }
         }
         row.text(r.x + 20, r.y + r.h - 48, self.status.as_str(), muted);
-        row.text(
-            r.x + 20,
-            r.y + r.h - 24,
-            "1s sampling / headers sort / arrows scroll / Tab tabs / read only",
-            muted,
-        );
     }
 }
 fn matches_query(name: &str, query: &str) -> bool {

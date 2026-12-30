@@ -402,11 +402,5 @@ impl CalendarView {
             row.text(b.x + 12, b.y + 6, "Save", 0xffffff);
         }
         row.text(r.x + 20, r.y + r.h - 58, self.status.as_str(), muted);
-        row.text(
-            r.x + 20,
-            r.y + r.h - 30,
-            "Arrows: date / PgUp-PgDn: month / T: today / D twice: delete",
-            muted,
-        );
     }
 }

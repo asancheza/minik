@@ -1272,19 +1272,15 @@ fn raster_pixels(
                         0x202127,
                         125,
                     );
-                    row.sized_text(
-                        16,
-                        height - 22,
-                        if desktop.apps[desktop.focused()] == App::Terminal {
-                            content.terminal_status.text()
-                        } else if desktop.apps[desktop.focused()] == App::Browser {
-                            "F6: FOCUS  F10: CLOSE  /  NATIVE HTTP[S] BROWSER"
-                        } else {
-                            "F1 Applications / F6 focus / F11 fullscreen / F10 quit"
-                        },
-                        0xb5b7c5,
-                        12,
-                    );
+                    if desktop.apps[desktop.focused()] == App::Terminal {
+                        row.sized_text(
+                            16,
+                            height - 22,
+                            content.terminal_status.text(),
+                            0xb5b7c5,
+                            12,
+                        );
+                    }
                 }
             }
             }
@@ -4914,14 +4910,6 @@ fn run() -> os::Result<()> {
                             c.wallpaper = &[];
                             c.wallpaper_dimensions = (0, 0);
                             c.world_motion = world::Motion::default();
-                        }
-                        if let Some(item) = world::photo(choice) {
-                            c.settings.status.set("").expect("empty");
-                            let _ = write!(
-                                c.settings.status,
-                                "{} / {} / full credits: /data/world/NOTICE.md",
-                                item.name, item.credit
-                            );
                         }
                         os::println!(
                             "world: workspace={} selected={choice} source={}; motion={}",

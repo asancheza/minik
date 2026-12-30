@@ -611,13 +611,6 @@ impl Music {
             row.icon_round(button, 5, 0x354557, 255);
             row.sized_text(button.x + 8, button.y + 8, label, 0xf0f3fa, 12);
         }
-        row.sized_text(
-            r.x + 20,
-            r.y + r.h - 60,
-            "Local MP2 / no account needed",
-            0xa8b8ca,
-            12,
-        );
         let left = r.x + 266;
         let art = Rect {
             x: left,
@@ -697,27 +690,6 @@ impl Music {
                 r.y + 338,
                 "Online streaming is not supported by this decoder.",
                 0xc3ccdc,
-                12,
-            );
-            row.sized_text(
-                left,
-                r.y + 364,
-                "Sources are verified metadata, not a live web catalog.",
-                0xc3ccdc,
-                12,
-            );
-            row.sized_text(
-                left,
-                r.y + 390,
-                "Use On device for complete offline recordings.",
-                0xc3ccdc,
-                12,
-            );
-            row.sized_text(
-                r.x + 16,
-                r.y + r.h - 24,
-                "Sources browsing does not load a URL or interrupt local audio.",
-                0xbac6d6,
                 12,
             );
             return;

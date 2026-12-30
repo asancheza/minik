@@ -552,18 +552,6 @@ impl Store {
             );
         }
         let bottom = r.y + r.h - 88;
-        row.text(
-            r.x + 192,
-            bottom,
-            "Manifest has no desktop/console classification.",
-            muted,
-        );
-        row.text(
-            r.x + 192,
-            bottom + 20,
-            "Launch: exit WM, then pkg run NAME. One display lease.",
-            muted,
-        );
         // Two bounded lines keep backend diagnostics inside the client rectangle.
         let chars = ((r.w - 220).max(8) / 8) as usize;
         let status = self.status.as_str();

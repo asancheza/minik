@@ -1133,15 +1133,13 @@ pub fn search_draw(row: &mut Row<'_>, search: &minik_apps::quick_search::Search,
             12,
         );
     }
-    row.sized_text(
-        r.x + 20,
-        r.y + r.h - 26,
-        if search.full {
-            "64-character limit | Backspace edits"
-        } else {
-            "Up/Down select | Enter opens | Esc closes | F4"
-        },
-        0xabb9c7,
-        12,
-    );
+    if search.full {
+        row.sized_text(
+            r.x + 20,
+            r.y + r.h - 26,
+            "64-character limit | Backspace edits",
+            0xabb9c7,
+            12,
+        );
+    }
 }
