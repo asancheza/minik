@@ -28,7 +28,8 @@
       <p class="hero-copy">A Rust kernel, user space, shell and graphical desktop built from scratch.<br>
         Run native apps, save your work and follow a command all the way to the hardware.<br>
         Small enough to explore, with the source for every layer.</p>
-      <div class="hero-actions"><a class="button primary" href="#start">Boot Minik <span aria-hidden="true">→</span></a><a class="text-link" href="apps.html#desktop-captures">Explore the desktop <span aria-hidden="true">↗</span></a></div>
+      <div class="hero-actions"><a class="button primary" href="#start">Run in QEMU <span aria-hidden="true">→</span></a><a class="text-link" href="https://github.com/asancheza/minik/releases/download/desktop-preview-20261230-a1baa12/minik-desktop-a1baa12.iso">Download ISO <span aria-hidden="true">↓</span></a><a class="text-link" href="apps.html#desktop-captures">Explore the apps <span aria-hidden="true">↗</span></a></div>
+      <p class="section-note">Desktop preview <code>a1baa12</code>. Manual boot also needs the <a href="https://github.com/asancheza/minik/releases/download/desktop-preview-20261230-a1baa12/minik-desktop-a1baa12-data.img">matching data disk</a>; the launcher downloads both.</p>
       <div class="hero-meta"><span>Rust / no_std</span><span>x86_64 / 1–4 CPUs</span><span>Native ELF applications</span><span>Open source / MIT core</span></div>
       <figure class="console">
         <div class="console-bar"><div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div><span>minik / serial console</span><span class="console-tag">QEMU</span></div>
@@ -191,16 +192,11 @@ persistent Minik bytes
     </section>
 
     <section id="start" class="section wrap" aria-labelledby="start-title">
-      <div class="start-grid"><div><p class="eyebrow">RUN IT LOCALLY</p><h2 id="start-title">Three commands<br>to your first boot.</h2><p>With Git, Make and Docker running on macOS or Linux, build and boot the command-line image in QEMU. The container includes the cross-toolchain and supports Apple Silicon.</p><a class="text-link" href="guide.html#quickstart">Getting-started guide <span aria-hidden="true">↗</span></a></div>
-        <div><div class="code-block"><div class="code-bar"><span>Host terminal · Docker running</span><button type="button" data-copy="run-command" hidden>Copy</button></div><pre><code id="run-command">git clone https://github.com/asancheza/minik.git
-cd minik
-make run</code></pre></div>
-          <div class="code-block"><div class="code-bar"><span>Your first Minik commands</span><button type="button" data-copy="first-commands" hidden>Copy</button></div><pre><code id="first-commands">help
-ls /bin
-ps
-mem
-ping 10.0.2.2 3</code></pre></div>
-          <p class="small">The first build downloads the toolchain. Type <code>halt</code> to shut down or use <kbd>Ctrl</kbd> + <kbd>A</kbd>, then <kbd>X</kbd>, to exit QEMU. Only the named virtual disk image is attached.</p>
+      <div class="start-grid"><div><p class="eyebrow">RUN IT LOCALLY</p><h2 id="start-title">One command.<br>Your own desktop.</h2><p>The launcher detects macOS or Linux, checks QEMU, verifies the ISO and matching data disk, and opens a fresh VM. No Docker, Git or build toolchain needed.</p><p>Works on Intel, AMD and Apple Silicon using x86_64 software emulation. Apple Silicon emulates rather than virtualizes this OS; speed varies by host.</p><a class="text-link" href="https://github.com/asancheza/minik/releases/tag/desktop-preview-20261230-a1baa12">Downloads and release notes <span aria-hidden="true">↗</span></a></div>
+        <div><div class="code-block"><div class="code-bar"><span>macOS / Linux · host terminal</span><button type="button" data-copy="run-command" hidden>Copy</button></div><pre><code id="run-command">curl -fsSL https://alejandrosanchezacosta.com/minik/run.sh | sh</code></pre></div>
+          <p class="small">QEMU missing? The launcher prints installation instructions; it never installs packages or uses sudo automatically. macOS: <code>brew install qemu</code>. Debian / Ubuntu: <code>sudo apt install qemu-system-x86 qemu-system-gui</code>.</p>
+          <p class="small">The first run downloads about 78 MiB. Later runs reuse verified downloads and create a separate writable disk; its path is printed and existing VM disks are never replaced. Starts offline, with no host shares or forwarded ports.</p>
+          <p class="small"><kbd>F1</kbd> opens apps. <kbd>F10</kbd> returns to the shell; type <code>halt</code> to shut down. <a href="https://github.com/asancheza/minik/blob/main/docs/run.sh">Read the launcher</a> · <a href="guide.html#quickstart">Build from source instead</a>.</p>
         </div></div>
     </section>
 
