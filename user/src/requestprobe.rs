@@ -15,18 +15,16 @@ struct Job<'a> {
     ready: AtomicU32,
     release: AtomicU32,
     tid: AtomicU64,
-    bytes: usize,
     cancelled_attach: bool,
 }
 impl<'a> Job<'a> {
-    fn new(permit: WorkerPermit<'a>, duplicate: Option<WorkerPermit<'a>>, bytes: usize) -> Self {
+    fn new(permit: WorkerPermit<'a>, duplicate: Option<WorkerPermit<'a>>) -> Self {
         Self {
             permit: UnsafeCell::new(Some(permit)),
             duplicate: UnsafeCell::new(duplicate),
             ready: AtomicU32::new(0),
             release: AtomicU32::new(0),
             tid: AtomicU64::new(0),
-            bytes,
             cancelled_attach: false,
         }
     }
@@ -78,7 +76,6 @@ extern "C" fn worker(argument: usize) -> i64 {
         "native worker inherits owner deadline",
     );
     get(os::request::stage(1, "native.request.worker"));
-    os::request::received(job.bytes);
     job.ready.store(1, Ordering::Release);
     wait(&job.release);
     check(
@@ -125,9 +122,9 @@ fn session(duplicate: bool) {
         "reserved permits exclude owner CPU exemption",
     );
     let (first, second) = if duplicate {
-        (Job::new(first, Some(second), 10), None)
+        (Job::new(first, Some(second)), None)
     } else {
-        (Job::new(first, None, 10), Some(Job::new(second, None, 20)))
+        (Job::new(first, None), Some(Job::new(second, None)))
     };
     let first_thread = get(Thread::spawn(worker, &first as *const Job<'_> as usize));
     let first_tid = first_thread.id();
@@ -148,8 +145,8 @@ fn session(duplicate: bool) {
     );
     let progress = control.progress(get(os::monotonic_ms()));
     check(
-        (progress.resources, progress.bytes) == if duplicate { (1, 10) } else { (2, 30) },
-        "native worker progress reaches the owning control",
+        progress.resources == (if duplicate { 1 } else { 2 }) && progress.bytes == 0,
+        "native stages reach the owner without fabricated byte progress",
     );
     control.cancel();
     check(
@@ -188,7 +185,7 @@ pub fn run() -> i32 {
     session(true);
     let control = Control::new();
     let scope = get(control.enter(5000));
-    let mut late = Job::new(get(scope.worker()), None, 0);
+    let mut late = Job::new(get(scope.worker()), None);
     late.cancelled_attach = true;
     let unused = get(scope.worker());
     drop(unused);
