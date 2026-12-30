@@ -450,13 +450,6 @@ fn cpu() {
     let elapsed = now() - start;
     let usage = get(ctl::group_info(group));
     check(
-        get(ctl::group_info(leaf))
-            .cpu_total_ms
-            .abs_diff(usage.cpu_total_ms)
-            <= 1,
-        "CPU charged through hierarchy",
-    );
-    check(
         usage.cpu_total_ms > 0 && usage.cpu_total_ms <= (elapsed / 100 + 2) * 25,
         "timer-enforced CPU budget, including boundary overshoot",
     );
@@ -465,6 +458,14 @@ fn cpu() {
         "CPU-bound child completes after replenishment",
     );
     let finished = get(ctl::group_info(group));
+    // Separate live snapshots can straddle accounting; compare after the join.
+    check(
+        get(ctl::group_info(leaf))
+            .cpu_total_ms
+            .abs_diff(finished.cpu_total_ms)
+            <= 1,
+        "CPU charged through hierarchy",
+    );
     check(
         finished.pages == 0
             && finished.tasks == 0
