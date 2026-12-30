@@ -14,6 +14,12 @@ Recorder's final scene.
 GPU protocol packets remain within the existing4KiB command bound; this is
 not an asynchronous GPU submission or a quota increase.
 
+The common desktop model is capped at three pages. Arcade's larger optional
+model is mapped only when opened; Photo Booth's small OFF state stays inline
+and opens no camera, worker or TLS arena. Weather checks self/ancestor memory
+headroom before touching lazy job/scratch mappings and reports admission errors
+instead of demand-faulting the GUI. No default process or stack quota is raised.
+
 The CPU renderer retains the scene beneath the pointer in two mapped pages.
 An old-pointer repaint can restore those pixels without rerasterizing clients;
 partial coverage is tracked, so an incomplete/stale backing is never reused.

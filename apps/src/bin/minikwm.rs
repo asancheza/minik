@@ -789,7 +789,7 @@ struct Content {
     active_background: u8,
     mines: Option<MinesWidget>,
     tetris: Option<TetrisWidget>,
-    arcade: Option<arcade_client::Games>,
+    arcade: Option<NativeModel<arcade_client::Games>>,
     large_font: &'static [u8],
     inter2: &'static [u8],
     mail: Option<&'static mut mail::Mail>,
@@ -799,7 +799,7 @@ struct Content {
     whiteboard: Option<whiteboard_view::Whiteboard>,
     voice_memos: Option<voice_memos_view::VoiceMemos>,
     weather: Option<NativeModel<minik_apps::weather_native::Session>>,
-    photo_booth: Option<NativeModel<photo_booth_view::PhotoBooth>>,
+    photo_booth: Option<photo_booth_view::PhotoBooth>,
     calendar: Option<NativeModel<calendar_view::CalendarView>>,
     activity: Option<NativeModel<activity_view::Activity>>,
     photos: Option<photos_view::Photos>,
@@ -810,6 +810,7 @@ struct Content {
     search: minik_apps::quick_search::Search,
     external: external::Host,
 }
+const _: () = assert!(core::mem::size_of::<Content>() <= 3 * os::PAGE_SIZE);
 fn menu_context(desktop: &Desktop, content: &Content, width: i32) -> menu::Context {
     let id = desktop.focused();
     menu::Context {
@@ -2319,7 +2320,9 @@ fn open_application(
             }
             App::Mines => c.mines = Some(MinesWidget::new(os::monotonic_ms()?)),
             App::Tetris => c.tetris = Some(TetrisWidget::new(os::monotonic_ms()?)),
-            App::Arcade => c.arcade = Some(arcade_client::Games::new(None, os::monotonic_ms()?)?),
+            App::Arcade => c.arcade = Some(NativeModel::new(
+                arcade_client::Games::new(None, os::monotonic_ms()?)?,
+            )?),
             App::Mail => c.mail = Some(mail::Mail::new(options.mail_client)?),
             App::Music => c.music = Some(music_view::Music::new(options.profile)),
             App::Notes => c.notes = Some(notes_view::Notes::new()?),
@@ -2327,7 +2330,7 @@ fn open_application(
             App::VoiceMemos => c.voice_memos = Some(voice_memos_view::VoiceMemos::new()?),
             App::Weather => c.weather = Some(NativeModel::new(minik_apps::weather_native::Session::new())?),
             App::PhotoBooth => {
-                c.photo_booth = Some(NativeModel::new(photo_booth_view::PhotoBooth::new())?);
+                c.photo_booth = Some(photo_booth_view::PhotoBooth::new());
             }
             App::Calendar => {
                 let mut model = create_calendar()?;
@@ -2925,7 +2928,9 @@ fn run() -> os::Result<()> {
         d.open_app(app.window_id(), app);
     }
     if arcade_mode {
-        c.arcade = Some(arcade_client::Games::new(arcade_kind, os::monotonic_ms()?)?);
+        c.arcade = Some(NativeModel::new(
+            arcade_client::Games::new(arcade_kind, os::monotonic_ms()?)?,
+        )?);
         d.windows[App::Arcade.window_id()] = Rect {
             x: 100,
             y: 96,
@@ -4707,11 +4712,11 @@ fn run() -> os::Result<()> {
             }
             let arcade_mines = d.apps[d.focused()] == App::Arcade
                 && c.arcade
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(arcade_client::Games::is_mines);
             let arcade_tetris = d.apps[d.focused()] == App::Arcade
                 && c.arcade
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(arcade_client::Games::is_tetris);
             if let Some(game) = &mut c.mines {
                 if !(active && (d.apps[d.focused()] == App::Mines || arcade_mines)) && !game.paused {
@@ -5104,7 +5109,7 @@ fn run() -> os::Result<()> {
         }
         if c.mines.as_ref().is_some_and(|game| !game.paused)
             || c.tetris.as_ref().is_some_and(|game| !game.paused)
-            || c.arcade.as_ref().is_some_and(arcade_client::Games::needs_tick)
+            || c.arcade.as_deref().is_some_and(arcade_client::Games::needs_tick)
             || display.recorder.borrow().needs_scene()
             || c.voice_memos.is_some()
         {

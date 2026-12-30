@@ -75,8 +75,10 @@ impl Shared {
         unsafe { self.0.as_ref() }
     }
     fn new(command: Command) -> os::Result<Self> {
+        let pages = core::mem::size_of::<Job>().div_ceil(os::PAGE_SIZE);
+        os::memory::admit(pages.checked_add(8).ok_or(os::INVALID)?)?;
         let address = os::memory::reserve(
-            core::mem::size_of::<Job>().div_ceil(os::PAGE_SIZE),
+            pages,
             os::VM_READ | os::VM_WRITE,
         )?;
         let pointer = NonNull::new(address as *mut Job).expect("mapping");
@@ -118,6 +120,7 @@ struct Mapping {
 impl Mapping {
     fn new(bytes: usize) -> os::Result<Self> {
         let pages = bytes.div_ceil(os::PAGE_SIZE);
+        os::memory::admit(pages.checked_add(8).ok_or(os::INVALID)?)?;
         Ok(Self {
             pointer: os::memory::reserve(pages, os::VM_READ | os::VM_WRITE)? as *mut u8,
             pages,

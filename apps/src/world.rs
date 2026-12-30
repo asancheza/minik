@@ -100,21 +100,8 @@ fn owned() -> Result<(u64, u64), Error> {
 #[cfg(target_os = "none")]
 fn budget(pages: usize) -> Result<(), Error> {
     use minik_user as os;
-    let needed = (pages + 8) as u64;
-    if (os::memory::current_limit() as u64).saturating_sub(owned()?.1) < needed {
-        return Err(Error::System(os::NO_MEMORY));
-    }
-    let mut group = os::control::group_info(0).map_err(Error::System)?;
-    for _ in 0..16 {
-        if group.limits.pages != 0 && group.limits.pages.saturating_sub(group.pages) < needed {
-            return Err(Error::System(os::QUOTA));
-        }
-        if group.parent == 0 {
-            return Ok(());
-        }
-        group = os::control::group_info(group.parent).map_err(Error::System)?;
-    }
-    Err(Error::System(os::INVALID))
+    os::memory::admit(pages.checked_add(8).ok_or(Error::System(os::INVALID))?)
+        .map_err(Error::System)
 }
 #[cfg(not(target_os = "none"))]
 fn budget(_pages: usize) -> Result<(), Error> {

@@ -19,6 +19,40 @@ pub fn current_limit() -> usize {
     CURRENT_LIMIT.load(Ordering::Acquire)
 }
 
+/// Check self and ancestor page quotas before touching a bounded lazy mapping.
+pub fn admit(pages: usize) -> Result<()> {
+    let pid = unsafe { raw_syscall(SELF_PID, 0, 0, 0, 0) };
+    if pid <= 0 {
+        return Err(if pid == 0 { INVALID } else { pid });
+    }
+    let mut owned = None;
+    for index in 0..16 {
+        if let Some(process) = runtime::process_info(index)? {
+            if process.pid == pid as u64 {
+                owned = Some(process.owned_frames);
+                break;
+            }
+        }
+    }
+    let owned = owned.ok_or(NOT_FOUND)?;
+    if (current_limit() as u64).saturating_sub(owned) < pages as u64 {
+        return Err(NO_MEMORY);
+    }
+    let mut group = control::group_info(0)?;
+    for _ in 0..16 {
+        if group.limits.pages != 0
+            && group.limits.pages.saturating_sub(group.pages) < pages as u64
+        {
+            return Err(QUOTA);
+        }
+        if group.parent == 0 {
+            return Ok(());
+        }
+        group = control::group_info(group.parent)?;
+    }
+    Err(INVALID)
+}
+
 pub fn reserve(pages: usize, protection: u64) -> Result<u64> {
     result(unsafe { raw_syscall(VM_RESERVE, pages as u64, protection, 0, 0) })
         .map(|address| {
