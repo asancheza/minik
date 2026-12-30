@@ -2,6 +2,8 @@
 use super::*;
 use crate::clock;
 
+mod random;
+
 const ENOSYS: i64 = -1001;
 const EFAULT: i64 = -1002;
 const ENAMETOOLONG: i64 = -1003;
@@ -89,6 +91,7 @@ pub(super) async fn syscall(frame: Frame) -> Result<i64, i64> {
         return Err(ENOSYS); // int80 is the i386 ABI, not Linux x86-64.
     }
     match frame.rax {
+        318 => return random::read(frame.rdi, frame.rsi, frame.rdx as u32).await,
         0 | 1 => {
             descriptor::check_access(
                 unsafe { &PROCESSES[current()].fds },
