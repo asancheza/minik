@@ -2148,7 +2148,9 @@ unsafe fn active_jobs(owner: usize) -> bool {
 fn native_job_domain(number: u64, handle: u64) -> crate::job_policy::Domain {
     use crate::job_policy::Domain;
     match number {
-        SOCKET_CONNECT | SOCKET_SEND | SOCKET_RECV => Domain::Socket(handle),
+        SOCKET_CONNECT | SOCKET_SEND | SOCKET_RECV | SOCKET_SHUTDOWN_WRITE => {
+            Domain::Socket(handle)
+        }
         WRITE | FD_READ | FD_WRITE | FD_SEEK | FD_TRUNCATE | FD_SYNC => Domain::OwnedIo,
         MONOTONIC_MS
         | UNIX_TIME
@@ -2543,14 +2545,23 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
                 | NETWORK_INFO
                 | NETWORK_CONFIG
                 | NETWORK_LEASE
+                | LINK_INFO
+                | LINK_SET
+                | ADDRESS_CLEAR
+                | ROUTE_INFO
+                | ROUTE_CHANGE
+                | ROUTE_LOOKUP
+                | NEIGHBOR_CHANGE
                 | ARP_INFO
                 | PING
+                | TRACE_PROBE
                 | SOCKET
                 | SOCKET_BIND
                 | SOCKET_CONNECT
                 | SOCKET_SEND
                 | SOCKET_RECV
                 | SOCKET_CLOSE
+                | SOCKET_SHUTDOWN_WRITE
                 | SOCKET_LISTEN
                 | SOCKET_ACCEPT
                 | SOCKET_LOCAL
@@ -4337,6 +4348,47 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             write_value(a, &crate::dhcp::lease())?;
             Ok(0)
         }
+        LINK_INFO => {
+            crate::rtl8139::mac()?;
+            Ok(i64::from(net::link_up()))
+        }
+        LINK_SET | ADDRESS_CLEAR | ROUTE_CHANGE | NEIGHBOR_CHANGE => {
+            if identity().uid != 0 {
+                return Err(PERMISSION);
+            }
+            match frame.rax {
+                LINK_SET => {
+                    if a > 1 {
+                        return Err(INVALID);
+                    }
+                    net::set_link(a == 1)?;
+                }
+                ADDRESS_CLEAR => crate::dhcp::clear_address()?,
+                ROUTE_CHANGE => {
+                    let entry = read_value::<RouteEntry>(b)?;
+                    net::route_change(a, entry)?;
+                }
+                NEIGHBOR_CHANGE => {
+                    let entry = read_value::<ArpEntry>(b)?;
+                    net::neighbor_change(a, entry)?;
+                }
+                _ => unreachable!(),
+            }
+            Ok(0)
+        }
+        ROUTE_INFO => {
+            if let Some(entry) = net::route_entry(a as usize)? {
+                write_value(b, &entry)?;
+                Ok(1)
+            } else {
+                Ok(0)
+            }
+        }
+        ROUTE_LOOKUP => {
+            let destination = u32::try_from(a).map_err(|_| INVALID)?.to_be_bytes();
+            write_value(b, &net::route_lookup(destination)?)?;
+            Ok(0)
+        }
         SOCKET_DIAGNOSTICS => {
             if c > 1 {
                 return Err(INVALID);
@@ -4365,6 +4417,21 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
             let destination = u32::try_from(a).map_err(|_| INVALID)?.to_be_bytes();
             let pid = unsafe { PROCESSES[current()].pid };
             let reply = net::ping(destination, b, pid, d).await?;
+            write_value(c, &reply)?;
+            Ok(0)
+        }
+        TRACE_PROBE => {
+            let destination = u32::try_from(a).map_err(|_| INVALID)?.to_be_bytes();
+            if b >> 24 != 0 {
+                return Err(INVALID);
+            }
+            unsafe {
+                PROCESSES[current()]
+                    .space
+                    .check_write(c, size_of::<TraceReply>())?;
+            }
+            let pid = unsafe { PROCESSES[current()].pid };
+            let reply = net::trace(destination, b & 0xffff, pid, d, (b >> 16) as u8).await?;
             write_value(c, &reply)?;
             Ok(0)
         }
@@ -4414,6 +4481,14 @@ async fn syscall(frame: Frame) -> Result<i64, i64> {
         SOCKET_CLOSE => {
             let pid = unsafe { PROCESSES[current()].pid };
             socket::close(pid, a, b).await?;
+            Ok(0)
+        }
+        SOCKET_SHUTDOWN_WRITE => {
+            if c != 0 || d != 0 {
+                return Err(INVALID);
+            }
+            let pid = unsafe { PROCESSES[current()].pid };
+            socket::shutdown_write(pid, a, b).await?;
             Ok(0)
         }
         SOCKET_LISTEN => {

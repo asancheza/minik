@@ -16,6 +16,10 @@ RUN git clone --depth 1 --branch v1.24.1 \
 RUN git clone --depth 1 --branch mbedtls-3.6.8 \
     https://github.com/Mbed-TLS/mbedtls.git /opt/mbedtls \
     && test "$(git -C /opt/mbedtls rev-parse HEAD)" = 82e69999f91126589a28b70dd75b69fbcabe2711
+RUN git clone --depth 1 --branch libssh2-1.11.1 \
+    https://github.com/libssh2/libssh2.git /opt/libssh2 \
+    && test "$(git -C /opt/libssh2 rev-parse HEAD)" = a312b43325e3383c865a87bb1d26cb52e3292641 \
+    && test -f /opt/libssh2/COPYING
 RUN git clone https://github.com/certifi/python-certifi.git /opt/certifi \
     && git -C /opt/certifi checkout bf6a4859116b0cba96673893e394298bbe529b1f \
     && test "$(git -C /opt/certifi rev-parse HEAD)" = bf6a4859116b0cba96673893e394298bbe529b1f

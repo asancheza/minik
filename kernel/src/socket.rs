@@ -44,6 +44,7 @@ struct Socket {
     listener: u64,
     pending_deadline: u64,
     closing: bool,
+    write_closed: bool,
     eof: bool,
     error: Option<i64>,
     send_next: u32,
@@ -80,6 +81,7 @@ impl Socket {
         listener: 0,
         pending_deadline: 0,
         closing: false,
+        write_closed: false,
         eof: false,
         error: None,
         send_next: 0,
@@ -130,7 +132,7 @@ pub fn diagnostic(owner: u64, all: bool, index: usize) -> Option<SocketDiagnosti
                 peer: s.peer,
                 state: if s.error.is_some() {
                     5
-                } else if s.closing {
+                } else if s.closing || s.write_closed {
                     4
                 } else if s.backlog != 0 {
                     3
@@ -543,7 +545,7 @@ pub async fn send(
         if let Some(error) = s.error {
             return Err(error);
         }
-        if !s.connected || s.closing {
+        if !s.connected || s.closing || s.write_closed {
             return Err(NOT_CONNECTED);
         }
     }
@@ -598,6 +600,7 @@ pub async fn recv(
         if crate::process::cancelling() {
             return Err(CONNECTION_RESET);
         }
+        net::poll();
         let result = unsafe {
             let s = &mut SOCKETS[i];
             if s.kind == UDP && s.queued != 0 {
@@ -633,7 +636,9 @@ pub async fn recv(
             }
         };
         if let Some(result) = result {
-            emit_wait(i, false).await?;
+            if !unsafe { SOCKETS[i].eof } {
+                emit_wait(i, false).await?;
+            }
             return Ok(result);
         }
         if timeout_ms == 0 {
@@ -642,7 +647,6 @@ pub async fn recv(
         if clock::millis() >= deadline {
             return Err(TIMED_OUT);
         }
-        net::poll();
         crate::jobs::device_wait(crate::irq::NETWORK, 10).await;
     }
 }
@@ -674,6 +678,30 @@ fn abort(i: usize) {
     }
 }
 
+pub async fn shutdown_write(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> {
+    let i = index(owner, handle)?;
+    timeout(timeout_ms)?;
+    let s = unsafe { &SOCKETS[i] };
+    if s.kind != TCP || !s.connected || s.closing {
+        return Err(NOT_CONNECTED);
+    }
+    if s.write_closed {
+        return Ok(());
+    }
+    if let Some(error) = s.error {
+        return Err(error);
+    }
+    if timeout_ms == 0 {
+        return Err(WOULD_BLOCK);
+    }
+    // Keep receive buffers and the socket handle alive after sending our FIN.
+    unsafe {
+        SOCKETS[i].write_closed = true;
+    }
+    queue_wait(i, FIN | ACK, &[], clock::millis() + timeout_ms).await?;
+    wait_ack(i).await
+}
+
 pub async fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> {
     let i = index(owner, handle)?;
     timeout(timeout_ms)?;
@@ -681,6 +709,7 @@ pub async fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> 
         abort(i);
         return Ok(());
     }
+    let send_fin = unsafe { !SOCKETS[i].write_closed };
     let orderly = unsafe {
         let s = &mut SOCKETS[i];
         s.length = 0;
@@ -690,8 +719,10 @@ pub async fn close(owner: u64, handle: u64, timeout_ms: u64) -> Result<(), i64> 
     let result = if orderly {
         async {
             let deadline = clock::millis() + timeout_ms;
-            queue_wait(i, FIN | ACK, &[], deadline).await?;
-            wait_ack(i).await?;
+            if send_fin {
+                queue_wait(i, FIN | ACK, &[], deadline).await?;
+                wait_ack(i).await?;
+            }
             loop {
                 if crate::process::cancelling() {
                     return Err(CONNECTION_RESET);

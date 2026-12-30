@@ -5,7 +5,7 @@ os::entry!(main);
 
 fn main() -> i32 {
     os::println!("Minik commands (independent Rust ELF programs plus upstream MicroPython):");
-    os::println!("  ls [-lahSr] [--] [PATH...]  sorted files/dirs (default /), real -l metadata");
+    os::println!("  ls [-laAhSr1d] [--] [PATH...]  sorted files/dirs, names-only or real metadata");
     os::println!("  echo [TEXT]         print text");
     os::println!("  cat [-nbs] [--] [PATH|-]  stream/number/squeeze a file or stdin");
     os::println!("  mkdir [-p] [--] PATH...  create directories, -p creates parents");
@@ -16,13 +16,15 @@ fn main() -> i32 {
     os::println!("  control run UID GID GROUP COMMAND  drop identity; group 0 keeps membership");
     os::println!("  ps                  show processes and parents");
     os::println!("  mem                 show pages and test a user allocation");
-    os::println!("  ip                  show IPv4, MAC and packet counters");
+    os::println!("  ip                  show IPv4, MAC, link state and packet counters");
+    os::println!("  ip addr|link        show/configure eth0 address or administrative state");
+    os::println!("  ip route|neigh      show/add/replace/del/flush real routes and neighbors");
     os::println!("  usb                 native xHCI boot descriptors (no Wi-Fi/Bluetooth)");
     os::println!("  linux PATH [ARG...]  experimental static Linux x86_64 ABI (not libc/Claude)");
     os::println!("  ip dhcp|renew [MS]   explicit bounded DHCP (UID 0, no open sockets)");
-    os::println!("  ip static           restore static QEMU defaults (UID 0)");
+    os::println!("  ip static [CIDR [GW [DNS]]]  static IPv4, or restore QEMU defaults (UID 0)");
     os::println!("  ip sockets [--all]   own sockets; --all is UID 0 diagnostics");
-    os::println!("  arp                 show the ARP neighbor cache");
+    os::println!("  arp [-n|-a]         show ARP cache; -s IP MAC sets, -d IP deletes (UID 0)");
     os::println!("  ping [HOST] [COUNT]  resolve a name and send ICMP echoes");
     os::println!("  nslookup NAME [DNS_IPV4 [PORT]]  resolve an IPv4 DNS record");
     os::println!("  udp HOST PORT TEXT  send a datagram and print one reply");
@@ -34,7 +36,10 @@ fn main() -> i32 {
     os::println!("  python -c SOURCE    execute Python source; no outer shell quotes");
     os::println!("  python /PATH.py     guest source script; imports search its directory, /tmp");
     os::println!("  Python imports      .py modules/packages; opt in to /data/lib via sys.path");
-    os::println!("  curl [-i] [-f] [-o PATH] URL  fetch HTTP/verified HTTPS; --help for limits");
+    os::println!("  curl [-iIf] [-o PATH] [-X METHOD] [-H HEADER] [-d DATA] [-m SECONDS] URL");
+    os::println!(
+        "                       HTTP/verified HTTPS; --help for bounds and redirect rules"
+    );
     os::println!("  browse [--dump] URL  text browser: arrows/Enter, back, PgUp/PgDn, q");
     os::println!("                       --dump or non-console stdio: text without interaction");
     os::println!("  explore [PATH|--processes]  ANSI file/process explorer; q exits");
@@ -48,7 +53,14 @@ fn main() -> i32 {
     os::println!("  ls/cat/grep/mkdir --help: flags, limits; native argv preserves quoted spaces");
     os::println!("  free                report physical memory in KiB");
     os::println!("Disk-only native file tools: cp, mv, rm, find, diff, hexdump, tar.");
+    os::println!(
+        "Disk-only native network tools: dig, nc, ssh, ss, telnet, traceroute, ifconfig, route."
+    );
+    os::println!("  ifconfig [eth0 [IP[/PREFIX]|up|down]]; route -n (see --help)");
     os::println!("Invoke /data/bin/NAME after installing their standalone ELFs on a private disk.");
+    os::println!(
+        "Network tools: user/NETWORK.md documents installation, native behavior and limits."
+    );
     os::println!(
         "File tools: user/FILETOOLS.md documents bounds and failure/partial-output rules."
     );

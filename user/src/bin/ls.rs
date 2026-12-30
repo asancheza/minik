@@ -3,7 +3,7 @@
 use minik_user as os;
 os::entry!(main);
 
-const USAGE: &str = "usage: ls [-lahSr] [--] [PATH...]\n  -l real type/mode/uid/gid/size; -a dot names; -h IEC sizes\n  -S size descending (name ties); -r reverse; default /, bytewise name order\n  At most 128 entries per directory; no invented dates or link counts.";
+const USAGE: &str = "usage: ls [-laAhSr1d] [--] [PATH...]\n  -l real type/mode/uid/gid/size; -a/-A dot names; -h IEC sizes\n  -S size descending (name ties); -r reverse; -1 names only; -d list directory operands\n  --all --almost-all --human-readable --reverse --directory --sort=name|size\n  Default /, bytewise name order. At most 128 entries; no invented dates or link counts.";
 
 #[derive(Default)]
 struct Options {
@@ -12,6 +12,8 @@ struct Options {
     human: bool,
     size: bool,
     reverse: bool,
+    names: bool,
+    directory: bool,
 }
 
 fn size(value: u64, human: bool) {
@@ -53,7 +55,7 @@ fn display(label: &str, stat: os::FileStat, options: &Options) {
     if stat.kind == 1 {
         os::print!("/");
     }
-    if !options.long {
+    if !options.long && !options.names {
         os::print!("  ");
         size(stat.size, options.human);
     }
@@ -62,7 +64,7 @@ fn display(label: &str, stat: os::FileStat, options: &Options) {
 
 fn list(path: &str, options: &Options, heading: bool) -> os::Result<()> {
     let stat = os::control::stat(path)?;
-    if stat.kind != 1 {
+    if stat.kind != 1 || options.directory {
         display(path, stat, options);
         return Ok(());
     }
@@ -130,13 +132,42 @@ fn main() -> i32 {
             break;
         }
         parts.next();
+        match part {
+            "--all" | "--almost-all" => {
+                options.all = true;
+                continue;
+            }
+            "--human-readable" => {
+                options.human = true;
+                continue;
+            }
+            "--reverse" => {
+                options.reverse = true;
+                continue;
+            }
+            "--directory" => {
+                options.directory = true;
+                continue;
+            }
+            "--sort=name" => {
+                options.size = false;
+                continue;
+            }
+            "--sort=size" => {
+                options.size = true;
+                continue;
+            }
+            _ => {}
+        }
         for flag in part[1..].bytes() {
             match flag {
                 b'l' => options.long = true,
-                b'a' => options.all = true,
+                b'a' | b'A' => options.all = true,
                 b'h' => options.human = true,
                 b'S' => options.size = true,
                 b'r' => options.reverse = true,
+                b'1' => options.names = true,
+                b'd' => options.directory = true,
                 _ => {
                     os::eprintln!("ls: unknown option\n{}", USAGE);
                     return 2;

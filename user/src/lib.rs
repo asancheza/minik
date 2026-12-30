@@ -24,16 +24,19 @@ pub mod graphics;
 pub mod html;
 pub mod http;
 pub mod memory;
+pub mod netconfig;
 pub mod pty;
-pub mod runtime;
 pub mod request;
+pub mod runtime;
 pub mod shell;
 pub mod shellinput;
+pub mod ssh;
+pub mod stream;
 pub mod terminal;
 pub mod text;
 pub mod thread;
-pub mod usb;
 mod tls;
+pub mod usb;
 pub use tls::Tls;
 pub mod crypto {
     pub use crate::tls::{sha256, verify_p256, Sha256};
@@ -362,6 +365,50 @@ pub fn network_lease() -> Result<NetworkLease> {
     Ok(lease)
 }
 
+pub fn link_up() -> Result<bool> {
+    result(unsafe { raw_syscall(LINK_INFO, 0, 0, 0, 0) }).map(|value| value != 0)
+}
+
+pub fn link_set(up: bool) -> Result<()> {
+    result(unsafe { raw_syscall(LINK_SET, u64::from(up), 0, 0, 0) }).map(|_| ())
+}
+
+pub fn address_clear() -> Result<()> {
+    result(unsafe { raw_syscall(ADDRESS_CLEAR, 0, 0, 0, 0) }).map(|_| ())
+}
+
+pub fn route_entry(index: usize) -> Result<Option<RouteEntry>> {
+    let mut entry = RouteEntry::default();
+    let value = result(unsafe {
+        raw_syscall(ROUTE_INFO, index as u64, &mut entry as *mut _ as u64, 0, 0)
+    })?;
+    Ok(if value == 0 { None } else { Some(entry) })
+}
+
+pub fn route_lookup(destination: [u8; 4]) -> Result<RouteEntry> {
+    let mut entry = RouteEntry::default();
+    result(unsafe {
+        raw_syscall(
+            ROUTE_LOOKUP,
+            u32::from_be_bytes(destination) as u64,
+            &mut entry as *mut _ as u64,
+            0,
+            0,
+        )
+    })?;
+    Ok(entry)
+}
+
+pub fn route_change(operation: u64, entry: &RouteEntry) -> Result<()> {
+    result(unsafe { raw_syscall(ROUTE_CHANGE, operation, entry as *const _ as u64, 0, 0) })
+        .map(|_| ())
+}
+
+pub fn neighbor_change(operation: u64, entry: &ArpEntry) -> Result<()> {
+    result(unsafe { raw_syscall(NEIGHBOR_CHANGE, operation, entry as *const _ as u64, 0, 0) })
+        .map(|_| ())
+}
+
 pub fn socket_diagnostic(index: usize, all: bool) -> Result<Option<SocketDiagnostic>> {
     let mut info = SocketDiagnostic::default();
     let value = result(unsafe {
@@ -404,6 +451,25 @@ pub fn ping(destination: [u8; 4], sequence: u16, timeout_ms: u64) -> Result<Ping
     Ok(reply)
 }
 
+pub fn trace_probe(
+    destination: [u8; 4],
+    ttl: u8,
+    sequence: u16,
+    timeout_ms: u64,
+) -> Result<TraceReply> {
+    let mut reply = TraceReply::default();
+    result(unsafe {
+        raw_syscall(
+            TRACE_PROBE,
+            u32::from_be_bytes(destination) as u64,
+            (u64::from(ttl) << 16) | u64::from(sequence),
+            &mut reply as *mut _ as u64,
+            timeout_ms,
+        )
+    })?;
+    Ok(reply)
+}
+
 pub fn block_cache_info() -> Result<BlockCacheInfo> {
     let mut info = BlockCacheInfo::default();
     result(unsafe { raw_syscall(BLOCK_CACHE_INFO, &mut info as *mut _ as u64, 0, 0, 0) })?;
@@ -423,6 +489,12 @@ impl Socket {
 
     pub fn handle(&self) -> u64 {
         self.handle
+    }
+
+    pub fn shutdown_write(&self, timeout_ms: u64) -> Result<()> {
+        let timeout_ms = crate::request::timeout(timeout_ms)?;
+        result(unsafe { raw_syscall(SOCKET_SHUTDOWN_WRITE, self.handle, timeout_ms, 0, 0) })
+            .map(|_| ())
     }
 
     pub fn bind(&self, address: SocketAddress) -> Result<()> {
@@ -686,6 +758,7 @@ pub fn error_message(error: i64) -> &'static str {
         NO_PROCESS => "no child process or process slots exhausted",
         WOULD_BLOCK => "would block",
         NETWORK_DOWN => "network interface unavailable",
+        NETWORK_FULL => "network table full",
         DHCP_NAK => "DHCP server rejected the lease",
         TIMED_OUT => "device or network request timed out",
         HOST_UNREACHABLE => "destination unreachable",

@@ -116,7 +116,10 @@ image:
 	cp /opt/mbedtls/LICENSE $(ISO_ROOT)/MBEDTLS-LICENSE.txt
 	cp /opt/certifi/LICENSE $(ISO_ROOT)/MOZILLA-ROOTS-LICENSE.txt
 	cp user/tls/NOTICE $(ISO_ROOT)/TLS-NOTICE.txt
+	cp /opt/libssh2/COPYING $(ISO_ROOT)/LIBSSH2-LICENSE.txt
+	cp user/ssh/NOTICE $(ISO_ROOT)/SSH-NOTICE.txt
 	cp $(ISO_ROOT)/MBEDTLS-LICENSE.txt $(ISO_ROOT)/MOZILLA-ROOTS-LICENSE.txt $(ISO_ROOT)/TLS-NOTICE.txt $(OUT)/
+	cp $(ISO_ROOT)/LIBSSH2-LICENSE.txt $(ISO_ROOT)/SSH-NOTICE.txt $(OUT)/
 	cp /opt/limine/limine-bios.sys /opt/limine/limine-bios-cd.bin /opt/limine/limine-uefi-cd.bin $(ISO_ROOT)/boot/limine/
 	xorriso -as mkisofs -quiet -b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
@@ -157,6 +160,7 @@ check: image optional-apps
 	python3 tools/test-filetools.py
 	python3 tools/smoke.py
 	python3 tools/network.py
+	EMBEDDED_USER_DIR="$(EMBEDDED_USER_DIR)" python3 tools/network-cli.py --iso "$(ISO)" --cpus $(CPUS)
 	python3 tools/dhcp.py
 	python3 tools/servers.py
 	python3 tools/python-smoke.py

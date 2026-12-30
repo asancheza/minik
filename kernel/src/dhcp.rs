@@ -43,7 +43,7 @@ pub fn ready() -> Result<(), i64> {
     unsafe {
         if BUSY_CONFIG {
             Err(BUSY)
-        } else if LEASE.state == LEASE_EXPIRED {
+        } else if LEASE.state == LEASE_EXPIRED || CONFIG.address == [0; 4] || !net::link_up() {
             Err(NETWORK_DOWN)
         } else {
             Ok(())
@@ -76,6 +76,34 @@ impl Drop for ConfigGuard {
     }
 }
 
+pub fn configuration_idle() -> Result<(), i64> {
+    rtl8139::mac()?;
+    tick();
+    unsafe {
+        if BUSY_CONFIG || PINGS != 0 || socket::active() {
+            return Err(BUSY);
+        }
+    }
+    Ok(())
+}
+
+pub fn clear_address() -> Result<(), i64> {
+    configuration_idle()?;
+    unsafe {
+        CONFIG.address = [0; 4];
+        CONFIG.gateway = [0; 4];
+        CONFIG.mode = NETWORK_STATIC;
+        LEASE = NetworkLease::default();
+    }
+    net::clear_neighbors();
+    net::clear_routes();
+    Ok(())
+}
+
+pub fn set_gateway(gateway: [u8; 4]) {
+    unsafe { CONFIG.gateway = gateway };
+}
+
 fn expire(error: i64) {
     unsafe {
         CONFIG.address = [0; 4];
@@ -83,6 +111,7 @@ fn expire(error: i64) {
         LEASE.error = error;
     }
     net::clear_neighbors();
+    net::clear_routes();
     socket::network_down();
 }
 
@@ -247,7 +276,7 @@ pub async fn configure(request: NetworkConfig) -> Result<(), i64> {
         || request.mode != NETWORK_STATIC && !(1..=5000).contains(&request.timeout_ms)
         || request.mode == NETWORK_STATIC
             && (request.timeout_ms != 0
-                || !dhcp_packet::valid_config(
+                || !dhcp_packet::valid_static(
                     request.address,
                     request.netmask,
                     request.gateway,
@@ -261,10 +290,11 @@ pub async fn configure(request: NetworkConfig) -> Result<(), i64> {
     {
         return Err(INVALID);
     }
+    configuration_idle()?;
+    if request.mode != NETWORK_STATIC && !net::link_up() {
+        return Err(NETWORK_DOWN);
+    }
     unsafe {
-        if BUSY_CONFIG || PINGS != 0 || socket::active() {
-            return Err(BUSY);
-        }
         if request.mode == NETWORK_RENEW && LEASE.state != LEASE_BOUND {
             return Err(NETWORK_DOWN);
         }
@@ -277,6 +307,7 @@ pub async fn configure(request: NetworkConfig) -> Result<(), i64> {
             LEASE = NetworkLease::default();
         }
         net::clear_neighbors();
+        net::clear_routes();
         return Ok(());
     }
     unsafe {
@@ -320,6 +351,7 @@ pub async fn configure(request: NetworkConfig) -> Result<(), i64> {
                 LEASE_MAC = REPLY_MAC;
             }
             net::clear_neighbors();
+            net::clear_routes();
             Ok(())
         }
         Err(error) => {

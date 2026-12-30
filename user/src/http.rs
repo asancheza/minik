@@ -15,6 +15,7 @@ pub enum Error {
     TlsPlatform(&'static str, i64),
     Limit,
     Response,
+    Request,
     Encoding,
     Redirects,
     Status(u16),
@@ -48,6 +49,7 @@ impl fmt::Display for Error {
                 out.write_str("HTTP size or receive budget exceeded (4 KiB headers, at most 256 KiB buffered or 1 MiB streamed; caller may set a smaller limit)")
             }
             Self::Response => out.write_str("malformed, unsupported or truncated HTTP response"),
+            Self::Request => out.write_str("invalid HTTP request (method, body or unsafe header override)"),
             Self::Encoding => out.write_str("unsupported HTTP transfer/content encoding"),
             Self::Redirects => out.write_str("too many HTTP redirects (maximum 5)"),
             Self::Status(status) => write!(out, "HTTP status rejected ({status})"),
@@ -386,9 +388,9 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>> {
         } else if name.eq_ignore_ascii_case("connection") {
             for token in value.split(',').map(str::trim) {
                 if token.is_empty()
-                    || !token.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-                    })
+                    || !token
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
                 {
                     return Err(Error::Response);
                 }
@@ -403,8 +405,8 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>> {
     if head.status == 204 && (head.chunked || head.length.is_some_and(|length| length != 0)) {
         return Err(Error::Response);
     }
-    head.persistent &= !close
-        && (head.chunked || head.length.is_some() || matches!(head.status, 204 | 304));
+    head.persistent &=
+        !close && (head.chunked || head.length.is_some() || matches!(head.status, 204 | 304));
     Ok(head)
 }
 
@@ -604,6 +606,90 @@ pub struct Request<'a> {
     pub prefer_text: bool,
 }
 
+pub struct CommandRequest<'a> {
+    pub method: &'a str,
+    pub headers: &'a [&'a str],
+    pub body: &'a [u8],
+    pub follow: bool,
+    pub connect_timeout_ms: u64,
+}
+
+fn command_head(
+    url: &Url,
+    request: &CommandRequest<'_>,
+    headers: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    if !matches!(
+        request.method,
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+    ) || request.method == "HEAD" && !request.body.is_empty()
+        || request.body.len() > BODY_LIMIT
+        || !(1..=5000).contains(&request.connect_timeout_ms)
+        || request.headers.len() > 16
+    {
+        return Err(Error::Request);
+    }
+    for line in request.headers {
+        let (name, _) = header(line).map_err(|_| Error::Request)?;
+        if [
+            "host",
+            "content-length",
+            "transfer-encoding",
+            "connection",
+            "accept-encoding",
+            "expect",
+            "upgrade",
+            "trailer",
+            "proxy-connection",
+        ]
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        {
+            return Err(Error::Request);
+        }
+    }
+    write!(out, "{} ", request.method)?;
+    for byte in url.target.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=/:?@%".contains(&byte) {
+            out.write_char(char::from(*byte))?;
+        } else {
+            write!(out, "%{:02X}", byte)?;
+        }
+    }
+    write!(out, " HTTP/1.1\r\nHost: {}", url.host.text())?;
+    if url.port != url.default_port() {
+        write!(out, ":{}", url.port)?;
+    }
+    out.write_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")?;
+    let mut content_type = false;
+    let mut agent = false;
+    let mut accept = false;
+    if headers {
+        for line in request.headers {
+            let (name, _) = header(line)?;
+            content_type |= name.eq_ignore_ascii_case("content-type");
+            agent |= name.eq_ignore_ascii_case("user-agent");
+            accept |= name.eq_ignore_ascii_case("accept");
+            write!(out, "{}\r\n", line)?;
+        }
+    }
+    if !agent {
+        out.write_str("User-Agent: Minik/0.1\r\n")?;
+    }
+    if !accept {
+        out.write_str("Accept: */*\r\n")?;
+    }
+    if !request.body.is_empty() || matches!(request.method, "POST" | "PUT" | "PATCH") {
+        if !content_type {
+            out.write_str("Content-Type: application/x-www-form-urlencoded\r\n")?;
+        }
+        write!(out, "Content-Length: {}\r\n", request.body.len())?;
+    }
+    out.write_str("\r\n")?;
+    Ok(())
+}
+
 fn request_head(
     url: &Url,
     api: Option<&Request<'_>>,
@@ -778,6 +864,7 @@ impl Client {
             self.memory_reserve,
             None,
             None,
+            None,
             referrer,
             connection.as_deref_mut(),
             |bytes| {
@@ -818,6 +905,7 @@ impl Client {
             self.memory_reserve + body.len(),
             None,
             None,
+            None,
             referrer,
             connection.as_deref_mut(),
             |bytes| {
@@ -850,6 +938,38 @@ impl Client {
             Some(request),
             None,
             None,
+            None,
+            |bytes| {
+                self.body[offset..offset + bytes.len()].copy_from_slice(bytes);
+                offset += bytes.len();
+                Ok(())
+            },
+        )?;
+        Ok(Response {
+            headers: self.headers,
+            body: self.body,
+            header_len,
+            body_len,
+            status,
+            url,
+            connection: None,
+        })
+    }
+
+    pub fn command(&mut self, input: &str, request: &CommandRequest<'_>) -> Result<Response<'_>> {
+        self.close_idle_connections()?;
+        let mut offset = 0;
+        let (status, url, header_len, body_len) = fetch_with::<8192>(
+            self.headers,
+            input,
+            self.body.len(),
+            512 * 1024,
+            self.memory_reserve,
+            None,
+            None,
+            Some(request),
+            None,
+            None,
             |bytes| {
                 self.body[offset..offset + bytes.len()].copy_from_slice(bytes);
                 offset += bytes.len();
@@ -870,7 +990,13 @@ impl Client {
 
 pub fn get(input: &str) -> Result<Response<'static>> {
     let client = Client::new()?;
-    fetch(client.headers, client.body, input, client.memory_reserve, None)
+    fetch(
+        client.headers,
+        client.body,
+        input,
+        client.memory_reserve,
+        None,
+    )
 }
 
 fn fetch<'a>(
@@ -887,6 +1013,7 @@ fn fetch<'a>(
         body.len(),
         512 * 1024,
         memory_reserve,
+        None,
         None,
         None,
         None,
@@ -937,6 +1064,7 @@ pub fn stream_get_resolved(
         None,
         None,
         None,
+        None,
         sink,
     )?;
     Ok((length, url))
@@ -956,6 +1084,7 @@ fn fetch_with<const REQUEST_BYTES: usize>(
     memory_reserve: usize,
     expected_status: Option<u16>,
     api: Option<&Request<'_>>,
+    command: Option<&CommandRequest<'_>>,
     referrer: Option<&str>,
     mut idle: Option<&mut Option<Connection>>,
     mut sink: impl FnMut(&[u8]) -> Result<()>,
@@ -966,10 +1095,18 @@ fn fetch_with<const REQUEST_BYTES: usize>(
     // Ordinary GETs retain their smaller frame on the native 64-KiB stack.
     let mut request = Buffer::<REQUEST_BYTES>::default();
     let mut referrer = referrer.map(Url::parse).transpose()?;
-    request_head(&url, api, referrer.as_ref(), idle.is_some(), &mut request)?;
+    let mut forward_headers = true;
+    if let Some(command) = command {
+        command_head(&url, command, forward_headers, &mut request)?;
+    } else {
+        request_head(&url, api, referrer.as_ref(), idle.is_some(), &mut request)?;
+    }
     for redirects in 0..=5 {
         crate::request::stage(1, url.host.text())?;
-        if cached.as_ref().is_some_and(|connection| !connection.origin.same_origin(&url)) {
+        if cached
+            .as_ref()
+            .is_some_and(|connection| !connection.origin.same_origin(&url))
+        {
             cached = None;
         }
         let reused = cached.is_some();
@@ -979,7 +1116,10 @@ fn fetch_with<const REQUEST_BYTES: usize>(
                 let peer = SocketAddress::new(dns::resolve(url.host.text())?.0, url.port);
                 let socket = Socket::new(TCP)?;
                 crate::request::stage(2, url.host.text())?;
-                socket.connect(peer, TIMEOUT)?;
+                socket.connect(
+                    peer,
+                    command.map_or(TIMEOUT, |request| request.connect_timeout_ms),
+                )?;
                 let tls = if url.secure {
                     crate::request::stage(3, url.host.text())?;
                     Some(crate::tls::Tls::open(
@@ -990,7 +1130,11 @@ fn fetch_with<const REQUEST_BYTES: usize>(
                 } else {
                     None
                 };
-                Connection { tls, socket, origin: url.resolve("/")? }
+                Connection {
+                    tls,
+                    socket,
+                    origin: url.resolve("/")?,
+                }
             }
         };
         crate::request::stage(4, url.host.text())?;
@@ -1004,6 +1148,12 @@ fn fetch_with<const REQUEST_BYTES: usize>(
             match &mut connection.tls {
                 Some(tls) => tls.send_all(api.body)?,
                 None => connection.socket.send_all(api.body, TIMEOUT)?,
+            }
+        }
+        if let Some(command) = command {
+            match &mut connection.tls {
+                Some(tls) => tls.send_all(command.body)?,
+                None => connection.socket.send_all(command.body, TIMEOUT)?,
             }
         }
         let mut reader = Reader {
@@ -1029,8 +1179,12 @@ fn fetch_with<const REQUEST_BYTES: usize>(
             head = parse_head(&headers[..header_len])?;
         }
         crate::request::response(head.status, head.length);
-        if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+        if matches!(head.status, 301 | 302 | 303 | 307 | 308) && command.map_or(true, |r| r.follow)
+        {
             if api.is_some() {
+                return Err(Error::Status(head.status));
+            }
+            if command.is_some_and(|r| !matches!(r.method, "GET" | "HEAD") || !r.body.is_empty()) {
                 return Err(Error::Status(head.status));
             }
             if redirects == 5 {
@@ -1041,11 +1195,18 @@ fn fetch_with<const REQUEST_BYTES: usize>(
                 return Err(Error::Downgrade);
             }
             redirect_referrer(&mut referrer, &url, &next, head.no_referrer);
+            if !url.same_origin(&next) {
+                forward_headers = false;
+            }
             // Redirect bodies are not consumed; never return this transport to the pool.
             connection.close()?;
             url = next;
             request.clear();
-            request_head(&url, None, referrer.as_ref(), idle.is_some(), &mut request)?;
+            if let Some(command) = command {
+                command_head(&url, command, forward_headers, &mut request)?;
+            } else {
+                request_head(&url, None, referrer.as_ref(), idle.is_some(), &mut request)?;
+            }
             continue;
         }
         let status = head.status;
@@ -1053,7 +1214,11 @@ fn fetch_with<const REQUEST_BYTES: usize>(
             return Err(Error::Status(status));
         }
         crate::request::stage(6, url.host.text())?;
-        let body_len = transfer_body(&mut reader, &head, limit, &mut sink)?;
+        let body_len = if command.is_some_and(|r| r.method == "HEAD") {
+            0
+        } else {
+            transfer_body(&mut reader, &head, limit, &mut sink)?
+        };
         if reader.offset != reader.length {
             return Err(Error::Response);
         }
@@ -1075,6 +1240,70 @@ fn fetch_with<const REQUEST_BYTES: usize>(
 #[cfg(test)]
 mod resource_tests {
     use super::*;
+    #[test]
+    fn command_requests_frame_literal_bodies_and_reject_header_injection() {
+        let url = Url::parse("http://example.test/hello|world").unwrap();
+        let headers = ["Content-Type: application/json", "X-Tag: alpha beta"];
+        let request = CommandRequest {
+            method: "PATCH",
+            headers: &headers,
+            body: b"{}",
+            follow: true,
+            connect_timeout_ms: 1000,
+        };
+        let mut output = Buffer::<2048>::default();
+        command_head(&url, &request, true, &mut output).unwrap();
+        assert!(output
+            .text()
+            .starts_with("PATCH /hello%7Cworld HTTP/1.1\r\n"));
+        assert!(output.text().contains("\r\nContent-Length: 2\r\n"));
+        assert!(output.text().contains("\r\nX-Tag: alpha beta\r\n"));
+        assert_eq!(output.text().matches("Content-Type:").count(), 1);
+        for line in [
+            "Host: other.test",
+            "Content-Length: 7",
+            "Transfer-Encoding: chunked",
+            "X-Tag: hello\r\nInjected: true",
+            "Connection: keep-alive",
+            "Accept-Encoding: gzip",
+        ] {
+            let headers = [line];
+            let request = CommandRequest {
+                headers: &headers,
+                ..request
+            };
+            output.clear();
+            assert!(matches!(
+                command_head(&url, &request, true, &mut output),
+                Err(Error::Request)
+            ));
+        }
+    }
+
+    #[test]
+    fn command_redirects_strip_all_custom_headers_and_keep_api_tls_requirement() {
+        let url = Url::parse("http://example.test/").unwrap();
+        let request = CommandRequest {
+            method: "HEAD",
+            headers: &["X-Private: secret"],
+            body: b"",
+            follow: true,
+            connect_timeout_ms: 1000,
+        };
+        let mut output = Buffer::<2048>::default();
+        command_head(&url, &request, false, &mut output).unwrap();
+        assert!(output.text().starts_with("HEAD / HTTP/1.1\r\n"));
+        assert!(!output.text().contains("secret"));
+        let api = Request {
+            method: Method::Get,
+            bearer: None,
+            content_type: None,
+            body: b"",
+            prefer_text: false,
+        };
+        assert!(request_head(&url, Some(&api), None, false, &mut output).is_err());
+    }
+
     #[test]
     fn resource_referrer_is_same_origin_only_and_excludes_private_url_data() {
         let source = Url::parse("https://Example.com/private?token=secret#fragment").unwrap();

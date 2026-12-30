@@ -89,6 +89,7 @@ pub const LEASE_STATIC: u64 = 0;
 pub const LEASE_BOUND: u64 = 1;
 pub const LEASE_EXPIRED: u64 = 2;
 pub const DHCP_NAK: i64 = -211;
+pub const NETWORK_FULL: i64 = -212;
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
@@ -605,6 +606,7 @@ pub struct NetworkInfo {
 pub struct ArpEntry {
     pub address: [u8; 4],
     pub mac: [u8; 6],
+    // Read results use reserved[0] = ARP_PERMANENT for fixed neighbors.
     pub reserved: [u8; 6],
 }
 
@@ -617,6 +619,40 @@ pub struct PingReply {
     pub sequence: u64,
     pub bytes: u64,
     pub elapsed_ms: u64,
+}
+
+pub const TRACE_PROBE: u64 = 320;
+pub const SOCKET_SHUTDOWN_WRITE: u64 = 321;
+pub const LINK_SET: u64 = 322;
+pub const ROUTE_INFO: u64 = 323;
+pub const ROUTE_CHANGE: u64 = 324;
+pub const ROUTE_LOOKUP: u64 = 325;
+pub const NEIGHBOR_CHANGE: u64 = 326;
+pub const ADDRESS_CLEAR: u64 = 327;
+pub const LINK_INFO: u64 = 328;
+pub const NETWORK_ADD: u64 = 0;
+pub const NETWORK_REPLACE: u64 = 1;
+pub const NETWORK_DELETE: u64 = 2;
+pub const NETWORK_FLUSH: u64 = 3;
+pub const ROUTE_CONNECTED: u64 = 1;
+pub const ARP_PERMANENT: u8 = 1;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct RouteEntry {
+    pub destination: [u8; 4],
+    pub gateway: [u8; 4],
+    pub prefix: u64,
+    pub metric: u64,
+    pub flags: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct TraceReply {
+    pub reply: PingReply,
+    pub kind: u64,
+    pub code: u64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

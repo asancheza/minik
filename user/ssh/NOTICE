@@ -1,0 +1,29 @@
+Minik native SSH integration
+
+libssh2 1.11.1
+https://github.com/libssh2/libssh2
+Commit: a312b43325e3383c865a87bb1d26cb52e3292641
+Copyright the libssh2 project and its contributors.
+SPDX-License-Identifier: BSD-3-Clause
+See LIBSSH2-LICENSE.txt (the complete upstream COPYING).
+The pinned build image retains the unmodified upstream source and licenses.
+
+Mbed TLS 3.6.8 LTS
+https://github.com/Mbed-TLS/mbedtls
+Commit: 82e69999f91126589a28b70dd75b69fbcabe2711
+Copyright The Mbed TLS Contributors.
+SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
+Minik selects Apache-2.0. See MBEDTLS-LICENSE.txt.
+The 3.6 LTS maintenance window ends 28 March 2027; upgrade before that date.
+
+The Minik bridge supplies transport, kernel entropy, bounded allocation and
+platform callbacks only; no cryptographic primitives or SSH packet protection
+are reimplemented. No upstream cryptographic source is modified.
+Upstream symbols are namespaced to isolate the SSH and HTTPS configurations.
+Libssh2's top-level Mbed TLS allocations are mapped to its session allocation
+domain; internal Mbed TLS allocations remain in the upstream buffer allocator.
+File/key-file access and POSIX transport fallbacks fail closed.
+
+Distribute this notice, upstream COPYING, and the Mbed TLS license with binaries.
+Review upstream security advisories and releases before deployment; update exact
+source pins and rerun interoperability and guest rejection tests when upgrading.

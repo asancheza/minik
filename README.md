@@ -617,6 +617,17 @@ calls, run with IRQs disabled and can delay task scheduling.
 
 ## Networking
 
+The additional native `dig`, `nc`, `ssh`, `ss`, `telnet`, `traceroute`,
+`ifconfig` and `route`
+are built as disk-only executables, preserving the existing RAMFS budget.
+See [native network tools](user/NETWORK.md) for private-disk installation,
+protocol support and limits. The embedded `curl` also supports HEAD, methods,
+literal request bodies, checked custom headers and end-to-end deadlines.
+`ip addr/link/route/neigh`, `ifconfig`, `route -n` and `arp -s/-d` configure
+the real single-interface IPv4 stack, including longest-prefix routing and
+permanent neighbors. This is a bounded native subset, not Linux's full
+`iproute2`/net-tools suite; see the linked support and lifecycle rules.
+
 The kernel drives the emulated RTL8139 itself. `ping` is a Minik user process
 calling our kernel's IPv4/ICMP implementation, not a Linux command or a
 forwarded host ping.

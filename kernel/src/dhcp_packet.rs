@@ -16,6 +16,26 @@ pub fn host(ip: [u8; 4]) -> bool {
     ip[0] != 0 && ip[0] != 127 && ip[0] < 224 && ip != [255; 4]
 }
 
+pub fn valid_static(ip: [u8; 4], mask: [u8; 4], router: [u8; 4], dns: [u8; 4]) -> bool {
+    let mask = u32::from_be_bytes(mask);
+    let suffix = !mask;
+    let value = u32::from_be_bytes(ip);
+    let usable = |address: [u8; 4]| {
+        let address = u32::from_be_bytes(address);
+        suffix <= 1 || address & suffix != 0 && address & suffix != suffix
+    };
+    host(ip)
+        && mask != 0
+        && suffix & suffix.wrapping_add(1) == 0
+        && usable(ip)
+        && (router == [0; 4]
+            || host(router)
+                && usable(router)
+                && u32::from_be_bytes(router) & mask == value & mask
+                && router != ip)
+        && (dns == [0; 4] || host(dns))
+}
+
 pub fn valid_config(ip: [u8; 4], mask: [u8; 4], router: [u8; 4], dns: [u8; 4]) -> bool {
     let mask = u32::from_be_bytes(mask);
     let suffix = !mask;
@@ -125,6 +145,46 @@ pub fn decode(packet: &[u8], xid: u32, mac: [u8; 6]) -> Result<Reply, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_configuration_without_gateway_and_small_subnets() {
+        assert!(valid_static(
+            [10, 0, 2, 15],
+            [255, 255, 255, 0],
+            [0; 4],
+            [0; 4]
+        ));
+        assert!(valid_static(
+            [10, 0, 2, 14],
+            [255, 255, 255, 254],
+            [10, 0, 2, 15],
+            [0; 4]
+        ));
+        assert!(valid_static(
+            [10, 0, 2, 15],
+            [255, 255, 255, 255],
+            [0; 4],
+            [0; 4]
+        ));
+        for (ip, mask, gateway, dns) in [
+            ([10, 0, 2, 0], [255, 255, 255, 0], [0; 4], [0; 4]),
+            ([10, 0, 2, 255], [255, 255, 255, 0], [0; 4], [0; 4]),
+            ([10, 0, 2, 15], [255, 0, 255, 0], [0; 4], [0; 4]),
+            ([10, 0, 2, 15], [0; 4], [0; 4], [0; 4]),
+            ([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 3, 2], [0; 4]),
+            ([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 15], [0; 4]),
+            ([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 255], [0; 4]),
+            ([10, 0, 2, 15], [255, 255, 255, 0], [0; 4], [224, 0, 0, 1]),
+        ] {
+            assert!(!valid_static(ip, mask, gateway, dns));
+        }
+        assert!(!valid_config(
+            [10, 0, 2, 15],
+            [255, 255, 255, 0],
+            [0; 4],
+            [0; 4]
+        ));
+    }
 
     fn packet() -> Vec<u8> {
         let mut p = vec![0; 240];

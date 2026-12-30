@@ -1,6 +1,8 @@
 use crate::{clock, dhcp, rtl8139, socket};
 use minik_abi::{
-    ArpEntry, NetworkInfo, PingReply, HOST_UNREACHABLE, INVALID, TIMED_OUT, TTL_EXPIRED,
+    ArpEntry, NetworkInfo, PingReply, RouteEntry, TraceReply, ARP_PERMANENT, EXISTS,
+    HOST_UNREACHABLE, INVALID, NETWORK_ADD, NETWORK_DELETE, NETWORK_FLUSH, NETWORK_FULL, NOT_FOUND,
+    ROUTE_CONNECTED, TIMED_OUT, TTL_EXPIRED,
 };
 
 pub(crate) fn local_address() -> [u8; 4] {
@@ -9,6 +11,172 @@ pub(crate) fn local_address() -> [u8; 4] {
 
 pub(crate) fn clear_neighbors() {
     unsafe { NEIGHBORS = [Neighbor::EMPTY; 8] };
+}
+
+static mut LINK_UP: bool = true;
+static mut ROUTES: [Option<RouteEntry>; 8] = [None; 8];
+static mut DEFAULT_METRIC: u64 = 0;
+
+pub fn link_up() -> bool {
+    unsafe { LINK_UP }
+}
+
+pub fn set_link(up: bool) -> Result<(), i64> {
+    dhcp::configuration_idle()?;
+    unsafe { LINK_UP = up };
+    if !up {
+        clear_neighbors();
+    }
+    Ok(())
+}
+
+pub(crate) fn clear_routes() {
+    unsafe {
+        ROUTES = [None; 8];
+        DEFAULT_METRIC = 0;
+    }
+}
+
+fn mask(prefix: u64) -> u32 {
+    if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    }
+}
+
+pub fn route_entry(index: usize) -> Result<Option<RouteEntry>, i64> {
+    Ok(route_entries()?.into_iter().flatten().nth(index))
+}
+
+fn route_entries() -> Result<[Option<RouteEntry>; 10], i64> {
+    rtl8139::mac()?;
+    dhcp::tick();
+    let config = dhcp::config();
+    let mut entries = [None; 10];
+    if config.address != [0; 4] {
+        entries[0] = Some(RouteEntry {
+            destination: (u32::from_be_bytes(config.address) & u32::from_be_bytes(config.netmask))
+                .to_be_bytes(),
+            prefix: u64::from(u32::from_be_bytes(config.netmask).count_ones()),
+            flags: ROUTE_CONNECTED,
+            ..RouteEntry::default()
+        });
+        if config.gateway != [0; 4] {
+            entries[1] = Some(RouteEntry {
+                gateway: config.gateway,
+                metric: unsafe { DEFAULT_METRIC },
+                ..RouteEntry::default()
+            });
+        }
+    }
+    unsafe { entries[2..].copy_from_slice(&ROUTES) };
+    Ok(entries)
+}
+
+pub fn route_lookup(destination: [u8; 4]) -> Result<RouteEntry, i64> {
+    dhcp::ready()?;
+    if !unicast(destination) {
+        return Err(INVALID);
+    }
+    if destination == local_address() {
+        return Ok(RouteEntry {
+            destination,
+            prefix: 32,
+            flags: ROUTE_CONNECTED,
+            ..RouteEntry::default()
+        });
+    }
+    let mut best: Option<RouteEntry> = None;
+    for entry in route_entries()?.into_iter().flatten() {
+        if u32::from_be_bytes(destination) & mask(entry.prefix)
+            != u32::from_be_bytes(entry.destination)
+        {
+            continue;
+        }
+        if best.is_none_or(|old| {
+            entry.prefix > old.prefix || entry.prefix == old.prefix && entry.metric < old.metric
+        }) {
+            best = Some(entry);
+        }
+    }
+    best.ok_or(HOST_UNREACHABLE)
+}
+
+fn on_link(address: [u8; 4]) -> bool {
+    let config = dhcp::config();
+    config.address != [0; 4]
+        && address != config.address
+        && unicast(address)
+        && u32::from_be_bytes(address) & u32::from_be_bytes(config.netmask)
+            == u32::from_be_bytes(config.address) & u32::from_be_bytes(config.netmask)
+}
+
+pub fn route_change(operation: u64, entry: RouteEntry) -> Result<(), i64> {
+    dhcp::configuration_idle()?;
+    if operation == NETWORK_FLUSH {
+        clear_routes();
+        dhcp::set_gateway([0; 4]);
+        return Ok(());
+    }
+    if operation > NETWORK_DELETE
+        || entry.prefix > 32
+        || entry.flags != 0
+        || entry.metric > u64::from(u32::MAX)
+        || u32::from_be_bytes(entry.destination) & !mask(entry.prefix) != 0
+        || entry.prefix != 0 && (entry.destination[0] >= 224 || entry.destination[0] == 127)
+        || entry.gateway != [0; 4] && !on_link(entry.gateway)
+        || dhcp::config().address == [0; 4]
+    {
+        return Err(INVALID);
+    }
+    if entry.prefix == 0 {
+        let gateway = dhcp::config().gateway;
+        if operation == NETWORK_DELETE {
+            if gateway == [0; 4] || entry.gateway != [0; 4] && entry.gateway != gateway {
+                return Err(NOT_FOUND);
+            }
+            dhcp::set_gateway([0; 4]);
+        } else {
+            if entry.gateway == [0; 4] {
+                return Err(INVALID);
+            }
+            if operation == NETWORK_ADD && gateway != [0; 4] {
+                return Err(EXISTS);
+            }
+            dhcp::set_gateway(entry.gateway);
+            unsafe { DEFAULT_METRIC = entry.metric };
+        }
+        return Ok(());
+    }
+    if let Some(connected) = route_entry(0)? {
+        if entry.destination == connected.destination && entry.prefix == connected.prefix {
+            return Err(INVALID);
+        }
+    }
+    unsafe {
+        let index = ROUTES.iter().position(|old| {
+            old.is_some_and(|old| {
+                old.destination == entry.destination && old.prefix == entry.prefix
+            })
+        });
+        if operation == NETWORK_DELETE {
+            let index = index.ok_or(NOT_FOUND)?;
+            if entry.gateway != [0; 4] && ROUTES[index].unwrap().gateway != entry.gateway {
+                return Err(NOT_FOUND);
+            }
+            ROUTES[index] = None;
+        } else {
+            if operation == NETWORK_ADD && index.is_some() {
+                return Err(EXISTS);
+            }
+            let index = index
+                .or_else(|| ROUTES.iter().position(Option::is_none))
+                .ok_or(NETWORK_FULL)?;
+            ROUTES[index] = Some(entry);
+        }
+    }
+    Ok(())
 }
 const ARP_LIFETIME: u64 = 60_000;
 const PAYLOAD_SIZE: usize = 32;
@@ -39,8 +207,7 @@ struct Pending {
     sequence: u16,
     payload: [u8; PAYLOAD_SIZE],
     started: u64,
-    reply: Option<PingReply>,
-    error: Option<i64>,
+    reply: Option<TraceReply>,
 }
 
 static mut NEIGHBORS: [Neighbor; 8] = [Neighbor::EMPTY; 8];
@@ -54,7 +221,6 @@ static mut PENDING: Pending = Pending {
     payload: [0; PAYLOAD_SIZE],
     started: 0,
     reply: None,
-    error: None,
 };
 static mut PING_LOCK: crate::jobs::Mutex = crate::jobs::Mutex::NEW;
 
@@ -80,6 +246,7 @@ pub(crate) fn unicast(ip: [u8; 4]) -> bool {
         let mask = u32::from_be_bytes(config.netmask);
         let value = u32::from_be_bytes(ip);
         value & mask != u32::from_be_bytes(config.address) & mask
+            || !mask <= 1
             || value & !mask != 0 && value & !mask != !mask
     }
 }
@@ -141,7 +308,8 @@ fn neighbor(ip: [u8; 4]) -> Option<[u8; 6]> {
             .find(|entry| {
                 entry.used
                     && entry.entry.address == ip
-                    && clock::millis() - entry.updated < ARP_LIFETIME
+                    && (entry.entry.reserved[0] == ARP_PERMANENT
+                        || clock::millis() - entry.updated < ARP_LIFETIME)
             })
             .map(|entry| entry.entry.mac)
     }
@@ -152,10 +320,60 @@ pub fn arp_entry(index: usize) -> Result<Option<ArpEntry>, i64> {
     unsafe {
         Ok(NEIGHBORS
             .iter()
-            .filter(|entry| entry.used && clock::millis() - entry.updated < ARP_LIFETIME)
+            .filter(|entry| {
+                entry.used
+                    && (entry.entry.reserved[0] == ARP_PERMANENT
+                        || clock::millis() - entry.updated < ARP_LIFETIME)
+            })
             .nth(index)
             .map(|entry| entry.entry))
     }
+}
+
+pub fn neighbor_change(operation: u64, mut entry: ArpEntry) -> Result<(), i64> {
+    dhcp::configuration_idle()?;
+    if operation == NETWORK_FLUSH {
+        clear_neighbors();
+        return Ok(());
+    }
+    if operation > NETWORK_DELETE
+        || !on_link(entry.address)
+        || entry.reserved != [0; 6]
+        || operation != NETWORK_DELETE && (entry.mac == [0; 6] || entry.mac[0] & 1 != 0)
+    {
+        return Err(INVALID);
+    }
+    unsafe {
+        let now = clock::millis();
+        let index = NEIGHBORS.iter().position(|old| {
+            old.used
+                && old.entry.address == entry.address
+                && (old.entry.reserved[0] == ARP_PERMANENT || now - old.updated < ARP_LIFETIME)
+        });
+        if operation == NETWORK_DELETE {
+            NEIGHBORS[index.ok_or(NOT_FOUND)?] = Neighbor::EMPTY;
+        } else {
+            if operation == NETWORK_ADD && index.is_some() {
+                return Err(EXISTS);
+            }
+            let index = index
+                .or_else(|| {
+                    NEIGHBORS.iter().position(|old| {
+                        !old.used
+                            || old.entry.reserved[0] != ARP_PERMANENT
+                                && now - old.updated >= ARP_LIFETIME
+                    })
+                })
+                .ok_or(NETWORK_FULL)?;
+            entry.reserved[0] = ARP_PERMANENT;
+            NEIGHBORS[index] = Neighbor {
+                used: true,
+                entry,
+                updated: now,
+            };
+        }
+    }
+    Ok(())
 }
 
 fn remember(ip: [u8; 4], hardware: [u8; 6]) {
@@ -163,18 +381,24 @@ fn remember(ip: [u8; 4], hardware: [u8; 6]) {
         return;
     }
     unsafe {
+        if NEIGHBORS.iter().any(|entry| {
+            entry.used && entry.entry.address == ip && entry.entry.reserved[0] == ARP_PERMANENT
+        }) {
+            return;
+        }
         let index = NEIGHBORS
             .iter()
             .position(|entry| entry.used && entry.entry.address == ip)
             .or_else(|| NEIGHBORS.iter().position(|entry| !entry.used))
-            .unwrap_or_else(|| {
+            .or_else(|| {
                 NEIGHBORS
                     .iter()
                     .enumerate()
+                    .filter(|(_, entry)| entry.entry.reserved[0] != ARP_PERMANENT)
                     .min_by_key(|(_, entry)| entry.updated)
-                    .expect("nonempty neighbor cache")
-                    .0
+                    .map(|(index, _)| index)
             });
+        let Some(index) = index else { return };
         NEIGHBORS[index] = Neighbor {
             used: true,
             entry: ArpEntry {
@@ -188,6 +412,9 @@ fn remember(ip: [u8; 4], hardware: [u8; 6]) {
 }
 
 fn ethernet(destination: [u8; 6], kind: u16, payload: &[u8]) -> Result<(), i64> {
+    if !link_up() {
+        return Err(minik_abi::NETWORK_DOWN);
+    }
     if payload.len() > 1500 {
         return Err(INVALID);
     }
@@ -257,6 +484,17 @@ pub(crate) fn send_ipv4_source(
     protocol: u8,
     body: &[u8],
 ) -> Result<(), i64> {
+    send_ipv4_source_ttl(source, destination, hardware, protocol, body, 64)
+}
+
+fn send_ipv4_source_ttl(
+    source: [u8; 4],
+    destination: [u8; 4],
+    hardware: [u8; 6],
+    protocol: u8,
+    body: &[u8],
+    ttl: u8,
+) -> Result<(), i64> {
     if body.len() > 1480 {
         return Err(INVALID);
     }
@@ -269,7 +507,7 @@ pub(crate) fn send_ipv4_source(
         NEXT_IP_ID = NEXT_IP_ID.wrapping_add(1);
     }
     put_word(&mut packet, 6, 0x4000);
-    packet[8] = 64;
+    packet[8] = ttl;
     packet[9] = protocol;
     packet[12..16].copy_from_slice(&source);
     packet[16..20].copy_from_slice(&destination);
@@ -289,12 +527,23 @@ pub(crate) async fn send_ipv4_wait(
     protocol: u8,
     body: &[u8],
 ) -> Result<(), i64> {
+    send_ipv4_wait_ttl(destination, hardware, protocol, body, 64).await
+}
+
+async fn send_ipv4_wait_ttl(
+    destination: [u8; 4],
+    hardware: [u8; 6],
+    protocol: u8,
+    body: &[u8],
+    ttl: u8,
+) -> Result<(), i64> {
     let start = clock::millis();
     loop {
         if crate::process::cancelling() {
             return Err(minik_abi::CONNECTION_RESET);
         }
-        match send_ipv4(destination, hardware, protocol, body) {
+        dhcp::ready()?;
+        match send_ipv4_source_ttl(local_address(), destination, hardware, protocol, body, ttl) {
             Err(minik_abi::WOULD_BLOCK) => {
                 if clock::millis() - start > 100 {
                     return Err(TIMED_OUT);
@@ -364,13 +613,17 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
                 && word(icmp, 6) == PENDING.sequence
                 && icmp[8..] == PENDING.payload
             {
-                PENDING.reply = Some(PingReply {
-                    address: source,
-                    ttl: packet[8],
-                    reserved: [0; 3],
-                    sequence: u64::from(PENDING.sequence),
-                    bytes: (icmp.len() - 8) as u64,
-                    elapsed_ms: clock::millis() - PENDING.started,
+                PENDING.reply = Some(TraceReply {
+                    reply: PingReply {
+                        address: source,
+                        ttl: packet[8],
+                        reserved: [0; 3],
+                        sequence: u64::from(PENDING.sequence),
+                        bytes: (icmp.len() - 8) as u64,
+                        elapsed_ms: clock::millis() - PENDING.started,
+                    },
+                    kind: 0,
+                    code: 0,
                 });
             }
         },
@@ -381,16 +634,25 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
                 if inner_header >= 20
                     && quoted.len() >= inner_header + 8
                     && quoted[9] == 1
+                    && quoted[inner_header] == 8
+                    && quoted[inner_header + 1] == 0
                     && address(&quoted[12..16]) == local_address()
                     && address(&quoted[16..20]) == PENDING.target
                     && PENDING.active
                     && word(quoted, inner_header + 4) == PENDING.identifier
                     && word(quoted, inner_header + 6) == PENDING.sequence
                 {
-                    PENDING.error = Some(if icmp[0] == 3 {
-                        HOST_UNREACHABLE
-                    } else {
-                        TTL_EXPIRED
+                    PENDING.reply = Some(TraceReply {
+                        reply: PingReply {
+                            address: source,
+                            ttl: packet[8],
+                            reserved: [0; 3],
+                            sequence: u64::from(PENDING.sequence),
+                            bytes: 0,
+                            elapsed_ms: clock::millis() - PENDING.started,
+                        },
+                        kind: u64::from(icmp[0]),
+                        code: u64::from(icmp[1]),
                     });
                 }
             }
@@ -402,7 +664,7 @@ fn receive_ipv4(packet: &[u8], source_mac: [u8; 6]) -> Result<(), i64> {
 
 pub fn poll() {
     dhcp::tick();
-    if rtl8139::mac().is_err() {
+    if !link_up() || rtl8139::mac().is_err() {
         return;
     }
     let mut frame = [0; rtl8139::FRAME_CAPACITY];
@@ -431,11 +693,12 @@ pub(crate) async fn resolve(destination: [u8; 4], timeout_ms: u64) -> Result<[u8
     if destination == local_address() {
         return rtl8139::mac();
     }
-    let config = dhcp::config();
-    let local = (0..4).all(|index| {
-        destination[index] & config.netmask[index] == config.address[index] & config.netmask[index]
-    });
-    let target = if local { destination } else { config.gateway };
+    let route = route_lookup(destination)?;
+    let target = if route.gateway == [0; 4] {
+        destination
+    } else {
+        route.gateway
+    };
     if let Some(hardware) = neighbor(target) {
         return Ok(hardware);
     }
@@ -478,9 +741,28 @@ pub async fn ping(
     pid: u64,
     timeout_ms: u64,
 ) -> Result<PingReply, i64> {
+    let response = trace(destination, sequence, pid, timeout_ms, 64).await?;
+    match response.kind {
+        0 => Ok(response.reply),
+        3 => Err(HOST_UNREACHABLE),
+        _ => Err(TTL_EXPIRED),
+    }
+}
+
+pub async fn trace(
+    destination: [u8; 4],
+    sequence: u64,
+    pid: u64,
+    timeout_ms: u64,
+    ttl: u8,
+) -> Result<TraceReply, i64> {
     rtl8139::mac()?;
     let _network = dhcp::ping_guard()?;
-    if !unicast(destination) || sequence > u16::MAX as u64 || !(1..=5000).contains(&timeout_ms) {
+    if !unicast(destination)
+        || sequence > u16::MAX as u64
+        || ttl == 0
+        || !(1..=5000).contains(&timeout_ms)
+    {
         return Err(INVALID);
     }
     let _lease = unsafe { crate::jobs::acquire(core::ptr::addr_of_mut!(PING_LOCK)).await };
@@ -504,11 +786,10 @@ pub async fn ping(
             payload: echo[8..].try_into().expect("fixed echo payload"),
             started: clock::millis(),
             reply: None,
-            error: None,
         };
     }
     let result = async {
-        send_ipv4_wait(destination, hardware, 1, &echo).await?;
+        send_ipv4_wait_ttl(destination, hardware, 1, &echo, ttl).await?;
         loop {
             if crate::process::cancelling() {
                 return Err(minik_abi::CONNECTION_RESET);
@@ -518,9 +799,6 @@ pub async fn ping(
             unsafe {
                 if let Some(reply) = PENDING.reply {
                     return Ok(reply);
-                }
-                if let Some(error) = PENDING.error {
-                    return Err(error);
                 }
                 if clock::millis() - PENDING.started >= timeout_ms {
                     return Err(TIMED_OUT);

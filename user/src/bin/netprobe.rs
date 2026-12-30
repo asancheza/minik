@@ -158,6 +158,15 @@ fn main() -> i32 {
                 os::network_config(&os::NetworkConfig::default()) == Err(os::PERMISSION),
                 "network authorization",
             );
+            check(
+                os::link_set(false) == Err(os::PERMISSION)
+                    && os::address_clear() == Err(os::PERMISSION)
+                    && os::route_change(os::NETWORK_FLUSH, &os::RouteEntry::default())
+                        == Err(os::PERMISSION)
+                    && os::neighbor_change(os::NETWORK_FLUSH, &os::ArpEntry::default())
+                        == Err(os::PERMISSION),
+                "configuration authorization",
+            );
             os::println!("netprobe: diagnostics authorization OK");
             return 0;
         }
@@ -198,6 +207,16 @@ fn main() -> i32 {
                 os::network_info().unwrap().address == local,
                 "busy changed address",
             );
+            check(
+                os::link_set(false) == Err(os::BUSY)
+                    && os::address_clear() == Err(os::BUSY)
+                    && os::route_change(os::NETWORK_FLUSH, &os::RouteEntry::default())
+                        == Err(os::BUSY)
+                    && os::neighbor_change(os::NETWORK_FLUSH, &os::ArpEntry::default())
+                        == Err(os::BUSY),
+                "configuration changed live sockets",
+            );
+            check(os::link_up().unwrap(), "busy changed interface state");
             let child = os::require(os::spawn("netprobe diagnostics-child"), "netprobe: child");
             check(
                 os::require(os::wait(child), "netprobe: wait") == 0,
@@ -239,6 +258,18 @@ fn main() -> i32 {
             check(
                 unsafe { os::raw_syscall(os::NETWORK_CONFIG, 1, 0, 0, 0) } == os::INVALID,
                 "config pointer",
+            );
+            check(
+                unsafe { os::raw_syscall(os::ROUTE_CHANGE, os::NETWORK_ADD, 1, 0, 0) }
+                    == os::INVALID
+                    && unsafe { os::raw_syscall(os::NEIGHBOR_CHANGE, os::NETWORK_ADD, 1, 0, 0) }
+                        == os::INVALID
+                    && unsafe { os::raw_syscall(os::ROUTE_INFO, 0, 1, 0, 0) } == os::INVALID
+                    && unsafe {
+                        os::raw_syscall(os::ROUTE_LOOKUP, u32::from_be_bytes(local) as u64, 1, 0, 0)
+                    } == os::INVALID
+                    && unsafe { os::raw_syscall(os::LINK_SET, 2, 0, 0, 0) } == os::INVALID,
+                "configuration pointers and flags",
             );
             os::println!(
                 "netprobe: config busy, socket queues, listener and ownership diagnostics OK"
