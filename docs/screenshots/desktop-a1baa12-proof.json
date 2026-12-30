@@ -1,0 +1,51 @@
+{
+  "source_commit": "a1baa12aa208dad1cad0ef7e9416155363ffacee",
+  "boots": [
+    {
+      "cold_boot": 1,
+      "autostart": true,
+      "shell_recovery": true,
+      "free_pages_after_recovery": 27284,
+      "normal_halt": true,
+      "qemu_exit_status": 33
+    },
+    {
+      "cold_boot": 2,
+      "autostart": true,
+      "shell_recovery": true,
+      "free_pages_after_recovery": 27284,
+      "normal_halt": true,
+      "qemu_exit_status": 33
+    }
+  ],
+  "original_companion_unchanged": true,
+  "iso_sha256": "83bd65ff2ac29c6b553bbcfc193dad52755bf36143fd561bd892c703b2d23d5a",
+  "original_companion_sha256": "cfc240c7b81da15204a8322b4d9572c9af83f32060ad7ec2c4a997e1620541bf",
+  "world_thumbnail_distinct_colours": [
+    1774,
+    1070,
+    1036,
+    326,
+    1105,
+    1509
+  ],
+  "weather_profile2048_real_worker_persisted_units": true,
+  "arcade_real_input_minimize_workspace_close_reopen_retained": {
+    "moves": 1,
+    "player": 2,
+    "state": "Playing",
+    "cursor": 1,
+    "paused": true
+  },
+  "calculator_actual_gui_frame": true,
+  "photo_booth_no_device_input_lifecycle": true,
+  "voice_memos_no_device_window": true,
+  "screen_recorder_silent_started_and_stopped": true,
+  "all_wm_and_client_pages_reclaimed": 27284,
+  "recorder_file": "recording-63315-1.mkv",
+  "recorder_host_verification": "pass",
+  "recorder_sha256": "991dbf4feb1f970e6fbc2de84e4abe12df02168ace17bd9a117222b388d16e50",
+  "recorder_video_packets": 5,
+  "recorder_audio_tracks": 0,
+  "recorder_decoded_static_scene_pixels_equal": 270
+}

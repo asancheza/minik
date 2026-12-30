@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "date": "2026-12-30",
+  "source_commit": "a1baa12aa208dad1cad0ef7e9416155363ffacee",
+  "release_url": "https://github.com/asancheza/minik/releases/tag/desktop-preview-20261230-a1baa12",
+  "scope": "Nine unmodified native screenshots from the final-pair qualification run for the published release, not a performance benchmark.",
+  "capture_method": "QMP framebuffer PNGs copied byte-for-byte. Each PNG was decoded to RGB24 with existing host FFmpeg and verified identical to its paired raw PPM framebuffer. No resizing, redrawing, cropping or compositing.",
+  "profile": {
+    "cpus": 2,
+    "ram_mib": 128,
+    "width": 1280,
+    "height": 800,
+    "scale": 1,
+    "desktop_owned_page_profile": 2048,
+    "default_client_owned_pages": 512,
+    "dispatch_stack_bytes": 65536,
+    "physical_camera_connected": false,
+    "microphone_connected": false,
+    "user_vm_used": false
+  },
+  "release_inputs": {
+    "iso_sha256": "83bd65ff2ac29c6b553bbcfc193dad52755bf36143fd561bd892c703b2d23d5a",
+    "original_companion_sha256": "cfc240c7b81da15204a8322b4d9572c9af83f32060ad7ec2c4a997e1620541bf",
+    "original_companion_unchanged": true,
+    "qualification_used_private_copy": true
+  },
+  "native_proof": {
+    "file": "desktop-a1baa12-proof.json",
+    "sha256": "125a2ebe9be9c6c9b899127b3c3d5f636b19697deee161403e7d455fd398ad52"
+  },
+  "limits": [
+    "Photo Booth demonstrates startup, preview-off and unavailable-frame states, not physical-camera capture.",
+    "Voice Memos has no recordings and its microphone is off; no audio capture or playback is demonstrated.",
+    "Weather shows city setup without a loaded forecast; the frame is not proof of live weather retrieval or a completed settings save.",
+    "Screen Recorder was exercised in Silent video mode. The captured UI still displays RECORDING; completed-file validation comes from the native proof, which records five video packets, zero audio tracks and 270 matching decoded scene pixels.",
+    "The selected Connect 4 frame shows one actual local move. It is not a CPU-opponent or cold-boot game-persistence demonstration.",
+    "World shows the Workspace 1 picker and a selected photograph, not a multi-workspace persistence demonstration.",
+    "No physical-GPU acceleration, FPS, UTM performance or QEMU-versus-UTM comparison is claimed.",
+    "These a1baa12 images predate the later residual help-text cleanup; some static helper text remains visible.",
+    "Earlier gallery captures retain their own revisions and provenance."
+  ],
+  "photograph_notice_url": "https://github.com/asancheza/minik/blob/a1baa12aa208dad1cad0ef7e9416155363ffacee/apps/assets/world-backgrounds/NOTICE.md",
+  "photograph_manifest_url": "https://github.com/asancheza/minik/blob/a1baa12aa208dad1cad0ef7e9416155363ffacee/apps/assets/world-backgrounds/manifest.json",
+  "photograph_changes": "Guest assets retain their source licenses: EXIF orientation, centered crop, 384x240 JPEG and 96x60 thumbnails; native software display sampling. The captured framebuffers were not altered.",
+  "captures": [
+    {
+      "file": "desktop-a1baa12-photo-booth-off.png",
+      "source_capture": "06-photo-booth-off.png",
+      "bytes": 62674,
+      "sha256": "1b9ce7da32d84cadbc36526731e6551e9e67387c89fc2a345e4352f14810e986",
+      "framebuffer_rgb_sha256": "670fb46d69592ce00ef67cd7adc5159cc8e4ff9f0b485b6f3e99f5d4e8c0f285"
+    },
+    {
+      "file": "desktop-a1baa12-photo-booth-no-frame.png",
+      "source_capture": "08-photo-booth-no-frame.png",
+      "bytes": 62463,
+      "sha256": "2b7e4041b28354d1ba9f2af498a5aee4076d6c3b2faa53f4166ce062b511ee82",
+      "framebuffer_rgb_sha256": "bd8bcccd9f68caace2e4679f08e3a91399ab6a4513b723686ba0cd76ce2ad4cb"
+    },
+    {
+      "file": "desktop-a1baa12-weather.png",
+      "source_capture": "04b-weather-units-changed.png",
+      "bytes": 67453,
+      "sha256": "58baf7036a07940ccaa5af4a1b50ab1198df2fae74f5ff6cab7092988d2556af",
+      "framebuffer_rgb_sha256": "b6dbeb45bcba76e11c523a4f18dc5efacf2d1c2c7a1a31f509768973ed556d95"
+    },
+    {
+      "file": "desktop-a1baa12-screen-recorder-silent.png",
+      "source_capture": "14-screen-recorder-saved.png",
+      "bytes": 76678,
+      "sha256": "e9d4122c3508362bc38f7541bd9ebe22075746fea7b1e1ad7726c41c56ffb21c",
+      "framebuffer_rgb_sha256": "eefdf5368cd4245255cb428f3625795ee80eb779c87637fbaa48de5a314f1d15"
+    },
+    {
+      "file": "desktop-a1baa12-voice-memos.png",
+      "source_capture": "11-voice-memos-no-device.png",
+      "bytes": 68783,
+      "sha256": "4b9b7c9aefbbef0e243b718a7589e06d27bfadf3f1906ff8418b1c7dbfb85b38",
+      "framebuffer_rgb_sha256": "17f946c2bddd4ac0780025465b0befbf86d0cad1766328083dcdcb537c737932"
+    },
+    {
+      "file": "desktop-a1baa12-world-picker.png",
+      "source_capture": "03-world-picker.png",
+      "bytes": 121404,
+      "sha256": "1b7b6528999985c34c4e4cdea71be260995fdd5769daa4864aba4108437b9c6b",
+      "framebuffer_rgb_sha256": "72b432c66612e4c44350cf02a3069e603cf2f51a659e5f6d32efa98e9d43b37b"
+    },
+    {
+      "file": "desktop-a1baa12-world-background.png",
+      "source_capture": "04-world-photo.png",
+      "bytes": 139963,
+      "sha256": "b50be3663873b7f71663deb1afe6670b47a1831c188f0040d3d3ec8758524a29",
+      "framebuffer_rgb_sha256": "3eb1139f1f5c66fea163076d9a5903eada86c5dfda951995b1acebab8df9b076"
+    },
+    {
+      "file": "desktop-a1baa12-connect-four.png",
+      "source_capture": "04d-arcade-real-piece.png",
+      "bytes": 70811,
+      "sha256": "5ae67016ac48f4378343260743f94e2309ac2c0cbdfc2e9c0e0859c05a8b79ab",
+      "framebuffer_rgb_sha256": "b295efe10012ac07ed4f937a68a9a0b5e23f6c1f7fee1fdd2560891f6fed1de9"
+    },
+    {
+      "file": "desktop-a1baa12-applications.png",
+      "source_capture": "01-autostart.png",
+      "bytes": 77479,
+      "sha256": "b85c819e1625444327bfd08b4a87d1ba3d336d2270f6a289fcf7a85692bbbe7e",
+      "framebuffer_rgb_sha256": "d171d38b712fa25c88e15dd8c28edbc3ec7fe353a3a9287018c67e9ae1d02c02"
+    }
+  ]
+}
