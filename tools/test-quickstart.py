@@ -51,6 +51,9 @@ import json, os, pathlib, sys
 if sys.argv[1:] == ["-display", "help"]:
     print("Available display backend types:\\ncocoa\\ngtk")
     sys.exit(0)
+if sys.argv[1:] == ["-audiodev", "help"]:
+    print("Available audio drivers:\\n" + os.environ.get("TEST_AUDIO_DRIVERS", "none\\ncoreaudio\\npa\\npipewire\\nalsa"))
+    sys.exit(int(os.environ.get("TEST_AUDIO_QUERY_EXIT", "0")))
 root = pathlib.Path(os.environ["TEST_ROOT"])
 with (root / "qemu.jsonl").open("a") as log:
     log.write(json.dumps({{"args": sys.argv[1:], "cwd": str(pathlib.Path.cwd()), "data": pathlib.Path("data.img").read_text()}}) + "\\n")
@@ -93,7 +96,11 @@ sys.exit(int(os.environ["TEST_QEMU_EXIT"]))
             self.assertEqual(run["data"], "fixture-data")
             self.assertEqual(Path(run["cwd"], "data.img").read_text(), "private guest changes")
             args = run["args"]
-            self.assertEqual(args[args.index("-display") + 1], "gtk")
+            self.assertEqual(args[args.index("-display") + 1], "gtk,zoom-to-fit=on")
+            self.assertNotIn("-full-screen", args)
+            self.assertEqual(args[args.index("-audiodev") + 1],
+                             "pa,id=minikaudio,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16")
+            self.assertIn("AC97,audiodev=minikaudio", args)
             self.assertEqual(args[args.index("-nic") + 1], "none")
             self.assertIn("file=data.img,format=raw,if=none,id=data,cache=writeback", args)
 
@@ -102,9 +109,34 @@ sys.exit(int(os.environ["TEST_QEMU_EXIT"]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("macOS (arm64)", result.stdout)
         args = self.records("qemu.jsonl")[0]["args"]
-        self.assertEqual(args[args.index("-display") + 1], "cocoa")
+        self.assertEqual(args[args.index("-display") + 1], "cocoa,zoom-to-fit=on")
+        self.assertNotIn("-full-screen", args)
+        self.assertEqual(args[args.index("-audiodev") + 1],
+                         "coreaudio,id=minikaudio,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16")
+        self.assertIn("AC97,audiodev=minikaudio", args)
         self.assertIn("pc,accel=tcg", args)
         self.assertIn("qemu64,+nx,+rdrand", args)
+
+    def test_linux_selects_an_available_host_playback_backend(self):
+        for driver in ("pipewire", "alsa"):
+            with self.subTest(driver=driver):
+                result = self.run_launcher(TEST_AUDIO_DRIVERS="none\n" + driver)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = self.records("qemu.jsonl")[-1]["args"]
+                self.assertTrue(args[args.index("-audiodev") + 1].startswith(driver + ","))
+
+    def test_missing_or_unqueryable_audio_is_reported_before_downloading(self):
+        for environment, message in (
+            ({"TEST_AUDIO_DRIVERS": "none\nwav"}, "host audio playback backend"),
+            ({"TEST_OS": "Darwin", "TEST_AUDIO_DRIVERS": "none\npa"}, "host audio playback backend"),
+            ({"TEST_AUDIO_QUERY_EXIT": "1"}, "Could not query"),
+        ):
+            with self.subTest(environment=environment):
+                result = self.run_launcher(**environment)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((self.root / "downloads.jsonl").exists())
+                self.assertFalse((self.root / "qemu.jsonl").exists())
 
     def test_missing_qemu_explains_installation_before_downloading(self):
         (self.bin / "qemu-system-x86_64").unlink()

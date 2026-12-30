@@ -42,6 +42,21 @@ if ! printf '%s\n' "$displays" | grep -Eq "^[[:space:]]*$display[[:space:]]*$"; 
     fail "QEMU needs the $display graphical display backend. $install"
 fi
 
+audio_drivers=$(qemu-system-x86_64 -audiodev help) ||
+    fail 'Could not query the installed QEMU audio backends.'
+case "$platform" in
+    macOS) candidates=coreaudio ;;
+    Linux) candidates='pa pipewire alsa' ;;
+esac
+audio=
+for candidate in $candidates; do
+    if printf '%s\n' "$audio_drivers" | grep -Eq "^[[:space:]]*$candidate[[:space:]]*$"; then
+        audio=$candidate
+        break
+    fi
+done
+[ -n "$audio" ] || fail "QEMU needs a host audio playback backend. $install"
+
 release=desktop-preview-20261230-a1baa12
 base="https://github.com/asancheza/minik/releases/download/$release"
 cache="$cache/$release"
@@ -92,12 +107,16 @@ cd "$session"
 printf '\nMinik desktop preview on %s (%s), using x86_64 software emulation.\n' "$platform" "$(uname -m)"
 printf 'Your private writable disk is kept at: %s/data.img\n' "$session"
 printf 'Serial log: %s/serial.log\n' "$session"
+printf 'Resize the QEMU window to scale the desktop.\n'
+printf 'Audio: AC97 playback through %s; microphone capture disabled.\n' "$audio"
 printf 'Starts offline, without host shares or forwarded ports. F10 opens the shell; halt shuts down.\n\n'
 
 status=0
 qemu-system-x86_64 \
     -machine pc,accel=tcg -cpu qemu64,+nx,+rdrand -smp 2 -m 128M \
-    -display "$display" -vga std -global VGA.vgamem_mb=32 \
+    -display "$display,zoom-to-fit=on" -vga std -global VGA.vgamem_mb=32 \
+    -audiodev "$audio,id=minikaudio,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16" \
+    -device AC97,audiodev=minikaudio \
     -cdrom "$cache/minik-desktop-a1baa12.iso" -boot d \
     -drive file=data.img,format=raw,if=none,id=data,cache=writeback \
     -device virtio-blk-pci,drive=data,disable-modern=on \
