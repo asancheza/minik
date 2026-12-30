@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn how an operating system works through Minik: boot, memory, syscalls, processes, files, devices and desktop rendering, with source excerpts and safe guest exercises.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#08090a">
+  <title>How an OS works — Minik</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css?v=os-walkthrough-1">
+  <script src="site.js?v=apps-tabs-2" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="header"><nav class="nav wrap" aria-label="Main navigation"><a class="brand" href="index.html" aria-label="Minik home"><img src="favicon.svg" width="30" height="30" alt="">minik<span class="version">0.1</span></a><div class="nav-links"><a href="index.html">Overview</a><a href="apps.html">Apps</a><a href="learn.html" aria-current="page">Learn</a><a href="guide.html">Documentation</a><a href="implementation.html">Implementation</a></div><div class="nav-actions"><button class="theme-toggle" type="button" aria-label="Switch color theme" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button><a class="button small" href="https://github.com/asancheza/minik">GitHub <span aria-hidden="true">↗</span></a></div></nav></header>
+  <div class="guide-layout wrap">
+    <aside class="guide-sidebar" aria-label="Learning chapters"><p>How an OS works</p><a href="#start">Before you begin</a><a href="#boot">1. From power-on to a program</a><a href="#memory">2. Giving memory an owner</a><a href="#syscalls">3. Crossing into the kernel</a><a href="#processes">4. Sharing a CPU</a><a href="#files">5. Turning bytes into files</a><a href="#devices">6. Waiting for devices</a><a href="#desktop">7. From input to pixels</a><a href="#next">Follow a path yourself</a><a href="guide.html#architecture">Architecture overview ↗</a><a href="implementation.html">Technical reference ↗</a></aside>
+    <main id="main" class="guide-main">
+      <p class="eyebrow">Minik / Learn</p>
+      <h1>How an OS works.<br>From boot to pixels.</h1>
+      <p>An application asks for memory, reads a file or draws a window. An operating system turns those requests into controlled access to a shared machine. Follow those decisions through Minik's own kernel and user space, then try small experiments in the guest.</p>
+      <p>Use the <a href="guide.html">field guide</a> for commands and the <a href="implementation.html">implementation notes</a> for detailed contracts.</p>
+
+      <section id="start" class="guide-section">
+        <h2>Before you begin</h2>
+        <p>Source links and literal excerpts below are pinned to public revision <a href="https://github.com/asancheza/minik/tree/c0af035b8ee9000f3c0fd049ae0577fc3504dee1"><code>c0af035</code></a>. The desktop preview <code>a1baa12</code> and its matching data disk are separately versioned; source features may require configuration absent from that image.</p>
+        <p><a href="index.html#start">Boot the published desktop preview</a>, then use Terminal, or F10 to leave the desktop for its recovery shell. All command blocks marked “Guest” belong at a Minik prompt, not in your Mac or Linux terminal. The preview starts offline with no NIC, no host shares and a private copy of its data disk.</p>
+        <div class="notice">Use a disposable guest. Exercises below inspect state or write only a new directory in /tmp. Do not format disks, attach a live VM's disk, change quotas or deliberately trigger faults. Stop on a failed write; read-only diagnostics can report missing resources. Output and identifiers vary by build.</div>
+        <div class="table-wrap"><table><caption>Which layer provides what?</caption><thead><tr><th scope="col">Layer</th><th scope="col">In this walkthrough</th></tr></thead><tbody>
+          <tr><td>Host and boot tools</td><td>QEMU emulates a PC; Limine loads the kernel. Rust/LLVM builds it. These are reused projects.</td></tr>
+          <tr><td>Minik kernel</td><td>Own memory management, process lifecycle, syscall boundary, filesystems and device support.</td></tr>
+          <tr><td>Minik user space</td><td>Own runtime, init, shell, core tools, MinikWM and original applications; also upstream ports and libraries.</td></tr>
+          <tr><td>Optional host companion</td><td>A separate host program can supply a specific service, such as camera frames. It is not a guest camera driver or automatic access to host devices.</td></tr>
+        </tbody></table></div>
+        <p>MicroPython, editors such as nano, Mbed TLS, media libraries, fonts and other reused components retain their own source and licenses. See <a href="pkg/NATIVE-SOURCES.txt">native port credits</a>, <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/apps/assets/NOTICE.md">desktop asset notices</a> and the <a href="photo-booth.md">camera companion's explicit setup and limits</a>.</p>
+      </section>
+
+      <section id="boot" class="guide-section">
+        <h2>1. From power-on to a program</h2>
+        <p><strong>The problem:</strong> an executable needs usable RAM, a CPU mode and an entry point before it can run. At this stage there is no shell to launch it and no ordinary file API to read its configuration.</p>
+        <p><strong>Minik's path:</strong> firmware starts Limine, which loads the kernel and supplies a memory map and framebuffer information. Minik's <code>_start</code> initializes memory, architecture state and devices, mounts its filesystems, then asks the process subsystem to start <code>/bin/init</code> in ring 3.</p>
+        <div class="code-block"><div class="code-bar"><span>Architecture sketch · not executable code</span></div><pre><code>QEMU's virtual PC → firmware → Limine
+                                  ↓
+                      Minik kernel: _start
+                                  ↓
+                    /bin/init (user process)
+                         ↙               ↘
+                startup program      /bin/sh
+                e.g. MinikWM          native tools</code></pre></div>
+        <p>Init checks <code>/data/desktop-startup</code>. If configured, it runs that absolute-path command and waits for it. When the startup program exits or fails, init provides a recovery shell; when that shell exits, init restarts it. The desktop is therefore a user program managed by the same kernel as the shell.</p>
+        <h3>Try it: find the first user process</h3>
+        <div class="code-block"><div class="code-bar"><span>Guest · read-only inspection</span></div><pre><code>ps
+ls /bin
+cat /data/desktop-startup</code></pre></div>
+        <p>Look for init and the currently running programs. A missing startup file means the default shell path is used; do not create or edit it for this exercise. In a desktop session, more processes may be present than in a source-built CLI image.</p>
+        <p><strong>Follow the source:</strong> <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/boot.rs">Limine responses</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/main.rs">kernel _start</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/process.rs">process::start</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/user/src/bin/init.rs">init's startup and recovery loop</a>.</p>
+      </section>
+
+      <section id="memory" class="guide-section">
+        <h2>2. Giving memory an owner</h2>
+        <p><strong>The problem:</strong> two programs can use the same numerical address while needing different bytes. Neither should be able to overwrite the kernel or keep physical pages forever after exiting.</p>
+        <p><strong>Minik's choice:</strong> a physical allocator tracks 4 KiB frames. Each process owns a page-table root mapping its virtual addresses to frames. Kernel mappings are supervisor-only; user code and writable data have different permissions. A virtual address is a lookup through these tables, not a physical RAM offset.</p>
+        <p>Owned-frame records grow in charged pages rather than a fixed 512-entry array. The ordinary address-space limit starts at 512 pages; explicit profiles and administrative limits can change the budget. Accounting includes page tables and ownership records, not just application data.</p>
+        <div class="code-block"><div class="code-bar"><span>Literal excerpt · kernel/src/memory.rs · valid_protection</span></div><pre><code data-source="kernel/src/memory.rs">    fn valid_protection(protection: u64) -&gt; bool {
+        matches!(protection, VM_READ)
+            || protection == VM_READ | VM_WRITE
+            || protection == VM_READ | VM_EXEC
+    }</code></pre></div>
+        <p>This permits read-only, read/write or read/execute regions. It excludes writable executable memory. <code>ALLOC_PAGES</code> eagerly maps zeroed pages. The separate <code>VM_RESERVE</code> API records an anonymous region; its pages are materialized on valid first access. <code>VM_UNMAP</code> removes an exact whole region and reclaims resident pages; it is not a general free operation for every allocation.</p>
+        <h3>Try it: inspect and briefly allocate</h3>
+        <div class="code-block"><div class="code-bar"><span>Guest · bounded allocation check</span></div><pre><code>mem
+mem</code></pre></div>
+        <p>The existing <code>mem</code> command reports counters, allocates one page, checks that it is zeroed and writable, then exits. That process's pages are reclaimed. Counts may differ between runs because other programs are active; this is not a leak benchmark or proof of demand paging.</p>
+        <p><strong>Follow the source:</strong> <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/memory.rs">AddressSpace, frame, reserve, resolve and remove_region</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/user/src/bin/mem.rs">the actual mem exercise</a> · <a href="memory.md">memory contract</a>.</p>
+      </section>
+
+      <section id="syscalls" class="guide-section">
+        <h2>3. Crossing into the kernel</h2>
+        <p><strong>The problem:</strong> a user program must request privileged work without gaining unrestricted access to devices or kernel memory. A Rust function call alone does not change CPU privilege.</p>
+        <p><strong>Minik's boundary:</strong> native user programs run in ring 3; the kernel runs in ring 0. The runtime puts the syscall number and arguments in registers and executes <code>int 0x80</code>. The CPU enters a configured gate and kernel stack. The kernel validates the operation, handles or queues the work, and eventually returns a result to user mode.</p>
+        <div class="code-block"><div class="code-bar"><span>Literal excerpt · user/src/lib.rs · native ABI entry</span></div><pre><code data-source="user/src/lib.rs">pub unsafe fn raw_syscall(number: u64, a: u64, b: u64, c: u64, d: u64) -&gt; i64 {
+    let result: i64;
+    asm!("int 0x80", inlateout("rax") number =&gt; result,
+        in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d);
+    result
+}</code></pre></div>
+        <p>RAX carries the number and returned value; RDI, RSI, RDX and R10 carry arguments. Negative results are errors. Pointer arguments still need page-table and access checks: an address supplied by a program is not automatically safe to dereference.</p>
+        <h3>Trace an ordinary command</h3>
+        <div class="code-block"><div class="code-bar"><span>Guest · native processes and a pipe</span></div><pre><code>echo hello from ring3 | cat</code></pre></div>
+        <p><code>echo</code> calls <code>os::println!</code>. The runtime's write path reaches <code>FD_WRITE</code>; the descriptor points to a pipe in this example. <code>cat</code> reads its other end and writes to its own stdout, which can ultimately be serial or a graphical terminal. The kernel chooses the descriptor backend; echo does not need a serial-driver implementation.</p>
+        <p><strong>Follow the source:</strong> <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/user/src/bin/echo.rs">echo</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/user/src/lib.rs">write / write_all / write_fd / raw_syscall</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/arch.rs">trap entry</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/process.rs">syscall dispatch</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/descriptor.rs">descriptor::write</a>. See the <a href="guide.html#syscalls">ABI reference</a> for numbers and records.</p>
+      </section>
+
+      <section id="processes" class="guide-section">
+        <h2>4. Sharing a CPU</h2>
+        <p><strong>The problem:</strong> an executable is only bytes on disk. Running it requires an address space, registers, a stack and a way to stop or wait without freezing everything else.</p>
+        <p><strong>Loading:</strong> Minik's native ELF loader checks the x86_64 executable header and loadable segments, maps code/data with appropriate permissions, zeros remaining memory such as BSS, creates a stack and sets the entry point. The native path rejects dynamic-linker segments. A successful load creates a runnable task; it does not call the program as a kernel function.</p>
+        <div class="table-wrap"><table><caption>Process and thread are different units</caption><thead><tr><th scope="col">Process</th><th scope="col">Task / native thread</th></tr></thead><tbody><tr><td>Owns page tables, descriptors, credentials, working directory and other shared resources.</td><td>Owns a saved execution context, stack and scheduling/wait state. Threads in one process share its address space.</td></tr></tbody></table></div>
+        <p>The public kernel has bounded tables for 16 processes and 32 tasks. User execution is timer-preemptible at 100 Hz. The scheduling policy rotates among eligible tasks using interactive/normal/background service classes and an oldest-ready aging escape. Blocking on a pipe, timer or device allows other eligible work to run.</p>
+        <p>Context includes saved general registers and per-task x87/SSE2 state via FXSAVE64/FXRSTOR64. AVX state is not enabled. Kernel steps still share a nonpreemptible gate; multiple CPUs do not make every syscall parallel or provide real-time scheduling guarantees.</p>
+        <h3>Try it: see a process observing processes</h3>
+        <div class="code-block"><div class="code-bar"><span>Guest · snapshots, not fixed expected PIDs</span></div><pre><code>ps
+echo a short-lived process
+ps</code></pre></div>
+        <p><code>ps</code> itself is a native user process. The short-lived echo may already have exited by the next snapshot. Threads are a source-reading exercise here: follow <code>Thread::spawn</code>, <code>join</code> and explicit <code>detach</code> rather than launching unbounded workers.</p>
+        <p><strong>Follow the source:</strong> <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/elf.rs">ELF Plan</a> → <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/process.rs">spawn_configured and schedule</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/scheduler.rs">service policy</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/fpu.rs">FPU context</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/user/src/thread.rs">native thread wrapper</a>.</p>
+      </section>
+
+      <section id="files" class="guide-section">
+        <h2>5. Turning bytes into files</h2>
+        <p><strong>The problem:</strong> applications want names and byte streams, while storage devices expose blocks. Names, permissions, file offsets and durability are separate responsibilities.</p>
+        <p><strong>Minik's split:</strong> RAMFS supplies embedded read-only programs at <code>/bin</code> and small mutable RAM files such as <code>/tmp</code>. MinikFS at <code>/data</code> stores persistent files on the attached virtual disk. Descriptor state tracks access and offsets; filesystem code resolves paths and permissions; the block layer moves sectors.</p>
+        <div class="code-block"><div class="code-bar"><span>Request path · conceptual, not a shell pipeline</span></div><pre><code>cat /data/example
+  → native read syscall → descriptor + file offset
+  → filesystem node → MinikFS → block driver → virtual disk
+  → bytes returned to cat → stdout descriptor</code></pre></div>
+        <h3>Try it: use RAM without changing the persistent disk</h3>
+        <p>In a fresh disposable guest, first check that <code>/tmp/os-tour</code> does not exist. If it does, stop and choose another unused directory. Continue only after mkdir succeeds.</p>
+        <div class="code-block"><div class="code-bar"><span>Guest · new /tmp files only</span></div><pre><code>ls /tmp
+mkdir /tmp/os-tour
+write /tmp/os-tour/note hello from RAM
+cat /tmp/os-tour/note
+disk
+ls /data</code></pre></div>
+        <p>The note remains after the writing process exits because RAMFS owns it. It disappears when the guest reboots. Reading <code>/data</code> here does not write it. Persistent data survives only when the corresponding virtual disk is retained and writes complete successfully.</p>
+        <p>Filesystem versions have different recovery and capacity contracts. The source-build provisioning default remains v3; v4 undo recovery and v5 allocated storage are explicit choices. Never infer a disk's format from its size or silently convert it for an exercise. The downloadable preview uses its own paired data image.</p>
+        <p><strong>Follow the source:</strong> <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/user/src/bin/cat.rs">cat</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/descriptor.rs">descriptor offsets and backends</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/fs.rs">RAMFS and path routing</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/storage.rs">MinikFS</a> · <a href="filesystem.md">versioned storage contracts</a>.</p>
+      </section>
+
+      <section id="devices" class="guide-section">
+        <h2>6. Waiting for devices</h2>
+        <p><strong>The problem:</strong> a CPU can ask a device to work long before the result is ready. Holding every other program inside that wait would make a slow disk or network peer stall the whole system.</p>
+        <p><strong>Minik's solution:</strong> native drivers manage virtual devices such as legacy virtio-blk and RTL8139. Pending operations keep their owned buffers and request state in kernel job storage. A job can return Pending, unwind the CPU's polling stack and release the kernel gate. The scheduler can then run other eligible work and revisit the request after a retry deadline or relevant device activity.</p>
+        <p>This separates a program waiting for completion from a CPU doing nothing useful. It does not remove all serialization: disk transactions and other shared resources still need their own ordering.</p>
+        <h3>Follow a network request on paper</h3>
+        <div class="code-block"><div class="code-bar"><span>Request path · network-enabled configurations only</span></div><pre><code>user-space DNS → UDP socket → IPv4 → RTL8139
+HTTP request → TCP socket → IPv4 → RTL8139
+HTTPS adds the reused Mbed TLS library above TCP</code></pre></div>
+        <p>The supplied launcher uses <code>-nic none</code>, so do not expect network downloads or a successful ping in that preview. <code>ip</code> is a safe diagnostic to inspect; an unavailable-device error is meaningful. For separately configured network-enabled builds, the <a href="guide.html#networking">network guide</a> explains interface and gateway commands.</p>
+        <p>Device emulation and host services remain outside the guest kernel. For example, the optional macOS camera companion supplies explicitly authorized frames through an application protocol; the offline preview does not gain a physical camera just by opening Photo Booth.</p>
+        <p><strong>Follow the source:</strong> <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/jobs.rs">pinned job storage and polling</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/block.rs">block driver</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/kernel/src/net.rs">network stack</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/user/src/dns.rs">user-space DNS</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/docs/run.sh">offline launcher configuration</a>.</p>
+      </section>
+
+      <section id="desktop" class="guide-section">
+        <h2>7. From input to pixels</h2>
+        <p><strong>The problem:</strong> changing application state is not the same as drawing it. Mouse input must reach the right window; changed content must become pixels; old content and window placement must remain coherent.</p>
+        <p><strong>Minik's path:</strong> MinikWM is a native user-space program holding a display lease. Its event loop reads input, routes it according to focus, advances app work and accumulates dirty regions. Render paths paint changed areas and present them. Some applications live inside the WM; modular clients such as Calculator run as separate processes and exchange bounded events and frames with the WM through pipes.</p>
+        <div class="code-block"><div class="code-bar"><span>Literal excerpt · apps/src/bin/calculator.rs · inside run()</span></div><pre><code data-source="apps/src/bin/calculator.rs">    let mut client = Client::new();
+    let mut state = State::default();
+    let mut bytes = [0; MAX_FRAME];
+    let mut sequence = 0u32;
+    loop {
+        let event = client.event()?;</code></pre></div>
+        <p>The rest of this loop updates calculator state, encodes a frame and returns it with <code>client.frame</code>. On the WM side, generation and sequence checks distinguish current replies from stale ones. Retained frames let the desktop place app content alongside its own window decorations. A frame protocol is an agreement between programs, not a new CPU privilege level.</p>
+        <div class="code-block"><div class="code-bar"><span>One interaction · conceptual sequence</span></div><pre><code>key or pointer → WM focus / routing
+  → app state changes → bounded frame reply
+  → WM accepts frame → changed region painted → present</code></pre></div>
+        <h3>Try it: separate content from placement</h3>
+        <p>In the desktop preview, open Calculator from Applications. Enter a small calculation, then drag or minimize and restore its window. Notice that the app's value and the window's position are different pieces of state. This illustrates their roles; it does not measure repaint cost or prove that every interaction repaints only the smallest possible region.</p>
+        <p>The public <code>--gpu</code> option selects an optional VirGL composition path with retained per-window textures; app/UI rasterization still runs on the CPU. Failure reports the error and falls back to the actual Limine framebuffer. The ordinary offline launcher uses standard VGA, not this GPU path. Neither code path nor a screenshot establishes physical-GPU support or a frame-rate guarantee.</p>
+        <p><strong>Follow the source:</strong> <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/apps/src/bin/calculator.rs">calculator event loop</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/packages/gui/src/client.rs">GUI Client and frame protocol</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/apps/src/bin/minikwm/external.rs">WM client handling</a> · <a href="https://github.com/asancheza/minik/blob/c0af035b8ee9000f3c0fd049ae0577fc3504dee1/apps/src/bin/minikwm.rs">input loop, render and display backend</a> · <a href="apps.html#desktop-captures">published desktop captures</a>.</p>
+      </section>
+
+      <section id="next" class="guide-section">
+        <h2>Follow a path yourself</h2>
+        <p>Pick one request and identify who owns the state at each step:</p>
+        <ol><li><strong>A printed line:</strong> echo's text → runtime → syscall → stdout descriptor → pipe or terminal.</li><li><strong>A file read:</strong> path → node and access checks → shared offset → storage backend → returned bytes.</li><li><strong>A window update:</strong> input → app model → frame protocol → WM composition → display.</li></ol>
+        <p>For each step, ask what can fail, who waits and who releases the resources. Those questions connect the bootloader, kernel, user-space runtime and desktop into one operating system.</p>
+        <p>Next: <a href="guide.html#add-command">write a small native command</a>, inspect the <a href="implementation.html#source-map">source map</a>, or use the <a href="guide.html#architecture">architecture overview</a> to choose another subsystem. Native Minik examples here do not imply full Linux, POSIX or macOS compatibility.</p>
+      </section>
+    </main>
+  </div>
+  <footer class="footer wrap"><a class="brand" href="index.html"><img src="favicon.svg" width="28" height="28" alt="">minik</a><p>An educational OS by <a href="https://github.com/asancheza">asancheza</a>.<br>Built with Rust, Limine, and QEMU.</p><div><a href="guide.html">Documentation</a><a href="implementation.html">Implementation</a><a href="https://github.com/asancheza/minik/blob/main/LICENSE">MIT license</a><a href="Inter-LICENSE.txt">Font license</a></div><span class="footer-note">Small by design.</span></footer>
+  <div id="notification" class="notification" role="status" aria-live="polite"></div>
+</body>
+</html>

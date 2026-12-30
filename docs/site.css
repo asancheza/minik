@@ -227,6 +227,7 @@ td:first-child { color: var(--text); }
   .guide-layout { grid-template-columns: 170px minmax(0, 1fr); gap: 30px; }
 }
 @media (max-width: 650px) {
+  html { scroll-padding-top: 210px; }
   .wrap { width: calc(100% - 40px); }
   .nav { min-height: 66px; gap: 15px; flex-wrap: wrap; padding-block: 14px; }
   .brand { font-size: 21px; }
