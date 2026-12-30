@@ -577,6 +577,9 @@ their previous behavior. CPU-only
 layout is rejected while worker permits remain admitted, so parallel I/O cannot
 gain time through the layout exemption. This admission API alone does not make
 the process-global TLS bridge concurrent; Browser still uses sequential fetches.
+`probe request-workers` exercises the admission, real task-ID attachment,
+CPU-only exclusion, cancellation, retirement and owner-join contract in a
+native guest without opening sockets or enabling a second TLS context.
 Image admission accounts for resident document/response pages and a runtime
 reserve. Explicit cache/mapping failures remain visible in the page status.
 Use the desktop profile for large documents together with images.

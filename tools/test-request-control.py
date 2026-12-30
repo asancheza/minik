@@ -12,8 +12,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="request-control-", dir=ROOT / "build") as directory:
         source = Path(directory) / "checks.rs"
         source.write_text(
-            "#![allow(dead_code)]\npub use std::{println,eprintln};\n"
+            "#![allow(dead_code)]\nextern crate self as minik_user;\npub use std::{println,eprintln};\n"
             f'#[path = "{ROOT / "user/src/request.rs"}"] mod request;\n' +
+            f'#[path = "{ROOT / "user/src/requestprobe.rs"}"] mod guest_probe;\n' +
             r"""
 use std::sync::atomic::{AtomicU64, AtomicI64, Ordering};
 pub type Result<T> = core::result::Result<T, i64>;
@@ -24,19 +25,45 @@ static CALLS:AtomicU64=AtomicU64::new(0);
 static RESULT:AtomicI64=AtomicI64::new(1);
 static LAST_WAIT:AtomicU64=AtomicU64::new(0);
 static CLOCK_ERROR:AtomicI64=AtomicI64::new(0);
+static REAL_CLOCK:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 pub fn monotonic_ms()->Result<u64>{
  let e=CLOCK_ERROR.load(Ordering::Relaxed);
- if e!=0 {Err(e)} else {Ok(NOW.load(Ordering::Relaxed))}
+ if e!=0 {return Err(e)}
+ if REAL_CLOCK.load(Ordering::Relaxed) {
+  static START:std::sync::OnceLock<std::time::Instant>=std::sync::OnceLock::new();
+  return Ok(START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64)
+ }
+ Ok(NOW.load(Ordering::Relaxed))
+}
+fn check(condition:bool,message:&str){
+ if !condition {eprintln!("HOST guest-probe contract failure: {message}");std::process::exit(1)}
+}
+pub fn require<T>(value:Result<T>,message:&str)->T{
+ value.unwrap_or_else(|e|{eprintln!("HOST guest-probe {message}: {e}");std::process::exit(1)})
 }
 pub struct SocketIo {pub timeout_ms:u64}
 pub mod thread {
  pub fn sleep_ms(ms:u64)->super::Result<()>{
+  if super::REAL_CLOCK.load(super::Ordering::Relaxed) {
+   std::thread::sleep(std::time::Duration::from_millis(ms));return Ok(())
+  }
   super::NOW.fetch_add(ms,super::Ordering::Relaxed);Ok(())
  }
  pub fn id()->u64 {
+  identity(std::thread::current().id())
+ }
+ fn identity(id:std::thread::ThreadId)->u64 {
   use std::hash::{Hash,Hasher};
   let mut h=std::collections::hash_map::DefaultHasher::new();
-  std::thread::current().id().hash(&mut h); h.finish().max(1)
+  id.hash(&mut h); h.finish().max(1)
+ }
+ pub struct Thread(std::thread::JoinHandle<i64>);
+ impl Thread {
+  pub fn spawn(entry:extern "C" fn(usize)->i64,arg:usize)->super::Result<Self>{
+   std::thread::Builder::new().spawn(move||entry(arg)).map(Self).map_err(|_|super::UNAVAILABLE)
+  }
+  pub fn id(&self)->u64 {identity(self.0.thread().id())}
+  pub fn join(self)->super::Result<i64>{self.0.join().map_err(|_|super::UNAVAILABLE)}
  }
 }
 pub unsafe fn raw_syscall(_:u64,_:u64,p:u64,_:u64,_:u64)->i64 {
@@ -46,7 +73,12 @@ pub unsafe fn raw_syscall(_:u64,_:u64,p:u64,_:u64,_:u64)->i64 {
  NOW.fetch_add(wait.max(1),Ordering::Relaxed);
  RESULT.load(Ordering::Relaxed)
 }
-fn reset(){NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);CLOCK_ERROR.store(0,Ordering::Relaxed);}
+fn reset(){REAL_CLOCK.store(false,Ordering::Relaxed);NOW.store(100,Ordering::Relaxed);CALLS.store(0,Ordering::Relaxed);CLOCK_ERROR.store(0,Ordering::Relaxed);}
+#[test] fn guest_probe_source_checks_real_host_control_before_native_qualification(){
+ reset();REAL_CLOCK.store(true,Ordering::Relaxed);
+ assert_eq!(guest_probe::run(),0);
+ REAL_CLOCK.store(false,Ordering::Relaxed);
+}
 #[test] fn cancellation_is_owner_scoped_and_scope_drop_releases_it() {
  reset();let c=request::Control::new();let scope=c.enter(1000).unwrap();
  let competing=request::Control::new();assert!(competing.enter(1000).is_err());

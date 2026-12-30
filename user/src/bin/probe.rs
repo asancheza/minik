@@ -32,6 +32,8 @@ mod shellterminal_tests;
 mod smp_tests;
 #[path = "../threadprobe.rs"]
 mod thread_tests;
+#[path = "../requestprobe.rs"]
+mod request_tests;
 #[path = "../schedulingprobe.rs"]
 mod scheduling_tests;
 
@@ -136,6 +138,7 @@ fn main() -> i32 {
         return io_tests::run(args);
     }
     match args.split_whitespace().nth(1) {
+        Some("request-workers") => return request_tests::run(),
         Some("linux") => {
             for number in [1u64, 60, 0x0200_0001] {
                 let result: i64;
